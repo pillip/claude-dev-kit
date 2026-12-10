@@ -709,11 +709,116 @@ class TestProvenanceCannotBeDelegated:
     def test_the_allowlist_does_not_contain_interpreter(self):
         assert "interpreter" not in sgr._ALLOWED_KEYS, sorted(sgr._ALLOWED_KEYS)
 
-    def test_a_synthesized_result_carries_no_provenance(self):
+    @pytest.mark.parametrize(
+        "payload_name", ["delegated_pin", "valid"],
+        ids=["delegated-pin-fixture", "valid-payload-fixture"],
+    )
+    def test_a_synthesized_result_carries_no_provenance(self, payload_name):
         """The disarm direction: refusing the key is useless if the field were
         populated some other way. A delegated verdict must read as 'this
-        process resolved no interpreter', which is the truth."""
-        results = sgr.synthesize_gate_results(_delegated_pin_payload())
+        process resolved no interpreter', which is the truth.
+
+        Run over BOTH fixtures, because one of them cannot see the whole
+        property. Measured: a synthesizer that fabricates provenance only when
+        `duration_s > 5` SURVIVED this test against `_delegated_pin_payload()`
+        alone, whose durations are 1.23 / 0.0 / 0.0 / 2.0 — every one below the
+        threshold. `tgd._valid_payload()` carries a 12.5s entry, so the pair
+        spans the range. A discriminator chosen because it separates the
+        fixtures at hand is satisfied by anything else that clears them.
+        """
+        payload = (
+            _delegated_pin_payload() if payload_name == "delegated_pin"
+            else tgd._valid_payload()
+        )
+        results = sgr.synthesize_gate_results(payload)
         assert all(r.interpreter == "" for r in results), [
             r.interpreter for r in results
         ]
+        # Fixture self-check: the pair must actually span the range a
+        # threshold-shaped fabrication could hide in, or this parametrisation
+        # is decoration.
+        if payload_name == "valid":
+            assert max(entry["duration_s"] for entry in payload) > 5, payload
+
+
+class TestProvenanceReachesTheRealConsumer:
+    """The kit's blocking consumer must PRINT the interpreter (ISSUE-118).
+
+    `verify_gates.main()` is not a call site the kit has: no skill, hook or
+    script invokes `verify_gates.py` as a CLI — `verify_checkpoint`
+    `import`s it. So a provenance line that only prints in `main()` reaches
+    nobody, and the gate that can block a ship says nothing about which
+    interpreter produced its verdict.
+
+    Measured before this pin: `resolve_interpreter` computed the provenance
+    correctly, `verify_gates.main()` printed it, and
+    `_run_verify_gates(blocking=True)` printed `GATE PASS: unit [blocking]`
+    and nothing else. A mutant that ADDED the missing print survived the whole
+    suite, which is the precise shape of "nothing pins this".
+    """
+
+    def test_the_consumer_prints_the_interpreter_on_a_PASS(self, tmp_path, capsys):
+        """A PASS is the case that matters: the gate looks healthy either way."""
+        result = vg.GateResult(
+            gate="unit", status="pass", blocking=True, output="3 passed",
+            duration_s=1.0, interpreter=".venv/bin/python (Python 3.11.13)",
+        )
+        with patch.object(vg, "run_applicable_gates", return_value=[result]):
+            assert vc._run_verify_gates(str(tmp_path), blocking=True) is True
+
+        out = capsys.readouterr().out
+        assert "GATE PASS: unit [blocking]" in out, out
+        assert "interpreter: .venv/bin/python (Python 3.11.13)" in out, out
+
+    def test_the_consumer_prints_it_on_a_FAIL_too(self, tmp_path, capsys):
+        """`output` is truncated to its last lines, so provenance cannot live there."""
+        result = vg.GateResult(
+            gate="unit", status="fail", blocking=True,
+            output="\n".join(f"line {n}" for n in range(20)),
+            duration_s=1.0, interpreter=".venv/bin/python (Python 3.11.13)",
+        )
+        with patch.object(vg, "run_applicable_gates", return_value=[result]):
+            assert vc._run_verify_gates(str(tmp_path), blocking=True) is False
+
+        out = capsys.readouterr().out
+        assert "interpreter: .venv/bin/python (Python 3.11.13)" in out, out
+        # And it survives the truncation that eats the head of `output`.
+        assert "line 0" not in out, out
+
+    def test_a_result_carrying_no_provenance_prints_no_line(self, tmp_path, capsys):
+        """The disarm direction, and what keeps the delegated pin byte-identical.
+
+        A delegated result carries `""` by construction — the payload
+        validator refuses an `interpreter` key — so the delegated path must
+        print nothing here. An unconditional print would both lie about a
+        delegated run and break the byte-identity pin above.
+        """
+        result = vg.GateResult(
+            gate="unit", status="pass", blocking=True, output="ok",
+            duration_s=1.0,
+        )
+        with patch.object(vg, "run_applicable_gates", return_value=[result]):
+            assert vc._run_verify_gates(str(tmp_path), blocking=True) is True
+
+        out = capsys.readouterr().out
+        assert "interpreter:" not in out, out
+
+    def test_a_result_object_without_the_field_does_not_crash_the_consumer(
+        self, tmp_path, capsys
+    ):
+        """A synthesizer built against an older GateResult must not kill the gate.
+
+        The consumer renders results from two sources — its own gate run and a
+        delegated handoff — and only one of them is this repo's dataclass.
+        """
+        class Legacy:
+            gate = "unit"
+            status = "pass"
+            blocking = True
+            output = "ok"
+            duration_s = 1.0
+
+        with patch.object(vg, "run_applicable_gates", return_value=[Legacy()]):
+            assert vc._run_verify_gates(str(tmp_path), blocking=True) is True
+
+        assert "GATE PASS: unit" in capsys.readouterr().out
