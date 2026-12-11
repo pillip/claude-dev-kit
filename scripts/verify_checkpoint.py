@@ -897,6 +897,40 @@ def verify_implement_red(issue_id: str, **_) -> bool:
             return False
         base = remote_base
 
+    # ISSUE-114 route (d): where there is no fork point, `_changed_files_vs_base`
+    # falls back to a TWO-DOT `git diff <base>`, which names files <base> changed
+    # AFTER the fork point as if the branch owned them. Measured in a
+    # `git clone --depth 1` + `git fetch --depth 1` checkout — the
+    # `actions/checkout` default — against a `main` that touched a file older
+    # than the fork point:
+    #   shallow, two-dot (what the gate does)   test_branch_new, test_shared
+    #   full clone, merge-base-anchored (TRUE)  test_branch_new
+    # Both candidate narrowings were DECLINED on their disarm run: a
+    # single-legged `_delta_base_unresolvable` and a three-dot diff each turn
+    # this construction's measured PASS on legitimate work into a REFUSE, and at
+    # depth 1 the fork point is not recoverable locally, so neither refusal is
+    # actionable. A declaration can license a false pass inside a stated
+    # boundary and can never license blocking legitimate work, so the route is
+    # carried and only the CLAIM is corrected: the gate stops presenting a scope
+    # it could not compute as a computed one.
+    #
+    # ONE derivation point, deliberately: probed against the base the delta is
+    # really computed against — i.e. AFTER the `origin/` rescue above, since a
+    # caveat derived before it would fire on every `develop`-default clone and
+    # be wrong — and printed once, upstream of every verdict that rests on the
+    # delta, including `FAIL: no test files found`. A per-site inventory of this
+    # class short by one is how it recurred at three successive layers
+    # (SPEC-102 Finding 3). Costs one extra `git merge-base` per red-gate run,
+    # accepted over threading the fact out of `_changed_files_vs_base`, which
+    # has other callers (review lesson 8).
+    if _merge_base(wt_path, base) is None:
+        print(
+            f"UNVERIFIED scope: HEAD has no merge base with '{base}', so the "
+            f"branch's delta is a two-dot diff that may name files '{base}' "
+            f"changed after the fork point — every scope reported below is "
+            f"UNVERIFIED, not computed (docs/specs/SPEC-114.md)."
+        )
+
     # Now verify test files exist and have real assertions. Scope to the
     # branch's own delta (merge-base diff) and keep only files that exist in the
     # worktree, so a stale base can't inject a phantom test path (ISSUE-048).
@@ -1055,9 +1089,53 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     #    hoisting `rootdir` above the worktree still attributes correctly. The
     #    refusal names both the scope and whatever the runner blamed, so the
     #    case is diagnosable from this output alone.
-    #  - The scope is REQUESTED, not enforced: a dash-leading path is consumed
-    #    by pytest as a flag, and a project's `addopts` can add paths. Both are
-    #    inside SPEC-103's declared boundary and carried there.
+    #  - The scope is REQUESTED, not ENFORCED. ISSUE-114 settled the four
+    #    routes SPEC-103 Open Question 1 enumerated, rather than leaving them
+    #    to be rediscovered one at a time. That is FOUR ROUTES, not "every
+    #    route": route (e) below was found by this issue's own review and is
+    #    carried, so read this list as an inventory with a known edge rather
+    #    than a closed set — an inventory short by one is how this class
+    #    recurred at three successive layers (SPEC-102 Finding 3), and the
+    #    same failure applies to the inventory itself.
+    #    (a) the project's `addopts` inject an extra test PATH and (b) they
+    #    carry a coverage threshold — both ALREADY CLOSED, measured at the real
+    #    consumer, by the two arms of the attribution filter below; the closure
+    #    is MONOTONE, so if the branch's own test also fails the gate passes
+    #    with an executed set still wider than the requested one, which is
+    #    inside SPEC-103's declared boundary. (c) a dash-leading filename
+    #    consumed as a flag — FIXED on BOTH argvs, both by the SAME transform:
+    #    every scoped path is `./`-prefixed. Measured per leg: on pytest a `--`
+    #    separator was REJECTED because it ADDS a refusal there, and on npm a
+    #    second `--` was shipped and WITHDRAWN because it deletes the scope on
+    #    vitest; the prefix adds no refusal on either and closes the armed row
+    #    on pytest, vitest 3.2.7, jest 29.7.0 and mocha 10.8.2. The npm leg
+    #    keeps a separate OPEN route the prefix does not touch: the
+    #    jest-specific `--passWithNoTests` the gate injects destroys the scope
+    #    on mocha by itself. (d) a shallow clone's two-dot
+    #    diff — DECLINED, because both candidate fixes were measured to refuse
+    #    legitimate work, and disclosed instead by the UNVERIFIED-scope line
+    #    above. Full reasoning in docs/specs/SPEC-114.md, whose route (c)
+    #    Decision carries a dated amendment recording the pytest leg's change
+    #    of fix.
+    #    (e) the project's own `test` SCRIPT discards the scope — CARRIED,
+    #    measured at the real consumer with npm 9.8.1: npm appends the
+    #    forwarded argv to the END of the script STRING before handing it to a
+    #    shell, and the gated party owns that string. `"test": "jest #"`,
+    #    `"jest; true"`, `"jest && true"` and `"jest | cat"` all deliver
+    #    ARGC=0 — the whole forwarded tail, scope included, is deleted before
+    #    the runner sees it. Because this branch has no `no_run_codes` and requires
+    #    no attribution, the resulting UNSCOPED whole-suite run then certifies
+    #    RED off any standing failure. It is inside SPEC-103's declared
+    #    "requested, not enforced" boundary and PRE-DATES this pass, which is
+    #    why it is disclosed rather than closed here: closing it means refusing
+    #    projects whose `test` script is a pipeline, and that ADDS a refusal.
+    #    Carried by its own issue; see docs/specs/SPEC-114.md.
+    #  - The residual a separator would NOT close, measured: pytest's
+    #    `consider_preparse` scans the raw args list with no `--` awareness, so
+    #    a scoped path shaped `-p no:<essential-plugin>/…` still raises a
+    #    UsageError at exit 4, which is refused as a no-run code. Fail-closed,
+    #    inside the declared boundary, and deliberately not closed — closing it
+    #    means validating path shapes, which ADDS a refusal.
     has_python, has_js = _detect_test_runners(wt)
 
     timeout = _test_timeout()
@@ -1074,7 +1152,66 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     if has_js and js_scoped:
         runner = "npm test"
         scoped = js_scoped
-        cmd = ["npm", "test", "--", "--passWithNoTests", *scoped]
+        # ISSUE-114 route (c) on the JS leg: every scoped path is `./`-prefixed,
+        # the SAME transform the pytest leg below takes, so a flag-shaped
+        # filename cannot be consumed as an option. The single `--` belongs to
+        # npm — it is what forwards anything at all to the test script — and
+        # there is no second one.
+        #
+        # Measured at three real runners, fixture of three passing test files
+        # with the dash file at the PROJECT ROOT so the argument itself is
+        # flag-shaped (a probe that puts it under `tests/` arms nothing and was
+        # itself a hollow measurement on the way here):
+        #
+        #   runner          ARMED bare          ARMED `./`      DISARM `./`
+        #   vitest 3.2.7    exit 1, 0 ran       exit 0, 1 ran   identical
+        #                   (CLI aborts:        — honoured      to bare
+        #                   "Expected a single
+        #                   value for option
+        #                   -t")
+        #   jest 29.7.0     exit 0, 3 ran       exit 0, 1 ran   identical
+        #                   (scope DELETED)     — honoured
+        #   mocha 10.8.2    "No test files      1 passing       identical
+        #                   found", 0 ran       — honoured
+        #
+        # Every disarm row is byte-identical in effect to what shipped before,
+        # so this adds no refusal, and every armed row goes from a false RED to
+        # a correctly scoped run. On this leg `no_run_codes = ()` and
+        # `attributes_failures = False`, so nothing downstream catches either a
+        # widened set (jest) or an empty one (vitest, mocha) — each armed row
+        # above certifies the TDD RED phase off a run that never tested the
+        # branch's own file.
+        #
+        # THREE repairs existed, not the two an earlier pass recorded, and the
+        # record of the other two is kept because the reason each was wrong is
+        # the useful part:
+        #
+        #   (a) make a second `--` conditional on a dash-leading path. Rejected:
+        #       measured, the second separator DELETES the scope on vitest
+        #       3.2.7/1.6.1, so the conditional form reintroduces deletion in
+        #       precisely the case route (c) is about. Note it is NOT globally
+        #       wrong — on jest 29.7.0 the second separator honours the scope
+        #       (1 of 3) — so the generalisation from vitest to "JS runners" in
+        #       the first write-up of this rejection was itself the error this
+        #       whole route keeps teaching.
+        #   (b) drop the second `--` and DISCLOSE route (c)'s JS half as open.
+        #       Shipped briefly and withdrawn: the disclosure stated the
+        #       residual's direction BACKWARDS, as a fail-closed over-refusal,
+        #       when all three runners above fail OPEN. A disclosure that is
+        #       wrong in the fail-open direction licenses nothing.
+        #   (c) `./`-prefix the scope — what ships. It was available the whole
+        #       time, because it is what the pytest leg in this same change
+        #       already does.
+        #
+        # Still NOT closed on this leg, and not closed by the prefix: the gate
+        # injects `--passWithNoTests`, which is jest-specific. Measured on mocha
+        # 10.8.2 with a bare `mocha` script, that flag alone destroys the scope
+        # — `./-dash.test.js` runs 1 test without it and errors with
+        # "No test files found" with it — so a mocha project's RED leg can be
+        # certified off a run that executed nothing, dash-leading or not. That
+        # is a different route from (c), it predates this change, and it has its
+        # own carrier.
+        cmd = ["npm", "test", "--", "--passWithNoTests", *(f"./{path}" for path in scoped)]
         no_run_codes: tuple[int, ...] = ()
         attributes_failures = False
     else:
@@ -1090,9 +1227,56 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         #   FORCE_COLOR=1 / PY_COLORS=1         exit=1 blamed=[]
         #   addopts="--color=yes"               exit=1 blamed=[]
         #   each of the three + `--color=no`    exit=1 blamed=[branch]
+        # Route (c), pytest leg: every scoped path is `./`-PREFIXED so a
+        # flag-shaped filename cannot be consumed as an option. A directory
+        # named `-p no:cacheprovider` is otherwise parsed as a plugin flag and
+        # the whole suite runs — that is the SILENT shape, and the dangerous
+        # one. Re-measured on the canonical 3.11.13 / pytest 9.0.3: directories
+        # named `--help` and `--co` do NOT exit 0 as an earlier draft of this
+        # note claimed; both exit 4 (`error: unrecognized arguments`), which
+        # this branch already refuses as a no-run code, so they were always
+        # fail-closed. Prefixed, all three exit 1 and attribute correctly. The
+        # prefix makes the argument unambiguously a path without changing what
+        # pytest reports.
+        #
+        # `--` is NOT the fix here, and it fails on BOTH axes. Whether pytest
+        # honours it for a dash-leading path depends on the interpreter AND on
+        # the pytest version — neither alone. Collected node-id SETS, the
+        # flag-shaped-directory rows, six (interpreter, pytest) pairs:
+        #   3.11.13/8.3.4 yes   3.12.7/8.3.4 yes
+        #   3.11.13/9.0.3  NO   3.12.3/9.0.3  NO
+        #   3.13.6/9.0.3  yes   3.14.7/9.0.3 yes
+        # `./` yields the scoped set in all six. A direct `argparse.parse_args`
+        # probe honours `--` everywhere, so the divergence is in pytest's own
+        # `_parse_optional` override; 9.0.3 is where it regressed for <=3.12.
+        # This project declares `requires-python = ">=3.11"` and CI tests 3.11
+        # and 3.12, so on the pair this project actually runs — 9.0.3 on 3.11
+        # or 3.12 — `--` is INERT and closes nothing.
+        #
+        # And where it is honoured it ADDS A REFUSAL, which this pass may not
+        # do. Real consumer, a project whose `addopts` contribute a POSITIONAL
+        # test path (route (a)'s own shape, an ordinary idiom) plus a branch
+        # whose test genuinely fails, i.e. legitimate work the gate passes
+        # today: on pytest 8.3.4 — both 3.11.13 and 3.12.7 — the prepended
+        # positional plus the separator cannot match argparse's positional
+        # pattern, pytest exits 4 (`error: unrecognized arguments: --`) and the
+        # gate refuses it as a no-run code. `./` is PASS on all six pairs, i.e.
+        # it adds no refusal anywhere. That is the asymmetry the whole batch
+        # ships under: a false pass inside a stated boundary is licensable,
+        # blocking legitimate work never is.
+        #
+        # The npm leg takes the SAME `./` prefix (see the block above), and
+        # for the same reason. An earlier pass of this file claimed here that
+        # "the npm leg's `--` DOES ship … a different mechanism"; it does not
+        # ship, and the two legs are not different mechanisms — both are a
+        # flag-shaped positional, and one transform closes both.
+        #
+        # Attribution is unaffected: pytest reports `FAILED tests/x.py::t` for
+        # both `tests/x.py` and `./tests/x.py`, measured, so the `FAILED <file>`
+        # parse and the `scoped` membership test still agree.
         cmd = [
             "python3", "-m", "pytest", "-q", "--tb=short", "-rfE", "--color=no",
-            *scoped,
+            *(f"./{path}" for path in scoped),
         ]
         no_run_codes = (4, 5)
         attributes_failures = True
