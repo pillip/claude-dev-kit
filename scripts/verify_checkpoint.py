@@ -767,6 +767,23 @@ def _blamed_test_files(output: str) -> list[str]:
     return blamed
 
 
+# The summary line with its payload left WHOLE — no `\S+` token grab. Paired
+# with `_SUMMARY_DELIMITERS` below, this is an occurrence-whitelist over paths
+# the gate already knows, which is what ISSUE-120 needs and what review lesson
+# 8 prescribes: match KNOWN values as whole tokens rather than parsing an
+# unknown whitespace-delimited one.
+_PYTEST_SUMMARY_PAYLOAD_RE = re.compile(r"^(?:FAILED|ERROR)\s+(.*)$", re.MULTILINE)
+
+# What may follow a path in pytest's summary, measured at 8.3.4 and 9.0.3:
+#   'FAILED tests/my dir/test_spaced.py::test_fails - assert 1 == 2'
+#   'ERROR tests/plain/test_err.py'
+# so the path is either the whole payload, or is followed by the nodeid
+# separator, or by the message separator. A BARE space is deliberately NOT a
+# delimiter: pytest never emits one there, and admitting it would let a scoped
+# path that is a space-separated prefix of a longer blamed path match it.
+_SUMMARY_DELIMITERS = ("::", " - ")
+
+
 def _failed_test_files(output: str, scope) -> list[str]:
     """Which of ``scope``'s paths the test runner's summary blamed, in order.
 
@@ -774,9 +791,37 @@ def _failed_test_files(output: str, scope) -> list[str]:
     is reported only when the summary names it AND it is a member of the scoped
     set. A nodeid relative to a different rootdir, or a JS runner with another
     output format, therefore yields an empty list.
+
+    ISSUE-120: the match is now made against the scoped paths THEMSELVES rather
+    than against a token parsed out of the line. `_PYTEST_SUMMARY_RE`'s `(\\S+)`
+    truncates a nodeid at the first space, so a scoped
+    ``tests/my dir/test_spaced.py`` was parsed as ``tests/my``, never matched
+    back, and the gate refused every such branch with "blamed no test file in
+    the branch's own delta". Measured at the real consumer on both main and the
+    ISSUE-114 branch, so it was pre-existing and general to whitespace in ANY
+    scoped path. It fails CLOSED, but it blocks legitimate work — a branch whose
+    genuinely failing test lives at such a path could never certify RED — and a
+    declaration may never license that direction.
+
+    The change cannot widen attribution: every path returned is a member of
+    ``scope`` by construction, which is strictly narrower than "whatever token
+    the line started with". So this can still only ever REMOVE a PASS, which is
+    the contract ``_blamed_test_files`` states and SPEC-103 relies on.
+
+    Longest-first so that when one scoped path is a proper prefix of another,
+    the more specific one wins rather than depending on iteration order.
     """
-    want = set(scope)
-    return [path for path in _blamed_test_files(output) if path in want]
+    want = sorted(set(scope), key=len, reverse=True)
+    found: list[str] = []
+    for payload in _PYTEST_SUMMARY_PAYLOAD_RE.findall(output):
+        for path in want:
+            if payload == path or any(
+                payload.startswith(path + d) for d in _SUMMARY_DELIMITERS
+            ):
+                if path not in found:
+                    found.append(path)
+                break
+    return found
 
 
 def _summary_section_suppressed(output: str) -> bool:

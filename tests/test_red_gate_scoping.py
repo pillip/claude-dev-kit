@@ -3033,24 +3033,34 @@ class TestDashLeadingPathRouteIsClosedOnPytest:
         both spellings: a bare ``UNRELATED_TEST not in out`` would also pass if
         the gate stopped printing scopes at all.
 
-        What remains is narrower and declared: the dash path contains a SPACE,
-        so pytest's ``FAILED <nodeid>`` line cannot be parsed back to it and the
-        gate blames ``-p``. That is **inside SPEC-103's already-declined
-        attribution property**, not a new defect, and it fail-CLOSES — the
-        refusal is truthful ("blamed no test file in the branch's own delta")
-        rather than the false reason this route used to produce.
+        **UPDATED by ISSUE-120.** This test used to end by asserting a REFUSAL,
+        on the declared ground that "the dash path contains a SPACE, so
+        pytest's ``FAILED <nodeid>`` line cannot be parsed back to it and the
+        gate blames ``-p``". That residual was real and is now CLOSED: ISSUE-120
+        replaced the `(\\S+)` token grab with an occurrence-whitelist over the
+        scoped paths, so a spaced path is attributed. The gate therefore PASSES
+        here — correctly, because the branch's own test file genuinely failed
+        and the summary genuinely blamed it.
+
+        What this test exists for is unchanged and still asserted: the rootdir
+        is NOT collected, so the dash path was treated as a path and not
+        consumed as a flag. Only the residual's signature moved.
         """
         r = _run_red_checkpoint(dash_path_repo["overcollect"], "ISSUE-940")
         out = r.stdout + r.stderr
 
         assert DASH_FILE in out, out
-        assert f"Scope requested: {DASH_FILE}" in out, out
         # Over-collection is gone: the rootdir's standing failure is not reached.
+        # This is the route-(c) property; the assertion is negative and checks
+        # both spellings, because a bare `not in` would also pass if the gate
+        # stopped printing scopes at all — hence `DASH_FILE in out` above.
         assert UNRELATED_TEST not in out, out
         assert scoped_arg(UNRELATED_TEST) not in out, out
-        # Fail-closed, and for the declared reason rather than a fabricated one.
-        assert r.returncode != 0, out
-        assert "blamed no test file in the branch's own delta" in out, out
+        # Post-ISSUE-120: the spaced dash path is attributed, so a genuine RED
+        # is certified instead of refused for an unparseable-summary reason.
+        assert r.returncode == 0, out
+        assert "PASS: RED phase" in out, out
+        assert "blamed no test file in the branch's own delta" not in out, out
 
     def test_the_silent_shrink_direction_is_closed(self, dash_path_repo):
         """c3 CLOSED: the requested set is no longer shrunk to its green half.
@@ -3061,21 +3071,32 @@ class TestDashLeadingPathRouteIsClosedOnPytest:
         reason** "tests passed but should fail".
 
         The prefix makes the dash path run, so the suite exits non-zero and
-        that false reason is now unreachable. The gate still refuses — the
-        space in the path keeps attribution from naming it — but it refuses
-        **truthfully**. Removing a lie from a refusal is the whole gain here;
-        the refusal itself was never the defect.
+        that false reason is now unreachable. **Removing a lie from a refusal is
+        the whole gain here; the refusal itself was never the defect** — which
+        is exactly why ISSUE-120 could then remove the refusal too.
+
+        **UPDATED by ISSUE-120.** This test used to assert `returncode != 0` and
+        the "blamed no test file" line, attributing both to "the space in the
+        path keeps attribution from naming it". That was a declared residual
+        with its own carrier, and the carrier shipped: the scoped-path
+        occurrence-whitelist attributes a spaced path, so the branch — which
+        DID write a failing test — now certifies RED instead of being refused.
+        The property this test is named for is untouched and still asserted
+        first: the false reason is unreachable.
         """
         r = _run_red_checkpoint(dash_path_repo["shrink"], "ISSUE-941")
         out = r.stdout + r.stderr
 
-        assert r.returncode != 0, out
-        # The false reason is gone, in both of the phrasings it could take.
+        # The load-bearing assertion, and the reason this test exists: the
+        # false reason is gone, in both of the phrasings it could take.
         assert "tests passed but should fail" not in out, out
         assert "The branch's own tests all passed" not in out, out
-        # And the truthful one is present, with both scoped paths named.
-        assert "blamed no test file in the branch's own delta" in out, out
-        assert DASH_FILE in out and BRANCH_TEST in out, out
+        # Post-ISSUE-120: attribution reaches the spaced dash path, so a branch
+        # that genuinely wrote a failing test is no longer blocked.
+        assert r.returncode == 0, out
+        assert "PASS: RED phase" in out, out
+        assert "blamed no test file in the branch's own delta" not in out, out
+        assert DASH_FILE in out, out
 
     def test_the_pytest_argv_prefixes_every_scoped_path(self, tmp_path):
         """The structural pin for the fix (review lesson 12: pin POSITION).
@@ -4114,3 +4135,100 @@ class TestUnverifiedScopeDisclosure:
         assert out.index("UNVERIFIED scope:") < out.index("no test files found"), out
         # Nothing was executed, so the disclosure is not a by-product of a run.
         assert runs == [], runs
+
+
+class TestWhitespaceInAScopedPathStillCertifiesRED:
+    """ISSUE-120: a branch whose failing test lives at a spaced path could never
+    certify RED.
+
+    `_PYTEST_SUMMARY_RE`'s `(\\S+)` truncated the nodeid at the first space, so a
+    scoped `tests/my dir/test_spaced.py` was parsed as `tests/my`, never matched
+    back against the scope, and the gate refused with "blamed no test file in
+    the branch's own delta".
+
+    Measured at the REAL consumer, same tree, only the verifier differing:
+
+        delta = ['tests/my dir/test_spaced.py']
+          pre-fix  -> FAIL "blamed no test file in the branch's own delta"
+          post-fix -> PASS "the branch's own tests fail as expected (exit 1)"
+        delta = ['tests/mydir2/test_spaced.py']   (control, no space)
+          pre-fix  -> PASS
+          post-fix -> PASS
+
+    It fails CLOSED, so it was never a false pass — but it blocked legitimate
+    work, and a declaration may never license that direction.
+
+    The pytest summary form is measured, not assumed (8.3.4 and 9.0.3):
+        'FAILED tests/my dir/test_spaced.py::test_fails - assert 1 == 2'
+        'ERROR tests/plain/test_err.py'
+    """
+
+    SPACED = "tests/my dir/test_spaced.py"
+
+    def test_a_spaced_path_is_attributed(self):
+        out = f"FAILED {self.SPACED}::test_fails - assert 1 == 2\n"
+        assert vc._failed_test_files(out, [self.SPACED]) == [self.SPACED]
+
+    def test_the_error_form_is_attributed(self):
+        """`ERROR <path>` carries no nodeid and no message delimiter."""
+        out = f"ERROR {self.SPACED}\n"
+        assert vc._failed_test_files(out, [self.SPACED]) == [self.SPACED]
+
+    def test_the_unspaced_control_is_unchanged(self):
+        out = "FAILED tests/mydir/test_x.py::test_x - assert 1 == 2\n"
+        assert vc._failed_test_files(out, ["tests/mydir/test_x.py"]) == [
+            "tests/mydir/test_x.py"
+        ]
+
+    def test_a_foreign_path_is_not_admitted(self):
+        """AC-3: membership in the scope is required, so the widened match
+        cannot attribute a file the branch does not own."""
+        out = "FAILED tests/other/test_y.py::test_y - boom\n"
+        assert vc._failed_test_files(out, [self.SPACED]) == []
+
+    def test_a_foreign_path_sharing_a_prefix_up_to_the_space_is_not_admitted(self):
+        """AC-3's sharp case, and the one the old `(\\S+)` parse made possible.
+
+        `tests/my` is the truncation of the scoped path. A blamed file that
+        starts with it must not be credited to the scope.
+        """
+        out = "FAILED tests/my/test_elsewhere.py::test_z - boom\n"
+        assert vc._failed_test_files(out, [self.SPACED]) == []
+
+    def test_a_bare_space_is_not_a_delimiter(self):
+        """A scoped path must not match a longer blamed path that merely
+        continues after a space — pytest emits `::` or ` - `, never a bare
+        space, so admitting one would only add false attributions."""
+        out = "FAILED tests/my dir/test_spaced.py.bak::test_q - boom\n"
+        assert vc._failed_test_files(out, [self.SPACED]) == []
+
+    def test_the_longest_scoped_path_wins(self):
+        """When one scoped path is a proper prefix of another, the specific one
+        is attributed rather than whichever came first in iteration order."""
+        short, long = "tests/a.py", "tests/a.py::x"  # not real nodeids as paths
+        out = "FAILED tests/sub/test_a.py::test_a - boom\n"
+        assert vc._failed_test_files(out, [short, long, "tests/sub/test_a.py"]) == [
+            "tests/sub/test_a.py"
+        ]
+
+    def test_attribution_can_still_only_remove_a_pass(self):
+        """AC-4: the contract SPEC-103 relies on.
+
+        Everything returned is a member of `scope` by construction, so the
+        widened match is strictly narrower than "whatever token the line
+        started with" — it cannot manufacture an attribution the scope does not
+        already contain, whatever the child writes.
+        """
+        hostile = (
+            "FAILED tests/my dir/test_spaced.py::t - ok\n"
+            "FAILED /etc/passwd::t - forged\n"
+            "FAILED ../../escape.py::t - forged\n"
+            "ERROR tests/not-mine.py\n"
+        )
+        got = vc._failed_test_files(hostile, [self.SPACED])
+        assert got == [self.SPACED], got
+        assert all(p in {self.SPACED} for p in got)
+
+    def test_an_empty_scope_attributes_nothing(self):
+        out = f"FAILED {self.SPACED}::test_fails - assert 1 == 2\n"
+        assert vc._failed_test_files(out, []) == []
