@@ -37,6 +37,37 @@ def test_marketplace_lists_core():
     assert entries[core_name]["source"] in ("./", "."), entries[core_name]["source"]
 
 
+def test_marketplace_entry_version_matches_VERSION():
+    # ISSUE-124. `test_plugin_json_valid_and_versioned` above has pinned
+    # plugin.json against VERSION since ISSUE-022, and this file said nothing
+    # about the marketplace entry — so when the 0.7.0 release commit bumped two
+    # of the three places, the entry advertised 0.6.0 for two months with a
+    # green suite. This is the missing half of that pin.
+    #
+    # It is not a record-accuracy lint: both sides are machine-readable fields
+    # in this repo with an unambiguous oracle, and `scripts/bump_version.py`
+    # WRITES the derived one, so what this asserts is that the generator was
+    # run — not that a human retyped a number correctly.
+    #
+    # KEPT against the PR #159 review's yagni finding, which argued that
+    # `test_bump_version.py::test_the_real_repository_is_in_sync` already pins
+    # this by invoking `--check`. The redundancy is real but the ORACLES are
+    # not the same: that test asks the generator whether it agrees with itself,
+    # and this one reads the files with `json.loads` and compares. The High
+    # that same review found was exactly a divergence between those two —
+    # the generator wrote a nested `version`, left both real fields stale, and
+    # `--check` then reported PASS. An independent check is what catches a
+    # wrong generator; asking the generator cannot.
+    mkt = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+    core_name = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["name"]
+    entry = next(p for p in mkt["plugins"] if p["name"] == core_name)
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    assert entry["version"] == version, (
+        f"marketplace entry says {entry['version']!r}, VERSION says {version!r} — "
+        "run `python3 scripts/bump_version.py`"
+    )
+
+
 def test_hooks_json_parses_and_declares_events():
     doc = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
     # Current plugin schema wraps events in a top-level "hooks" object — the
