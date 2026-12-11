@@ -661,6 +661,13 @@ optional — the defaults are safe for local and CI runs:
 - `KIT_CHECKPOINT_TEST_TIMEOUT` — seconds allowed for test-phase checkpoints
   (`/implement` RED/test, `/ship` smoke) and the `verify_gates.py` unit gate.
   Default `600`; invalid or non-positive values fall back to the default.
+- `KIT_GATE_PROBE_TIMEOUT` — default `60`; seconds allowed for **one**
+  interpreter probe while `scripts/verify_gates.py` resolves which Python runs a
+  blocking gate (ISSUE-118). The cost is additive — resolution tries several
+  candidates and a probe may have to build an environment — so a slow project
+  can exhaust a fixed budget and be reported as `environment-unavailable` rather
+  than as the slow project it is. Invalid, non-numeric or non-positive values
+  fall back to the default.
 - `KIT_SPRINT_QUEUE_GH_TIMEOUT` — default `10`; seconds for the sprint queue's
   `gh pr view` merge-state probe (`scripts/sprint_queue.py`). On timeout the
   probe degrades to a phase-only decision so an offline or hung `gh` never

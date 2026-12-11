@@ -1503,6 +1503,22 @@ def _run_verify_gates(project_path: str, blocking: bool = False) -> bool:
         icon = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP", "warn": "WARN"}[r.status]
         blocking_tag = " [blocking]" if r.blocking else ""
         print(f"  GATE {icon}: {r.gate}{blocking_tag} ({r.duration_s:.1f}s)")
+        # ISSUE-118: which interpreter produced this verdict, on EVERY status.
+        # This is the consumer the kit actually has — `verify_gates.py` is
+        # never invoked as a CLI by any skill or hook, it is imported here — so
+        # provenance that only prints in `verify_gates.main()` reaches nobody,
+        # and a gate whose runtime silently changed looks healthy right up to
+        # the point someone bisects it. A PASS is exactly when that happens.
+        #
+        # `getattr` rather than `r.interpreter`: this loop also renders results
+        # synthesized from a delegated handoff, and a synthesizer built against
+        # an older GateResult must not crash the consumer. A delegated result
+        # carries "" here by construction — the payload validator refuses an
+        # `interpreter` key — so a delegated run prints no provenance line,
+        # which is the truth: this process resolved no interpreter.
+        provenance = getattr(r, "interpreter", "")
+        if provenance:
+            print(f"        interpreter: {provenance}")
         if r.status == "fail":
             if r.blocking:
                 has_blocking_failure = True

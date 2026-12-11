@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import shlex
 import subprocess
 from dataclasses import asdict
 from pathlib import Path
@@ -413,6 +416,26 @@ class TestTimeoutContract:
 
 
 class TestRunGateIntegration:
+    @pytest.fixture(autouse=True)
+    def _pin_interpreter(self):
+        """Isolate these gates from interpreter resolution (ISSUE-118).
+
+        Resolution probes subprocesses of its own, so without this the
+        call-count assertions below would start counting resolution plumbing
+        instead of the gate's own sequence — and the sequence is what they
+        exist to pin. Patched at the delegation seam rather than by padding
+        each `side_effect` list, so adding a probe cannot silently shift which
+        mock entry a gate step consumes.
+
+        The pin is a real `Interpreter`, not a Mock, so an argv the gate
+        cannot splat fails here instead of passing vacuously.
+        """
+        with patch.object(
+            vg, "resolve_interpreter",
+            return_value=vg.Interpreter(["python3"], "test-pinned"),
+        ):
+            yield
+
     @patch.object(vg, "_run")
     def test_skips_when_no_integration_markers(self, mock_run, tmp_path):
         mock_run.return_value = _mock_run(1, "", "no tests ran")
@@ -748,6 +771,15 @@ class TestRunGateE2EMobile:
 
 
 class TestRunGateAPI:
+    @pytest.fixture(autouse=True)
+    def _pin_interpreter(self):
+        """Same seam as TestRunGateIntegration — see its docstring (ISSUE-118)."""
+        with patch.object(
+            vg, "resolve_interpreter",
+            return_value=vg.Interpreter(["python3"], "test-pinned"),
+        ):
+            yield
+
     @patch.object(vg, "_run")
     def test_skips_when_no_openapi_spec(self, mock_run, tmp_path):
         mock_run.return_value = _mock_run(0, "no tests collected\n", "")
@@ -885,3 +917,654 @@ class TestMain:
 
     def test_exit_code_2_on_bad_path(self):
         assert vg.main(["--project-path", "/nonexistent/path/xyz"]) == 2
+
+
+# ── TestGateInterpreterIsPinned (ISSUE-118) ──────────────────────────
+
+
+def _wrapper_interpreter(path: Path, target: str, tag: str) -> Path:
+    """A `.venv/bin/python` that execs `target` with `tag` in the environment.
+
+    A real `python -m venv` plus a pytest install would cost seconds per test
+    and bring network into a unit suite. This is a genuine *separate
+    interpreter path* that really runs pytest — the gate resolves it, probes
+    it, and executes through it exactly as it would a synced venv — while the
+    exported tag gives the fixture suite a way to say WHICH interpreter ran
+    it. That is the discriminator these tests need: the ACs ask for the
+    verdict to be compared across two interpreters, not for the argv to be
+    read back.
+    """
+    bin_dir = path / ".venv" / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    python = bin_dir / "python"
+    python.write_text(
+        "#!/bin/sh\n"
+        f'KIT_TEST_INTERPRETER_TAG="{tag}" exec "{target}" "$@"\n'
+    )
+    python.chmod(0o755)
+    return python
+
+
+def _tag_asserting_project(path: Path, expected_tag: str) -> None:
+    """A project whose whole suite passes iff the locked interpreter ran it."""
+    (path / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n"
+    )
+    tests = path / "tests"
+    tests.mkdir(exist_ok=True)
+    (tests / "test_tag.py").write_text(
+        "import os\n\n\n"
+        "def test_ran_under_the_locked_interpreter():\n"
+        f"    assert os.environ.get('KIT_TEST_INTERPRETER_TAG') == {expected_tag!r}\n"
+    )
+
+
+class TestGateInterpreterIsPinned:
+    """ISSUE-118 — a blocking gate's verdict must not depend on PATH.
+
+    A background `brew upgrade` moved PATH `python3` from 3.11 to an untested
+    3.14 and turned every ship red with five failures the canonical suite did
+    not have. These tests are therefore written to compare **verdicts across
+    two interpreters**, per the issue's first AC, rather than to assert the
+    command string — reading the argv back would re-certify the shape without
+    establishing that the shape selects the interpreter.
+    """
+
+    def test_the_gate_runs_the_locked_interpreter_not_path_python3(self, tmp_path):
+        """AC1 — run both, compare. The locked interpreter decides the verdict."""
+        _wrapper_interpreter(tmp_path, sys.executable, "locked")
+        _tag_asserting_project(tmp_path, "locked")
+
+        # Control: the SAME suite under PATH python3 must FAIL. Without this
+        # the comparison below could hold because both interpreters pass, and
+        # the test would certify nothing.
+        via_path = subprocess.run(
+            ["python3", "-m", "pytest", "-q"],
+            cwd=tmp_path, capture_output=True, text=True, timeout=300,
+        )
+        assert via_path.returncode != 0, (
+            "the fixture does not distinguish the two interpreters:\n"
+            + via_path.stdout + via_path.stderr
+        )
+
+        result = vg.run_gate_unit(tmp_path)
+
+        assert result.status == "pass", result.output
+        assert result.blocking is True
+
+    def test_the_gate_output_names_the_interpreter_and_version(self, tmp_path, capsys):
+        """AC2 — divergence must be visible in the verdict, not by bisection.
+
+        Asserted on what is PRINTED as well as on the field, and on a PASS.
+        A PASS is exactly when a silently-swapped interpreter does its damage:
+        the gate looks healthy while measuring something CI never runs. The
+        human-readable printer previously showed `output` only for failures,
+        so provenance carried there would have been invisible in the one case
+        that matters.
+        """
+        _wrapper_interpreter(tmp_path, sys.executable, "locked")
+        _tag_asserting_project(tmp_path, "locked")
+
+        result = vg.run_gate_unit(tmp_path)
+        assert result.status == "pass", result.output
+        assert result.interpreter.startswith(".venv/"), result.interpreter
+        # The version is the half that makes the line useful: ".venv/" alone
+        # would not have revealed the 3.11 → 3.14 move that caused ISSUE-118.
+        assert "Python 3." in result.interpreter, result.interpreter
+
+        capsys.readouterr()
+        assert vg.main(["--project-path", str(tmp_path), "--gates", "unit"]) == 0
+        printed = capsys.readouterr().out
+        assert "interpreter: .venv/" in printed, printed
+        assert "Python 3." in printed, printed
+
+    def test_a_declared_environment_that_cannot_run_pytest_is_REFUSED(self, tmp_path):
+        """AC3, refuse direction — no silent substitution of a different subject."""
+        bin_dir = tmp_path / ".venv" / "bin"
+        bin_dir.mkdir(parents=True)
+        broken = bin_dir / "python"
+        broken.write_text("#!/bin/sh\nexit 1\n")
+        broken.chmod(0o755)
+        _tag_asserting_project(tmp_path, "locked")
+
+        calls: list[list[str]] = []
+        real_run = vg._run
+
+        def record(cmd, *a, **kw):
+            calls.append(list(cmd))
+            return real_run(cmd, *a, **kw)
+
+        with patch.object(vg, "_run", side_effect=record):
+            result = vg.run_gate_unit(tmp_path)
+
+        assert result.status == "fail", result.output
+        assert result.blocking is True
+        assert "REFUSED: environment-unavailable" in result.output, result.output
+        # The load-bearing half: it must not have quietly tested something
+        # else. Asserted on what was EXECUTED, not on the refusal text.
+        assert not any(c and c[0] == "python3" for c in calls), calls
+
+    def test_a_project_with_no_declared_environment_is_NOT_refused(self, tmp_path):
+        """AC3, disarm direction — the fix must not become an over-refusal.
+
+        A project that declares no locked environment has no canonical
+        interpreter to diverge from, so PATH `python3` *is* its environment.
+        Refusing there would block legitimate work on every plain project, and
+        an over-refusal may not be declared away — unlike a false pass inside
+        a stated boundary, it has no licensable form.
+        """
+        (tmp_path / "pyproject.toml").write_text(
+            "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n"
+        )
+        tests = tmp_path / "tests"
+        tests.mkdir()
+        (tests / "test_ok.py").write_text("def test_ok():\n    assert True\n")
+
+        result = vg.run_gate_unit(tmp_path)
+
+        assert result.status == "pass", result.output
+        assert "REFUSED" not in result.output, result.output
+        assert "no locked env declared" in result.interpreter, result.interpreter
+
+    def test_resolution_prefers_the_venv_over_PATH_when_both_work(self, tmp_path):
+        """The ordering is itself behaviour: a working PATH python3 must lose.
+
+        Pinned separately from the gate tests because the gate could pass its
+        assertions while resolving by accident — e.g. if PATH `python3` were
+        missing on the host. Here both candidates genuinely work and the
+        venv must still win.
+        """
+        _wrapper_interpreter(tmp_path, sys.executable, "locked")
+        (tmp_path / "pyproject.toml").write_text("")
+
+        interp = vg.resolve_interpreter(tmp_path)
+
+        assert interp.refusal == ""
+        assert interp.argv == [str(tmp_path / ".venv" / "bin" / "python")]
+        assert interp.provenance.startswith(".venv/")
+
+    def test_the_dev_extra_is_read_from_pyproject_not_assumed(self, tmp_path):
+        """`--extra dev` against a project that declares no `dev` group fails uv.
+
+        Guessing the group name would convert a resolvable environment into a
+        refusal, so the group is read. Both directions are asserted, because
+        returning a constant would satisfy either one alone.
+        """
+        (tmp_path / "pyproject.toml").write_text(
+            "[project]\nname = \"p\"\nversion = \"0\"\n"
+            "[project.optional-dependencies]\ntest = [\"pytest\"]\n"
+        )
+        assert vg._dev_extra(tmp_path) == "test"
+
+        (tmp_path / "pyproject.toml").write_text(
+            "[project]\nname = \"p\"\nversion = \"0\"\n"
+        )
+        assert vg._dev_extra(tmp_path) == ""
+
+    def test_a_malformed_pyproject_does_not_crash_resolution(self, tmp_path):
+        """A gate that dies on a syntax error reports no verdict at all."""
+        (tmp_path / "pyproject.toml").write_text("this is not = [valid toml\n")
+        assert vg._dev_extra(tmp_path) == ""
+
+    def test_a_malformed_optional_dependencies_is_not_treated_as_a_group(self, tmp_path):
+        """`in` on a string is a SUBSTRING test and on a list an element test.
+
+        Both spellings below answered `"dev"` before the type check, which
+        produces the `uv run --extra dev` failure against a project that
+        declares no such group — the exact outcome this helper exists to
+        prevent. Measured, not reasoned about.
+        """
+        for malformed in ('"devtools"', '["dev"]', "42", "true"):
+            (tmp_path / "pyproject.toml").write_text(
+                '[project]\nname = "p"\nversion = "0"\n'
+                f"optional-dependencies = {malformed}\n"
+            )
+            assert vg._dev_extra(tmp_path) == "", malformed
+
+    def test_an_unreadable_or_absent_pyproject_is_not_an_error(self, tmp_path):
+        """A gate must not die deciding which extras a project declares."""
+        assert vg._dev_extra(tmp_path) == ""          # absent
+        (tmp_path / "pyproject.toml").mkdir()          # a directory
+        assert vg._dev_extra(tmp_path) == ""
+        bad = tmp_path / "other"
+        bad.mkdir()
+        (bad / "pyproject.toml").write_bytes(b"\xff\xfe not utf-8")
+        assert vg._dev_extra(bad) == ""
+
+
+class TestBrokenVenvIsRefusedNotBypassed:
+    """A DECLARED environment that is broken must refuse, not fall back.
+
+    The declaration predicate and the usability probe were the same expression
+    once — `.venv/bin/python` exists — so file-level breakage was
+    indistinguishable from "no declaration" and the gate ran the blocking suite
+    on PATH `python3` while reporting that there was nothing to diverge from.
+    That is this issue's own trigger restored: a `brew upgrade` that removes
+    `python@3.11` leaves exactly a dangling symlink.
+
+    Each scenario below was measured falling through before the split. The
+    response was also discontinuous in the wrong direction — a venv that merely
+    lacked pytest refused correctly, while strictly more broken venvs did not.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _clear_resolution_cache(self):
+        vg._RESOLVED.clear()
+        yield
+        vg._RESOLVED.clear()
+
+    def _project(self, tmp_path: Path) -> Path:
+        (tmp_path / "pyproject.toml").write_text("")
+        return tmp_path
+
+    def test_a_dangling_venv_symlink_refuses(self, tmp_path):
+        pp = self._project(tmp_path)
+        bin_dir = pp / ".venv" / "bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "python").symlink_to(pp / "does-not-exist")
+
+        interp = vg.resolve_interpreter(pp)
+
+        assert interp.refusal == vg._ENVIRONMENT_UNAVAILABLE, interp
+        assert interp.argv == [], interp
+        assert "python3" not in " ".join(interp.argv), interp
+
+    def test_a_venv_directory_with_no_bin_refuses(self, tmp_path):
+        pp = self._project(tmp_path)
+        (pp / ".venv").mkdir()
+
+        interp = vg.resolve_interpreter(pp)
+
+        assert interp.refusal == vg._ENVIRONMENT_UNAVAILABLE, interp
+        assert interp.argv == [], interp
+
+    def test_a_non_executable_venv_python_refuses_instead_of_crashing(self, tmp_path):
+        """The new crash class: this helper now EXECUTES a repo-supplied path.
+
+        Before the fix `_run` caught only `FileNotFoundError`, so a
+        `.venv/bin/python` that is non-executable raised `PermissionError` out
+        of the gate. The consumer's blanket handler turned that into "gates
+        raised an error", which drops every gate on the non-blocking path and
+        never produces the named reason the refusal contract requires.
+        """
+        pp = self._project(tmp_path)
+        bin_dir = pp / ".venv" / "bin"
+        bin_dir.mkdir(parents=True)
+        broken = bin_dir / "python"
+        broken.write_text("#!/bin/sh\nexit 0\n")
+        broken.chmod(0o000)
+
+        interp = vg.resolve_interpreter(pp)
+
+        assert interp.refusal == vg._ENVIRONMENT_UNAVAILABLE, interp
+
+    def test_a_venv_python_that_is_a_directory_refuses(self, tmp_path):
+        pp = self._project(tmp_path)
+        (pp / ".venv" / "bin" / "python").mkdir(parents=True)
+
+        interp = vg.resolve_interpreter(pp)
+
+        assert interp.refusal == vg._ENVIRONMENT_UNAVAILABLE, interp
+
+    def test_a_venv_carrying_only_python3_is_USED_not_refused(self, tmp_path):
+        """The disarm direction for the candidate list.
+
+        A venv with `bin/python3` but no `bin/python` is a usable environment.
+        Treating it as an absent declaration is how the fall-through happened,
+        and refusing it instead would be the over-refusal in the other
+        direction — so it has to resolve.
+        """
+        pp = self._project(tmp_path)
+        bin_dir = pp / ".venv" / "bin"
+        bin_dir.mkdir(parents=True)
+        wrapper = bin_dir / "python3"
+        wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        wrapper.chmod(0o755)
+
+        interp = vg.resolve_interpreter(pp)
+
+        assert interp.refusal == "", interp
+        assert interp.argv == [str(wrapper)], interp
+        assert interp.provenance.startswith(".venv/bin/python3"), interp.provenance
+
+    def test_a_project_declaring_nothing_still_falls_back(self, tmp_path):
+        """The over-refusal guard: no declaration means PATH is the environment."""
+        pp = self._project(tmp_path)
+
+        interp = vg.resolve_interpreter(pp)
+
+        assert interp.refusal == "", interp
+        assert interp.argv == ["python3"], interp
+        assert "no locked env declared" in interp.provenance, interp.provenance
+
+
+class TestResolutionIsMemoised:
+    """One interpreter per project per process — cost AND consistency.
+
+    Resolution probes several candidates and is called once by each of three
+    gates, so an unmemoised version multiplies the probe budget by three. The
+    sharper reason is that resolution is NOT idempotent: probing the `uv`
+    candidate CREATES `.venv`, so a later call resolves through the `.venv/`
+    branch and reports a different provenance for the same run. Two gates in
+    one checkpoint disagreeing about which interpreter produced their verdicts
+    defeats the point of reporting it.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _clear_resolution_cache(self):
+        vg._RESOLVED.clear()
+        yield
+        vg._RESOLVED.clear()
+
+    def test_the_second_call_does_not_re_probe(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text("")
+        calls: list[list[str]] = []
+        real = vg._run
+
+        def record(cmd, *a, **kw):
+            calls.append(list(cmd))
+            return real(cmd, *a, **kw)
+
+        with patch.object(vg, "_run", side_effect=record):
+            first = vg.resolve_interpreter(tmp_path)
+            after_first = len(calls)
+            second = vg.resolve_interpreter(tmp_path)
+
+        assert after_first > 0, "the first call did not probe at all"
+        assert len(calls) == after_first, calls[after_first:]
+        assert second == first
+
+    def test_two_gates_report_the_same_interpreter(self, tmp_path):
+        """Asserted on the gates' own output, which is what a reader compares."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+        )
+        tests = tmp_path / "tests"
+        tests.mkdir()
+        (tests / "test_ok.py").write_text("def test_ok():\n    assert True\n")
+
+        unit = vg.run_gate_unit(tmp_path)
+        api = vg.run_gate_api(tmp_path)
+
+        assert unit.interpreter, unit
+        # api SKIPs here (no spec, no api tests), and a skip reports no
+        # interpreter — the assertion is that nothing CONTRADICTS, not that
+        # every gate speaks.
+        assert api.interpreter in ("", unit.interpreter), (api.interpreter, unit.interpreter)
+
+
+class TestApiGateDoesNotRefuseWithoutASubject:
+    """A gate with nothing to test may not be blocked on how it would run it.
+
+    Refusing upstream of the subject check flipped the api gate from SKIP to a
+    blocking FAIL for any project with an unsynced `.venv` and no api tests —
+    including a JS-only project carrying a leftover `.venv`. A new
+    over-refusal, and over-refusals have no licensable form.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _clear_resolution_cache(self):
+        vg._RESOLVED.clear()
+        yield
+        vg._RESOLVED.clear()
+
+    def _unsynced_venv(self, pp: Path) -> None:
+        bin_dir = pp / ".venv" / "bin"
+        bin_dir.mkdir(parents=True)
+        broken = bin_dir / "python"
+        broken.write_text("#!/bin/sh\nexit 1\n")
+        broken.chmod(0o755)
+
+    def test_a_python_project_with_no_api_tests_SKIPS(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text("")
+        self._unsynced_venv(tmp_path)
+
+        result = vg.run_gate_api(tmp_path)
+
+        assert result.status == "skip", result.output
+        assert "REFUSED" not in result.output, result.output
+
+    def test_a_js_only_project_with_a_leftover_venv_SKIPS(self, tmp_path):
+        _write_package_json(tmp_path, {"react": "^18.0.0"})
+        self._unsynced_venv(tmp_path)
+
+        result = vg.run_gate_api(tmp_path)
+
+        assert result.status == "skip", result.output
+        assert "REFUSED" not in result.output, result.output
+
+    def test_a_project_WITH_an_openapi_spec_still_refuses(self, tmp_path):
+        """The arm direction — the refusal must survive where it is warranted."""
+        (tmp_path / "pyproject.toml").write_text("")
+        (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n")
+        self._unsynced_venv(tmp_path)
+
+        with patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_api(tmp_path)
+
+        assert result.status == "fail", result.output
+        assert "REFUSED: environment-unavailable" in result.output, result.output
+
+
+class TestProvenanceIsScopedToTheBranchThatProducedIt:
+    """A gate may not name an interpreter that did not produce its verdict."""
+
+    @pytest.fixture(autouse=True)
+    def _clear_resolution_cache(self):
+        vg._RESOLVED.clear()
+        yield
+        vg._RESOLVED.clear()
+
+    def test_the_schemathesis_branch_does_not_claim_the_project_interpreter(
+        self, tmp_path, monkeypatch
+    ):
+        """`schemathesis` is PATH-resolved, so the venv did not run it.
+
+        Measured before the fix: a blocking gate PASSED while reporting
+        `.venv/ (Python 3.11.13)` for a verdict produced by a PATH binary
+        running a different interpreter. That is strictly worse than claiming
+        nothing, which is what this gate did before ISSUE-118.
+        """
+        (tmp_path / "pyproject.toml").write_text("")
+        (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n")
+        bin_dir = tmp_path / ".venv" / "bin"
+        bin_dir.mkdir(parents=True)
+        wrapper = bin_dir / "python"
+        wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        wrapper.chmod(0o755)
+
+        fake_bin = tmp_path / "fakebin"
+        fake_bin.mkdir()
+        fake = fake_bin / "schemathesis"
+        fake.write_text("#!/bin/sh\nexit 0\n")
+        fake.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
+
+        result = vg.run_gate_api(tmp_path)
+
+        assert result.status == "pass", result.output
+        assert "schemathesis" in result.interpreter, result.interpreter
+        assert ".venv" not in result.interpreter, result.interpreter
+
+    def test_the_pytest_branch_DOES_claim_it(self, tmp_path):
+        """The disarm direction — scoping must not silence the honest branch."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+        )
+        tests = tmp_path / "tests"
+        tests.mkdir()
+        (tests / "test_api.py").write_text(
+            "import pytest\n\n\n@pytest.mark.api\ndef test_a():\n    assert True\n"
+        )
+
+        with patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_api(tmp_path)
+
+        assert result.interpreter, result
+        assert "schemathesis" not in result.interpreter, result.interpreter
+
+
+class TestServerCommandIsShellQuoted:
+    """The api gate hands a shell STRING to gate_server.sh (ISSUE-118).
+
+    A `.venv` path can contain a space, and the `.venv/`-resolution branch is
+    exactly what now produces an absolute interpreter path — so joining the
+    argv with spaces would word-split it and run a different program, or
+    nothing. The module's audit calls this out as a deliberate fix; without
+    this test the fix was asserted and unguarded (measured: replacing
+    `shlex.join` with `" ".join` left the whole module green).
+    """
+
+    @pytest.fixture(autouse=True)
+    def _clear_resolution_cache(self):
+        vg._RESOLVED.clear()
+        yield
+        vg._RESOLVED.clear()
+
+    def test_a_spaced_interpreter_path_survives_the_shell_string(self, tmp_path):
+        project = tmp_path / "pro ject"
+        project.mkdir()
+        (project / "pyproject.toml").write_text("")
+        tests = project / "tests"
+        tests.mkdir()
+        (tests / "test_api.py").write_text(
+            "import pytest\n\n\n@pytest.mark.api\ndef test_a():\n    assert True\n"
+        )
+        bin_dir = project / ".venv" / "bin"
+        bin_dir.mkdir(parents=True)
+        wrapper = bin_dir / "python"
+        wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        wrapper.chmod(0o755)
+
+        seen: list[str] = []
+
+        def capture(pp, config, test_cmd, timeout=120):
+            seen.append(test_cmd)
+            return _mock_run(0, "1 passed\n", "")
+
+        with patch.object(vg.shutil, "which", return_value=None), \
+             patch.object(vg, "_run_with_server", side_effect=capture):
+            vg.run_gate_api(
+                project,
+                config={"server_start_cmd": "x", "server_health_url": "http://h"},
+            )
+
+        assert seen, "the server branch was never taken"
+        cmd = seen[0]
+        # The space must be quoted, not merely present: a bare space is what
+        # splits the path into two arguments.
+        assert "pro ject" in cmd, cmd
+        assert shlex.split(cmd)[0] == str(wrapper), shlex.split(cmd)
+        assert shlex.split(cmd)[1:4] == ["-m", "pytest", "-q"], shlex.split(cmd)
+
+
+class TestABareVenvIsNotADeclaration:
+    """PR #157 review, the one High: a leftover `.venv` must not hijack the gate.
+
+    `_declares_locked_env` treated the mere existence of a `.venv/` directory as
+    a declaration. That split was deliberate and right for its own case — a
+    dangling `.venv/bin/python` left by a `brew upgrade` has to refuse rather
+    than silently run the blocking suite on PATH `python3`, which is the whole
+    of ISSUE-118. What it got wrong is the project that never declared
+    anything: an abandoned venv in a directory with no `pyproject.toml` and no
+    lockfile turned a PASS into a blocking FAIL.
+
+    Measured at the real gate, fixture = `tests/test_x.py` plus
+    `venv.create(with_pip=False)`:
+
+        shape                 main            PR before      PR after
+        no project file       unit pass       FAIL blocking   unit pass
+        pyproject.toml        unit pass       FAIL blocking   FAIL blocking
+
+    The second row is the refusal ISSUE-118 exists to produce and is retained.
+    The first is the over-refusal, and this batch's rule is that a declaration
+    can license a false pass inside a stated boundary and can never license
+    blocking legitimate work.
+    """
+
+    def test_a_venv_alone_declares_nothing(self, tmp_path):
+        (tmp_path / ".venv").mkdir()
+        assert vg._declares_locked_env(tmp_path) == []
+
+    @pytest.mark.parametrize(
+        "name, body",
+        [
+            ("pyproject.toml", '[project]\nname = "x"\nversion = "0.1.0"\n'),
+            ("uv.lock", "version = 1\n"),
+            ("poetry.lock", "# poetry\n"),
+        ],
+    )
+    def test_a_venv_plus_a_project_declaration_does_declare(self, tmp_path, name, body):
+        (tmp_path / ".venv").mkdir()
+        (tmp_path / name).write_text(body)
+        markers = vg._declares_locked_env(tmp_path)
+        assert ".venv/" in markers, (name, markers)
+
+    def test_the_corroboration_set_is_small_on_purpose(self, tmp_path):
+        """`requirements.txt` deliberately does NOT corroborate.
+
+        Every name added to the set converts a fall-through into a refusal, so
+        the set stays at what a *managed* project declares. A
+        `requirements.txt`-only project with a broken venv keeps main's
+        behaviour, which is the direction that needs no evidence.
+        """
+        (tmp_path / ".venv").mkdir()
+        (tmp_path / "requirements.txt").write_text("pytest\n")
+        assert vg._declares_locked_env(tmp_path) == []
+
+    def test_a_directory_named_pyproject_toml_corroborates_nothing(self, tmp_path):
+        """Read with `is_file()`: the check is about a project's declaration,
+        and a directory carrying that name is not one."""
+        (tmp_path / ".venv").mkdir()
+        (tmp_path / "pyproject.toml").mkdir()
+        assert vg._declares_locked_env(tmp_path) == []
+
+    def test_lockfiles_still_declare_without_a_venv(self, tmp_path):
+        """The pre-existing behaviour this fix must not disturb."""
+        (tmp_path / "uv.lock").write_text("version = 1\n")
+        assert vg._declares_locked_env(tmp_path) == ["uv.lock"]
+
+    def test_marker_order_is_preserved(self, tmp_path):
+        """The docstring promises "in order", and a consumer prints them."""
+        (tmp_path / ".venv").mkdir()
+        (tmp_path / "uv.lock").write_text("version = 1\n")
+        (tmp_path / "poetry.lock").write_text("# poetry\n")
+        assert vg._declares_locked_env(tmp_path) == [".venv/", "uv.lock", "poetry.lock"]
+
+    def test_this_repository_still_declares_so_118s_refusal_is_retained(self):
+        """The property the split was built for, asserted against the real repo.
+
+        A narrowing that also disarmed ISSUE-118 here would be a regression
+        dressed as a fix, so this pins the kit's own tree rather than a fixture.
+        """
+        root = Path(vg.__file__).resolve().parents[1]
+        assert (root / "pyproject.toml").is_file()
+        assert ".venv/" in vg._declares_locked_env(root) or not (root / ".venv").is_dir()
+
+
+class TestTheIntegrationSkipNamesItsInterpreter:
+    """PR #157 review, Medium: a SKIP decided BY an interpreter must name it.
+
+    The skip is reached only after the resolved interpreter's `--collect-only`
+    reports no integration tests, so it is a verdict about that interpreter.
+    Printed blank it reads as "nothing ran" rather than "this interpreter
+    collected nothing" — and telling the two apart is the entire point of the
+    provenance line.
+    """
+
+    @patch.object(vg, "_run")
+    def test_skip_carries_the_provenance_of_the_interpreter_that_collected(
+        self, mock_run, tmp_path
+    ):
+        mock_run.return_value = _mock_run(1, "", "no tests ran")
+        with patch.object(
+            vg, "resolve_interpreter",
+            return_value=vg.Interpreter(["python3"], "test-pinned"),
+        ):
+            result = vg.run_gate_integration(tmp_path)
+
+        assert result.status == "skip", result
+        assert result.interpreter == "test-pinned", (
+            "the integration SKIP printed no interpreter provenance, so a reader "
+            "cannot tell 'nothing ran' from 'this interpreter collected nothing'"
+        )

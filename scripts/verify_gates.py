@@ -8,6 +8,15 @@ Exit codes:
   0 — all blocking gates passed (or skipped)
   1 — at least one blocking gate failed
   2 — usage error
+
+Env knobs (also in README's behaviour-control section):
+  KIT_CHECKPOINT_TEST_TIMEOUT — seconds for a test-phase subprocess run.
+      Default 600; invalid or non-positive falls back to the default.
+  KIT_GATE_PROBE_TIMEOUT — seconds for ONE interpreter probe during
+      resolution (ISSUE-118). Default 60; invalid, non-numeric or
+      non-positive falls back to the default. Additive across candidates,
+      so a too-small value reports a slow-but-sound project as
+      `environment-unavailable`; it is named in the refusal it produces.
 """
 
 from __future__ import annotations
@@ -16,6 +25,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -36,6 +46,11 @@ class GateResult:
     blocking: bool  # True → failure = overall failure
     output: str  # last 2000 chars of test output
     duration_s: float  # execution time in seconds
+    # Which interpreter produced this verdict, for gates that resolve one
+    # (ISSUE-118). A separate field rather than a line inside `output`
+    # because `output` is truncated to its last few lines when printed, and
+    # provenance that only survives on some verdicts is not provenance.
+    interpreter: str = ""
 
 
 # ── subprocess helpers (same pattern as verify_checkpoint.py) ────────
@@ -52,12 +67,381 @@ def _run(cmd: list[str], timeout: int = 120, **kwargs) -> subprocess.CompletedPr
         mock.stdout = ""
         mock.stderr = f"{prog}: timed out after {timeout}s"
         return mock
-    except FileNotFoundError:
+    except OSError as exc:
+        # OSError, not just FileNotFoundError: since ISSUE-118 this helper
+        # executes an interpreter path supplied by the repository, so a
+        # `.venv/bin/python` that is non-executable or is a directory raises
+        # PermissionError. Uncaught, that crashed the blocking gate — and the
+        # consumer's blanket handler turned it into "verify_gates raised an
+        # error", which drops every gate on the non-blocking path and never
+        # produces the named `environment-unavailable` reason the refusal
+        # contract requires.
         prog = cmd[0] if cmd else "<unknown>"
         mock = subprocess.CompletedProcess(cmd, 127)
         mock.stdout = ""
-        mock.stderr = f"{prog}: command not found"
+        mock.stderr = f"{prog}: {exc.strerror or exc}"
         return mock
+
+
+# ── canonical interpreter resolution (ISSUE-118) ─────────────────────
+#
+# The blocking gates used to shell bare `python3`, resolved from PATH. That
+# made a blocking verdict depend on ambient state outside the repository: a
+# background `brew upgrade` moved PATH `python3` from 3.11 to an untested
+# 3.14 and turned every subsequent ship red, with five failures the canonical
+# suite did not have. A gate whose verdict depends on unpinned ambient state
+# is not measuring the repository.
+#
+# The rule, and the reason it is not a new over-refusal:
+#
+#   * A project that **declares** a locked environment (`.venv/`, `uv.lock`,
+#     `poetry.lock`) has a canonical interpreter. The gate must use it. If it
+#     is declared but cannot be made to run pytest, the gate REFUSES with
+#     `environment-unavailable` — it must not quietly test a different subject.
+#   * A project that declares **none** has no canonical interpreter to diverge
+#     from, so PATH `python3` *is* its environment. Using it there is not a
+#     substitution, and refusing would block legitimate work on every plain
+#     project. Over-refusals may not be declared away.
+#
+# Either way the resolved interpreter and its version are reported — in
+# `GateResult.interpreter`, which `verify_checkpoint._run_verify_gates` prints
+# on EVERY status. That consumer matters: nothing in the kit invokes this file
+# as a CLI, so provenance that only prints in `main()` reaches nobody, and a
+# PASS is exactly when a silently-swapped runtime does its damage.
+#
+# WHY THERE IS NO REPOSITORY-LEVEL VERSION PIN, measured. A first pass of this
+# fix added `.python-version`, on the ground that `.venv/` is not a repository
+# declaration: three checkouts of the same commit were measured at 3.11.13,
+# 3.11.13 and 3.13.6, because `uv` builds a venv from the newest interpreter
+# satisfying `requires-python` whenever the venv happens to be created. The
+# observation is real; the fix was worse than the problem and is **withdrawn**.
+#
+# Measured on a minimal locked project, uv 0.8.11, replaying this repo's CI
+# steps exactly: CI's sync step passes `--python ${{ matrix.python-version }}`,
+# but its TEST step runs `uv run pytest` with no `--python`. With the pin file
+# present, the 3.12 matrix job built a 3.12.3 venv, then `uv run` DESTROYED it
+# and rebuilt at 3.11.13 — so CI reported green for "3.12" having tested 3.11,
+# and a second invocation in the same directory produced a third answer. The
+# pin relocated this issue's own defect — a verdict depending on which
+# interpreter happens to be in `.venv` — from the dev host into CI.
+#
+# What replaces it is the provenance line above: the resolved version is in
+# every verdict, so a drifted venv is visible where it matters instead of being
+# forbidden by a file that breaks the matrix. The creation-time drift itself is
+# carried as its own issue rather than declared solved here.
+#
+# AUDIT of every other shelled runner in this module, recorded here rather
+# than in a PR body because a PR body is not a durable carrier:
+#
+#   * `unit`, `integration`, `api` — FIXED. All three resolved pytest through
+#     bare `python3`; all three now go through `resolve_interpreter`. `api`
+#     also builds a shell STRING for gate_server.sh, which is quoted with
+#     `shlex.join` rather than space-joined: a venv path can contain a space,
+#     and splitting there would run a different program.
+#   * `unit`'s npm branch, `e2e-web` (`npx playwright`), `e2e-mobile`
+#     (`detox` / `maestro` / `xcrun` / `adb` / `emulator`), and the
+#     `docker compose` calls — NOT APPLICABLE. No Python interpreter is
+#     selected, so there is no canonical one to diverge from. The JS
+#     toolchain has its own version-resolution question; it is not this one.
+#   * `load` (`locust`, resolved from PATH) — RECORDED, NOT FIXED. `locust`
+#     is a Python tool, so the same drift exists in principle. The gate is
+#     `blocking=False` on every path, so a divergent locust cannot turn a
+#     ship red or block legitimate work, which is the property this issue is
+#     about. Fixing it would mean resolving locust inside the project
+#     environment; that is a real improvement and a different issue.
+#   * `api`'s `schemathesis run` — RECORDED, NOT FIXED, and this entry was
+#     MISSING from the first pass of this audit. `schemathesis` is Python
+#     tooling resolved from PATH inside a `blocking=True` gate, so it carries
+#     the same drift as `locust` without the mitigation that the gate is
+#     non-blocking. What IS fixed is the provenance: that branch no longer
+#     reports the project's interpreter, because it did not use it. Resolving
+#     schemathesis inside the project environment belongs with `locust`.
+#   * The auto-install pairs — `uv add --dev schemathesis` / `pip3 install
+#     schemathesis` in `api`, and `uv add --dev locust` / `pip3 install
+#     locust` in `load` — RECORDED, NOT FIXED. `pip3` is PATH-resolved, so an
+#     install can land in a different environment from the one the gate then
+#     tests with. They run only when the tool is absent, and the subsequent
+#     `which` check means a mis-targeted install degrades to "tool still
+#     missing" rather than to a false verdict.
+#
+#   The first pass of this audit enumerated the npm/playwright/mobile/docker
+#   runners as NOT APPLICABLE and `load` as recorded, and stopped there —
+#   missing two Python entries inside a blocking gate. An audit is a claim
+#   about a SET, so it needs to be derived by enumerating the module's call
+#   sites rather than by recalling the ones the author had just edited.
+
+_ENVIRONMENT_UNAVAILABLE = "environment-unavailable"
+
+
+@dataclass
+class Interpreter:
+    """A resolved pytest invocation plus where it came from.
+
+    `argv` is the prefix to put in front of `-m pytest …`. `refusal` is set
+    only when a declared environment could not be constructed; `argv` is then
+    empty and the caller must refuse rather than run anything.
+    """
+
+    argv: list[str]
+    provenance: str  # human-readable, printed in gate output
+    refusal: str = ""
+
+
+def _declares_locked_env(pp: Path) -> list[str]:
+    """Which locked-environment markers the project declares, in order.
+
+    A project DECLARES a venv by having the directory, not by having a
+    resolvable interpreter inside it. Those were the same predicate once, and
+    the collapse was the defect: file-level breakage became indistinguishable
+    from "no declaration", so a dangling `.venv/bin/python` symlink — exactly
+    what a `brew upgrade` that removes `python@3.11` leaves behind, i.e. the
+    originating trigger of this issue — made the gate report that there was
+    nothing to diverge from and run the blocking suite on PATH `python3`.
+
+    Measured before the split, all with no lockfile present: a dangling
+    symlink, a `.venv/` with no `bin/`, a Windows-layout `Scripts/` venv, and a
+    venv carrying only `bin/python3`, ALL fell through to PATH, while the
+    strictly less broken case of a venv that merely lacks pytest correctly
+    refused. The response was discontinuous in the wrong direction.
+
+    Review fix (PR #157): a bare `.venv/` is NOT a declaration on its own. It
+    has to be corroborated by something the PROJECT says about itself —
+    `pyproject.toml`, `uv.lock` or `poetry.lock`. Without that corroboration an
+    abandoned `.venv` in a directory that is not a managed Python project
+    hijacked the gate. Measured at the real gate, fixture = `tests/test_x.py`
+    plus `venv.create(with_pip=False)`:
+
+        shape            main        before      after
+        no project file  unit pass   FAIL block  unit pass
+        pyproject.toml   unit pass   FAIL block  FAIL block
+
+    The second row is the refusal ISSUE-118 exists to produce and is retained;
+    the first was an over-refusal, and this batch's rule is that a declaration
+    can license a false pass inside a stated boundary and can never license
+    blocking legitimate work.
+
+    The corroboration set is deliberately SMALL — a `requirements.txt`-only
+    project with a broken `.venv` still falls through to PATH exactly as on
+    main — because every name added here converts a fall-through into a
+    refusal, which is the direction that needs evidence rather than intuition.
+
+    The property the split was built for survives: this repository carries both
+    `pyproject.toml` and `uv.lock`, so the dangling-symlink case that triggered
+    ISSUE-118 still refuses here rather than silently running on PATH.
+    """
+    markers = []
+    lockfiles = [n for n in ("uv.lock", "poetry.lock") if (pp / n).exists()]
+    # A project declaration, not an interpreter: presence is what counts, and
+    # it is read with `is_file()` so a DIRECTORY named `pyproject.toml` cannot
+    # corroborate anything.
+    corroborated = bool(lockfiles) or (pp / "pyproject.toml").is_file()
+    if (pp / ".venv").is_dir() and corroborated:
+        markers.append(".venv/")
+    markers.extend(lockfiles)
+    return markers
+
+
+def _venv_candidates(pp: Path) -> list[Path]:
+    """Interpreter paths to try inside a declared `.venv/`, in order.
+
+    `bin/python3` and the Windows `Scripts/` layout are included because a
+    venv carrying only one of them is a usable environment, and treating it as
+    an absent declaration is how the fall-through above happened.
+    """
+    venv = pp / ".venv"
+    return [
+        venv / "bin" / "python",
+        venv / "bin" / "python3",
+        venv / "Scripts" / "python.exe",
+    ]
+
+
+_DEFAULT_PROBE_TIMEOUT = 60
+_PROBE_TIMEOUT_ENV = "KIT_GATE_PROBE_TIMEOUT"
+
+
+def _probe_timeout() -> int:
+    """Timeout for ONE interpreter probe, in seconds.
+
+    Env-configurable rather than hard-coded, and named in the refusal it
+    produces. The cost is additive — resolution tries several candidates and
+    each probe may build an environment — so a fixed budget both slows a
+    blocking gate and, worse, converts a legitimately slow project into
+    `environment-unavailable`. Reads KIT_GATE_PROBE_TIMEOUT; unset, non-numeric
+    or non-positive values fall back to the default.
+    """
+    try:
+        value = int(os.environ.get(_PROBE_TIMEOUT_ENV, ""))
+    except ValueError:
+        return _DEFAULT_PROBE_TIMEOUT
+    return value if value > 0 else _DEFAULT_PROBE_TIMEOUT
+
+
+_MAX_PROVENANCE = 200
+
+
+def _clean_provenance(raw: str) -> str:
+    """One bounded, control-character-free line from a subprocess's output.
+
+    Provenance is printed raw by the consumer, and its source is
+    `stdout + stderr` of a child process — `uv` interleaves warnings there, so
+    an unbounded blob reaches the printer with embedded newlines and, if a
+    project can influence the child's output at all, terminal escapes. The
+    delegated path's payload validator already strips the same class from the
+    same printer, so leaving this one unfiltered would be a hole on the branch
+    that collects its own evidence rather than being handed it.
+    """
+    first = raw.strip().split("\n", 1)[0]
+    safe = "".join(ch for ch in first if ch == "\t" or " " <= ch < "\x7f")
+    safe = safe.strip()
+    if len(safe) > _MAX_PROVENANCE:
+        safe = safe[:_MAX_PROVENANCE] + "…"
+    return safe
+
+
+def _pytest_works(argv: list[str], pp: Path) -> str:
+    """Return the probed `python -V` output when `argv` can run pytest, else "".
+
+    Probed rather than assumed: a `.venv` that exists but was never synced
+    with the dev extras has no pytest, and running the suite through it would
+    report a failure the repository does not have — the same false-verdict
+    shape this whole block exists to remove.
+    """
+    timeout = _probe_timeout()
+    probe = _run([*argv, "-m", "pytest", "--version"], timeout=timeout, cwd=str(pp))
+    if probe.returncode != 0:
+        return ""
+    version = _run([*argv, "-V"], timeout=timeout, cwd=str(pp))
+    return _clean_provenance(version.stdout + version.stderr) or "unknown version"
+
+
+def _dev_extra(pp: Path) -> str:
+    """The project's dev-ish optional-dependency group, or "" if none.
+
+    Read from `pyproject.toml` rather than assumed to be `dev`: passing
+    `--extra dev` to a project that does not declare it makes uv fail, which
+    would turn a resolvable environment into a refusal.
+    """
+    pyproject = pp / "pyproject.toml"
+    try:
+        text = pyproject.read_text(encoding="utf-8")
+    except OSError:
+        # Unreadable, a directory, or absent — all "no declared group", and
+        # none of them is an error worth failing a gate over.
+        return ""
+    except UnicodeDecodeError:
+        return ""
+    # Imported in its own try: naming `tomllib.TOMLDecodeError` in an `except`
+    # that also guards the import is a latent NameError — the handler would be
+    # evaluated with the name unbound. `tomllib` is stdlib from 3.11 and this
+    # project declares `requires-python = ">=3.11"`, but this module is run by
+    # whichever interpreter invoked the checkpoint, which is the very thing
+    # ISSUE-118 exists because nobody controls.
+    try:
+        import tomllib
+    except ImportError:
+        return ""
+    try:
+        data = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    project = data.get("project")
+    if not isinstance(project, dict):
+        return ""
+    extras = project.get("optional-dependencies")
+    # Must be a MAPPING. `in` on a string is a substring test and on a list an
+    # element test, so a malformed `optional-dependencies = "devtools"` or
+    # `= ["dev"]` both answered "dev" — producing the `uv run --extra dev`
+    # failure this helper exists to prevent, measured.
+    if not isinstance(extras, dict):
+        return ""
+    for name in ("dev", "test", "tests", "testing"):
+        if name in extras:
+            return name
+    return ""
+
+
+_RESOLVED: dict[str, Interpreter] = {}
+
+
+def resolve_interpreter(project_path: Path) -> Interpreter:
+    """Resolve the interpreter the blocking gates must use for this project.
+
+    Memoised per resolved project path, for two measured reasons. (1) Cost:
+    `unit`, `integration` and `api` each resolve, and each resolution may probe
+    several candidates, so the probe budget multiplied by three. (2) Worse,
+    resolution is not idempotent — probing the `uv` candidate CREATES `.venv`,
+    so a second call resolves through the `.venv/` branch instead and reports a
+    different provenance string for the same run. Two gates in one checkpoint
+    disagreeing about which interpreter produced their verdicts is the opposite
+    of what this function is for.
+    """
+    pp = project_path
+    key = str(pp.resolve()) if pp.exists() else str(pp)
+    cached = _RESOLVED.get(key)
+    if cached is not None:
+        return cached
+    resolved = _resolve_interpreter_uncached(pp)
+    _RESOLVED[key] = resolved
+    return resolved
+
+
+def _resolve_interpreter_uncached(pp: Path) -> Interpreter:
+    declared = _declares_locked_env(pp)
+
+    for candidate in _venv_candidates(pp):
+        if not candidate.exists():
+            continue
+        version = _pytest_works([str(candidate)], pp)
+        if version:
+            label = candidate.relative_to(pp)
+            return Interpreter([str(candidate)], f"{label} ({version})")
+
+    if (pp / "uv.lock").exists() and shutil.which("uv"):
+        extra = _dev_extra(pp)
+        base = ["uv", "run", *(("--extra", extra) if extra else ()), "python"]
+        version = _pytest_works(base, pp)
+        if version:
+            label = f"uv.lock + --extra {extra}" if extra else "uv.lock"
+            return Interpreter(base, f"{label} ({version})")
+
+    if (pp / "poetry.lock").exists() and shutil.which("poetry"):
+        base = ["poetry", "run", "python"]
+        version = _pytest_works(base, pp)
+        if version:
+            return Interpreter(base, f"poetry.lock ({version})")
+
+    if declared:
+        return Interpreter(
+            [],
+            "declared " + ", ".join(declared) + " — none could run pytest",
+            refusal=_ENVIRONMENT_UNAVAILABLE,
+        )
+
+    version = _pytest_works(["python3"], pp) or "pytest not importable"
+    return Interpreter(["python3"], f"PATH python3, no locked env declared ({version})")
+
+
+def _interpreter_refusal_output(interp: Interpreter) -> str:
+    """The blocking-gate output for an unconstructable declared environment.
+
+    Names the reason rather than reporting a test failure, because no test
+    ran: the gate could not establish its subject. "Could not compute" and
+    "the suite failed" are different verdicts and must not print the same way.
+    """
+    return (
+        f"REFUSED: {interp.refusal}\n"
+        f"{interp.provenance}\n"
+        "The project declares a locked environment, so the gate will not fall back to\n"
+        "whatever `python3` PATH happens to resolve — that is how an untested\n"
+        "interpreter silently became the subject of a blocking verdict (ISSUE-118).\n"
+        "Fix the environment (e.g. `uv sync --extra dev`) and re-run.\n"
+        f"If the environment is sound but slow to build, raise {_PROBE_TIMEOUT_ENV} "
+        f"(seconds, default {_DEFAULT_PROBE_TIMEOUT}) — a probe timeout reaches\n"
+        "this same refusal."
+    )
 
 
 _DEFAULT_TEST_TIMEOUT = 600  # seconds — default for test-phase subprocess runs
@@ -346,13 +730,25 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
     # Decide: pytest or npm test
     pkg_json = pp / "package.json"
     if (pp / "pyproject.toml").exists() or (pp / "tests").is_dir() or list(pp.glob("test_*.py")):
+        interp = resolve_interpreter(pp)
+        if interp.refusal:
+            return GateResult(
+                gate="unit",
+                status="fail",
+                blocking=True,
+                output=_interpreter_refusal_output(interp),
+                duration_s=time.monotonic() - start,
+                interpreter=interp.provenance,
+            )
         result = _run(
-            ["python3", "-m", "pytest", "-q", "--tb=short"],
+            [*interp.argv, "-m", "pytest", "-q", "--tb=short"],
             timeout=_test_timeout(),
             cwd=str(pp),
         )
+        provenance = interp.provenance
     elif pkg_json.exists():
         result = _run(["npm", "test"], timeout=_test_timeout(), cwd=str(pp))
+        provenance = ""
     else:
         return GateResult(
             gate="unit",
@@ -370,6 +766,7 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
         blocking=True,
         output=output,
         duration_s=time.monotonic() - start,
+        interpreter=provenance,
     )
 
 
@@ -378,9 +775,20 @@ def run_gate_integration(project_path: Path, **_kwargs) -> GateResult:
     start = time.monotonic()
     pp = project_path
 
+    interp = resolve_interpreter(pp)
+    if interp.refusal:
+        return GateResult(
+            gate="integration",
+            status="fail",
+            blocking=True,
+            output=_interpreter_refusal_output(interp),
+            duration_s=time.monotonic() - start,
+            interpreter=interp.provenance,
+        )
+
     # Check if there are integration-marked tests
     collect = _run(
-        ["python3", "-m", "pytest", "--collect-only", "-q", "-m", "integration"],
+        [*interp.argv, "-m", "pytest", "--collect-only", "-q", "-m", "integration"],
         timeout=30,
         cwd=str(pp),
     )
@@ -391,6 +799,13 @@ def run_gate_integration(project_path: Path, **_kwargs) -> GateResult:
             blocking=True,
             output="No integration tests found",
             duration_s=time.monotonic() - start,
+            # Review fix (PR #157): this SKIP is DECIDED by the resolved
+            # interpreter's `--collect-only`, so it is a verdict about that
+            # interpreter and has to say which one. Printed blank it reads as
+            # "nothing ran", when what happened is "this interpreter collected
+            # nothing" — a different claim, and the one a reader bisecting a
+            # drifted venv needs.
+            interpreter=interp.provenance,
         )
 
     has_compose = (pp / "docker-compose.yml").exists() or (pp / "docker-compose.yaml").exists()
@@ -399,14 +814,14 @@ def run_gate_integration(project_path: Path, **_kwargs) -> GateResult:
         # Start services
         _run(["docker", "compose", "up", "-d"], timeout=60, cwd=str(pp))
         result = _run(
-            ["python3", "-m", "pytest", "-q", "--tb=short", "-m", "integration"],
+            [*interp.argv, "-m", "pytest", "-q", "--tb=short", "-m", "integration"],
             timeout=120,
             cwd=str(pp),
         )
         _run(["docker", "compose", "down"], timeout=30, cwd=str(pp))
     else:
         result = _run(
-            ["python3", "-m", "pytest", "-q", "--tb=short", "-m", "integration"],
+            [*interp.argv, "-m", "pytest", "-q", "--tb=short", "-m", "integration"],
             timeout=120,
             cwd=str(pp),
         )
@@ -419,6 +834,7 @@ def run_gate_integration(project_path: Path, **_kwargs) -> GateResult:
         blocking=True,
         output=output,
         duration_s=time.monotonic() - start,
+        interpreter=interp.provenance,
     )
 
 
@@ -724,13 +1140,30 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
 
     has_openapi = (pp / "openapi.yaml").exists() or (pp / "openapi.json").exists()
 
-    # Check for pytest -m api tests
+    # Resolution happens here, but a REFUSAL is deferred until this gate knows
+    # it has a subject at all. Refusing upstream of that check turned the api
+    # gate from SKIP ("No OpenAPI spec and no pytest -m api tests found") into
+    # a blocking FAIL for any project with an unsynced `.venv` and no api
+    # tests — including a JS-only project carrying a leftover `.venv`. That is
+    # a new over-refusal, and it has no licensable form: a gate with nothing
+    # to test cannot be blocked on how it would have run the tests it does not
+    # have.
+    interp = resolve_interpreter(pp)
+
+    # Check for pytest -m api tests. With no usable interpreter there is
+    # nothing to collect WITH, so the question "does this project have api
+    # tests" is answered by the spec file alone and the refusal below fires
+    # only if that answer is yes.
     collect = _run(
-        ["python3", "-m", "pytest", "--collect-only", "-q", "-m", "api"],
+        [*(interp.argv or ["python3"]), "-m", "pytest", "--collect-only", "-q", "-m", "api"],
         timeout=30,
         cwd=str(pp),
     )
-    has_api_tests = collect.returncode == 0 and "no tests" not in collect.stdout.lower()
+    has_api_tests = (
+        not interp.refusal
+        and collect.returncode == 0
+        and "no tests" not in collect.stdout.lower()
+    )
 
     if not has_openapi and not has_api_tests:
         return GateResult(
@@ -739,6 +1172,18 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
             blocking=True,
             output="No OpenAPI spec and no pytest -m api tests found",
             duration_s=time.monotonic() - start,
+        )
+
+    # Subject established — now a declared-but-unusable environment is a real
+    # blocker rather than an answer to a question nobody asked.
+    if interp.refusal:
+        return GateResult(
+            gate="api",
+            status="fail",
+            blocking=True,
+            output=_interpreter_refusal_output(interp),
+            duration_s=time.monotonic() - start,
+            interpreter=interp.provenance,
         )
 
     # Try to install schemathesis if missing
@@ -755,6 +1200,12 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
 
     # Prefer schemathesis if openapi spec exists and tool is available
     if has_openapi and shutil.which("schemathesis"):
+        # `schemathesis` is resolved from PATH, so the project's interpreter
+        # did NOT produce this verdict and must not be reported as if it had.
+        # Attaching it unconditionally made a blocking gate PASS while naming
+        # an environment it never used — strictly worse than claiming nothing,
+        # which is what this gate did before ISSUE-118.
+        provenance = f"PATH schemathesis ({shutil.which('schemathesis')})"
         spec_file = "openapi.yaml" if (pp / "openapi.yaml").exists() else "openapi.json"
         if config.get("server_start_cmd") and config.get("server_health_url"):
             test_cmd = f"schemathesis run {spec_file} --base-url {config['server_health_url']}"
@@ -766,14 +1217,18 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
                 cwd=str(pp),
             )
     else:
-        # Fall back to pytest -m api
+        # Fall back to pytest -m api — this branch really does run through the
+        # resolved interpreter, so it is the one that may claim it.
+        provenance = interp.provenance
         if config.get("server_start_cmd") and config.get("server_health_url"):
-            result = _run_with_server(
-                pp, config, "python3 -m pytest -q --tb=short -m api", timeout=120
-            )
+            # gate_server.sh takes a shell STRING, so the resolved argv is
+            # quoted rather than joined with spaces — a venv path can contain
+            # one, and a split there would silently run a different program.
+            test_cmd = shlex.join([*interp.argv, "-m", "pytest", "-q", "--tb=short", "-m", "api"])
+            result = _run_with_server(pp, config, test_cmd, timeout=120)
         else:
             result = _run(
-                ["python3", "-m", "pytest", "-q", "--tb=short", "-m", "api"],
+                [*interp.argv, "-m", "pytest", "-q", "--tb=short", "-m", "api"],
                 timeout=120,
                 cwd=str(pp),
             )
@@ -786,6 +1241,7 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
         blocking=True,
         output=output,
         duration_s=time.monotonic() - start,
+        interpreter=provenance,
     )
 
 
@@ -999,6 +1455,11 @@ def main(argv: list[str] | None = None) -> int:
             icon = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP", "warn": "WARN"}[r.status]
             blocking_tag = " [blocking]" if r.blocking else ""
             print(f"  {icon}: {r.gate}{blocking_tag} ({r.duration_s:.1f}s)")
+            # Printed on EVERY status, not just failures (ISSUE-118). A PASS
+            # is exactly when a silently-swapped interpreter does its damage:
+            # the gate looks healthy while measuring something CI never runs.
+            if r.interpreter:
+                print(f"        interpreter: {r.interpreter}")
             if r.status == "fail":
                 # Show last few lines of output for failures
                 lines = r.output.strip().splitlines()
