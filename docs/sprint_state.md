@@ -900,3 +900,114 @@ measured, not assumed**: the installed marketplace checkout sits at `6140284` (t
 merge) with `origin/main` unfetched since the 0.2.0 era, and the only plugin cache entry is
 `0.5.0`. The live kit is three releases behind the one being developed, which is why none of the
 hardening in this sprint is in effect in a real session yet.
+
+## 2026-12-11 — the 0.8.0 scope, worked end to end
+
+Scope agreed with the owner after a measured state review: **merge ISSUE-118 and
+ISSUE-114; implement ISSUE-094, ISSUE-120, ISSUE-099, ISSUE-124; defer the
+gate-evidence epic.** Chosen because the open P1s divide sharply — the
+over-refusal cluster is what a new adopter hits first, while 086/087/100/101 are
+the non-converging half (081 → 5 open, 096 → 4, 114 → 4, 083 → 3, 070 → 3, 102 →
+3; against which packaging work converged: 022 → 4 filed, **0** open).
+
+### The dry run that set the scope — gates measured on a NON-kit project
+
+A fresh ordinary Python project (`src/`, `tests/`, `tests/conftest.py`,
+`pyproject.toml`, a kit-format `issues.md`), driven through a real
+`worktree.sh`-created worktree. The gate core is correct: `implement/red`
+PASSES a genuine TDD RED and correctly REFUSES once the implementation lands;
+`implement/code` and `implement/test` pass; `implement/issue` printed FAIL and
+exited **0**, which is ISSUE-031's advisory demotion working as designed.
+
+Two predicted collisions reproduced, each with a single-variable control:
+
+| variable | `implement/red` |
+|---|---|
+| `tests/conftest.py` in the delta | **FAIL** "no real assertions: tests/conftest.py" |
+| same failing test, conftest untouched | PASS |
+| scoped path contains a space | **FAIL** "blamed no test file in the branch's own delta" |
+| same test, no space | PASS |
+
+**My own probe self-falsified twice before producing a valid measurement** — the
+first worktree inherited an implementation commit so the gate's refusal was
+correct, and the second let a conftest delta leak into the whitespace scenario
+and mask it. Recorded because a single run without a control is not evidence,
+which is this file's most repeated lesson.
+
+### Shipped
+
+- **ISSUE-118** — PR #157, squash `96f8e81`. Reviewed REWORK: one High, a bare
+  `.venv/` counting as a locked-env declaration, so an abandoned venv in a
+  non-project directory turned a PASS into a blocking FAIL. Fixed with a
+  corroboration requirement; re-derived at the real gate, and **broader than
+  reported** — the PR refused with `pyproject.toml` present too, and that row is
+  kept deliberately because a declared-but-broken canonical environment is the
+  refusal ISSUE-118 exists to produce.
+- **ISSUE-114** — PR #156, squash `0414eae`, attempt 5. Reviewed **PASS**; the
+  reviewer confirmed by execution that no production hunk adds a refusal.
+  Route (c) closed on both legs by one `./` transform. Two wrong disclosures
+  fixed before merge: a withdrawn fix described as shipped, and a "nested path"
+  the SPEC claimed to have measured but had not — now true by measurement.
+
+### Open, all CI-green
+
+ISSUE-124 (PR #159), ISSUE-099 (PR #161), ISSUE-094 (PR #163), ISSUE-120 (PR
+#165). 159 was reviewed REWORK and fixed; 161 reviewed PASS and its Low closed;
+163 and 165 are under review.
+
+**ISSUE-124's High is the one worth carrying forward as a lesson.** The
+version-propagation tool located its target with `re.search('"version"…')` over
+the whole file, so a nested `version` inside an `author` object was found first.
+Measured against a pre-fix control: it overwrote the decoys, left **both** real
+fields stale, and `--check` then reported **PASS** over exactly the drift the
+tool exists to kill. A release gate that certifies the defect it was built to
+prevent is worse than no gate. Replaced with a depth-aware scanner plus a
+post-write read-back of the specific field.
+
+**ISSUE-120 changed two ISSUE-114 tests, and that needs stating plainly.**
+`TestDashLeadingPathRouteIsClosedOnPytest`'s two direction pins asserted a
+REFUSAL whose own docstrings attributed it, in writing, to "the dash path
+contains a SPACE, so pytest's FAILED line cannot be parsed back to it" — a
+declared residual whose carrier is ISSUE-120. The carrier shipped, so those
+assertions became obsolete by design, and each test's load-bearing property is
+preserved and asserted first. Changing a test to match new behaviour is exactly
+the shape that hides a regression, so it was handed to the independent reviewer
+as the finding most likely to be wrong rather than argued away here.
+
+### Closed as not-real, with evidence in each issue
+
+- **ISSUE-086, ISSUE-087** — subject absent from `main`. Both are residuals of
+  ISSUE-081, which is `drop` with PR #137 unmerged, and both are about that
+  detector: `ls scripts/verify_gate_evidence.py` → absent; no
+  `("review","gate-evidence")` in `VERIFIERS`. Not a verdict on whether
+  gate-evidence should ship — that is ISSUE-100's — and the work is retained on
+  `origin/issue/ISSUE-081-gate-evidence` @`6aeaf3d`.
+- **ISSUE-098** — premise falsified. The two surviving mentions in
+  `synthesize_gate_results.py` are the CORRECTED text ("no longer a silent
+  no-op", "instead of silently dropping"). Recorded `drop` not `done`, because
+  `done` here is tied to a merged PR and no edit was owed.
+- GH #136 closed to match the registry.
+
+Kept open after checking, so the absence of a closure is also a decision:
+ISSUE-084 (`_tool_grants` exists), ISSUE-089 (`_default_branch` exists),
+ISSUE-085 (`verify_hollow_tests.py` still has no test module), ISSUE-105 (still
+reproducible at `skills/implement/SKILL.md:387`), ISSUE-082 (now only blocked on
+a session restart — the plugin is 0.7.0).
+
+### Filed
+
+ISSUE-124, ISSUE-125, ISSUE-126. **ISSUE-126 is the one an owner should look
+at**: ISSUE-118 fixed `verify_gates.py`, and 12 bare `python3` call sites remain
+in `verify_checkpoint.py` — including `implement/red`, `implement/test` and
+`ship/smoke` — plus `checkpoint.sh:21`. The drift is live here (5 failed / 77
+passed under 3.14.7 vs 83 passed canonical), and it is the path that produced
+the overridden post-merge smoke failure recorded earlier in this file.
+
+### Two process slips, recorded because they cost real time
+
+1. A `git checkout <file>` used to revert a mutation **also discarded four
+   uncommitted review fixes** in the same file. Mutate only after committing,
+   or snapshot to the scratchpad first.
+2. An `issues.md` registry commit landed on a feature branch because the shell
+   was still on it, and `git push origin main` reported success because main
+   itself had not changed. Narration of a push is not a push.
