@@ -72,82 +72,198 @@ def _plugin_name() -> str:
 
     Addressed by name rather than by index so that adding a second plugin
     entry later cannot silently retarget the write to the wrong one.
+
+    Every failure here is a BumpError, i.e. exit 2. That matters because
+    `--check` uses exit 1 for DRIFT: a traceback escaping at exit 1 would make
+    CI unable to tell "stale, run the bumper" from "the bumper crashed".
+    `_read` already converts a directory, an unreadable file and invalid UTF-8;
+    only the JSON and key failures are left to convert here.
     """
     try:
-        return json.loads(PLUGIN_JSON.read_text(encoding="utf-8"))["name"]
-    except FileNotFoundError:
-        raise BumpError(f"{PLUGIN_JSON.relative_to(KIT_ROOT)} does not exist") from None
+        return json.loads(_read(PLUGIN_JSON))["name"]
     except json.JSONDecodeError as exc:
         raise BumpError(f"{PLUGIN_JSON.relative_to(KIT_ROOT)} is not valid JSON: {exc}") from None
-    except KeyError:
+    except (KeyError, TypeError):
         raise BumpError(f"{PLUGIN_JSON.relative_to(KIT_ROOT)} has no 'name'") from None
 
 
+def _read(path: Path) -> str:
+    """Read a manifest, preserving line endings.
+
+    `newline=""` matters: Python's universal-newline translation turns a CRLF
+    manifest into LF on read, and the write-back then rewrites EVERY line —
+    destroying the one-line-diff property this module promises, and flipping a
+    Windows checkout's endings as a side effect of a version bump.
+    """
+    try:
+        with path.open("r", encoding="utf-8", newline="") as fh:
+            return fh.read()
+    except IsADirectoryError:
+        raise BumpError(f"{path.relative_to(KIT_ROOT)} is a directory, not a file") from None
+    except OSError as exc:
+        raise BumpError(f"{path.relative_to(KIT_ROOT)} is unreadable: {exc.strerror or exc}") from None
+    except UnicodeDecodeError:
+        raise BumpError(f"{path.relative_to(KIT_ROOT)} is not valid UTF-8") from None
+
+
+def _write(path: Path, text: str) -> None:
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
+
+
+def _skip_string(text: str, i: int) -> int:
+    """Index just past the string literal starting at `text[i] == '"'`."""
+    assert text[i] == '"'
+    i += 1
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == '"':
+            return i + 1
+        i += 1
+    raise BumpError("unterminated string in manifest")
+
+
+def _members(text: str, obj_start: int):
+    """Yield `(key, value_start, object_end)` for the object at `obj_start`.
+
+    A real scanner rather than a regex, because the regex version was the PR
+    #157-era defect in this module: `re.search('"version"…')` over the whole
+    file matched a NESTED `version` (inside an `author` object, say), and
+    bounding the marketplace entry with the next `}` found a nested object's
+    brace. The result wrote the wrong field and left `--check` reporting PASS
+    over the exact drift this module exists to kill — a fail-open.
+
+    Only depth-1 members of this one object are yielded, so a nested object can
+    never be mistaken for the subject. `value_start` points at the first
+    character of the value.
+    """
+    assert text[obj_start] == "{", "object must start at a brace"
+    i = obj_start + 1
+    depth = 0
+    key: str | None = None
+    while i < len(text):
+        c = text[i]
+        if c == '"':
+            j = _skip_string(text, i)
+            if depth == 0:
+                literal = text[i:j]
+                # A key is a string followed by a colon; anything else at this
+                # depth is a value we are not asked about.
+                k = j
+                while k < len(text) and text[k] in " \t\r\n":
+                    k += 1
+                if k < len(text) and text[k] == ":":
+                    key = json.loads(literal)
+                    k += 1
+                    while k < len(text) and text[k] in " \t\r\n":
+                        k += 1
+                    yield key, k, None
+                    i = k
+                    continue
+            i = j
+            continue
+        if c in "{[":
+            depth += 1
+        elif c in "]":
+            depth -= 1
+        elif c == "}":
+            if depth == 0:
+                yield None, -1, i
+                return
+            depth -= 1
+        i += 1
+    raise BumpError("unterminated object in manifest")
+
+
+def _string_span_at(text: str, value_start: int) -> tuple[int, int, str]:
+    """The content span of the string value beginning at `value_start`."""
+    if value_start >= len(text) or text[value_start] != '"':
+        raise BumpError("expected a string value")
+    end = _skip_string(text, value_start)
+    return value_start + 1, end - 1, json.loads(text[value_start:end])
+
+
+def _member_string_span(text: str, obj_start: int, key: str, where: Path):
+    """Span of `key`'s string value, among the depth-1 members of one object."""
+    for k, value_start, _end in _members(text, obj_start):
+        if k == key:
+            return _string_span_at(text, value_start)
+    raise BumpError(f'{where.relative_to(KIT_ROOT)}: no "{key}" field where one is required')
+
+
 def _version_span_plugin(text: str) -> tuple[int, int, str]:
-    """Locate plugin.json's own top-level `version` value."""
-    m = re.search(r'"version"\s*:\s*"([^"]*)"', text)
-    if not m:
-        raise BumpError(f"{PLUGIN_JSON.relative_to(KIT_ROOT)} has no \"version\" field")
-    return m.start(1), m.end(1), m.group(1)
+    """Locate plugin.json's own TOP-LEVEL `version` value, and only that."""
+    try:
+        obj_start = text.index("{")
+    except ValueError:
+        raise BumpError(f"{PLUGIN_JSON.relative_to(KIT_ROOT)} is not a JSON object") from None
+    return _member_string_span(text, obj_start, "version", PLUGIN_JSON)
 
 
 def _version_span_marketplace(text: str, name: str) -> tuple[int, int, str]:
-    """Locate the `version` of the `plugins[]` entry named `name`.
+    """Span of the `plugins[]` entry named `name`, by structure not by text.
 
-    The entry is found by parsing (so the match is structural, not positional),
-    then its version string is located textually WITHIN that entry's slice, so
-    the write stays anchored to the right object even when several entries
-    carry identical version values.
+    The entry is found by walking the array's objects and comparing each one's
+    own depth-1 `name`, so a `name` appearing in a description, the
+    marketplace's own top-level `name` (which is also "claude-dev-kit"), a
+    decoy entry earlier in the array, and an entry whose `source` is an object
+    carrying its own `version` are all handled by construction rather than by
+    a bounded text search.
     """
     try:
-        doc = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise BumpError(f"{MARKETPLACE_JSON.relative_to(KIT_ROOT)} is not valid JSON: {exc}") from None
+        root = text.index("{")
+    except ValueError:
+        raise BumpError(f"{MARKETPLACE_JSON.relative_to(KIT_ROOT)} is not a JSON object") from None
 
-    plugins = doc.get("plugins")
-    if not isinstance(plugins, list):
-        raise BumpError(f"{MARKETPLACE_JSON.relative_to(KIT_ROOT)} has no 'plugins' array")
+    array_start = None
+    for k, value_start, _end in _members(text, root):
+        if k == "plugins":
+            array_start = value_start
+            break
+    if array_start is None or text[array_start] != "[":
+        raise BumpError(
+            f"{MARKETPLACE_JSON.relative_to(KIT_ROOT)} has no 'plugins' array"
+        )
 
-    index = next(
-        (i for i, entry in enumerate(plugins)
-         if isinstance(entry, dict) and entry.get("name") == name),
-        None,
+    i = array_start + 1
+    while i < len(text):
+        c = text[i]
+        if c == "]":
+            break
+        if c == '"':
+            i = _skip_string(text, i)
+            continue
+        if c == "{":
+            entry_name = None
+            version_span = None
+            entry_end = None
+            for k, value_start, end in _members(text, i):
+                if end is not None:
+                    entry_end = end
+                    break
+                if k == "name" and text[value_start] == '"':
+                    entry_name = _string_span_at(text, value_start)[2]
+                elif k == "version" and text[value_start] == '"':
+                    version_span = _string_span_at(text, value_start)
+            if entry_name == name:
+                if version_span is None:
+                    raise BumpError(
+                        f"{MARKETPLACE_JSON.relative_to(KIT_ROOT)}: entry {name!r} "
+                        'has no "version" field'
+                    )
+                return version_span
+            if entry_end is None:
+                raise BumpError("unterminated plugins[] entry")
+            i = entry_end + 1
+            continue
+        i += 1
+
+    raise BumpError(
+        f"{MARKETPLACE_JSON.relative_to(KIT_ROOT)} has no plugins[] entry named {name!r}"
     )
-    if index is None:
-        raise BumpError(
-            f"{MARKETPLACE_JSON.relative_to(KIT_ROOT)} has no plugins[] entry named {name!r}"
-        )
-
-    # Locate the entry textually by its own `"name": "<name>"`, searching only
-    # from the `"plugins"` key onward. That bound matters: this marketplace's
-    # TOP-LEVEL name is also "claude-dev-kit", so an unbounded search would
-    # anchor on the document's name and then find the wrong version — or no
-    # version at all.
-    array_at = text.find('"plugins"')
-    if array_at == -1:
-        raise BumpError(
-            f"{MARKETPLACE_JSON.relative_to(KIT_ROOT)}: 'plugins' parsed but not "
-            "locatable in the source text"
-        )
-    anchor = re.search(r'"name"\s*:\s*"' + re.escape(name) + r'"', text[array_at:])
-    if anchor is None:
-        raise BumpError(
-            f"{MARKETPLACE_JSON.relative_to(KIT_ROOT)}: entry {name!r} parsed but not "
-            "locatable inside plugins[]"
-        )
-    anchor_start = array_at + anchor.start()
-
-    # Entries are flat objects, so the next `}` closes the one we anchored in
-    # and bounds the version search to this entry alone.
-    end = text.find("}", anchor_start)
-    if end == -1:
-        end = len(text)
-    m = re.search(r'"version"\s*:\s*"([^"]*)"', text[anchor_start:end])
-    if not m:
-        raise BumpError(
-            f"{MARKETPLACE_JSON.relative_to(KIT_ROOT)}: entry {name!r} has no \"version\" field"
-        )
-    return anchor_start + m.start(1), anchor_start + m.end(1), m.group(1)
 
 
 def plan() -> list[tuple[Path, int, int, str]]:
@@ -162,9 +278,11 @@ def plan() -> list[tuple[Path, int, int, str]]:
         (PLUGIN_JSON, lambda t: _version_span_plugin(t)),
         (MARKETPLACE_JSON, lambda t: _version_span_marketplace(t, name)),
     ):
-        if not path.is_file():
+        if path.is_dir():
+            raise BumpError(f"{path.relative_to(KIT_ROOT)} is a directory, not a file")
+        if not path.exists():
             raise BumpError(f"{path.relative_to(KIT_ROOT)} does not exist")
-        text = path.read_text(encoding="utf-8")
+        text = _read(path)
         start, stop, current = locate(text)
         out.append((path, start, stop, current))
     return out
@@ -206,8 +324,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     for path, start, stop, current in stale:
-        text = path.read_text(encoding="utf-8")
-        path.write_text(text[:start] + version + text[stop:], encoding="utf-8")
+        text = _read(path)
+        updated = text[:start] + version + text[stop:]
+        # Read-back check on the SPECIFIC field, not merely "it still parses".
+        # The defect this replaces wrote a nested `version` and left the real
+        # one stale, so "valid JSON" was true of the broken output too.
+        _write(path, updated)
+        after = _read(path)
+        locate = (
+            _version_span_plugin if path == PLUGIN_JSON
+            else (lambda s: _version_span_marketplace(s, _plugin_name()))
+        )
+        if locate(after)[2] != version:
+            _write(path, text)
+            raise BumpError(
+                f"{path.relative_to(KIT_ROOT)}: the write did not land on the "
+                f"expected field — reverted, nothing changed"
+            )
         # An overwrite is announced, never silent: a hand edit that disagreed
         # with VERSION has just been discarded and the author must see it.
         print(f"WROTE: {path.relative_to(KIT_ROOT)} {current!r} -> {version!r}")

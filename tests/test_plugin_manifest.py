@@ -48,6 +48,16 @@ def test_marketplace_entry_version_matches_VERSION():
     # in this repo with an unambiguous oracle, and `scripts/bump_version.py`
     # WRITES the derived one, so what this asserts is that the generator was
     # run — not that a human retyped a number correctly.
+    #
+    # KEPT against the PR #159 review's yagni finding, which argued that
+    # `test_bump_version.py::test_the_real_repository_is_in_sync` already pins
+    # this by invoking `--check`. The redundancy is real but the ORACLES are
+    # not the same: that test asks the generator whether it agrees with itself,
+    # and this one reads the files with `json.loads` and compares. The High
+    # that same review found was exactly a divergence between those two —
+    # the generator wrote a nested `version`, left both real fields stale, and
+    # `--check` then reported PASS. An independent check is what catches a
+    # wrong generator; asking the generator cannot.
     mkt = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
     core_name = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["name"]
     entry = next(p for p in mkt["plugins"] if p["name"] == core_name)

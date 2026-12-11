@@ -240,3 +240,134 @@ def test_the_real_repository_is_in_sync(capsys):
         cwd=str(ROOT), capture_output=True, text=True, timeout=60,
     )
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+class TestNestedVersionFieldsAreNotTheSubject:
+    """PR #159 review, the High: the span search must be depth-aware.
+
+    The first implementation used `re.search('"version"…')` over the whole file
+    for plugin.json, and bounded the marketplace entry with the next `}`. Both
+    are wrong the moment a manifest carries a nested object — and the live
+    `plugin.json` already carries an `author` object, so this was reachable,
+    not theoretical.
+
+    Measured with a pre-fix control on a fixture whose decoys sit BEFORE the
+    real fields:
+
+        field                   pre-fix        post-fix
+        plugin.version          0.6.0 (stale)  0.7.0
+        plugin.author.version   -> 0.7.0       1.0.0 (untouched)
+        entry.version           0.6.0 (stale)  0.7.0
+        entry.source.version    -> 0.7.0       9.9.9 (untouched)
+        --check verdict          PASS          PASS
+
+    The pre-fix row is the fail-open: it wrote the decoys, left both real
+    fields stale, and `--check` then certified the exact drift this module
+    exists to kill. "Still valid JSON" was true of the broken output too,
+    which is why the post-write read-back verifies the SPECIFIC field.
+    """
+
+    PLUGIN = (
+        '{\n'
+        '  "name": "claude-dev-kit",\n'
+        '  "author": {\n'
+        '    "name": "someone",\n'
+        '    "version": "1.0.0"\n'
+        '  },\n'
+        '  "version": "0.6.0"\n'
+        '}\n'
+    )
+    MARKETPLACE = (
+        '{\n'
+        '  "name": "claude-dev-kit",\n'
+        '  "description": "the marketplace name also matches the plugin name",\n'
+        '  "plugins": [\n'
+        '    {\n'
+        '      "name": "decoy-first",\n'
+        '      "source": "./other",\n'
+        '      "version": "7.7.7"\n'
+        '    },\n'
+        '    {\n'
+        '      "name": "claude-dev-kit",\n'
+        '      "source": {\n'
+        '        "source": "github",\n'
+        '        "version": "9.9.9"\n'
+        '      },\n'
+        '      "version": "0.6.0"\n'
+        '    }\n'
+        '  ]\n'
+        '}\n'
+    )
+
+    @pytest.fixture
+    def nested(self, kit: Path) -> Path:
+        (kit / ".claude-plugin" / "plugin.json").write_text(self.PLUGIN)
+        (kit / ".claude-plugin" / "marketplace.json").write_text(self.MARKETPLACE)
+        (kit / "VERSION").write_text("0.7.0\n")
+        return kit
+
+    def test_only_the_real_fields_move(self, nested):
+        assert _load_module(nested).main([]) == 0
+
+        plugin = json.loads((nested / ".claude-plugin" / "plugin.json").read_text())
+        mkt = json.loads((nested / ".claude-plugin" / "marketplace.json").read_text())
+        entry = next(p for p in mkt["plugins"] if p["name"] == "claude-dev-kit")
+        decoy = next(p for p in mkt["plugins"] if p["name"] == "decoy-first")
+
+        assert plugin["version"] == "0.7.0"
+        assert plugin["author"]["version"] == "1.0.0", "a nested version was overwritten"
+        assert entry["version"] == "0.7.0"
+        assert entry["source"]["version"] == "9.9.9", "the object source was overwritten"
+        assert decoy["version"] == "7.7.7", "the decoy entry was overwritten"
+
+    def test_check_does_not_certify_stale_fields(self, nested):
+        """The fail-open's signature: `--check` must not pass over drift."""
+        assert _load_module(nested).main(["--check"]) == 1
+
+    def test_an_object_source_is_not_a_refusal(self, nested):
+        """The review's Medium: the documented github/git marketplace shape has
+        an object `source`, and the bounded text search reported its entry as
+        having no version at all — fail-closed, but it blocked a release."""
+        rc = _load_module(nested).main(["--check"])
+        assert rc == 1, "expected drift, not a structural refusal (exit 2)"
+
+
+class TestManifestIoAndRefusalClass:
+    """PR #159 review Mediums and Lows, each a contract-surface detail."""
+
+    def test_line_endings_are_preserved(self, kit: Path):
+        """AC-5's one-line diff dies if universal newlines rewrite the file."""
+        for name in ("plugin.json", "marketplace.json"):
+            path = kit / ".claude-plugin" / name
+            path.write_bytes(path.read_text().replace("\n", "\r\n").encode())
+        before = {
+            name: (kit / ".claude-plugin" / name).read_bytes().count(b"\r\n")
+            for name in ("plugin.json", "marketplace.json")
+        }
+        (kit / "VERSION").write_text("9.9.9\n")
+
+        assert _load_module(kit).main([]) == 0
+        for name, crlf in before.items():
+            after = (kit / ".claude-plugin" / name).read_bytes()
+            assert after.count(b"\r\n") == crlf, f"{name}: CRLF count changed"
+            assert b"\n" not in after.replace(b"\r\n", b""), f"{name}: bare LF introduced"
+
+    @pytest.mark.parametrize("breakage", ["directory", "unreadable", "not-utf8"])
+    def test_a_broken_manifest_refuses_with_exit_2_not_exit_1(self, kit: Path, breakage):
+        """Exit 1 means DRIFT to `--check`'s caller. A crash must not borrow it,
+        or CI cannot tell "run the bumper" from "the bumper broke"."""
+        path = kit / ".claude-plugin" / "plugin.json"
+        if breakage == "directory":
+            path.unlink()
+            path.mkdir()
+        elif breakage == "unreadable":
+            path.chmod(0o000)
+        else:
+            path.write_bytes(b'{"name": "x", "version": "\xff\xfe"}')
+
+        try:
+            assert _load_module(kit).main([]) == 2
+            assert _load_module(kit).main(["--check"]) == 2
+        finally:
+            if breakage == "unreadable":
+                path.chmod(0o644)
