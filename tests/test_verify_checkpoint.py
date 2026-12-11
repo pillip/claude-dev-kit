@@ -1142,6 +1142,42 @@ class TestVerifyShipSmoke:
         with patch.object(vc, "_run", side_effect=side_effect):
             assert vc.verify_ship_smoke("ISSUE-001") is False
 
+    def test_a_failing_smoke_does_not_print_the_PASS_line(self, tmp_path, monkeypatch, capsys):
+        """PR #169 review H1, and the reason an exit code is not enough.
+
+        An earlier revision dedented the PASS line out of its `if ok:` block,
+        so a FAILING post-merge smoke printed
+        `PASS: post-merge smoke test passed on main` as its LAST line while
+        still returning False. The mechanical gate held — exit 1 — but that
+        literal is quoted as smoke evidence in six shipped
+        `docs/sprint_state.archive-*.md` rows, and `verify_checkpoint.py`
+        already names a forged `PASS:` line as a threat it defends against.
+
+        The sibling test above asserts only `is False` and never looked at the
+        output, which is why mutation found this and the suite did not: the
+        mutant that reproduces the bug survived a 15-test control.
+        """
+        monkeypatch.setattr(vc, "_repo_root", lambda: tmp_path)
+        monkeypatch.setattr(vc, "_default_branch", lambda: "main")
+        (tmp_path / "pyproject.toml").write_text("[tool.pytest]\n")
+
+        def side_effect(cmd, **kwargs):
+            if cmd == ["git", "branch", "--show-current"]:
+                return _mock_run(0, stdout="main\n")
+            if "pytest" in cmd:
+                return _mock_run(1, stdout="FAILED")
+            return _mock_run(0)
+
+        with patch.object(vc, "_run", side_effect=side_effect):
+            assert vc.verify_ship_smoke("ISSUE-001") is False
+
+        out = capsys.readouterr().out
+        assert "FAIL: post-merge smoke test failed on main" in out, out
+        assert "PASS: post-merge smoke test passed on main" not in out, (
+            "a failing smoke printed the PASS line — the literal six shipped "
+            "sprint rows quote as evidence"
+        )
+
 
 class TestVerifyShipChecks:
     def test_pass_when_checks_green(self, repo_root):
@@ -2080,17 +2116,41 @@ class TestTheBlockingGatesPinTheirInterpreter:
         assert argv == ["python3"]
         assert "verify_gates unavailable" in provenance, provenance
 
-    def test_a_declared_but_unconstructable_env_refuses_and_names_itself(self, tmp_path):
-        """The refusal carries the interpreter, so a reader is not left guessing
-        which environment could not be built."""
+    @pytest.mark.parametrize("break_it", ["dangling", "no-pytest", "non-executable"])
+    def test_a_declared_but_unconstructable_env_DEGRADES_rather_than_refusing(
+        self, tmp_path, break_it
+    ):
+        """The PR #169 review's H3, and the direction that decides this change.
+
+        Refusing here was the first version, and it was an ADDED REFUSAL: three
+        project shapes that `main` runs were blocked at `implement/red`, which
+        is not in `ADVISORY_PHASES` and so has no override. The first is an
+        ordinary pip/requirements project whose `.venv` is simply not what runs
+        its tests.
+
+        So the declared environment is preferred and its failure DEGRADES to
+        PATH with the reason stated — ISSUE-118's own chosen mitigation,
+        visibility rather than prohibition — which adds no new false pass
+        because PATH is what all three shapes already ran on.
+        """
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0.1.0"\n')
         (tmp_path / ".venv" / "bin").mkdir(parents=True)
-        (tmp_path / ".venv" / "bin" / "python").symlink_to("/nonexistent/python")
+        target = tmp_path / ".venv" / "bin" / "python"
+        if break_it == "dangling":
+            target.symlink_to("/nonexistent/python")
+        elif break_it == "no-pytest":
+            target.write_text("#!/bin/sh\nexit 1\n")
+            target.chmod(0o755)
+        else:
+            target.write_text("#!/bin/sh\nexit 0\n")
+            target.chmod(0o644)
+
         argv, provenance, refusal = vc._pytest_prefix(tmp_path, gate="implement/red")
-        assert refusal, "a dangling .venv/bin/python was not refused"
-        assert refusal.startswith("implement/red: "), refusal
-        assert argv == []
-        assert provenance, "the refusal must name the environment"
+        assert refusal == "", f"{break_it} was refused: {refusal}"
+        assert argv == ["python3"], argv
+        # Degraded, and SAID so — a silent fallback is the defect, not the fix.
+        assert "DEGRADED" in provenance, provenance
+        assert "environment-unavailable" in provenance, provenance
 
     def test_no_blocking_pytest_argv_still_shells_bare_python3(self):
         """An absence check over the four blocking sites.
@@ -2110,15 +2170,35 @@ class TestTheBlockingGatesPinTheirInterpreter:
         for prefix in ("red_argv", "cov_argv", "test_argv", "smoke_argv"):
             assert f"*{prefix}, \"-m\", \"pytest\"" in src, f"{prefix} is not used"
 
-    def test_checkpoint_sh_prefers_the_project_venv(self):
-        """The wrapper runs before any Python, so it applies the same ladder in
-        shell — narrowed to the one step that removes PATH from the decision."""
+    def test_checkpoint_sh_resolves_the_KITs_interpreter_and_probes_it(self):
+        """Two corrections the PR #169 review measured.
+
+        (1) The candidate must PROVE it is Python 3. Accepting it on
+        `-x && -f` alone let a stub `.venv/bin/python` containing `exit 0` be
+        exec'd in place of the verifier, so every blocking checkpoint exited
+        **0 with no output** — and the skills' contract reads exit 0 as
+        PROCEED. (2) It resolves the KIT's interpreter, not `$PWD`'s: the
+        verifier is kit code, while the project's environment is what its TESTS
+        run under, and that choice is made inside Python by `_pytest_prefix`.
+        A `venv.create()` venv that could not load its own dylib made the
+        `$PWD` version die at exit 134 with no output.
+        """
         sh = (Path(vc.__file__).parent / "checkpoint.sh").read_text(encoding="utf-8")
         assert "exec python3 " not in sh, "checkpoint.sh still execs bare python3"
         assert 'exec "$KIT_PY"' in sh, sh[-400:]
-        assert '$PWD/.venv/bin/python' in sh
-        # Only an executable REGULAR file: a dangling symlink is what a
-        # `brew upgrade` removing python@3.11 leaves behind.
+        # The KIT's venv, not the project's.
+        assert '$KIT_ROOT/.venv/bin/python' in sh
+        assert '$PWD/.venv/bin/python' not in sh, (
+            "the verifier must not be run under the project's environment"
+        )
+        # Only an executable REGULAR file, and it must then prove itself.
         assert '[ -x "$candidate" ] && [ -f "$candidate" ]' in sh
+        assert 'KITPY%d' in sh and '"$probe" = "KITPY3"' in sh, (
+            "the candidate is accepted without counter-evidence"
+        )
+        # `|| true` is load-bearing: under `set -e` a failing command
+        # substitution exits the script, which is how the 134 became a silent
+        # blocking failure instead of a fallback.
+        assert "|| true)" in sh, "the probe can still kill the script under set -e"
         # The header must stop describing a resolution the script never did.
         assert "worktree.sh root`\" && python3" not in sh

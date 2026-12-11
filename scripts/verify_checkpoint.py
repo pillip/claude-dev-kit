@@ -863,9 +863,48 @@ def _pytest_prefix(project: str | Path, *, gate: str) -> tuple[list[str], str, s
     except ImportError:
         return (["python3"], "PATH python3 (verify_gates unavailable)", "")
     interp = verify_gates.resolve_interpreter(Path(project))
-    if interp.refusal:
-        return ([], interp.provenance, f"{gate}: {interp.refusal}")
-    return (list(interp.argv), interp.provenance, "")
+    if not interp.refusal:
+        return (list(interp.argv), interp.provenance, "")
+
+    # The declared environment could not be constructed. REFUSING here was the
+    # first version of this fix and the PR #169 review measured it as an ADDED
+    # REFUSAL — three project shapes that `main` runs and this branch blocked,
+    # at `implement/red`, which is NOT in `ADVISORY_PHASES` and so has no
+    # override:
+    #
+    #   pyproject + `.venv` without pytest, no lockfile   main PASS -> branch FAIL
+    #   pyproject + non-executable `.venv/bin/python`      main PASS -> branch FAIL
+    #   pyproject + dangling `.venv/bin/python`            main PASS -> branch FAIL
+    #
+    # The first is an ordinary pip/requirements project whose `.venv` is simply
+    # not what runs its tests. Blocking legitimate work is the one direction a
+    # declaration may never license, and the justification the first version
+    # gave — "the same choice `verify_gates`' unit gate makes" — understated
+    # the cost, because that gate is blocking only when `test_plan.md` carries
+    # a High/Critical risk flow.
+    #
+    # So the declared environment is preferred and its failure is DEGRADED, not
+    # refused: fall back to PATH `python3` with the reason stated. That is
+    # exactly ISSUE-118's own chosen mitigation — visibility rather than
+    # prohibition, with the residual carried by ISSUE-123 — and it adds no new
+    # false pass, because PATH `python3` is what every one of these shapes
+    # already ran on.
+    fallback = _run(["python3", "-c", "import pytest, sys; print(sys.version.split()[0])"],
+                    timeout=60, cwd=str(project))
+    if fallback.returncode == 0:
+        version = (fallback.stdout or "").strip().splitlines()
+        shown = version[-1] if version else "unknown"
+        return (
+            ["python3"],
+            f"PATH python3 (Python {shown}) — DEGRADED: {interp.refusal}; "
+            f"{interp.provenance}",
+            "",
+        )
+
+    # Neither the declared environment nor PATH can run pytest, so there is no
+    # interpreter to answer the question with. Refusing here blocks nothing
+    # that could have run.
+    return ([], interp.provenance, f"{gate}: {interp.refusal} (and PATH python3 cannot run pytest)")
 
 
 def _print_interpreter(provenance: str) -> None:
@@ -2737,7 +2776,7 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
 
     if ok:
         _print_interpreter(smoke_interp)
-    print("PASS: post-merge smoke test passed on main")
+        print("PASS: post-merge smoke test passed on main")
     return ok
 
 
