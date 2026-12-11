@@ -758,11 +758,18 @@ def _blamed_test_files(output: str) -> list[str]:
     ``pytest_unconfigure``, an ``atexit`` handler and ``os.write(1)`` from one,
     all of which land AFTER pytest's own summary. Whatever this returns may
     only ever REMOVE a PASS — see ``docs/specs/SPEC-103.md``.
+
+    ISSUE-120 note: this parses an UNKNOWN token, because it has no scope to
+    whitelist against — the caller needs "did the runner blame anything at
+    all". So it cuts the payload at the measured delimiters instead of grabbing
+    `\S+`, which truncated a spaced path and made the refusal print
+    `pytest blamed: tests/my`. Keeping the old grab here would have left two
+    parsers of one oracle, drifted — which is what the PR #165 review found.
     """
     blamed: list[str] = []
-    for nodeid in _PYTEST_SUMMARY_RE.findall(output):
-        path = nodeid.split("::", 1)[0]
-        if path not in blamed:
+    for payload in _PYTEST_SUMMARY_PAYLOAD_RE.findall(output):
+        path = payload.split("::", 1)[0].split(" - ", 1)[0].rstrip()
+        if path and path not in blamed:
             blamed.append(path)
     return blamed
 
@@ -803,10 +810,20 @@ def _failed_test_files(output: str, scope) -> list[str]:
     genuinely failing test lives at such a path could never certify RED — and a
     declaration may never license that direction.
 
-    The change cannot widen attribution: every path returned is a member of
-    ``scope`` by construction, which is strictly narrower than "whatever token
-    the line started with". So this can still only ever REMOVE a PASS, which is
-    the contract ``_blamed_test_files`` states and SPEC-103 relies on.
+    The true property, stated precisely because the first wording overclaimed:
+    **every path returned is a member of ``scope``**, so attribution can never
+    name a file the branch does not own — `/etc/passwd`, `../../escape.py` and
+    any unscoped path yield nothing, measured. That is strictly narrower than
+    "whatever token the line started with".
+
+    What it does NOT claim, after the PR #165 review measured it: that the
+    result can only ever REMOVE a pass. A child that forges a summary line for
+    a path that IS in scope obtains a PASS — reproduced through
+    ``conftest.pytest_unconfigure`` on a branch whose own tests all passed.
+    That is inside SPEC-103's already-declined attribution property and is not
+    introduced here: the review's control row shows ``main`` accepting the
+    byte-identical forge whenever the path has no space, so what this change
+    removed was a bug-induced, path-shape-dependent accident, not a defence.
 
     Longest-first so that when one scoped path is a proper prefix of another,
     the more specific one wins rather than depending on iteration order.

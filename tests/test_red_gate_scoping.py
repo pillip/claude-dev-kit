@@ -3061,6 +3061,11 @@ class TestDashLeadingPathRouteIsClosedOnPytest:
         assert r.returncode == 0, out
         assert "PASS: RED phase" in out, out
         assert "blamed no test file in the branch's own delta" not in out, out
+        # Distinguishes the ATTRIBUTED pass from the fallback pass: when the
+        # summary section is suppressed the gate also prints "PASS: RED phase"
+        # and no "blamed no test file" line, so neither assertion above
+        # separates the two routes. Only the attribution line does.
+        assert "pytest's summary blamed:" in out, out
 
     def test_the_silent_shrink_direction_is_closed(self, dash_path_repo):
         """c3 CLOSED: the requested set is no longer shrunk to its green half.
@@ -3096,6 +3101,11 @@ class TestDashLeadingPathRouteIsClosedOnPytest:
         assert r.returncode == 0, out
         assert "PASS: RED phase" in out, out
         assert "blamed no test file in the branch's own delta" not in out, out
+        # Distinguishes the ATTRIBUTED pass from the fallback pass: when the
+        # summary section is suppressed the gate also prints "PASS: RED phase"
+        # and no "blamed no test file" line, so neither assertion above
+        # separates the two routes. Only the attribution line does.
+        assert "pytest's summary blamed:" in out, out
         assert DASH_FILE in out, out
 
     def test_the_pytest_argv_prefixes_every_scoped_path(self, tmp_path):
@@ -4146,7 +4156,10 @@ class TestWhitespaceInAScopedPathStillCertifiesRED:
     back against the scope, and the gate refused with "blamed no test file in
     the branch's own delta".
 
-    Measured at the REAL consumer, same tree, only the verifier differing:
+    The real-consumer measurement below was taken SEPARATELY, same tree with
+    only the verifier differing; the tests in this class are unit-seam calls on
+    `_failed_test_files`, and saying otherwise would be the kind of wrong
+    disclosure this batch treats as a defect (PR #165 review):
 
         delta = ['tests/my dir/test_spaced.py']
           pre-fix  -> FAIL "blamed no test file in the branch's own delta"
@@ -4211,13 +4224,19 @@ class TestWhitespaceInAScopedPathStillCertifiesRED:
             "tests/sub/test_a.py"
         ]
 
-    def test_attribution_can_still_only_remove_a_pass(self):
-        """AC-4: the contract SPEC-103 relies on.
+    def test_attribution_never_names_a_path_outside_the_scope(self):
+        """The true property, renamed after the PR #165 review measured it.
 
-        Everything returned is a member of `scope` by construction, so the
-        widened match is strictly narrower than "whatever token the line
-        started with" — it cannot manufacture an attribution the scope does not
-        already contain, whatever the child writes.
+        This used to be called `..._can_still_only_remove_a_pass`, which
+        overclaimed: a child that forges a summary line for a path that IS in
+        scope obtains a PASS, reproduced through `conftest.pytest_unconfigure`.
+        That sits inside SPEC-103's already-declined attribution property, and
+        the review's control shows `main` accepting the byte-identical forge
+        whenever the path has no space — so this change removed a
+        path-shape-dependent accident, not a defence.
+
+        What IS true, and what this asserts: every path returned is a member of
+        `scope`, so attribution can never name a file the branch does not own.
         """
         hostile = (
             "FAILED tests/my dir/test_spaced.py::t - ok\n"
