@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 # ISSUE-065: the invoker's own process-start reference for the gate-handoff
@@ -633,6 +634,81 @@ def verify_implement_code(issue_id: str, **_) -> bool:
     return True
 
 
+_TEST_NAME_RE = re.compile(
+    r"(?:^|/)(?:test_[^/]+\.py|[^/]+_test\.py|[^/]+\.(?:spec|test)\.(?:ts|tsx|js|jsx))$"
+)
+_TEST_DIR_RE = re.compile(r"(?:^|/)(?:tests?|__tests__)/")
+_TEST_SOURCE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx")
+
+
+def _defines_test_functions(filepath: str, wt_path: str) -> bool:
+    """Whether the file DEFINES at least one test, regardless of assertions.
+
+    The classification question, kept separate from the quality question that
+    ``_has_real_tests`` answers. A file under ``tests/`` that defines no test
+    is a support module — ``conftest.py``, ``__init__.py``, a fixture factory,
+    a helpers module — not a hollow test.
+
+    ISSUE-094: the two questions used to be one. Every ``.py`` under ``tests/``
+    was classified as a test file, so ``_has_real_tests`` was asked about
+    ``tests/conftest.py``, answered False (it defines no ``def test_*``), and
+    the blocking ``implement/tests-written`` and ``implement/red`` gates went
+    red on any branch that touched it. Measured on a fresh ordinary project,
+    single variable being whether conftest.py was in the delta:
+
+        delta = [tests/conftest.py, tests/test_envguard.py]  -> red gate FAIL
+        delta = [tests/test_envguard.py]                     -> red gate PASS
+
+    The branch in both rows carries the same genuinely failing test, so the
+    first row blocks legitimate work — and this repo's own review lessons tell
+    implementers to put hermetic env guards in ``conftest.py``, i.e. the kit
+    instructed the edit that reddened its own gate.
+
+    Why this is not a fail-open. ``_TEST_DIR_RE`` exists to catch a test file
+    with a NON-conventional name, so that a hollow test cannot hide in
+    ``tests/mytests.py``. That still works: such a file defines ``def
+    test_*``, so it is still classified, and ``_has_real_tests`` still demands
+    an assertion of it. What is excluded is only the file that defines no test
+    at all — and a branch whose entire test delta is support modules still
+    refuses, now with the accurate "no test files found" rather than the
+    misleading "no real assertions".
+    """
+    full_path = Path(wt_path) / filepath
+    try:
+        content = full_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        # Unreadable: fall back to CLASSIFYING it, so an unreadable file is
+        # judged by _has_real_tests (which refuses) instead of being dropped
+        # from the set. Failing toward the refusal is correct here — the
+        # alternative silently shrinks the scope.
+        return True
+
+    if filepath.endswith(".py"):
+        return bool(re.search(r"^\s*(?:async\s+def|def)\s+test_\w*\s*\(", content, re.MULTILINE))
+    if filepath.endswith((".ts", ".tsx", ".js", ".jsx")):
+        return bool(re.search(r"\b(?:it|test|describe)\s*(?:\.\w+)?\s*\(", content))
+    return True
+
+
+def _branch_test_files(all_files: Iterable[str], wt_path: str) -> list[str]:
+    """The branch's own test files, by name or by defining a test.
+
+    One implementation for both consumers. `implement/tests-written` and
+    `implement/red` carried byte-identical copies of this classification, and
+    this repo's standing lesson is that the fix belongs in the shared helper
+    rather than in one of the copies — otherwise the two drift and only one
+    gate gets fixed.
+    """
+    named = [f for f in all_files if _TEST_NAME_RE.search(f)]
+    in_test_dir = [
+        f for f in all_files
+        if _TEST_DIR_RE.search(f)
+        and f.endswith(_TEST_SOURCE_SUFFIXES)
+        and _defines_test_functions(f, wt_path)
+    ]
+    return sorted(set(named + in_test_dir))
+
+
 def _has_real_tests(filepath: str, wt_path: str) -> bool:
     """Check that a test file contains at least one real test with assertions."""
     full_path = Path(wt_path) / filepath
@@ -936,14 +1012,9 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # worktree, so a stale base can't inject a phantom test path (ISSUE-048).
     all_files = _existing(wt_path, _changed_files_vs_base(wt_path, base))
 
-    test_pattern = re.compile(
-        r"(?:^|/)(?:test_[^/]+\.py|[^/]+_test\.py|[^/]+\.(?:spec|test)\.(?:ts|tsx|js|jsx))$"
-    )
-    test_dir_pattern = re.compile(r"(?:^|/)(?:tests?|__tests__)/")
-
-    test_files = [f for f in all_files if test_pattern.search(f)]
-    test_dir_files = [f for f in all_files if test_dir_pattern.search(f) and f.endswith((".py", ".ts", ".tsx", ".js", ".jsx"))]
-    all_test_files = sorted(set(test_files + test_dir_files))
+    # Shared classifier (ISSUE-094): a file under tests/ counts only if it
+    # DEFINES a test, so editing conftest.py no longer reddens this gate.
+    all_test_files = _branch_test_files(all_files, wt_path)
 
     if not all_test_files:
         # Computed, and genuinely empty — the uncomputable case was refused above.
@@ -1463,16 +1534,10 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
     all_files = _existing(wt_path, _changed_files_vs_base(wt_path, base))
 
     # Match test files: test_*.py, *_test.py, *.spec.ts, *.test.ts, etc.
-    test_pattern = re.compile(
-        r"(?:^|/)(?:test_[^/]+\.py|[^/]+_test\.py|[^/]+\.(?:spec|test)\.(?:ts|tsx|js|jsx))$"
-    )
-    test_files = [f for f in all_files if test_pattern.search(f)]
-
-    # Also match files inside tests/ or __tests__/ directories
-    test_dir_pattern = re.compile(r"(?:^|/)(?:tests?|__tests__)/")
-    test_dir_files = [f for f in all_files if test_dir_pattern.search(f) and f.endswith((".py", ".ts", ".tsx", ".js", ".jsx"))]
-
-    all_test_files = sorted(set(test_files + test_dir_files))
+    # Shared classifier (ISSUE-094) — the same one `implement/red` uses. These
+    # two sites carried byte-identical copies, which is how one gate could have
+    # been fixed and the other left red on the same branch.
+    all_test_files = _branch_test_files(all_files, wt_path)
 
     if not all_test_files:
         print("FAIL: no test files were created or modified.")

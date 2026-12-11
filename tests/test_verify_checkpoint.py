@@ -1793,3 +1793,113 @@ class TestKitCheckpointTestTimeoutShipSmoke:
         timeouts = self._run_smoke(tmp_path, monkeypatch)
         assert timeouts["pytest"] == 45
         assert timeouts["npm"] == 45
+
+
+class TestSupportModulesUnderTestsAreNotTestFiles:
+    """ISSUE-094: editing `tests/conftest.py` must not redden a blocking gate.
+
+    `_TEST_DIR_RE` classified every `.py` under `tests/` as a test file, so
+    `_has_real_tests` was asked about `conftest.py`, answered False, and both
+    `implement/tests-written` and `implement/red` refused with "test files have
+    no real assertions: tests/conftest.py".
+
+    Measured at the real consumer on a fresh ordinary project, the only
+    variable being whether conftest.py was in the delta:
+
+        delta = [tests/conftest.py, tests/test_envguard.py]  red FAIL -> PASS
+        delta = [tests/test_envguard.py]  (control)          red PASS -> PASS
+
+    Both branches carry the same genuinely failing test, so the first row was
+    blocking legitimate work — and this repo's own review lessons instruct
+    implementers to put hermetic env guards in `conftest.py`, i.e. the kit
+    reddened its own gate over an edit it asked for.
+    """
+
+    @pytest.mark.parametrize(
+        "name, body, defines",
+        [
+            ("tests/conftest.py", "import sys\nsys.path.insert(0, 'src')\n", False),
+            ("tests/__init__.py", "", False),
+            ("tests/helpers.py", "def build_user():\n    return {}\n", False),
+            ("tests/factories.py", "TEST_USER = {'id': 1}\n", False),
+            ("tests/test_real.py", "def test_x():\n    assert 1 == 1\n", True),
+            ("tests/test_async.py", "async def test_y():\n    assert True\n", True),
+            # A non-conventional NAME that does define a test: still a test
+            # file, which is the whole reason `_TEST_DIR_RE` exists.
+            ("tests/mytests.py", "def test_hidden():\n    assert 1\n", True),
+            ("tests/setup.ts", "export const x = 1;\n", False),
+            ("tests/thing.ts", "it('works', () => { expect(1).toBe(1); });\n", True),
+            ("tests/suite.ts", "describe.each([1])('x', () => {});\n", True),
+        ],
+    )
+    def test_classification(self, tmp_path, name, body, defines):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+        assert vc._defines_test_functions(name, str(tmp_path)) is defines, name
+
+    def test_an_unreadable_file_is_still_classified(self, tmp_path):
+        """Fails TOWARD the refusal: an unreadable file stays in the set so
+        `_has_real_tests` judges it, rather than being silently dropped and
+        shrinking the scope."""
+        assert vc._defines_test_functions("tests/gone.py", str(tmp_path)) is True
+
+    def test_conftest_is_dropped_but_the_real_test_survives(self, tmp_path):
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "conftest.py").write_text("import os\n")
+        (tmp_path / "tests" / "test_a.py").write_text("def test_a():\n    assert 1\n")
+        got = vc._branch_test_files(
+            ["tests/conftest.py", "tests/test_a.py"], str(tmp_path)
+        )
+        assert got == ["tests/test_a.py"], got
+
+    def test_a_delta_of_only_support_modules_still_refuses(self, tmp_path):
+        """The gate must not go green on a branch that wrote no test.
+
+        It refuses for the ACCURATE reason now — the caller prints "no test
+        files found" instead of "no real assertions" — but it still refuses.
+        """
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "conftest.py").write_text("import os\n")
+        assert vc._branch_test_files(["tests/conftest.py"], str(tmp_path)) == []
+
+    def test_a_hollow_test_with_a_nonconventional_name_is_still_caught(self, tmp_path):
+        """The fail-open this narrowing must not open.
+
+        `_TEST_DIR_RE` exists so a hollow test cannot hide in a file whose name
+        does not match the test-naming convention. Such a file DEFINES a test,
+        so it is still classified — and `_has_real_tests` still demands an
+        assertion of it.
+        """
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "mytests.py").write_text(
+            "def test_hollow():\n    pass\n"
+        )
+        classified = vc._branch_test_files(["tests/mytests.py"], str(tmp_path))
+        assert classified == ["tests/mytests.py"], classified
+        assert vc._has_real_tests("tests/mytests.py", str(tmp_path)) is False
+
+    def test_a_conventionally_named_file_is_classified_without_reading_it(self, tmp_path):
+        """`_TEST_NAME_RE` is unchanged: a `test_*.py` that defines no test is
+        still a test file, so `_has_real_tests` still refuses it as hollow.
+        Narrowing that path too would have been the real fail-open."""
+        (tmp_path / "test_empty.py").write_text("# nothing here\n")
+        assert vc._branch_test_files(["test_empty.py"], str(tmp_path)) == ["test_empty.py"]
+        assert vc._has_real_tests("test_empty.py", str(tmp_path)) is False
+
+    def test_both_gates_share_one_classifier(self):
+        """The duplication is gone, not fixed in one copy.
+
+        `implement/tests-written` and `implement/red` carried byte-identical
+        classification blocks; this repo's standing lesson is that the fix
+        belongs in the shared helper, because otherwise the two drift and only
+        one gate gets fixed.
+        """
+        src = Path(vc.__file__).read_text(encoding="utf-8")
+        assert "test_dir_pattern" not in src, (
+            "a local copy of the classification survived the extraction"
+        )
+        # `= _branch_test_files(` matches the two CALL sites and not the `def`.
+        assert src.count("= _branch_test_files(") == 2, (
+            "both gates must call the shared classifier, and only they should"
+        )
