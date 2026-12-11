@@ -86,6 +86,37 @@
 ## Test Types & Commands
 
 - Unit: `uv run pytest -q` under `tests/` (pytest). Baseline as of 2026-08-11 (post-ISSUE-039): 1169 passed, 2 skipped (~9s). The prior "1116 passed, ~4 min" baseline was inflated by an accidental recursive full-suite spawn removed by TC-047g.
+
+**How to measure this suite, and what a number from it means (ISSUE-099).** Two
+properties are load-bearing and both have cost a sprint day when forgotten, so
+they live here next to the command rather than in a sprint log:
+
+1. **Assert on `0 failed`, never on a total.** The collected count is
+   *environment-dependent*: three tests in `tests/test_sprint_queue.py`
+   parametrize over the real `docs/sprint_state*.md` files, and the main working
+   directory carries untracked archives a fresh checkout does not. A worktree
+   therefore legitimately collects fewer cases than main — isolate any delta with
+   a per-file `--collect-only` diff rather than subtracting totals, because a
+   count is not a set.
+2. **Use the canonical interpreter.** `uv run --extra dev pytest -q` resolves
+   3.11.13 here; bare `python3` resolves to whatever is first on PATH (measured:
+   anaconda 3.12.7 in one shell, homebrew 3.14.7 in another, same repo). A
+   verdict from bare `python3` is a verdict about your PATH. ISSUE-118 fixed the
+   gates to stop doing this; your shell is still your own problem.
+
+**The verdict is location-independent, and that is now pinned.** The suite
+returns the same pass/fail result from the main checkout and from a git worktree
+anywhere on disk, including one created outside the repository directory.
+`TestContainmentRootDerivation::test_matches_the_oracle_in_this_checkout`
+previously failed in the out-of-tree case because it asserted
+`derived == worktree.sh root` unconditionally, while `_main_repo_root`
+deliberately narrows an out-of-tree worktree to contain *itself*. The
+equivalence is now asserted where it is claimed and the divergence is asserted
+positively where it applies, with
+`test_an_out_of_tree_worktree_contains_itself_and_diverges_from_the_oracle`
+building both layouts so the firing condition is recorded by execution. If a
+suite run ever goes red for a location reason again, that is a defect — not
+something to work around.
 - Integration/E2E gates (e2e-web, e2e-mobile, api, load): **not configured** for this repo — no web/mobile surface; skip.
 - External network calls in tests: mock or mark `-m integration` (none expected for this batch).
 

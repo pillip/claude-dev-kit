@@ -685,11 +685,104 @@ class TestContainmentRootDerivation:
         return Path(done.stdout.strip()).resolve()
 
     def test_matches_the_oracle_in_this_checkout(self, monkeypatch):
-        """Runs from whatever checkout the suite lives in — the main repo on
-        main, a linked worktree during a sprint. Both must agree."""
+        """Runs from whatever checkout the suite lives in, and asserts the
+        property that actually holds THERE (ISSUE-099).
+
+        The previous version asserted ``derived == oracle`` unconditionally and
+        so failed in any worktree located OUTSIDE the main repo directory —
+        reproduced here as `derived` = the worktree itself versus `oracle` =
+        the main repo root. That was never a defect in the code: the
+        ``is_relative_to(hop)`` guard in ``_main_repo_root`` makes an
+        out-of-tree worktree contain ITSELF, and its comment says so, calling
+        it "a deliberate narrowing". The test's claim was simply wider than the
+        mirror it was pinning.
+
+        Widening a test to "pass anywhere" would be the wrong fix — this is the
+        only pin that the in-process mirror agrees with the shell oracle at all.
+        So the equivalence is asserted exactly where it is claimed, and the
+        documented divergence is asserted positively where it applies. Both
+        branches assert something falsifiable; neither is a skip.
+
+        Why the suite's own location decides the branch: worktrees are how
+        every sprint phase runs, and `worktree.sh create` always produces
+        ``<main-root>/.worktrees/<slug>`` — an IN-tree layout. An out-of-tree
+        checkout therefore means a human or a probe ran ``git worktree add``
+        somewhere else, which this suite must survive rather than fail on.
+        """
+        oracle_root = self._oracle(SCRIPTS_DIR.parent)
+        checkout_root = Path(
+            subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                capture_output=True, text=True, cwd=str(SCRIPTS_DIR.parent),
+                timeout=_probe_timeout(), check=True,
+            ).stdout.strip()
+        ).resolve()
+        in_tree = checkout_root.is_relative_to(oracle_root)
+
         for cwd in (SCRIPTS_DIR.parent, SCRIPTS_DIR):
             monkeypatch.chdir(cwd)
-            assert kt._containment_root() == self._oracle(cwd), cwd
+            derived = kt._containment_root()
+            if in_tree:
+                assert derived == self._oracle(cwd), (
+                    f"in-tree checkout {checkout_root} must mirror the oracle", cwd
+                )
+            else:
+                # The deliberate narrowing. Asserted as an equality against the
+                # checkout root — not merely as "differs from the oracle",
+                # which `None` or any unrelated path would also satisfy.
+                assert derived == checkout_root, (
+                    f"out-of-tree checkout must contain itself, got {derived}", cwd
+                )
+                assert derived != oracle_root, (
+                    "an out-of-tree checkout that equals the oracle means the "
+                    "narrowing stopped applying — re-read _main_repo_root", cwd
+                )
+                assert cwd.resolve().is_relative_to(derived), (
+                    "containment is the point: the caller must sit inside the "
+                    "derived root", cwd
+                )
+
+    def test_an_out_of_tree_worktree_contains_itself_and_diverges_from_the_oracle(
+        self, tmp_path, monkeypatch
+    ):
+        """ISSUE-099's firing condition, pinned as a construction.
+
+        The condition is NOT "any worktree" — it is a worktree whose path is
+        outside the main repo directory. That distinction is why the
+        2026-10-31 amendment could not reproduce the original report: it looked
+        in ``.worktrees/`` siblings, which are IN-tree and do mirror the
+        oracle. Both layouts are built here so the predicate is recorded by
+        execution rather than by prose, and so the suite-level test above stops
+        being the only thing that knows about either.
+
+        The divergence is the shell oracle's, not a bug: ``worktree.sh root``
+        follows the ``commondir`` hop unconditionally, while
+        ``_main_repo_root`` additionally requires the work tree to sit inside
+        the hop — the narrowing its own comment documents, and the one that
+        stops a planted ``commondir`` from moving a security boundary.
+        """
+        repo, in_tree_wt = _make_repo_with_worktree(tmp_path)
+        out_of_tree_wt = tmp_path / "elsewhere" / "feat2"
+        _git(repo, "worktree", "add", "-q", "-b", "feat2", str(out_of_tree_wt))
+
+        # In-tree: mirror holds, and both name the main repo.
+        monkeypatch.chdir(in_tree_wt)
+        assert kt._containment_root() == repo.resolve()
+        assert kt._containment_root() == self._oracle(in_tree_wt)
+
+        # Out-of-tree: the mirror deliberately does NOT hold.
+        monkeypatch.chdir(out_of_tree_wt)
+        derived = kt._containment_root()
+        assert derived == out_of_tree_wt.resolve(), derived
+        assert self._oracle(out_of_tree_wt) == repo.resolve(), "oracle moved"
+        assert derived != self._oracle(out_of_tree_wt), (
+            "the narrowing stopped applying — an out-of-tree worktree must not "
+            "resolve to the main root"
+        )
+        # And the narrowing is in the SAFE direction: the derived root never
+        # widens to a tree the caller does not sit in.
+        assert out_of_tree_wt.resolve().is_relative_to(derived)
+        assert not derived.is_relative_to(repo.resolve())
 
     def test_matches_the_oracle_for_a_real_repo_and_its_linked_worktree(
         self, tmp_path, monkeypatch
