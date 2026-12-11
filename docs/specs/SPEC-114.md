@@ -369,7 +369,7 @@ fails on either route, the gate passes while the executed set is still wider tha
 set — which is inside SPEC-103's declared boundary, since the declared property ("a run whose
 arguments were the branch's own changed test files exited non-zero") genuinely holds.
 
-### Route (c) — the dash-leading filename argv injection: **FIXED on pytest, DISCLOSED on npm**
+### Route (c) — the dash-leading filename argv injection: **FIXED on BOTH legs, by one transform**
 
 > **AMENDMENT — 2026-11-15, part 2 of 2, revision 2: the npm half is FIXED, by the same transform
 > as the pytest half.** What ships is a `./` prefix on every scoped path on **both** argvs. The
@@ -413,10 +413,18 @@ arguments were the branch's own changed test files exited non-zero") genuinely h
 >   record does not suppress a repair that is measurably correct on jest.
 > * **(b) withdraw and disclose.** Shipped briefly, withdrawn: the disclosure's direction was
 >   backwards, per the table above.
-> * **(c) `./`-prefix the scope — what ships.** Every disarm row (`plain`, `deep`, nested) is
->   byte-identical in effect to the pre-fix argv on all three runners, so no refusal is added; every
->   armed row above is closed. It is a de-refusal or a no-op everywhere measured, which is this
->   SPEC's own stated invariant for the route.
+> * **(c) `./`-prefix the scope — what ships.** Every disarm row — `plain.test.ts` and
+>   `nested/deep.test.ts` — is byte-identical in effect to the pre-fix argv on all three runners,
+>   so no refusal is added; every armed row above is closed. It is a de-refusal or a no-op
+>   everywhere measured, which is this SPEC's own stated invariant for the route.
+>
+>   **Correction, 2026-12-11 (PR #156 review).** This line previously read "(`plain`, `deep`,
+>   nested)" and claimed a nested path had been measured. It had not: all three fixture files sat
+>   at the project ROOT and `deep` was a file *name*, not a directory, so the nested shape — the
+>   one real repositories send, and the only axis on which the prefix could plausibly add a
+>   refusal — was never driven. The fixture now creates `nested/deep.test.ts` for real and the
+>   disarm row drives it through real vitest 3.2.7: **9 passed**, and 9 again under
+>   `FORCE_COLOR=1`. The claim is now true by measurement rather than by assertion.
 >
 > **Still open on this leg, and NOT closed by the prefix:** the gate injects `--passWithNoTests`,
 > which is jest-specific. Measured on mocha 10.8.2 with a bare `mocha` script, that flag alone

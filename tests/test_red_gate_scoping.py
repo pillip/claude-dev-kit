@@ -2765,8 +2765,16 @@ class TestPolyglotRepoRoutesByTheBranchDelta:
 #   (d) a shallow clone has no merge base, so the delta is a two-dot diff
 #
 # (a) and (b) are already closed by ISSUE-103's attribution filter and owe only
-# a pin in the ENFORCEMENT frame. (c) is FIXED on BOTH argvs — the npm leg with
-# a second `--`, the pytest leg with a `./` prefix on every scoped path. The
+# a pin in the ENFORCEMENT frame. (c) is FIXED on BOTH argvs by the SAME
+# transform — a `./` prefix on every scoped path, on the pytest argv and on the
+# npm one. A second `--` on the npm leg shipped briefly and was WITHDRAWN: it
+# was measured to DELETE the scope on vitest 3.2.7/1.6.1, certifying a false
+# RED off an unrelated standing failure, which is worse than the shrink it was
+# meant to close. (This header said "the npm leg with a second `--`" until the
+# PR #156 review caught it — the withdrawn fix described as shipped, against
+# code that asserts `"--" not in forwarded`. A wrong disclosure is a defect by
+# this batch's own standard, and this one pointed in the fail-open direction.)
+# The
 # `--` separator was REJECTED for pytest: driving it at the real consumer
 # against an unmutated control measured it turning a PASS on legitimate work
 # into a REFUSE on pytest 8.3.4, which is the one thing this pass may not do,
@@ -3542,7 +3550,20 @@ def _vitest_project(tmp_path: Path) -> Path:
     (project / "package.json").write_text(
         '{"name": "p", "version": "1.0.0", "scripts": {"test": "vitest run"}}'
     )
-    for name in ("plain", "-dash", "deep"):
+    # `deep` is genuinely NESTED, in a subdirectory — it was a flat file whose
+    # NAME merely said "deep" until the PR #156 review caught that the fixture
+    # therefore never measured a nested path, while SPEC-114 claimed it had.
+    # The nested shape is the one real repos send (`tests/unit/x.test.ts`), and
+    # it is the only axis on which the `./` prefix could plausibly add a
+    # refusal: if a prefixed nested path failed to match, vitest's filter would
+    # select nothing, `--passWithNoTests` would exit 0, and the gate would
+    # refuse a genuine RED with "tests passed but should fail".
+    (project / "nested").mkdir()
+    (project / "nested" / "deep.test.ts").write_text(
+        'import { test, expect } from "vitest";\n'
+        'test("x", () => { expect(1).toBe(1); });\n'
+    )
+    for name in ("plain", "-dash"):
         (project / f"{name}.test.ts").write_text(
             'import { test, expect } from "vitest";\n'
             'test("x", () => { expect(1).toBe(1); });\n'
@@ -3666,7 +3687,10 @@ class TestRouteCIsClosedOnTheNpmLegAtTheRealRunner:
 
         assert _vitest_run(project, ["npm", "test"]).files == 3
 
-        for path in ("plain.test.ts", "deep.test.ts"):
+        # The nested path is the shape real repos send, and the one axis on
+        # which the prefix could add a refusal — so it is driven here in the
+        # DISARM direction, where the prefixed and unprefixed forms must agree.
+        for path in ("plain.test.ts", "nested/deep.test.ts"):
             bare = _vitest_run(
                 project, ["npm", "test", "--", "--passWithNoTests", path]
             )
@@ -3677,7 +3701,9 @@ class TestRouteCIsClosedOnTheNpmLegAtTheRealRunner:
             assert shipped.files == bare.files, (path, shipped, bare)
 
     @pytest.mark.parametrize("var", ["FORCE_COLOR", "PY_COLORS"])
-    def test_a_colouring_runner_does_not_disarm_these_probes(self, tmp_path, var):
+    def test_a_colouring_runner_does_not_disarm_these_probes(
+        self, tmp_path, var, monkeypatch
+    ):
         """The sibling the pytest leg has carried since ISSUE-103.
 
         This is the arm direction for the PROBE rather than for the gate, and
@@ -3692,12 +3718,14 @@ class TestRouteCIsClosedOnTheNpmLegAtTheRealRunner:
         that was green on three developer hosts.
         """
         project = _vitest_project(tmp_path)
-        os.environ[var] = "1"
-        try:
-            unscoped = _vitest_run(project, ["npm", "test"])
-            scoped = _vitest_run(project, npm_argv("plain.test.ts"))
-        finally:
-            del os.environ[var]
+        # `monkeypatch`, not `os.environ[...] = ...` + `del`: on the vector this
+        # test is named for — GitHub Actions, where FORCE_COLOR is ALREADY
+        # exported — a bare `del` does not restore the ambient value, it
+        # destroys it for the rest of the process. Caught by the PR #156 review;
+        # the module uses monkeypatch everywhere else for exactly this reason.
+        monkeypatch.setenv(var, "1")
+        unscoped = _vitest_run(project, ["npm", "test"])
+        scoped = _vitest_run(project, npm_argv("plain.test.ts"))
 
         # The control is what proves the summary was READ, not merely absent:
         # three files is unreachable from an unparsed stream.
@@ -3705,6 +3733,47 @@ class TestRouteCIsClosedOnTheNpmLegAtTheRealRunner:
             f"{var}=1 made vitest's summary unreadable: {unscoped}"
         )
         assert scoped.files == 1, (f"{var}=1", scoped)
+
+    @pytest.mark.parametrize(
+        "raw, expected",
+        [
+            # Captured from a real GitHub Actions run of this very probe (CI run
+            # 43714719720), which is what made the colour-blind read a CI
+            # failure rather than a theory.
+            ("\x1b[2m Test Files \x1b[22m \x1b[1m\x1b[32m2 passed\x1b[39m\x1b[22m"
+             "\x1b[90m (2)\x1b[39m", 2),
+            # Plain, as a non-colouring runner emits it.
+            (" Test Files  3 passed (3)", 3),
+            # A failing mix: the pattern takes the `failed` branch too.
+            ("\x1b[2m Test Files \x1b[22m \x1b[1m\x1b[31m1 failed\x1b[39m"
+             "\x1b[22m | \x1b[1m\x1b[32m1 passed\x1b[39m\x1b[22m (2)", 1),
+        ],
+    )
+    def test_the_sgr_strip_reads_a_colour_wrapped_summary(self, raw, expected):
+        """Direct coverage for `_SGR`, which the probes above cannot give it.
+
+        Pointed out by the PR #156 review and correct: `_vitest_run` scrubs
+        `FORCE_COLOR`/`PY_COLORS` and sets `NO_COLOR=1`, so the child never
+        colours and `_SGR.sub` is a no-op on every row those probes drive. Both
+        defences were then measured to close the defect independently — each
+        single-defence mutant survived — which means the pair is pinned by the
+        rows above and the STRIP has zero coverage of its own.
+
+        That matters because the two defences fail differently: the scrub asks
+        the runner not to colour, and the strip handles a runner that colours
+        anyway (a reporter that ignores `NO_COLOR`, or a wrapper that re-adds
+        markup). This test is the strip's own pin, driven on captured bytes
+        rather than on a live runner, so it needs no `npm install` and cannot
+        be disarmed by the scrub.
+        """
+        m = _VITEST_FILES.search(_SGR.sub("", raw))
+        assert m, f"the stripped summary did not match: {raw!r}"
+        assert int(m.group(1)) == expected
+
+    def test_the_sgr_strip_does_not_eat_the_summary_text(self):
+        """The over-strip direction: only escape sequences may be removed."""
+        raw = "\x1b[2m Test Files \x1b[22m \x1b[1m\x1b[32m2 passed\x1b[39m (2)"
+        assert _SGR.sub("", raw) == " Test Files  2 passed (2)"
 
     def test_the_withdrawn_second_separator_deletes_the_scope(self, tmp_path):
         """Why a second ``--`` is not the fix — kept as the durable measurement.
