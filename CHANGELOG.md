@@ -5,6 +5,8 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-12
+
 ### Added
 
 - **The delegated review is bound to the PR's own diff, verified by a
