@@ -96,6 +96,7 @@
 - [ ] ISSUE-123: `uv` builds each checkout's `.venv` from whatever interpreter is newest at creation time, so three checkouts of one commit can test three different Pythons _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-118: main and one worktree at 3.11.13, a second worktree at 3.13.6, a series CI never exercises. ISSUE-118 removed the PATH dependency and ships VISIBILITY (every gate verdict prints its interpreter), which is a mitigation, not a closure. The obvious fix was measured WORSE and withdrawn: `.python-version` made CI's 3.12 job rebuild at 3.11 without the dev extra, so the coverage step died at exit 4 and the matrix collapsed to one series; depends on 118)_
 - [ ] ISSUE-124: Generate the plugin manifests' version from `VERSION` — `marketplace.json` has advertised 0.6.0 since the 0.7.0 release _(track: platform, P2, 0.5d — measured 2026-12-10: `VERSION` and `.claude-plugin/plugin.json` say 0.7.0 while `.claude-plugin/marketplace.json` says 0.6.0. Every release 0.3.0 through 0.6.0 bumped all three; the 0.7.0 bump `16151da` touched two and nothing checks they agree. Fix by GENERATING the derived fields from `VERSION`, not by linting them — a test that re-checks a recorded number is an issue generator; depends on none)_
 - [ ] ISSUE-125: Detect a Board / Issue-Detail disagreement — the queue dispatches from the Detail sections, so a Board-only entry is invisible to it and a Detail-only entry is invisible to every human _(track: platform, P2, 0.5d — measured 2026-12-11 in both directions on scratchpad copies: `validate_issues.py` exits 0 and names the issue in NEITHER direction. Detail without a Board line still dispatches (ISSUE-122/123 shipped in that shape for weeks and the queue saw them); a Board line without a Detail section is omitted from the queue's roster entirely. Found by falsifying this session's own unmeasured claim that the Board drives dispatch; depends on none)_
+- [ ] ISSUE-126: Resolve the canonical interpreter in `verify_checkpoint.py` and `checkpoint.sh` too — ISSUE-118 fixed `verify_gates.py` and left 12 bare `python3` call sites, three of them blocking gates _(track: platform, P1, 1d — measured 2026-12-11 on main @`ee1623c` during the ISSUE-118 review: `verify_implement_red`, `verify_implement_test` and `verify_ship_smoke` all shell `python3 -m pytest` from PATH, and `checkpoint.sh:21` is `exec python3`. Live drift on this host: `tests/test_spec_gate.py` is 5 failed / 77 passed under `/opt/homebrew/bin/python3` (3.14.7) and 83 passed under the canonical 3.11.13 — which is the episode `docs/sprint_state.md` records as a post-merge smoke failure. ISSUE-118's provenance line does not cover these paths; depends on 118)_
 
 ### Doing
 
@@ -7710,5 +7711,76 @@ A registration that exists in only one of the two sections fails `validate_issue
 
 #### Rollback
 `git revert`. Reverting restores a validator that cannot see a half-registration; nothing at runtime depends on the check, so the revert is safe and only the detection is lost.
+
+---
+
+### ISSUE-126: Resolve the canonical interpreter in `verify_checkpoint.py` and `checkpoint.sh` too — ISSUE-118 fixed `verify_gates.py` and left 12 bare `python3` call sites, three of them blocking gates
+
+> Raised by the independent review of PR #157 and then **re-measured here, where it turned out broader than reported**. ISSUE-118's scope was `scripts/verify_gates.py`, and that is what it fixed. The majority of the kit's blocking surface is in `scripts/verify_checkpoint.py`, which still resolves `python3` from PATH.
+>
+> Measured on `main` @`ee1623c`, every `"python3"` argv in `verify_checkpoint.py` with its owning verifier:
+>
+> | line | verifier | blocking? |
+> |---|---|---|
+> | 1094 | `verify_implement_red` | **yes** — the TDD RED gate |
+> | 1348, 1361 | `_run_python_tests_with_coverage` | yes (via `implement/test`) |
+> | 1579 | `verify_implement_test` | **yes** |
+> | 2261 | `verify_ship_smoke` | **yes** — the post-merge gate |
+> | 456, 1921, 1965, 2009, 2054, 2103 | the figma / visual-diff / computed-styles / layout / structural-match verifiers | auto-skip in this repo |
+> | 2134 | `verify_review_debt` | advisory |
+>
+> Plus the wrapper itself: `scripts/checkpoint.sh:21` is `exec python3 "$KIT_ROOT/scripts/verify_checkpoint.py"`, so even the verifier process is selected by PATH.
+>
+> **The drift is live on this host, not hypothetical.** `tests/test_spec_gate.py` measures **5 failed, 77 passed** under `/opt/homebrew/bin/python3` (3.14.7) and **83 passed** under the canonical `uv run --extra dev` (3.11.13). `docs/sprint_state.md` already records that exact 5-failure signature as a blocking post-merge smoke failure which the orchestrator had to override on measurement — and it came through `verify_checkpoint.py`'s path, which is to say through the paths this issue is about and NOT through the ones ISSUE-118 fixed.
+>
+> **Why ISSUE-118's mitigation does not reach here.** Its answer to the residual was visibility: every `GateResult` carries the resolved interpreter and `_run_verify_gates` prints it. `verify_checkpoint.py`'s own verifiers do not build `GateResult`s — they print their own PASS/FAIL lines — so none of them says which interpreter produced the verdict. A reader seeing `FAIL: post-merge smoke` gets no hint that the answer depends on PATH order between two unrelated Python installs.
+>
+> Not a defect in ISSUE-118: its scope was explicit and it fixed what it named. This is the rest of the surface, filed as its own carrier because a PR body is not one — the rule `scripts/verify_gates.py`'s own comment block states.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; raised by the PR #157 independent review, re-measured 2026-12-11)
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-118
+
+#### Goal
+A blocking checkpoint's verdict is a function of the repository, not of PATH order, and every such verdict says which interpreter produced it.
+
+#### Scope (In/Out)
+- In: the four blocking `python3 -m pytest` sites in `verify_checkpoint.py` (`verify_implement_red`, `_run_python_tests_with_coverage`, `verify_implement_test`, `verify_ship_smoke`); `scripts/checkpoint.sh`'s `exec python3`; printing the resolved interpreter in those verifiers' own output, since they do not go through `GateResult`.
+- Out: the auto-skipped design verifiers (figma / visual-diff / computed-styles / layout / structural-match) and the advisory debt harvester — same mechanism, no blocking consequence, and widening the change widens the risk; `verify_gates.py` (ISSUE-118 shipped it); the creation-time venv drift (ISSUE-123); making `tests/test_spec_gate.py`'s five tests pass under 3.13+ — fixing the subject to satisfy a mis-aimed instrument is the inverse of the defect, and ISSUE-118 recorded that exclusion for the same reason.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a project that declares a locked environment, when any of the four blocking sites runs, then it uses that environment's interpreter and not PATH `python3` — asserted by executing the real consumer with a PATH whose `python3` is deliberately a different version.
+- [ ] Given a project that declares **no** locked environment, when the same sites run, then they still use PATH `python3` and nothing is refused that `main` allows. This direction is the one that needs the evidence; enumerate the shapes probed.
+- [ ] Given any of the four blocking verdicts, when it is printed, then the line names the interpreter and version that produced it, on PASS as well as on FAIL.
+- [ ] Given `scripts/checkpoint.sh`, when it launches the verifier, then the interpreter it selects is the resolved one, and the header comment describes what the script actually does (it currently claims a `worktree.sh root` resolution the script does not perform).
+- [ ] Given the resolution logic, when it is reviewed, then it is the SAME code path `verify_gates.py` uses rather than a second copy — this repo's standing lesson is that a re-typed oracle diverges.
+- [ ] Given the fix, when it is mutation-tested, then reverting the resolution at each of the four sites fails at least one test per site, so no site is left unpinned.
+
+#### Implementation Notes
+- `verify_gates.resolve_interpreter` already exists and returns an `Interpreter` carrying `argv`, `provenance` and `refusal`. Import it; do not re-type it. Note the import direction — `verify_checkpoint` already imports from `verify_gates` for the gate run, so the dependency exists.
+- The `Interpreter.refusal` path needs a decision per site, not a blanket one: a refusal inside `verify_ship_smoke` blocks a merge that has already happened, which is a different cost from a refusal inside `implement/red`. State the chosen behaviour per site rather than inheriting `verify_gates.py`'s.
+- `checkpoint.sh` runs before any Python is available, so it cannot import the resolver; it needs the same ladder in shell, or it has to exec a tiny bootstrap that then re-execs. Prefer the smallest thing that removes PATH from the decision, and whatever it is, the header comment must stop describing a mechanism the file does not use.
+- `_run_python_tests_with_coverage` has two sites a few lines apart (1348, 1361) — one with coverage and one fallback. Both need it, and a test that only drives the first will leave the fallback on PATH.
+
+#### Tests
+- [ ] Per blocking site: a real-consumer run under a PATH whose `python3` is a different interpreter from the project's, asserting the project's one was used.
+- [ ] The no-declaration direction, per site, asserting no new refusal.
+- [ ] The provenance line is present on PASS and on FAIL for each of the four.
+- [ ] `checkpoint.sh` selects the resolved interpreter; the header comment matches the code.
+
+#### Rollback
+`git revert`. Reverting restores a blocking surface whose verdict depends on PATH, which is the state that already cost one overridden ship gate — so prefer narrowing the change to fewer sites over reverting it wholesale.
 
 ---
