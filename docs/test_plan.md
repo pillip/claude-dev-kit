@@ -104,9 +104,20 @@ they live here next to the command rather than in a sprint log:
    verdict from bare `python3` is a verdict about your PATH. ISSUE-118 fixed the
    gates to stop doing this; your shell is still your own problem.
 
-**The verdict is location-independent, and that is now pinned.** The suite
-returns the same pass/fail result from the main checkout and from a git worktree
-anywhere on disk, including one created outside the repository directory.
+**The verdict is location-independent, and that is now pinned — and measured,
+not asserted.** Full suite, same commit, canonical `uv run --extra dev pytest -q`:
+
+| checkout | result |
+|---|---|
+| main working directory | **2822 passed, 1 skipped, 0 failed** |
+| detached worktree OUTSIDE the repo directory | **2800 passed, 2 skipped, 0 failed** |
+| that same out-of-tree worktree, BEFORE this fix | 1 failed, 2798 passed, 2 skipped |
+
+`0 failed` is the thing that matches; the 22-case spread is the archive-glob
+effect above plus one version-gated skip, which is why the rule is to assert on
+`0 failed` and never on a total. (The PR #161 review correctly flagged the
+earlier wording here as an unmeasured absolute — it had been verified for
+`tests/test_kit_telemetry.py` only. These are the full-suite runs.)
 `TestContainmentRootDerivation::test_matches_the_oracle_in_this_checkout`
 previously failed in the out-of-tree case because it asserted
 `derived == worktree.sh root` unconditionally, while `_main_repo_root`
