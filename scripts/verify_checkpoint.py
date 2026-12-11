@@ -2049,8 +2049,12 @@ def _review_subject_bound(wt: Path, issue_id: str, content: str) -> bool:
     """ISSUE-096: the ``## Review Subject`` block, required only if delegated.
 
     The requirement is CONDITIONAL on a ``review_delegated_to_*`` receipt for
-    this issue, so a fully degraded review is not asked for counter-evidence it
-    cannot produce. Both halves reuse ``review_context`` rather than re-spelling
+    this issue **that could satisfy it** — one carrying all three of
+    ``rc.SUBJECT_FIELDS`` — so neither a fully degraded review nor a legacy
+    receipt is asked for counter-evidence it cannot produce. Until ISSUE-107
+    this docstring described that conditionality and the code below did not
+    implement it: the trigger fired on any receipt with a matching
+    ``issue_id``, event type unchecked. Both halves reuse ``review_context`` rather than re-spelling
     it: the heading detector there is fence-aware (a review note that quotes
     the heading is an illustration, never a record) and the receipt reader
     validates workspace-persisted state on read.
@@ -2076,7 +2080,29 @@ def _review_subject_bound(wt: Path, issue_id: str, content: str) -> bool:
               f"be read (reason={exc.reason}): {exc.detail}")
         return False
 
-    if not any(event.get("issue_id") == issue_id for event in receipts):
+    # ISSUE-107: the trigger is the SATISFIABLE set, consulted through the one
+    # predicate `record-subject` itself uses. It used to be `any receipt whose
+    # issue_id matches` — which did not even check `event_type`, though the
+    # docstring above said it did — so a legacy pre-ISSUE-096 receipt carrying
+    # none of the three subject fields made this gate demand `record-subject`
+    # while `record-subject` refused it at exit 2. Review step 5 forbids
+    # hand-editing the notes, so the phase was wedged with no way forward.
+    if not rc.satisfiable_delegations(receipts, issue_id):
+        # A de-refusal that left no trace would turn the wedge into an
+        # invisible weakening, so an unsatisfiable receipt is DISCLOSED. This
+        # is the stated boundary the narrowing ships inside.
+        legacy = rc.unsatisfiable_delegations(receipts, issue_id)
+        if legacy:
+            kinds = sorted({str(e.get("event_type")) for e in legacy})
+            print(
+                f"WARN: {len(legacy)} delegation receipt(s) for {issue_id} "
+                f"({', '.join(kinds)}) carry none of "
+                f"{', '.join(rc.SUBJECT_FIELDS)}, so `record-subject` cannot be "
+                f"satisfied and the {rc.SUBJECT_HEADING!r} block is NOT required "
+                f"here. The review is unverified rather than verified-clean "
+                f"(ISSUE-107); re-run the delegation through step 3.1's emit "
+                f"path to obtain a receipt that can carry counter-evidence."
+            )
         return True
     spans = rc._subject_blocks(content)
     if len(spans) != 1:

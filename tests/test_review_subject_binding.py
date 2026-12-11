@@ -1770,3 +1770,137 @@ class TestTheMatrixCarriesTheReviewTargetMeasurement:
             re.search(r"sub-agent context", feature, re.IGNORECASE)
             and re.search(r"\bSkill\b", feature)
         ), feature
+
+
+class TestTheTriggerIsTheSatisfiableSet:
+    """ISSUE-107 — the review-subject gate's trigger used to wedge the phase.
+
+    `_review_subject_bound` fired on ANY receipt whose `issue_id` matched — not
+    even checking `event_type`, though its docstring said it did — while
+    `record-subject` additionally requires a delegation event type and all three
+    of `SUBJECT_FIELDS`. The trigger set was strictly larger than the
+    satisfiable set, so the legacy pre-ISSUE-096 emit path (which writes a
+    delegation receipt carrying none of the three) made the checkpoint demand
+    `record-subject` while `record-subject` refused at exit 2. Review step 5
+    forbids hand-editing the notes, so there was no way forward.
+
+    Reproduced through the public CLI with only the verifier differing, legacy
+    receipt payload `{'pr_number': '7'}`:
+
+        main  -> False, "notes carry 0 '## Review Subject' block(s), not 1 — run
+                 `record-subject`"            (the wedge)
+        fixed -> True, with a WARN naming the unsatisfiable receipt
+
+    The narrowing is a de-refusal, which this batch's rule licenses, and the
+    disclosure is what keeps it a STATED boundary rather than a silent
+    weakening: the review is unverified, not verified-clean, and the gate says so.
+    """
+
+    NOTES = (
+        "# Review Notes — ISSUE-901\n\n"
+        "## Code Review\n\nNo findings.\n\n"
+        "## Security Findings\n\nNo findings.\n\n"
+        "## Over-Engineering\n\nNo findings.\n"
+    )
+
+    @staticmethod
+    def _receipt(event_type: str, issue: str, payload: dict) -> dict:
+        return {"event_type": event_type, "issue_id": issue, "payload": payload}
+
+    FULL = {"head_oid": "a" * 40, "diff_sha256": "b" * 64, "diff_bytes": 810}
+
+    def _bound(self, tmp_path: Path, receipts: list[dict], monkeypatch, notes=None):
+        import review_context as rc
+        import verify_checkpoint as vc
+
+        monkeypatch.setattr(rc, "_read_receipts", lambda root: receipts)
+        (tmp_path / "docs").mkdir(exist_ok=True)
+        return vc._review_subject_bound(
+            tmp_path, "ISSUE-901", self.NOTES if notes is None else notes
+        )
+
+    def test_a_legacy_receipt_no_longer_wedges_the_phase(self, tmp_path, monkeypatch, capsys):
+        legacy = self._receipt(
+            "review_delegated_to_code_review", "ISSUE-901", {"pr_number": "7"}
+        )
+        assert self._bound(tmp_path, [legacy], monkeypatch) is True
+        out = capsys.readouterr().out
+        assert "WARN" in out and "record-subject` cannot be" in out, out
+        assert "unverified rather than verified-clean" in out, out
+
+    def test_a_satisfiable_receipt_STILL_requires_the_block(self, tmp_path, monkeypatch, capsys):
+        """The arm direction. A narrowing that disarmed the gate would be worse
+        than the wedge: 'reviewed nothing' could then render as 'reviewed and
+        found nothing', which is what ISSUE-096 built this gate to prevent."""
+        good = self._receipt(
+            "review_delegated_to_code_review", "ISSUE-901", dict(self.FULL)
+        )
+        assert self._bound(tmp_path, [good], monkeypatch) is False
+        out = capsys.readouterr().out
+        assert "not 1" in out, out
+        assert "record-subject" in out, out
+
+    @pytest.mark.parametrize("missing", ["head_oid", "diff_sha256", "diff_bytes"])
+    def test_any_single_missing_field_makes_it_unsatisfiable(
+        self, tmp_path, monkeypatch, missing
+    ):
+        """All three are compared by `record-subject`, so any one of them
+        absent makes the receipt unsatisfiable — the trigger must agree."""
+        payload = {k: v for k, v in self.FULL.items() if k != missing}
+        receipt = self._receipt("review_delegated_to_code_review", "ISSUE-901", payload)
+        assert self._bound(tmp_path, [receipt], monkeypatch) is True
+
+    def test_a_non_delegation_event_does_not_trigger(self, tmp_path, monkeypatch):
+        """The undocumented half of the gap: the trigger did not check
+        `event_type` at all, so ANY event for the issue armed it."""
+        other = self._receipt("review_degraded_path_used", "ISSUE-901", dict(self.FULL))
+        assert self._bound(tmp_path, [other], monkeypatch) is True
+
+    def test_another_issues_receipt_does_not_trigger(self, tmp_path, monkeypatch):
+        other = self._receipt(
+            "review_delegated_to_code_review", "ISSUE-902", dict(self.FULL)
+        )
+        assert self._bound(tmp_path, [other], monkeypatch) is True
+
+    def test_a_satisfiable_receipt_alongside_a_legacy_one_still_requires_it(
+        self, tmp_path, monkeypatch
+    ):
+        """A mixed run must arm: the satisfiable receipt is the one that counts,
+        so the legacy sibling cannot be used to suppress the requirement."""
+        receipts = [
+            self._receipt("review_delegated_to_code_review", "ISSUE-901", {"pr_number": "7"}),
+            self._receipt("review_delegated_to_security_review", "ISSUE-901", dict(self.FULL)),
+        ]
+        assert self._bound(tmp_path, receipts, monkeypatch) is False
+
+    def test_the_block_present_satisfies_a_satisfiable_receipt(self, tmp_path, monkeypatch):
+        import review_context as rc
+
+        notes = self.NOTES + f"\n{rc.SUBJECT_HEADING}\n\nhead: deadbeef\n"
+        good = self._receipt(
+            "review_delegated_to_code_review", "ISSUE-901", dict(self.FULL)
+        )
+        assert self._bound(tmp_path, [good], monkeypatch, notes=notes) is True
+
+    def test_the_two_predicates_partition_the_delegation_receipts(self):
+        """`satisfiable` and `unsatisfiable` must not overlap and must cover
+        every delegation receipt for the issue — the gap they close was exactly
+        a set-difference nobody had written down."""
+        import review_context as rc
+
+        receipts = [
+            self._receipt("review_delegated_to_code_review", "ISSUE-901", {"pr_number": "7"}),
+            self._receipt("review_delegated_to_security_review", "ISSUE-901", dict(self.FULL)),
+            self._receipt("review_delegated_to_code_review", "ISSUE-902", dict(self.FULL)),
+            self._receipt("review_degraded_path_used", "ISSUE-901", dict(self.FULL)),
+        ]
+        sat = rc.satisfiable_delegations(receipts, "ISSUE-901")
+        unsat = rc.unsatisfiable_delegations(receipts, "ISSUE-901")
+        assert len(sat) == 1 and len(unsat) == 1
+        assert not ({id(e) for e in sat} & {id(e) for e in unsat})
+        delegations = [
+            e for e in receipts
+            if e["issue_id"] == "ISSUE-901"
+            and e["event_type"] in rc.DELEGATION_EVENT_TYPES
+        ]
+        assert len(sat) + len(unsat) == len(delegations)

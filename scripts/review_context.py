@@ -799,6 +799,66 @@ def _read_receipts(root: Path) -> list[dict]:
     return receipts
 
 
+# The three payload fields `record-subject` compares against the freshly
+# collected subject. A receipt lacking any of them can never satisfy it, which
+# is why `satisfiable_delegations` below exists (ISSUE-107).
+SUBJECT_FIELDS = ("head_oid", "diff_sha256", "diff_bytes")
+
+DELEGATION_EVENT_TYPES = frozenset(
+    f"review_delegated_to_{skill.replace('-', '_')}" for skill in DIMENSION_SKILLS.values()
+)
+
+
+def satisfiable_delegations(receipts: list[dict], issue: str) -> list[dict]:
+    """Receipts for `issue` that COULD satisfy `record-subject`.
+
+    The gate `_review_subject_bound` used to fire on any receipt whose
+    `issue_id` matched — not even checking `event_type`, though its docstring
+    said it did — while `_verified_dimensions` additionally requires a
+    delegation event type and all three `SUBJECT_FIELDS`. The trigger set was
+    therefore strictly larger than the satisfiable set, and the gap wedged the
+    review phase: the legacy pre-ISSUE-096 emit path writes a delegation event
+    with none of the three fields, so the checkpoint demanded `record-subject`
+    and `record-subject` refused with `reason=verification-missing` at exit 2.
+    Review step 5 forbids hand-editing the notes, so there was no way forward.
+
+    This is the one predicate both sides now consult, so the two cannot drift
+    apart again. It deliberately does NOT compare the field VALUES against a
+    subject — that is `_verified_dimensions`' job, and conflating "could be
+    satisfied" with "is satisfied" is how the gap opened in the first place.
+    """
+    out = []
+    for event in receipts:
+        if event.get("issue_id") != issue:
+            continue
+        if event.get("event_type") not in DELEGATION_EVENT_TYPES:
+            continue
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        if any(payload.get(field) in (None, "") for field in SUBJECT_FIELDS):
+            continue
+        out.append(event)
+    return out
+
+
+def unsatisfiable_delegations(receipts: list[dict], issue: str) -> list[dict]:
+    """Delegation receipts for `issue` that can NEVER satisfy `record-subject`.
+
+    Returned so the caller can DISCLOSE them rather than silently proceed. A
+    de-refusal that leaves no trace would turn a wedge into an invisible
+    weakening, and this batch's rule licenses a stated boundary, not an unstated
+    one.
+    """
+    satisfiable = {id(e) for e in satisfiable_delegations(receipts, issue)}
+    return [
+        event for event in receipts
+        if event.get("issue_id") == issue
+        and event.get("event_type") in DELEGATION_EVENT_TYPES
+        and id(event) not in satisfiable
+    ]
+
+
 def _verified_dimensions(receipts: list[dict], issue: str, subject: dict) -> list[str]:
     """Dimensions whose receipt matches THIS issue, head oid, bytes and digest."""
     found = []
