@@ -102,6 +102,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 from unittest.mock import patch
 
 import pytest
@@ -132,14 +133,29 @@ def scoped_arg(path: str) -> str:
 def npm_argv(*scoped: str) -> list[str]:
     """The npm argv the gate builds for a scoped RED run.
 
-    Exists so the real-vitest probe
-    (:class:`TestSecondSeparatorDeletesScopeOnRealVitest`) runs the shape the
-    gate actually sends instead of a copy that can drift away from it. The
-    structural pin still asserts the argv as a LITERAL as well — if only this
-    helper were asserted against, both sides would move together and the pin
-    would certify whatever the gate happened to build.
+    Carries route (c)'s fix on this leg: every scoped path is ``./``-prefixed,
+    the same transform :func:`scoped_arg` describes for pytest. Exactly ONE
+    ``--`` — npm's own, which is what forwards anything at all to the test
+    script.
+
+    Exists so the real-runner probes run the shape the gate actually sends
+    instead of a copy that can drift away from it. The structural pin still
+    asserts the argv as a LITERAL as well — if only this helper were asserted
+    against, both sides would move together and the pin would certify whatever
+    the gate happened to build.
     """
-    return ["npm", "test", "--", "--passWithNoTests", *scoped]
+    return ["npm", "test", "--", "--passWithNoTests",
+            *(scoped_arg(path) for path in scoped)]
+
+
+def withdrawn_npm_argv(*scoped: str) -> list[str]:
+    """The argv that shipped briefly and was WITHDRAWN: a second ``--``.
+
+    Named rather than written inline at the probe, so a measurement of the
+    withdrawn shape cannot silently become a measurement of something else —
+    the probe asserts this literal before driving it.
+    """
+    return ["npm", "test", "--", "--passWithNoTests", "--", *scoped]
 # A failing test outside `tests/`, so a project whose addopts inject this path
 # adds a failure the branch never touched. Kept DISJOINT from the scoped argv on
 # purpose: measured, pytest 8.3.4 deduplicates an addopts path that CONTAINS the
@@ -512,7 +528,10 @@ class TestRedScopeArgv:
 
         assert len(runs) == 1, runs
         assert runs[0][:2] == ["npm", "test"], runs[0]
-        assert "tests/feature.test.ts" in runs[0], runs[0]
+        # `./`-prefixed since ISSUE-114 route (c) — asserted in both spellings
+        # so a dropped prefix cannot leave this membership check vacuously true.
+        assert scoped_arg("tests/feature.test.ts") in runs[0], runs[0]
+        assert "tests/feature.test.ts" not in runs[0], runs[0]
         assert not any("pytest" in c for c in runs[0]), runs[0]
 
     def test_refuses_when_no_changed_test_file_is_runnable_by_the_runner(
@@ -3203,17 +3222,77 @@ class TestScopeSeparatorArgvShape:
 
         assert runs[0] == [
             "npm", "test", "--", "--passWithNoTests",
-            "tests/feature.test.ts",
+            "./tests/feature.test.ts",
         ], runs[0]
         # Both directions, because they fail oppositely: a re-added second
-        # separator deletes the scope, and a removed first one un-forwards
-        # `--passWithNoTests`.
+        # separator deletes the scope on vitest, and a removed first one
+        # un-forwards `--passWithNoTests`.
         assert runs[0].count("--") == 1, runs[0]
         assert runs[0].index("--") < runs[0].index("--passWithNoTests"), runs[0]
-        # Ties the literal above to the shape the real-vitest probe measures,
-        # so that probe can never certify an argv the gate stopped sending.
+        # The prefix, in both spellings, so a dropped prefix cannot leave the
+        # membership assertion vacuously true.
+        assert "./tests/feature.test.ts" in runs[0], runs[0]
+        assert "tests/feature.test.ts" not in runs[0], runs[0]
+        # Ties the literal above to the shape the real-runner probes measure,
+        # so a probe can never certify an argv the gate stopped sending.
         assert runs[0] == npm_argv("tests/feature.test.ts"), runs[0]
 
+    def test_npm_prefixes_EVERY_scoped_path_the_GATE_sends(self, tmp_path):
+        """The n>1 pin this leg did not have — driven through the GATE.
+
+        Every npm-leg pin in this module scoped exactly ONE file, so three
+        mutants were measured SURVIVING an otherwise-green module: send only
+        ``scoped[0]``, send only ``scoped[-1]``, and reverse-sort the scope. At
+        n=1 all three are no-ops. The previous review round killed this
+        branch's earlier attempt for exactly this class on the *pytest* leg;
+        the npm twin was never written, so a gate that silently dropped all but
+        one changed JS test file would have shipped green.
+
+        The first attempt at this pin drove ``npm_argv()`` — the test helper —
+        and all three mutants SURVIVED it, because they mutate the gate and the
+        helper is not the gate. That is the same hollow-guard shape the pin
+        exists to close, so it is asserted here on ``runs[0]``: what the gate
+        actually built. The three paths differ in the property under test —
+        ordinary, flag-shaped, nested — because a fixture whose elements are
+        interchangeable cannot tell "all" from "one".
+        """
+        wt = tmp_path / "wt" / "issue" / "issue-001-slug"
+        wt.mkdir(parents=True)
+        (wt / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
+        (wt / "tests").mkdir()
+        # Git-sorted order, which is the order the delta really arrives in:
+        # `-` is 0x2D, so a dash-leading path sorts BEFORE any `tests/…` one.
+        # Asserting the sorted order is what makes a reordering mutant visible;
+        # a fixture written in an order the gate never produces would compare
+        # against a list the gate cannot emit and fail for the wrong reason.
+        delta = ["-dash.test.ts", "tests/a.test.ts", "tests/sub/b.test.tsx"]
+        for rel in delta:
+            target = wt / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text('it("x", () => { expect(1).toBe(2); });\n')
+
+        runs: list = []
+        with patch.object(
+            vc, "_run",
+            side_effect=_side_effect(
+                wt, "".join(f"{rel}\n" for rel in delta), runs,
+                _mock_run(1, stdout="1 failed"),
+            ),
+        ):
+            assert vc.verify_implement_red("ISSUE-001") is True
+
+        # Exact argv, so arity, order and prefixing are all pinned at once.
+        assert runs[0] == [
+            "npm", "test", "--", "--passWithNoTests",
+            "./-dash.test.ts", "./tests/a.test.ts", "./tests/sub/b.test.tsx",
+        ], runs[0]
+        # Restated as properties so a dropped-path or reordering mutant names
+        # itself rather than failing as an opaque list mismatch.
+        assert runs[0][4:] == [scoped_arg(rel) for rel in delta], runs[0]
+        assert len(runs[0][4:]) == len(delta), runs[0]
+        assert not any(rel in runs[0] for rel in delta), runs[0]
+        # Ties the gate's shape to the helper the real-runner probes drive.
+        assert runs[0] == npm_argv(*delta), runs[0]
 
 class TestSeparatorIsANoOpOnOrdinaryInput:
     """The separator's DISARM table, driven through the real runners.
@@ -3373,116 +3452,288 @@ class TestSeparatorIsANoOpOnOrdinaryInput:
         assert dump.exists(), out
         forwarded = [line for line in dump.read_text().split("\n") if line]
         assert forwarded == [
-            "--passWithNoTests", "tests/feature.test.ts",
+            "--passWithNoTests", "./tests/feature.test.ts",
         ], dump.read_text()
         # Stated separately from the equality above so that a reintroduced
         # second separator names itself in the failure message rather than
         # showing up as an opaque list mismatch.
         assert "--" not in forwarded, dump.read_text()
+        # And that what arrives is the PREFIXED path, in both spellings: the
+        # prefix is route (c)'s whole fix on this leg, and npm is where it has
+        # to survive to reach the runner at all.
+        assert "./tests/feature.test.ts" in forwarded, dump.read_text()
+        assert "tests/feature.test.ts" not in forwarded, dump.read_text()
 
 
-_VITEST_FILES = re.compile(r"Test Files\s+(\d+) passed")
+_VITEST_FILES = re.compile(r"Test Files\s+(\d+) (?:passed|failed)")
+
+# A runner's summary line is presentation, and presentation is not ours to
+# assume. vitest emits SGR markup whenever it believes a human is watching,
+# which on GitHub Actions it does — `CI` is set and the runner exports
+# `FORCE_COLOR`. The summary then arrives as
+# `\x1b[2m Test Files \x1b[22m \x1b[1m\x1b[32m2 passed`, which the pattern
+# above cannot match, and a probe that reads 0 files out of a run that
+# executed 3 asserts the ARMED outcome for a run that was never armed.
+#
+# Measured on this module, same tree, FORCE_COLOR the only variable:
+#   plain                3 passed
+#   FORCE_COLOR=1        3 FAILED, every row Ran(files=0)
+#
+# Both defences ship, because they fail in different directions: the env
+# scrub asks the runner not to colour (and a runner that honours NO_COLOR
+# never produces the markup), and the strip handles a runner that colours
+# anyway. This is the remedy `docs/review_notes/ISSUE-103.md` already
+# prescribed for the pytest leg — `--color=no` plus stripping as belt-and-
+# braces — applied to the leg that did not get it. The pytest leg has carried
+# a forced-colour pin since ISSUE-103; this leg shipped without its sibling,
+# and that asymmetry is what let the defect through.
+_SGR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+# The same vars `_run_red_checkpoint` clears, for the same reason: a developer
+# shell that exports one of them must not silently move a control row.
+_COLOUR_VARS = ("FORCE_COLOR", "PY_COLORS", "NO_COLOR")
+
+_DEFAULT_JS_PROBE_TIMEOUT = 300
+
+
+def _js_probe_timeout() -> int:
+    """Timeout for the real-JS-runner probes, in seconds.
+
+    Env-configurable rather than hard-coded: a cold npm cache on a slow link
+    exceeds any fixed budget, and this repo's own lesson is that a hard-coded
+    subprocess timeout must be sized to the real workload AND overridable.
+    Reads ``KIT_JS_PROBE_TIMEOUT``; unset, non-numeric or non-positive values
+    fall back to the default, and the name is printed in the failure message
+    it remediates.
+    """
+    try:
+        value = int(os.environ.get("KIT_JS_PROBE_TIMEOUT", ""))
+    except ValueError:
+        return _DEFAULT_JS_PROBE_TIMEOUT
+    return value if value > 0 else _DEFAULT_JS_PROBE_TIMEOUT
 
 
 def _vitest_project(tmp_path: Path) -> Path:
-    """A real vitest project with TWO passing test files.
+    """A real vitest project with THREE passing test files.
 
-    Both files pass on purpose. Scope deletion is invisible when the
-    out-of-scope file fails — the runner then exits non-zero for a reason the
-    gate can legitimately see. It shows up only in *how many files ran*, so
-    this probe reads vitest's own ``Test Files N passed`` line.
+    All three pass on purpose. Scope loss is invisible when an out-of-scope
+    file fails — the runner then exits non-zero for a reason the gate may
+    legitimately see. It shows up only in *how many files ran*, so these
+    probes read vitest's own ``Test Files N`` line.
 
-    Skips rather than fails when vitest cannot be installed: the install is the
-    one part of this probe that needs a registry or a warm npm cache. The
-    skip cannot hide a regression, because every assertion below is anchored to
-    an unscoped control run measured in the same project — if vitest did not
-    really run, the control does not report two files and the test fails.
+    One file is named ``-dash.test.ts`` and lives at the PROJECT ROOT, so the
+    argument the runner receives is itself flag-shaped. That placement is the
+    whole fixture: an earlier version of this probe put the dash file under
+    ``tests/``, which makes the argument ``tests/-dash.test.ts`` — not
+    flag-shaped — so every armed row came back identical to the disarm rows
+    and the probe measured nothing while looking thorough.
+
+    Skips rather than fails when vitest cannot be installed: the install is
+    the one part that needs a registry or a warm npm cache. The skip cannot
+    hide a regression, because every assertion below is anchored to an
+    unscoped control measured in the same project — if vitest did not really
+    run, the control does not report three files and the test fails.
     """
     if shutil.which("npm") is None:
         pytest.skip("npm is not installed; this probe needs the real runner")
 
     project = tmp_path / "vitest-project"
-    (project / "tests").mkdir(parents=True)
+    project.mkdir(parents=True)
     (project / "package.json").write_text(
         '{"name": "p", "version": "1.0.0", "scripts": {"test": "vitest run"}}'
     )
-    for name in ("a", "b"):
-        (project / "tests" / f"{name}.test.ts").write_text(
+    for name in ("plain", "-dash", "deep"):
+        (project / f"{name}.test.ts").write_text(
             'import { test, expect } from "vitest";\n'
-            f'test("{name}", () => {{ expect(1).toBe(1); }});\n'
+            'test("x", () => { expect(1).toBe(1); });\n'
         )
+    timeout = _js_probe_timeout()
     install = subprocess.run(
         ["npm", "install", "--prefer-offline", "--no-audit", "--no-fund",
          "--silent", "vitest@3"],
-        cwd=project, capture_output=True, text=True, timeout=300,
+        cwd=project, capture_output=True, text=True, timeout=timeout,
     )
     if install.returncode != 0:
         pytest.skip(
-            "vitest could not be installed (no registry and no warm cache):\n"
+            "vitest could not be installed (no registry and no warm cache; "
+            f"raise KIT_JS_PROBE_TIMEOUT above {timeout}s if it timed out):\n"
             + (install.stderr or install.stdout)[-400:]
         )
     return project
 
 
-def _vitest_files_ran(project: Path, argv: list[str]) -> int:
-    """Run ``argv`` in ``project`` and return how many test FILES vitest ran."""
-    r = subprocess.run(
-        argv, cwd=project, capture_output=True, text=True, timeout=300,
-    )
-    out = r.stdout + r.stderr
-    m = _VITEST_FILES.search(out)
-    assert m, f"vitest printed no Test Files summary:\n{out}"
-    return int(m.group(1))
+class Ran(NamedTuple):
+    """How many test files ran, and the argv that was actually executed.
 
-
-class TestSecondSeparatorDeletesScopeOnRealVitest:
-    """Why the second ``--`` was withdrawn — measured at the real consumer.
-
-    The withdrawn reasoning was that a second separator is inert on ordinary
-    input and protective on dash-leading input, and it was argued through
-    ``util.parseArgs``. That was the wrong oracle: nothing in the gate ever
-    hands its argv to ``parseArgs``. It hands it to a JS test runner, and on
-    the runner the second separator is not inert — vitest treats everything
-    after it as *not* a file filter, so the scope is **deleted** and the whole
-    suite runs.
-
-    That turns the npm leg into a certified FALSE RED: the leg has
-    ``no_run_codes = ()`` and ``attributes_failures = False``, so a non-zero
-    exit from an unrelated file certifies the TDD RED phase while the branch's
-    own new test passes. The printed line then names a scope that was
-    discarded — a false pass outside SPEC-103's declared property.
-
-    The three measurements are asserted against each other rather than against
-    hard-coded counts alone, so the probe states a *relation* ("scoped runs
-    fewer files than unscoped") that stays meaningful if the fixture grows.
+    The argv is returned rather than assumed, because the probes below assert
+    on it. An earlier version built each row's argv, asserted its literal, and
+    then passed it to a helper that returned only a count — so a mutant that
+    swapped the argv at the CALL left every assertion true while the row no
+    longer measured its own subject. Two such mutants survived the whole
+    module. Returning the executed argv is what makes "this row drove the
+    withdrawn shape" checkable instead of merely intended.
     """
 
-    def test_one_separator_honours_the_scope_and_two_delete_it(self, tmp_path):
+    files: int
+    argv: list[str]
+
+
+def _vitest_run(project: Path, argv: list[str]) -> Ran:
+    """Run ``argv`` in ``project``; report files executed and the argv used.
+
+    A run that aborts before executing anything prints no summary at all, and
+    that is a distinct outcome from "ran zero of three" — so ``files`` is 0
+    rather than an exception, and the callers assert which of the three
+    outcomes they expect.
+
+    That soft 0 is exactly why the colour handling below is load-bearing
+    rather than cosmetic: an unreadable summary is indistinguishable from
+    "aborted before running anything", so a colouring runner does not crash
+    these probes, it silently converts every row to the armed outcome. See
+    ``_SGR``.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in _COLOUR_VARS}
+    env["NO_COLOR"] = "1"
+    r = subprocess.run(
+        argv, cwd=project, capture_output=True, text=True,
+        timeout=_js_probe_timeout(), env=env,
+    )
+    out = _SGR.sub("", r.stdout + r.stderr)
+    m = _VITEST_FILES.search(out)
+    return Ran(int(m.group(1)) if m else 0, list(argv))
+
+
+class TestRouteCIsClosedOnTheNpmLegAtTheRealRunner:
+    """Route (c)'s npm half, driven through real vitest in both directions.
+
+    The shipped fix is a ``./`` prefix on every scoped path — the SAME
+    transform the pytest leg takes. This class exists because two earlier
+    answers on this leg were both wrong, and each was wrong for a reason only
+    a real runner could show:
+
+    * A second ``--`` was argued from node's ``util.parseArgs``, which honours
+      separators by specification. Measured at the runner it **deletes** the
+      scope on vitest, so the whole suite runs and an unrelated failure
+      certifies the TDD RED phase while the branch's own new test passes.
+    * Withdrawing it and DISCLOSING route (c) as an open over-refusal was
+      wrong in the other direction: measured, the bare dash-leading argument
+      makes vitest abort with ``Expected a single value for option -t`` having
+      run NOTHING, which this leg also certifies as RED, because it has
+      ``no_run_codes = ()`` and ``attributes_failures = False``. The residual
+      was fail-OPEN, not fail-closed as the disclosure claimed.
+
+    So the armed row is what decides this leg, and it is pinned here rather
+    than reasoned about.
+    """
+
+    def test_the_shipped_prefix_honours_a_flag_shaped_scope(self, tmp_path):
         project = _vitest_project(tmp_path)
-        scoped_file = "tests/a.test.ts"
 
-        unscoped = _vitest_files_ran(project, ["npm", "test"])
-        gate = _vitest_files_ran(project, npm_argv(scoped_file))
-        disarmed = _vitest_files_ran(
-            project,
-            ["npm", "test", "--", "--passWithNoTests", "--", scoped_file],
+        unscoped = _vitest_run(project, ["npm", "test"])
+        # Fixture pin: vitest really ran and the project really has three
+        # files. Without it a one-file fixture makes every count below equal
+        # and the assertions hold vacuously.
+        assert unscoped.files == 3, unscoped
+        assert unscoped.argv == ["npm", "test"], unscoped.argv
+
+        armed_shipped = _vitest_run(project, npm_argv("-dash.test.ts"))
+        armed_bare = _vitest_run(
+            project, ["npm", "test", "--", "--passWithNoTests", "-dash.test.ts"]
         )
 
-        # Fixture pin: vitest really ran, and the project really has two files.
-        # Without this, a one-file fixture would make every count below equal
-        # and the assertions would hold vacuously.
-        assert unscoped == 2, unscoped
+        # Each row asserts the argv it DROVE, so swapping a row's argv at the
+        # call site fails here instead of silently disarming the row.
+        assert armed_shipped.argv == [
+            "npm", "test", "--", "--passWithNoTests", "./-dash.test.ts",
+        ], armed_shipped.argv
+        assert armed_bare.argv == [
+            "npm", "test", "--", "--passWithNoTests", "-dash.test.ts",
+        ], armed_bare.argv
 
-        # The shape the gate sends scopes correctly.
-        assert gate == 1, f"the gate's own argv ran {gate} files, not 1"
-
-        # The withdrawn shape does not scope at all — it is byte-equivalent in
-        # effect to running no scope, which is the defect.
-        assert disarmed == unscoped, (
-            f"second separator ran {disarmed} files, unscoped ran {unscoped}"
+        # The fix: the flag-shaped path is scoped, not consumed as an option.
+        assert armed_shipped.files == 1, (
+            f"the shipped argv ran {armed_shipped.files} files, not 1"
         )
-        assert gate < disarmed, (gate, disarmed)
+        # And the unfixed form really is broken, so the pin above is not
+        # measuring something that would pass either way. vitest aborts before
+        # running anything here, which is why this is 0 and not 3.
+        assert armed_bare.files != 1, armed_bare
+        assert armed_bare.files < armed_shipped.files, (armed_bare, armed_shipped)
 
+    def test_the_prefix_changes_nothing_on_ordinary_paths(self, tmp_path):
+        """The disarm direction: no refusal is added to work that passes today."""
+        project = _vitest_project(tmp_path)
+
+        assert _vitest_run(project, ["npm", "test"]).files == 3
+
+        for path in ("plain.test.ts", "deep.test.ts"):
+            bare = _vitest_run(
+                project, ["npm", "test", "--", "--passWithNoTests", path]
+            )
+            shipped = _vitest_run(project, npm_argv(path))
+            assert bare.argv[-1] == path, bare.argv
+            assert shipped.argv[-1] == f"./{path}", shipped.argv
+            assert bare.files == 1, (path, bare)
+            assert shipped.files == bare.files, (path, shipped, bare)
+
+    @pytest.mark.parametrize("var", ["FORCE_COLOR", "PY_COLORS"])
+    def test_a_colouring_runner_does_not_disarm_these_probes(self, tmp_path, var):
+        """The sibling the pytest leg has carried since ISSUE-103.
+
+        This is the arm direction for the PROBE rather than for the gate, and
+        it is the one that matters here: ``_vitest_run`` reports an unreadable
+        summary as ``files=0``, which is also the armed outcome, so a runner
+        that colours its output converts every row in this class to a pass for
+        the wrong reason. Measured before the fix, FORCE_COLOR the only
+        variable: 3 passed plain, 3 FAILED with ``Ran(files=0)`` on every row.
+
+        The vector needs no project cooperation — GitHub Actions exports
+        ``FORCE_COLOR`` on its own — which is why it reached CI on a module
+        that was green on three developer hosts.
+        """
+        project = _vitest_project(tmp_path)
+        os.environ[var] = "1"
+        try:
+            unscoped = _vitest_run(project, ["npm", "test"])
+            scoped = _vitest_run(project, npm_argv("plain.test.ts"))
+        finally:
+            del os.environ[var]
+
+        # The control is what proves the summary was READ, not merely absent:
+        # three files is unreachable from an unparsed stream.
+        assert unscoped.files == 3, (
+            f"{var}=1 made vitest's summary unreadable: {unscoped}"
+        )
+        assert scoped.files == 1, (f"{var}=1", scoped)
+
+    def test_the_withdrawn_second_separator_deletes_the_scope(self, tmp_path):
+        """Why a second ``--`` is not the fix — kept as the durable measurement.
+
+        The withdrawn argv is built by a NAMED helper, and the row asserts the
+        argv it executed rather than a literal it merely constructed. An
+        earlier version did the latter: a mutant that replaced this row's argv
+        with the unscoped one survived the whole module, because the literal
+        assertion still held while the row no longer drove the withdrawn shape
+        at all. The three rows collapsed to two and the class stopped measuring
+        the thing it is named for.
+        """
+        project = _vitest_project(tmp_path)
+
+        unscoped = _vitest_run(project, ["npm", "test"])
+        shipped = _vitest_run(project, npm_argv("plain.test.ts"))
+        deleted = _vitest_run(project, withdrawn_npm_argv("plain.test.ts"))
+
+        assert deleted.argv == [
+            "npm", "test", "--", "--passWithNoTests", "--", "plain.test.ts",
+        ], deleted.argv
+        assert deleted.argv.count("--") == 2, deleted.argv
+        assert shipped.argv.count("--") == 1, shipped.argv
+
+        assert unscoped.files == 3, unscoped
+        assert shipped.files == 1, shipped
+        # Scope deleted: the effect is identical to sending no scope at all.
+        assert deleted.files == unscoped.files, (deleted, unscoped)
+        assert shipped.files < deleted.files, (shipped, deleted)
 
 class TestScopeEnforcementFrameForAddopts:
     """Routes (a) and (b) — ALREADY CLOSED, pinned in the ENFORCEMENT frame.

@@ -105,8 +105,9 @@ on ordinary input.
 > The last item in Open Questions — "the npm separator is unmeasured against real JS runners" —
 > is therefore **resolved, against this section**. It was filed as a residual to measure later; the
 > measurement arrived during review and disqualified the decision it was a residual of. The
-> repair, and the half of route (c) that is consequently disclosed rather than fixed, are in
-> *Route (c) — the npm half* below.
+> The repair is in *Route (c)* below. Note that the FIRST repair recorded there — withdrawing the
+> separator and disclosing the route as open — was also wrong, in the opposite direction; what
+> ships is a `./` prefix on both argvs.
 >
 > What generalises: "the separator is forwarded" and "the separator is honoured" are different
 > claims about different programs, and only the first was measured at the real consumer. A
@@ -338,6 +339,16 @@ boundary.
 
 **Chosen: Option B**
 
+> **AMENDMENT — 2026-11-15.** Option B's *Approach* text, below under `## Options`, says route (c)
+> is fixed by "a `--` separator before the scope splat on both argvs". **Neither leg takes a `--`.**
+> Both take a `./` prefix on every scoped path, for reasons measured per leg and recorded in the
+> route (c) subsection below: on pytest the separator ADDS a refusal, and on npm it DELETES the
+> scope. Option B's *decision* — fix route (c) on both argvs, decline route (d) with its
+> measurement, stop claiming an uncomputed scope — is unchanged and is what ships. Only its
+> mechanism moved. `## Options` is left as written, because the comparison that produced the
+> decision is a record of what was known then; the per-route subsections under this heading are the
+> current dispositions and are dated.
+
 Per route, in writing:
 
 ### Route (a) — `addopts` injecting an extra test path: **ALREADY CLOSED** (no new production code)
@@ -360,28 +371,59 @@ arguments were the branch's own changed test files exited non-zero") genuinely h
 
 ### Route (c) — the dash-leading filename argv injection: **FIXED on pytest, DISCLOSED on npm**
 
-> **AMENDMENT — 2026-11-15, part 2 of 2: the npm half.** The second `--` is **withdrawn**. Route
-> (c)'s JS half ships **disclosed, not fixed** — which is exactly `main`'s behaviour.
+> **AMENDMENT — 2026-11-15, part 2 of 2, revision 2: the npm half is FIXED, by the same transform
+> as the pytest half.** What ships is a `./` prefix on every scoped path on **both** argvs. The
+> second `--` is withdrawn and so is the disclosure that briefly replaced it.
 >
-> C2's amendment carries the measurement: on vitest 3.2.7 the second separator deletes the scope,
-> so the whole suite runs and an unrelated failure certifies RED while the branch's own new test
-> passes. The withdrawn fix was therefore not a partial fix with a residual — it **introduced a
-> defect strictly worse than the one it closed**, and on the leg that cannot detect it
+> This section has now been wrong twice, in opposite directions, and both errors are kept because
+> the pair is the lesson: **a conforming stand-in oracle can only confirm your hypothesis, and a
+> residual's direction is a measurement, not an inference.**
+>
+> **Revision 1 shipped a second `--`.** C2's amendment carries why it is wrong: on vitest 3.2.7 the
+> second separator deletes the scope, so the whole suite runs and an unrelated failure certifies
+> RED while the branch's own new test passes. It was not a partial fix with a residual — it
+> introduced a defect strictly worse than the one it closed, on the leg that cannot detect it
 > (`no_run_codes = ()`, `attributes_failures = False`).
 >
-> Two repairs were admissible and the alternative is recorded because it is not obviously wrong:
-> make the separator **conditional** on `any(p.startswith("-") for p in scoped)`, keeping it only
-> where route (c) actually applies. It is **rejected**: it reintroduces scope deletion in precisely
-> the dash-leading case route (c) is about, so it converts a visible shrink into an invisible
-> widening exactly when the route fires. Trading a fail-closed over-refusal for a fail-open false
-> pass is the wrong direction whatever the frequency, because **a declaration can license a false
-> pass inside a stated boundary, and it can never license blocking legitimate work** — and here the
-> conditional form takes the licensable side away.
+> **Revision 1's withdrawal then DISCLOSED route (c)'s JS half as a "fail-CLOSED over-refusal …
+> identical to `main`". That disclosure was measured FALSE, in the fail-OPEN direction.** The bare
+> dash-leading argument does not shrink the set and let the survivors go green; measured at three
+> real runners with the dash file at the project root so the argument itself is flag-shaped:
 >
-> So the npm leg keeps **one** separator, npm's own, which is what forwards `--passWithNoTests` at
-> all. A dash-leading JS test filename remains able to shrink the requested set on the npm leg;
-> that is a fail-CLOSED over-refusal, visible in the gate's output, identical to `main`, and it is
-> what the first Open Question below now carries.
+> | runner | bare `-dash.test.*` (what revision 1 disclosed as safe) | `./-dash.test.*` (what ships) |
+> |---|---|---|
+> | vitest 3.2.7 | exit 1, **0 files ran** — CLI aborts, `Expected a single value for option -t` | exit 0, **1 file** — honoured |
+> | jest 29.7.0 | exit 0, **3 of 3 ran** — scope **deleted** | exit 0, **1 file** — honoured |
+> | mocha 10.8.2 | `Error: No test files found`, **0 ran** | **1 passing** — honoured |
+>
+> Every one of those rows is certified as a genuine RED by this leg. So the disclosure described a
+> refusal where the behaviour is a false pass, and **a disclosure that is wrong in the fail-open
+> direction licenses nothing** — the governing asymmetry only ever licenses a false pass *inside a
+> stated boundary*, and this boundary asserted the opposite.
+>
+> **Three repairs existed, not the two revision 1 recorded.** That miscount is itself the defect
+> worth naming: the third was the transform this same change already applies on the other leg.
+>
+> * **(a) a conditional second `--`**, gated on `any(p.startswith("-") for p in scoped)`.
+>   **Rejected** — but not for the reason first recorded. Measured: on vitest 3.2.7 and 1.6.1 the
+>   second separator deletes the scope, so the conditional form reintroduces deletion in precisely
+>   the case route (c) is about. On **jest 29.7.0 it honours the scope (1 of 3)**, so the earlier
+>   generalisation from vitest to "JS runners" was wrong in the same way C2's `parseArgs` argument
+>   was wrong. The conclusion survives its broken reason; the reason is corrected here so the
+>   record does not suppress a repair that is measurably correct on jest.
+> * **(b) withdraw and disclose.** Shipped briefly, withdrawn: the disclosure's direction was
+>   backwards, per the table above.
+> * **(c) `./`-prefix the scope — what ships.** Every disarm row (`plain`, `deep`, nested) is
+>   byte-identical in effect to the pre-fix argv on all three runners, so no refusal is added; every
+>   armed row above is closed. It is a de-refusal or a no-op everywhere measured, which is this
+>   SPEC's own stated invariant for the route.
+>
+> **Still open on this leg, and NOT closed by the prefix:** the gate injects `--passWithNoTests`,
+> which is jest-specific. Measured on mocha 10.8.2 with a bare `mocha` script, that flag alone
+> destroys the scope — `./-dash.test.js` runs `1 passing` without it and errors with
+> `No test files found` with it — so a mocha project's RED leg can be certified off a run that
+> executed nothing, dash-leading or not. That is a different route from (c), it predates this
+> change, and it is carried by its own Open Question below.
 >
 > **AMENDMENT — 2026-11-15, part 1 of 2: the pytest half.** The pytest leg does **not** take a `--`
 > separator either. The decision below is superseded for pytest.
@@ -502,9 +544,13 @@ driving the gate's exact argv (`npm run <s> -- --passWithNoTests -- tests/featur
 | `node report.js \| cat` | **scope never reached the runner** |
 
 So four ordinary script shapes delete the scope. (This table was measured against the argv with the
-second `--`, which is now withdrawn; the rows are unaffected — the shapes discard the *whole*
-appended tail, so dropping one token from that tail changes nothing here. The withdrawal does
-remove the sentence this paragraph originally ended with, "and the second `--` this Decision adds
+second `--`, which is now withdrawn. The four load-bearing rows are unaffected — those shapes
+discard the *whole* appended tail, so dropping one token from it changes nothing — but the table's
+**control row is not**: re-measured under the shipped argv, `node report.js` receives
+`ARGC=2 ["--passWithNoTests","./tests/feature.test.ts"]` rather than the `ARGC=3` with a bare `--`
+printed above. An earlier version of this parenthesis said flatly that "the rows are unaffected",
+which was an unmeasured re-derivation of exactly the kind this SPEC is about. The withdrawal also
+removes the sentence this paragraph originally ended with, "and the second `--` this Decision adds
 goes with it".) Because the npm branch has `no_run_codes = ()` and
 `attributes_failures = False`, the resulting **unscoped whole-suite run certifies RED off any
 standing failure**.
@@ -542,7 +588,11 @@ same defect: this issue's class recurred three times, each time as a newly intro
   which the fork point is recoverable, which `fetch-depth: 1` is not.
 - **The gate still REQUESTS a scope.** Routes (a) and (b) are closed by a downstream filter that
   SPEC-103 declines as evidence, so the closure is monotone: it removes PASSes and never proves the
-  executed set. Route (c) is the only route whose *argv* is now sound.
+  executed set. Route (c) is the only route whose *argv* is now sound — on **both** legs since the
+  2026-11-15 revision, by the same `./` prefix. (As first written this bullet meant pytest only,
+  while the npm leg carried a second `--`; that separator is withdrawn and the npm argv is now
+  sound in the same sense. The npm leg still has a SEPARATE open route, the injected
+  `--passWithNoTests`, which is about a flag the gate adds and not about the scope's spelling.)
 - **C5's residual survives `--`.** pytest's `consider_preparse` has no `--` awareness, so a scoped
   path of the shape `-p no:<essential-plugin>/…` still raises a `UsageError` at exit 4, which the
   gate refuses as a no-run code. Fail-closed, inside the declared boundary, measured not assumed,
@@ -584,9 +634,10 @@ No data migrates and nothing is deployed, enabled or disabled. The steps, all in
 
 1. Write this SPEC at `docs/specs/SPEC-114.md`, `Status: accepted`.
 2. `scripts/verify_checkpoint.py`, inside `verify_implement_red` only: prefix every scoped path with
-   `./` on the pytest argv and leave the npm argv's single separator alone — the two amendments
-   under *Route (c)* replace this step's original text, which was "add `--` before `*scoped` on the
-   pytest argv and a second `--` before `*scoped` on the npm argv"; derive the
+   `./` on **both** argvs, and leave npm's single separator alone. This step's text has been
+   rewritten twice as the route (c) amendments landed; it originally read "add `--` before
+   `*scoped` on the pytest argv and a second `--` before `*scoped` on the npm argv", and then
+   briefly "prefix on pytest, leave npm alone". Both are superseded; derive the
    merge-base-anchored flag once from the post-rescue base and print the unverified-scope disclosure
    once, upstream of the first verdict that rests on the delta; extend the hazard note's
    scope-enforcement bullet to name all four routes and their dispositions.
@@ -661,17 +712,38 @@ precisely what its carrier must contain.
       deferred: a residual whose outcome can falsify the decision is not a residual, it is an
       unmeasured premise. That is the generalisable half, and it is a candidate review lesson.
 
-- [ ] **Route (c)'s npm half is DISCLOSED, not fixed.** A dash-leading JS test filename can shrink
-      the requested set on the npm leg; the surviving subset goes green and the gate refuses with a
-      false reason. This is fail-CLOSED, visible in the gate's output, and identical to `main` — it
-      is an over-refusal, so it may **not** be declared away. The carrier must (i) hold the
-      per-runner matrix, measuring **jest and mocha** as well as vitest, for both directions —
-      does a dash-leading path shrink the set, and does any available construct protect it without
-      deleting the scope; (ii) record the conditional-separator form as **rejected with its reason**
-      so it is not re-proposed as novel; and (iii) treat any candidate fix as needing its own
-      armed-direction run at the real consumer, not a disarm row and not a stand-in parser — that
-      substitution is what produced this amendment. Owner: team-lead, by: batched carrier filing
-      after this ships.
+- [x] **Route (c)'s npm half is DISCLOSED, not fixed.** ~~A dash-leading JS test filename can shrink
+      the requested set on the npm leg … This is fail-CLOSED … identical to `main`.~~ **CLOSED
+      2026-11-15, and the disclosure it replaced was measured FALSE.** The per-runner matrix this
+      item asked for was produced, and it refuted the item's own premise: the residual is
+      fail-OPEN, not fail-closed (vitest aborts having run nothing; jest runs all three files;
+      mocha errors having run nothing — each certified as a genuine RED by this leg). The route is
+      now **fixed** by `./`-prefixing the scope, measured closed on vitest 3.2.7, jest 29.7.0 and
+      mocha 10.8.2 with every disarm row byte-identical. See *Route (c)* above.
+
+      The item was filed as a residual to carry. What it actually carried was a claim about a
+      direction nobody had measured, in a disclosure written to apply the lesson that disclosures
+      must be measured. The useful generalisation is the same one C2's amendment reaches by a
+      different road: **the admissible-repair list is itself a claim.** This item recorded two
+      repairs as the available set; the third was the transform the same change already applied on
+      the other leg, and enumerating options is exactly where an author's blind spot becomes the
+      record's blind spot.
+
+- [ ] **The gate injects `--passWithNoTests`, which is jest-specific, and on mocha it destroys the
+      scope by itself.** Measured, mocha 10.8.2, bare `mocha` script, no config: `./-dash.test.js`
+      runs `1 passing` without the flag and fails with `Error: No test files found: "test"` with it
+      — mocha consumes the unknown option and the positional with it, so the run executes nothing.
+      Because this leg has `no_run_codes = ()` and `attributes_failures = False`, that certifies the
+      TDD RED phase off a run that tested nothing, on **every** mocha project, dash-leading or not.
+      This is a different route from (c), it predates this change, and `./`-prefixing does not
+      touch it. The carrier must (i) measure, per runner, what the flag does when the runner does
+      not recognise it — jest consumes it as intended, vitest accepts it, mocha destroys the scope,
+      and anything else is unmeasured; (ii) decide whether the gate should probe for the runner
+      before injecting a runner-specific flag, noting that *omitting* the flag re-opens the
+      "no tests matched" exit that the flag exists to suppress, so the fix has a refusal direction
+      of its own and needs its own disarm run; and (iii) treat the mocha row as the armed direction
+      — a probe that only exercises jest will confirm the flag is harmless, which is the error this
+      SPEC has now made twice. Owner: team-lead, by: batched carrier filing after this ships.
 - [ ] **The scope-enforcement closure for (a) and (b) is monotone only.** If the branch's own test
       also fails, the gate passes with an executed set wider than the requested set. The carrier
       must state the construction (project `addopts` inject an extra path AND the branch's test

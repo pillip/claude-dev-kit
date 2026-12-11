@@ -1103,11 +1103,15 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     #    is MONOTONE, so if the branch's own test also fails the gate passes
     #    with an executed set still wider than the requested one, which is
     #    inside SPEC-103's declared boundary. (c) a dash-leading filename
-    #    consumed as a flag — FIXED on BOTH argvs: the npm leg by the second
-    #    `--` above, the pytest leg by `./`-prefixing every scoped path (the
-    #    tables sit with the pytest argv above). The `--` separator was
-    #    REJECTED for pytest, measured, because it adds a refusal there; the
-    #    prefix adds none. (d) a shallow clone's two-dot
+    #    consumed as a flag — FIXED on BOTH argvs, both by the SAME transform:
+    #    every scoped path is `./`-prefixed. Measured per leg: on pytest a `--`
+    #    separator was REJECTED because it ADDS a refusal there, and on npm a
+    #    second `--` was shipped and WITHDRAWN because it deletes the scope on
+    #    vitest; the prefix adds no refusal on either and closes the armed row
+    #    on pytest, vitest 3.2.7, jest 29.7.0 and mocha 10.8.2. The npm leg
+    #    keeps a separate OPEN route the prefix does not touch: the
+    #    jest-specific `--passWithNoTests` the gate injects destroys the scope
+    #    on mocha by itself. (d) a shallow clone's two-dot
     #    diff — DECLINED, because both candidate fixes were measured to refuse
     #    legitimate work, and disclosed instead by the UNVERIFIED-scope line
     #    above. Full reasoning in docs/specs/SPEC-114.md, whose route (c)
@@ -1118,8 +1122,8 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     #    forwarded argv to the END of the script STRING before handing it to a
     #    shell, and the gated party owns that string. `"test": "jest #"`,
     #    `"jest; true"`, `"jest && true"` and `"jest | cat"` all deliver
-    #    ARGC=0 — the scope, and the `--` above with it, is deleted before the
-    #    runner sees it. Because this branch has no `no_run_codes` and requires
+    #    ARGC=0 — the whole forwarded tail, scope included, is deleted before
+    #    the runner sees it. Because this branch has no `no_run_codes` and requires
     #    no attribution, the resulting UNSCOPED whole-suite run then certifies
     #    RED off any standing failure. It is inside SPEC-103's declared
     #    "requested, not enforced" boundary and PRE-DATES this pass, which is
@@ -1148,55 +1152,66 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     if has_js and js_scoped:
         runner = "npm test"
         scoped = js_scoped
-        # The SECOND `--` is ISSUE-114 route (c) on the JS leg. The first one
-        # belongs to npm (it is what forwards anything at all to the test
-        # script); the second belongs to the script's own parser. Measured, npm
-        # 9.8.1 / node v18.18.0: npm forwards it verbatim and in position
-        # (`ARGC=4 … ARG2=[--]`), and node's own `util.parseArgs` goes from
-        # dropping a dash-leading scope path entirely — shredded into 22
-        # single-character boolean flags — to keeping it as a positional. On
-        # ordinary input the two forms parse identically, so this adds no
-        # refusal. jest/vitest/mocha were NOT measured; see docs/specs/SPEC-114.md.
+        # ISSUE-114 route (c) on the JS leg: every scoped path is `./`-prefixed,
+        # the SAME transform the pytest leg below takes, so a flag-shaped
+        # filename cannot be consumed as an option. The single `--` belongs to
+        # npm — it is what forwards anything at all to the test script — and
+        # there is no second one.
         #
-        # The second separator was SHIPPED here and is now REMOVED. Route (c)'s
-        # JS half is DISCLOSED as open instead — repair (b) of the two the
-        # ISSUE-114 review named.
+        # Measured at three real runners, fixture of three passing test files
+        # with the dash file at the PROJECT ROOT so the argument itself is
+        # flag-shaped (a probe that puts it under `tests/` arms nothing and was
+        # itself a hollow measurement on the way here):
         #
-        # The reasoning it replaces is preserved because its shape is the
-        # lesson: it argued that the only PASS→REFUSE would need the separator
-        # to make a failing run exit ZERO, i.e. to REMOVE scope rather than add
-        # an argument, and then concluded "that direction is reasoned, not
-        # measured, because no real JS runner is installed on the deciding
-        # host." node v18.18.0 and npm 9.8.1 WERE installed. One `npm install`
-        # measured it, and it is exactly what happens:
+        #   runner          ARMED bare          ARMED `./`      DISARM `./`
+        #   vitest 3.2.7    exit 1, 0 ran       exit 0, 1 ran   identical
+        #                   (CLI aborts:        — honoured      to bare
+        #                   "Expected a single
+        #                   value for option
+        #                   -t")
+        #   jest 29.7.0     exit 0, 3 ran       exit 0, 1 ran   identical
+        #                   (scope DELETED)     — honoured
+        #   mocha 10.8.2    "No test files      1 passing       identical
+        #                   found", 0 ran       — honoured
         #
-        #   vitest 3.2.7 and 1.6.1, branch's own new test PASSES, `main`
-        #   carrying one standing unrelated failure:
-        #     main             FAIL: RED phase — tests passed but should fail
-        #                      exit 1  (correct)
-        #     with second `--` PASS: RED phase — the branch's own tests fail as
-        #                      expected (exit 1)  <- FALSE RED
-        #   `Test Files 1 failed | 1 passed (2)` versus the base's
-        #   `1 passed (1)`: the separator DELETES the scope and the whole suite
-        #   runs. jest 29.7.0 is unaffected, which is why a jest-only probe
-        #   would have confirmed the disclosure instead of refuting it.
+        # Every disarm row is byte-identical in effect to what shipped before,
+        # so this adds no refusal, and every armed row goes from a false RED to
+        # a correctly scoped run. On this leg `no_run_codes = ()` and
+        # `attributes_failures = False`, so nothing downstream catches either a
+        # widened set (jest) or an empty one (vitest, mocha) — each armed row
+        # above certifies the TDD RED phase off a run that never tested the
+        # branch's own file.
         #
-        # This leg has `no_run_codes = ()` and `attributes_failures = False`, so
-        # nothing downstream catches a widened set — the printed line then
-        # asserts a scope that was discarded. That is a false pass OUTSIDE
-        # SPEC-103's declared property, which is "a run whose arguments were the
-        # branch's own changed test files", so it is not covered by any existing
-        # declaration and may not ship.
+        # THREE repairs existed, not the two an earlier pass recorded, and the
+        # record of the other two is kept because the reason each was wrong is
+        # the useful part:
         #
-        # Repair (a) — making the separator conditional on a dash-leading path —
-        # was rejected: it is inert on ordinary deltas, but it reintroduces the
-        # scope deletion in precisely the case route (c) is about, so it narrows
-        # the blast radius without closing anything.
+        #   (a) make a second `--` conditional on a dash-leading path. Rejected:
+        #       measured, the second separator DELETES the scope on vitest
+        #       3.2.7/1.6.1, so the conditional form reintroduces deletion in
+        #       precisely the case route (c) is about. Note it is NOT globally
+        #       wrong — on jest 29.7.0 the second separator honours the scope
+        #       (1 of 3) — so the generalisation from vitest to "JS runners" in
+        #       the first write-up of this rejection was itself the error this
+        #       whole route keeps teaching.
+        #   (b) drop the second `--` and DISCLOSE route (c)'s JS half as open.
+        #       Shipped briefly and withdrawn: the disclosure stated the
+        #       residual's direction BACKWARDS, as a fail-closed over-refusal,
+        #       when all three runners above fail OPEN. A disclosure that is
+        #       wrong in the fail-open direction licenses nothing.
+        #   (c) `./`-prefix the scope — what ships. It was available the whole
+        #       time, because it is what the pytest leg in this same change
+        #       already does.
         #
-        # So the JS leg requests a scope it cannot enforce, the same way the
-        # pytest leg does for whitespace paths, and the gate says so rather than
-        # claiming otherwise.
-        cmd = ["npm", "test", "--", "--passWithNoTests", *scoped]
+        # Still NOT closed on this leg, and not closed by the prefix: the gate
+        # injects `--passWithNoTests`, which is jest-specific. Measured on mocha
+        # 10.8.2 with a bare `mocha` script, that flag alone destroys the scope
+        # — `./-dash.test.js` runs 1 test without it and errors with
+        # "No test files found" with it — so a mocha project's RED leg can be
+        # certified off a run that executed nothing, dash-leading or not. That
+        # is a different route from (c), it predates this change, and it has its
+        # own carrier.
+        cmd = ["npm", "test", "--", "--passWithNoTests", *(f"./{path}" for path in scoped)]
         no_run_codes: tuple[int, ...] = ()
         attributes_failures = False
     else:
@@ -1250,8 +1265,11 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         # ships under: a false pass inside a stated boundary is licensable,
         # blocking legitimate work never is.
         #
-        # The npm leg's `--` DOES ship (line above) because npm forwards it to
-        # the script's own argv handling, a different mechanism.
+        # The npm leg takes the SAME `./` prefix (see the block above), and
+        # for the same reason. An earlier pass of this file claimed here that
+        # "the npm leg's `--` DOES ship … a different mechanism"; it does not
+        # ship, and the two legs are not different mechanisms — both are a
+        # flag-shaped positional, and one transform closes both.
         #
         # Attribution is unaffected: pytest reports `FAILED tests/x.py::t` for
         # both `tests/x.py` and `./tests/x.py`, measured, so the `FAILED <file>`
