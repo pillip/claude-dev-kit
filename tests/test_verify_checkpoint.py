@@ -2018,3 +2018,107 @@ class TestTheClassifierReadsWhatPytestCollects:
             assert vc._has_real_tests("tests/thing.ts", str(tmp_path)) is True, (
                 "classified as a test and then refused as hollow"
             )
+
+
+class TestTheBlockingGatesPinTheirInterpreter:
+    """ISSUE-126 — this file's blocking gates resolved `python3` from PATH.
+
+    ISSUE-118 fixed `verify_gates.py` and this file was out of its scope, so
+    twelve call sites kept shelling bare `python3`, four of them on BLOCKING
+    paths: `implement/red`, `implement/test` (and its coverage body) and
+    `ship/smoke`. `scripts/checkpoint.sh` also `exec python3`, so even the
+    verifier PROCESS was selected by PATH.
+
+    Measured at the real consumer with a shim named `python3` first on PATH
+    that reports `Python 3.99.0` and refuses to run anything:
+
+        gate              pre-fix              post-fix (healthy venv)
+        implement/red     exit 97, no verdict  PASS, identical to clean PATH
+        implement/test    exit 97, no verdict  PASS
+        ship/smoke        exit 97, no verdict  PASS
+        (broken env)      —                    FAIL environment-unavailable,
+                                               interpreter named
+
+    The drift is not hypothetical: on one host `tests/test_spec_gate.py` is
+    5 failed / 77 passed under `/opt/homebrew/bin/python3` (3.14.7) and 83
+    passed under the canonical 3.11.13, and `docs/sprint_state.md` records that
+    exact signature as a post-merge smoke failure an orchestrator overrode.
+    """
+
+    def test_the_project_venv_wins_over_path(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0.1.0"\n')
+        argv, provenance, refusal = vc._pytest_prefix(tmp_path, gate="probe")
+        assert refusal == "" or "environment-unavailable" in refusal
+        assert provenance, "a verdict with no provenance is the defect"
+        if not refusal:
+            assert argv and argv != ["python3"] or "PATH python3" in provenance
+
+    def test_a_project_with_no_declaration_keeps_path_python3(self, tmp_path):
+        """The direction that must NOT become a refusal: a plain project has no
+        canonical interpreter to diverge from, so PATH is its environment."""
+        (tmp_path / "tests").mkdir()
+        argv, provenance, refusal = vc._pytest_prefix(tmp_path, gate="probe")
+        assert refusal == "", f"a plain project was refused: {refusal}"
+        assert argv == ["python3"], argv
+        assert "no locked env declared" in provenance or "PATH python3" in provenance
+
+    def test_an_unimportable_sibling_falls_back_visibly(self, tmp_path, monkeypatch):
+        """Better than a crash, and the provenance makes it visible rather than
+        silent — a fallback nobody can see is the shape this issue is about."""
+        import builtins
+
+        real_import = builtins.__import__
+
+        def no_verify_gates(name, *a, **kw):
+            if name == "verify_gates":
+                raise ImportError("simulated")
+            return real_import(name, *a, **kw)
+
+        monkeypatch.setattr(builtins, "__import__", no_verify_gates)
+        argv, provenance, refusal = vc._pytest_prefix(tmp_path, gate="probe")
+        assert refusal == ""
+        assert argv == ["python3"]
+        assert "verify_gates unavailable" in provenance, provenance
+
+    def test_a_declared_but_unconstructable_env_refuses_and_names_itself(self, tmp_path):
+        """The refusal carries the interpreter, so a reader is not left guessing
+        which environment could not be built."""
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0.1.0"\n')
+        (tmp_path / ".venv" / "bin").mkdir(parents=True)
+        (tmp_path / ".venv" / "bin" / "python").symlink_to("/nonexistent/python")
+        argv, provenance, refusal = vc._pytest_prefix(tmp_path, gate="implement/red")
+        assert refusal, "a dangling .venv/bin/python was not refused"
+        assert refusal.startswith("implement/red: "), refusal
+        assert argv == []
+        assert provenance, "the refusal must name the environment"
+
+    def test_no_blocking_pytest_argv_still_shells_bare_python3(self):
+        """An absence check over the four blocking sites.
+
+        Phrased as an absence because the positive form — counting call sites —
+        is the brittle shape the ISSUE-094 review rejected. The six remaining
+        `"python3"` literals belong to the auto-skipped design verifiers and the
+        advisory debt harvester, which ISSUE-126's Scope-Out excludes.
+        """
+        src = Path(vc.__file__).read_text(encoding="utf-8")
+        assert '["python3", "-m", "pytest"' not in src, (
+            "a blocking pytest run still resolves python3 from PATH"
+        )
+        assert '"python3", "-m", "pytest"' not in src, (
+            "a blocking pytest run still resolves python3 from PATH"
+        )
+        for prefix in ("red_argv", "cov_argv", "test_argv", "smoke_argv"):
+            assert f"*{prefix}, \"-m\", \"pytest\"" in src, f"{prefix} is not used"
+
+    def test_checkpoint_sh_prefers_the_project_venv(self):
+        """The wrapper runs before any Python, so it applies the same ladder in
+        shell — narrowed to the one step that removes PATH from the decision."""
+        sh = (Path(vc.__file__).parent / "checkpoint.sh").read_text(encoding="utf-8")
+        assert "exec python3 " not in sh, "checkpoint.sh still execs bare python3"
+        assert 'exec "$KIT_PY"' in sh, sh[-400:]
+        assert '$PWD/.venv/bin/python' in sh
+        # Only an executable REGULAR file: a dangling symlink is what a
+        # `brew upgrade` removing python@3.11 leaves behind.
+        assert '[ -x "$candidate" ] && [ -f "$candidate" ]' in sh
+        # The header must stop describing a resolution the script never did.
+        assert "worktree.sh root`\" && python3" not in sh

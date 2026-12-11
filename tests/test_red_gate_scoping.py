@@ -4251,3 +4251,49 @@ class TestWhitespaceInAScopedPathStillCertifiesRED:
     def test_an_empty_scope_attributes_nothing(self):
         out = f"FAILED {self.SPACED}::test_fails - assert 1 == 2\n"
         assert vc._failed_test_files(out, []) == []
+
+
+class TestTheRedGateRefusalNamesTheEnvironment:
+    """ISSUE-126 — the refusal must blame the ENVIRONMENT, not the runner.
+
+    Dropping the per-site refusal branch does not open a false pass: with an
+    empty argv prefix the invocation becomes `["-m", "pytest", …]`, measured as
+    `returncode 127` / `-m: command not found`, which ISSUE-117's no-run
+    predicate then refuses. So it fails CLOSED either way — this is a
+    DIAGNOSTIC-ACCURACY property, and it is pinned because a refusal that blames
+    the test runner for a broken interpreter sends the reader to the wrong
+    place, and a wrong disclosure is a defect by this batch's own standard.
+
+    Found by mutation: removing the branch left every other test in the suite
+    green, which is the definition of an unpinned guard.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _patch_default_branch(self, monkeypatch):
+        monkeypatch.setattr(vc, "_default_branch", lambda: "main")
+
+    def test_an_unconstructable_environment_is_named_as_such(self, tmp_path, capsys, monkeypatch):
+        wt = _py_worktree(tmp_path)
+        monkeypatch.setattr(
+            vc, "_pytest_prefix",
+            lambda project, *, gate: ([], "declared .venv/ — none could run pytest",
+                                      f"{gate}: environment-unavailable"),
+        )
+        runs: list = []
+        with patch.object(
+            vc, "_run",
+            side_effect=_side_effect(wt, f"{BRANCH_TEST}\n", runs, _mock_run(1)),
+        ):
+            assert vc.verify_implement_red("ISSUE-001") is False
+
+        # `_run` is also the git seam, so the assertion is about the TEST
+        # command specifically: none was issued.
+        assert runs == [], f"the gate ran a test command anyway: {runs}"
+
+        out = capsys.readouterr().out
+        assert "environment-unavailable" in out, out
+        assert "implement/red" in out, out
+        assert "interpreter: declared .venv/" in out, out
+        # And it must NOT blame the runner for what is an environment problem.
+        assert "could not be executed" not in out, out
+        assert "command not found" not in out, out
