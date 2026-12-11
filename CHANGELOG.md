@@ -5,113 +5,8 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
-### Fixed
-- **npm's legacy non-zero-is-RED contract is pinned behaviourally at exits 4 and 5** (ISSUE-115,
-  PR #154). Mutant `M20` set npm's `no_run_codes` from `()` to `(4, 5)` and survived the suite.
-  Those are pytest's values — 4 a usage error, 5 "no tests collected" — where they genuinely mean no
-  test ran. For npm they mean nothing of the kind, and **ISSUE-117 is what now proves it rather than
-  assumes it**: npm forwards child exit codes verbatim, so a mocha/tap-convention runner reporting 4
-  or 5 *failures* would be refused as "did not run" — an over-refusal, which a declaration can never
-  license. The pin is behavioural, and the comment-text guard that sat alongside it was **removed**
-  rather than kept: a test asserting on prose about `no_run_codes` is a record-accuracy test, and
-  those manufacture issues instead of catching them. Test-only; no production surface changed.
-
-### Fixed
-- **A chosen exit code is no longer confused with one the kit synthesised** (ISSUE-117, PR #153).
-  npm forwards child exit codes verbatim, so a mocha/tap-convention runner reporting exactly **127
-  failures** was refused as "could not be executed" and one reporting **124** as "timed out" with no
-  timeout involved — both **over-refusals**, which a declaration can never license. The refusal is
-  now narrowed to the conjunction of exit 127 **and** a shell-shaped "command not found", a strict
-  subset of the code-only refusal it replaces, so it can only remove refusals and never add one. The
-  synthesised-tag path fails **closed**, so a future `except` arm added to `_run` cannot turn a
-  no-run into a silent green. This corrects a figure the preceding SPEC was dispatched with: the
-  earlier "npm collapses script codes to 1" was true of its test construction and false in general.
-  The residual the fix leaves — stderr is written by the gated party, so suppressing it with
-  `2>/dev/null` yields a pass — is **declared at the predicate and measured** by
-  `TestThe127FalsePassBoundary`, whose `test_both_streams_empty_at_127_still_certifies_red` is named
-  for what it asserts rather than for what one might wish it asserted. Child stderr is escaped,
-  one-lined and bounded before echoing, after raw echoing was measured turning 2_000_057 B of stderr
-  into 2_000_273 B of gate output.
-
-### Changed
-- **The `implement/red` checkpoint is scoped to the branch's own tests, and stdout attribution is
-  declined in writing** (ISSUE-103, PR #150, `docs/specs/SPEC-103.md`). The gate accepted **any**
-  pre-existing failure as RED, so the TDD gate could be satisfied by an unrelated breakage. Scoping
-  is fixed; **attribution is DECLINED** after three successive layers of fixes each produced the
-  same class of defect. What a green verdict now licenses is stated explicitly and nothing more: a
-  test-runner invocation whose arguments were the branch's own changed test files exited non-zero,
-  and the exit code was not one of the measured no-run codes — it does **not** license "a test the
-  branch added failed" or "only the branch's tests ran". Retaining the parser stays coherent because
-  **attribution is monotone**: it is only ever an additional refusal filter, so it can remove PASSes
-  but never add one beyond the declared property, which is why forging it buys a forger nothing. The
-  `failing: <file>` claim — the actual defect, an attribution asserted as established — is corrected.
-  The four **over-refusals** the attribution attempt introduced are **removed, not declared away**,
-  since a declaration can license a false pass inside a stated boundary and can never license
-  blocking legitimate work; the colour over-refusal is fixed by requesting `--color=no` explicitly
-  rather than hoping the environment does not force SGR markup, because `FORCE_COLOR` is exported by
-  default in a number of CI runners. Residuals carried by ISSUE-114 (four scope-**enforcement**
-  routes, a different property from attribution), ISSUE-115 (mutant `M20`), ISSUE-116 (mutant
-  `M14`), and ISSUE-117 — which **corrects a figure this SPEC was dispatched with**: npm forwards
-  exit codes verbatim, so a failure-count runner at exactly 127 failures was being refused as "could
-  not be executed".
-
-### Changed
-- **The sprint-mode spec gate is satisfiable, and its two unreachable properties are declined in
-  writing** (ISSUE-102, PR #151, `docs/specs/SPEC-102.md`). The gate could never return `proceed`
-  for the issues it fired on, so it was not a gate — it was either routed around or it blocked
-  legitimate work. Satisfiability is fixed and verified in **both directions (16/16)**. Two
-  properties that would have had to be *added* are **DECLINED**: SPEC **validity** (D1 — the gate
-  checks presence, not content; `PRESENCE_ONLY_NOTICE` says so in the gate's own output so no reader
-  takes `proceed` for a validity verdict, and gate-side content validation stays carried by
-  ISSUE-104) and **proof of absence** (D2). Four refusals that had been *accidentally* added are
-  removed. The deciding asymmetry, which three preceding layers kept missing: a declaration can
-  license a false pass inside a stated boundary and can never license blocking legitimate work.
-  Review 2's remaining High was **fixed rather than declared** — an untrusted `Spec:` value
-  bare-interpolated into `reasons` and forged the `INCOMPLETE` marker that `/implement` step 0c
-  greps for; `_redact_marker` neutralises it at the resolution call. The mutation battery is
-  published as a **set, not a count** (25 mutants, 21 killed, 4 survived each with the reason it was
-  left alive), after an earlier 8-mutant matrix had claimed zero survivors where a 25-mutant battery
-  found two. Residuals carried by ISSUE-111 (retire the prose grep for a structured field — mutant
-  `S1` still survives), ISSUE-112 (step 0c's bullet ORDER is unpinned — mutant `N9`), ISSUE-113
-  (seven triaged survivors), and ISSUE-104 (the adjacent content-validation half).
-
-### Decided
-- **The disarm-DIRECTION obligation is DECLINED, not deferred again** (ISSUE-088,
-  PR #145) — `docs/specs/SPEC-088.md` lands at `Status: accepted` recording
-  **DECLINE** for the property that `review/gate-evidence` was built to enforce.
-  Its predecessor ISSUE-081 consumed four review cycles and was dropped unmerged;
-  this closes the question rather than passing it on, which the issue's own AC-1
-  required. **No engine surface changed — zero files under `scripts/`.**
-
-  The measurements that decided it, re-derived rather than quoted: detection
-  recall is **1 of 5** against the symbol that actually failed open, so a
-  mechanism handing a reviewer the gates a PR adds would present an empty list on
-  most historical cases — the 0-of-4 failure of an unassisted prose obligation
-  wearing a mechanical badge. `detect_gates` iterates `REFUSAL_PATTERNS` directly
-  to decide gate-hood, so "widen detection" and "leave `REFUSAL_PATTERNS`
-  byte-unchanged" are **the same bytes**; a widening was measured as a probe and
-  rejected rather than landed, because adding `^\s*continue` moves whole-tree
-  detected gates 101 → 152 and the +51 are loop-skip idioms, not gates. And
-  refusal expressed by **omitting** a line is unreachable by any pattern
-  vocabulary at all, since a pattern matches an added line and omission adds
-  none — capping a vocabulary-only fix at 3 of 5.
-
-  `docs/specs/SPEC-081.md` is updated in place to stop over-claiming what a
-  widening would cost. Residuals carry named issues rather than roles:
-  **ISSUE-100** (does the decidable half ship on its own, and does the retained
-  15341-insertion branch survive), **ISSUE-101** (re-run the fail-open census, so
-  the decline's own failure rate is measured rather than remembered), and
-  ISSUE-087 for the three detection-boundary questions.
-
-### Fixed
-- Nothing — this release entry is a decision record, not a behaviour change.
-  `tests/test_spec_088_decision_contract.py` pins the artifact as structurally a
-  decision (≥2 options, each with a measurable comparator, exactly one chosen
-  option among those declared) and is mutation-tested in both directions:
-  **14 mutants, 13 killed, 1 deliberate negative control** covering the
-  does-not-fire-on-honest-input direction.
-
 ### Added
+
 - **The delegated review is bound to the PR's own diff, verified by a
   consumer-echoed digest** (ISSUE-096, PR #147) — `scripts/review_context.py`
   gains `collect` / `delegate` / `record-subject`, and `/review` step 3.1 may
@@ -265,8 +160,169 @@ release tags are `claude-dev-kit--v<version>`.
   **ISSUE-069 carries AC-1 and AC-3**; see `docs/review_notes/ISSUE-068.md` and
   `docs/test_plan.md` GAP-068a/GAP-068b.
 
+### Changed
+
+- **The RED gate's four scope-enforcement routes are enumerated and answered** (ISSUE-114, PR #156,
+  `docs/specs/SPEC-114.md`). The gate requested a scope and could not enforce one. Routes (a) and
+  (b) were already closed by ISSUE-103's attribution arms; **(c) is now closed on BOTH legs by one
+  transform** — every scoped path is `./`-prefixed, so a flag-shaped filename cannot be consumed as
+  an option, measured at pytest 8.3.4/9.0.3, vitest 3.2.7, jest 29.7.0 and mocha 10.8.2; **(d) is
+  DECLINED** with the measurement that both candidate fixes turn a current PASS into a REFUSE in
+  every shallow CI checkout, and the gate stops *claiming* a scope it could not compute; **(e) is
+  newly found and disclosed** (ISSUE-119). A second `--` on the npm leg shipped briefly and was
+  **withdrawn**: measured on real vitest it DELETES the scope, certifying a false RED off an
+  unrelated standing failure — worse than the shrink it was meant to close. Attempt 5; four
+  review cycles, and the fix that shipped was available from the first, because the pytest leg
+  already used it.
+- **`VERSION` is the single source for both plugin manifests** (ISSUE-124, PR #159).
+  `.claude-plugin/marketplace.json` had advertised **0.6.0** since the 0.7.0 release: every release
+  from 0.3.0 through 0.6.0 bumped all three places and the 0.7.0 commit bumped two, with nothing
+  checking they agree. `scripts/bump_version.py` now WRITES the derived fields from `VERSION` —
+  generation rather than a lint, so the drift is unrepresentable instead of merely detected — with
+  `--check` wired into CI. Two review rounds found the tool certifying the very drift it exists to
+  kill: a whole-file regex matched a nested `version` inside an `author` object, overwrote the
+  decoys, left both real fields stale and reported PASS. Replaced with a depth-aware scanner, a
+  read-back verified through `json` rather than through the scanner that wrote the bytes, and
+  refusals for a duplicate or `\u`-aliased key, an unparseable marketplace, and an unwritable file.
+- **The blocking gates report which interpreter produced their verdict** (ISSUE-118, PR #157).
+  `verify_gates.py` shelled bare `python3`, so a blocking verdict depended on ambient PATH: on one
+  host `python3` has been observed as both anaconda 3.12.7 and homebrew 3.14.7 in different shells
+  of the same repository, and under 3.14 five tests fail and every ship goes red. The gates now
+  resolve the project's own `.venv`, with defined handling for a missing, dangling,
+  non-executable, directory or Windows-layout venv, and every verdict carries its interpreter. A
+  project declaring no locked environment keeps PATH `python3`, because it has no canonical
+  interpreter to diverge from and refusing there would block every plain project. A candidate
+  `.python-version` pin was **withdrawn**, measured: it made CI's 3.12 job rebuild at 3.11 without
+  the dev extra, so the coverage run died at exit 4 and the version matrix silently collapsed to
+  one series. The creation-time residual — `uv` builds a venv from the newest satisfying
+  interpreter whenever the venv happens to be created — is carried by ISSUE-123, not declared
+  solved.
+- **The `implement/red` checkpoint is scoped to the branch's own tests, and stdout attribution is
+  declined in writing** (ISSUE-103, PR #150, `docs/specs/SPEC-103.md`). The gate accepted **any**
+  pre-existing failure as RED, so the TDD gate could be satisfied by an unrelated breakage. Scoping
+  is fixed; **attribution is DECLINED** after three successive layers of fixes each produced the
+  same class of defect. What a green verdict now licenses is stated explicitly and nothing more: a
+  test-runner invocation whose arguments were the branch's own changed test files exited non-zero,
+  and the exit code was not one of the measured no-run codes — it does **not** license "a test the
+  branch added failed" or "only the branch's tests ran". Retaining the parser stays coherent because
+  **attribution is monotone**: it is only ever an additional refusal filter, so it can remove PASSes
+  but never add one beyond the declared property, which is why forging it buys a forger nothing. The
+  `failing: <file>` claim — the actual defect, an attribution asserted as established — is corrected.
+  The four **over-refusals** the attribution attempt introduced are **removed, not declared away**,
+  since a declaration can license a false pass inside a stated boundary and can never license
+  blocking legitimate work; the colour over-refusal is fixed by requesting `--color=no` explicitly
+  rather than hoping the environment does not force SGR markup, because `FORCE_COLOR` is exported by
+  default in a number of CI runners. Residuals carried by ISSUE-114 (four scope-**enforcement**
+  routes, a different property from attribution), ISSUE-115 (mutant `M20`), ISSUE-116 (mutant
+  `M14`), and ISSUE-117 — which **corrects a figure this SPEC was dispatched with**: npm forwards
+  exit codes verbatim, so a failure-count runner at exactly 127 failures was being refused as "could
+  not be executed".
+- **The sprint-mode spec gate is satisfiable, and its two unreachable properties are declined in
+  writing** (ISSUE-102, PR #151, `docs/specs/SPEC-102.md`). The gate could never return `proceed`
+  for the issues it fired on, so it was not a gate — it was either routed around or it blocked
+  legitimate work. Satisfiability is fixed and verified in **both directions (16/16)**. Two
+  properties that would have had to be *added* are **DECLINED**: SPEC **validity** (D1 — the gate
+  checks presence, not content; `PRESENCE_ONLY_NOTICE` says so in the gate's own output so no reader
+  takes `proceed` for a validity verdict, and gate-side content validation stays carried by
+  ISSUE-104) and **proof of absence** (D2). Four refusals that had been *accidentally* added are
+  removed. The deciding asymmetry, which three preceding layers kept missing: a declaration can
+  license a false pass inside a stated boundary and can never license blocking legitimate work.
+  Review 2's remaining High was **fixed rather than declared** — an untrusted `Spec:` value
+  bare-interpolated into `reasons` and forged the `INCOMPLETE` marker that `/implement` step 0c
+  greps for; `_redact_marker` neutralises it at the resolution call. The mutation battery is
+  published as a **set, not a count** (25 mutants, 21 killed, 4 survived each with the reason it was
+  left alive), after an earlier 8-mutant matrix had claimed zero survivors where a 25-mutant battery
+  found two. Residuals carried by ISSUE-111 (retire the prose grep for a structured field — mutant
+  `S1` still survives), ISSUE-112 (step 0c's bullet ORDER is unpinned — mutant `N9`), ISSUE-113
+  (seven triaged survivors), and ISSUE-104 (the adjacent content-validation half).
+
 ### Fixed
 
+- **A support module under `tests/` is no longer classified as a test file** (ISSUE-094, PR #163).
+  Every `.py` under `tests/` counted as a test file, so the hollow-test predicate was asked about
+  `tests/conftest.py`, correctly answered "defines no test", and the blocking
+  `implement/tests-written` and `implement/red` gates both refused with "test files have no real
+  assertions". The sharp edge: this repo's own review lessons instruct implementers to put
+  hermetic env guards in `conftest.py`, so **the kit reddened its own gate over an edit it asked
+  for**, and ISSUE-083 had to route around it. Measured on a fresh non-kit project with the only
+  variable being whether conftest.py was in the delta: `red` FAIL → PASS, control unchanged.
+  Classification and quality are now separate questions — a file under `tests/` counts only if it
+  DEFINES a test — so a hollow test in a non-conventionally-named file is still caught, and a delta
+  of only support modules still refuses with the accurate "no test files found". Review found two
+  more: a UTF-8 BOM defeated the `^` anchor and dropped a genuinely failing test (fixed with
+  `utf-8-sig`), and `^\s*` under MULTILINE measured **70.4 s** on 160 KB of blank lines, bounded to
+  `[ \t]*`.
+- **A scoped test path containing whitespace can certify RED** (ISSUE-120, PR #165).
+  `_PYTEST_SUMMARY_RE`'s `(\S+)` truncated the nodeid at the first space, so a scoped
+  `tests/my dir/test_spaced.py` was parsed as `tests/my`, never matched back, and the gate refused
+  with "blamed no test file in the branch's own delta". It fails CLOSED — never a false pass — but
+  a branch whose genuinely failing test lived at such a path **could never certify RED**, and a
+  declaration may never license blocking legitimate work. Attribution now matches against the
+  scoped paths themselves rather than parsing an unknown whitespace-delimited token, so every path
+  returned is a member of the requested scope by construction. The sibling parser
+  `_blamed_test_files`, which printed `pytest blamed: tests/my`, was brought onto the same
+  delimiters — two parsers of one oracle had drifted.
+- **The containment-oracle test is scoped to where its equivalence holds** (ISSUE-099, PR #161).
+  `TestContainmentRootDerivation::test_matches_the_oracle_in_this_checkout` failed in any git
+  worktree located OUTSIDE the main repo directory — a standing false signal in the suite the
+  blocking gates execute, and worktrees are how every sprint phase runs. The firing condition was
+  established before any fix, as the issue's own amendment demanded: the 2026-10-31 amendment could
+  not reproduce it because `.worktrees/` siblings are IN-tree and do mirror the oracle. The
+  production narrowing is deliberate and documented, so `kit_telemetry.py` is untouched and the
+  TEST's over-wide claim was scoped instead. Location-independence is now **measured** on the full
+  suite rather than asserted — 0 failed from the main checkout and 0 failed from an out-of-tree
+  worktree — and the measurement procedure sits next to the suite command in `docs/test_plan.md`.
+- **The review-subject checkpoint can no longer wedge the review phase** (ISSUE-107, PR #167).
+  `_review_subject_bound` fired whenever any receipt's `issue_id` matched — it did not check
+  `event_type` at all, though its docstring said it did — while `record-subject` additionally
+  requires a delegation event type and all three of `head_oid`, `diff_sha256`, `diff_bytes`. The
+  trigger set was strictly larger than the satisfiable set, so a legacy pre-ISSUE-096 receipt made
+  the checkpoint demand `record-subject` while `record-subject` refused it at exit 2 — and review
+  step 5 forbids hand-editing the notes, leaving **no way forward**. The trigger is now the
+  satisfiable set, consulted through the one predicate `record-subject` itself uses so the two
+  cannot drift apart again, and an unsatisfiable receipt is **disclosed**: the gate says the review
+  is unverified rather than verified-clean. A de-refusal leaving no trace would have turned a
+  visible wedge into an invisible weakening.
+- **The blocking checkpoints resolve the project's own interpreter** (ISSUE-126, PR #169).
+  ISSUE-118 pinned `verify_gates.py` and `verify_checkpoint.py` was out of its scope, so four
+  BLOCKING paths kept resolving `python3` from PATH — `implement/red`, `implement/test` and its
+  coverage body, and `ship/smoke` — while `checkpoint.sh` `exec python3`, selecting even the
+  verifier process from PATH. Measured with a shim `python3` first on PATH: all three gates died at
+  exit 97 with no verdict before, and all three now PASS identically to a clean PATH when the
+  project declares a usable environment. Resolution is **lazy**, which is load-bearing — resolving
+  unconditionally would refuse a JS-only project over a Python environment it never needed — and a
+  refusal decision is stated per site, because `ship/smoke`'s refusal holds up no work (the merge
+  has landed) while an implement-phase one would.
+- **npm's legacy non-zero-is-RED contract is pinned behaviourally at exits 4 and 5** (ISSUE-115,
+  PR #154). Mutant `M20` set npm's `no_run_codes` from `()` to `(4, 5)` and survived the suite.
+  Those are pytest's values — 4 a usage error, 5 "no tests collected" — where they genuinely mean no
+  test ran. For npm they mean nothing of the kind, and **ISSUE-117 is what now proves it rather than
+  assumes it**: npm forwards child exit codes verbatim, so a mocha/tap-convention runner reporting 4
+  or 5 *failures* would be refused as "did not run" — an over-refusal, which a declaration can never
+  license. The pin is behavioural, and the comment-text guard that sat alongside it was **removed**
+  rather than kept: a test asserting on prose about `no_run_codes` is a record-accuracy test, and
+  those manufacture issues instead of catching them. Test-only; no production surface changed.
+- **A chosen exit code is no longer confused with one the kit synthesised** (ISSUE-117, PR #153).
+  npm forwards child exit codes verbatim, so a mocha/tap-convention runner reporting exactly **127
+  failures** was refused as "could not be executed" and one reporting **124** as "timed out" with no
+  timeout involved — both **over-refusals**, which a declaration can never license. The refusal is
+  now narrowed to the conjunction of exit 127 **and** a shell-shaped "command not found", a strict
+  subset of the code-only refusal it replaces, so it can only remove refusals and never add one. The
+  synthesised-tag path fails **closed**, so a future `except` arm added to `_run` cannot turn a
+  no-run into a silent green. This corrects a figure the preceding SPEC was dispatched with: the
+  earlier "npm collapses script codes to 1" was true of its test construction and false in general.
+  The residual the fix leaves — stderr is written by the gated party, so suppressing it with
+  `2>/dev/null` yields a pass — is **declared at the predicate and measured** by
+  `TestThe127FalsePassBoundary`, whose `test_both_streams_empty_at_127_still_certifies_red` is named
+  for what it asserts rather than for what one might wish it asserted. Child stderr is escaped,
+  one-lined and bounded before echoing, after raw echoing was measured turning 2_000_057 B of stderr
+  into 2_000_273 B of gate output.
+- Nothing — this release entry is a decision record, not a behaviour change.
+  `tests/test_spec_088_decision_contract.py` pins the artifact as structurally a
+  decision (≥2 options, each with a measurable comparator, exactly one chosen
+  option among those declared) and is mutation-tested in both directions:
+  **14 mutants, 13 killed, 1 deliberate negative control** covering the
+  does-not-fire-on-honest-input direction.
 - **The telemetry fallback announcement is scarce again — the unset knob is
   recorded, not announced, and the stream finally has a named consumer**
   (ISSUE-071, PR #143) — the last unresolved High carried out of the ISSUE-067
@@ -312,7 +368,6 @@ release tags are `claude-dev-kit--v<version>`.
   and the emitter and the consumer share the path **layout** constant but not
   the **root**, so worktree-emitted streams are not read by a default invocation
   from the main root. The team-lead is filing carriers for both.
-
 - **The telemetry emitter's containment check can now fail, a planted FIFO can
   no longer hang a gate, and the "NEVER raises" contract is true rather than
   advertised** (ISSUE-070, PR #141) — the three defects carried out of the
@@ -360,7 +415,6 @@ release tags are `claude-dev-kit--v<version>`.
   **location**, so swapping `<project>/.claude` for a directory symlink inside
   the check→open window still escapes containment. It was demonstrated during
   the review and is being filed as its own issue rather than left in a PR body.
-
 - **A remote-only branch resolves to its remote tip in the worktree creator, or
   the creator refuses** (ISSUE-083, PR #139) — `scripts/worktree.sh`'s
   `cmd_create` consulted only `refs/heads/$branch`; when that ref was absent it
@@ -402,7 +456,6 @@ release tags are `claude-dev-kit--v<version>`.
   a cache artifact of one hard-coded remote; `Spec-Required`), **ISSUE-093** (the
   fail-closed path's own failure modes), and **ISSUE-094** (the hollow-test
   predicate fails `tests/conftest.py`, reddening a blocking implement gate).
-
 - **The review path can reach the runtime review skills — the SPEC-019 primary
   path now actually executes from a sub-task, and the first delegated review has
   run** (ISSUE-072, PR #135) — no kit agent granted any skill-invocation tool, so
@@ -451,7 +504,6 @@ release tags are `claude-dev-kit--v<version>`.
   installed plugin** remains unverified, because the agent registry is frozen at
   session start and the installed plugin lags this repo; **ISSUE-082** carries that
   re-probe and the issue's AC-2 ships honestly unchecked.
-
 - **A running sprint can no longer silently lose its roster boundary — the
   one-line deletion that re-opened autonomous dispatch is now refused**
   (ISSUE-078, PR #133) — ISSUE-069 pinned the boundary in
@@ -501,7 +553,6 @@ release tags are `claude-dev-kit--v<version>`.
   the dispatch gate and bound the residual — inside a `/sprint` run the open
   gate survives at most one iteration, because a state file that is already
   field-less when 4b runs can still dispatch once before 4f halts the loop.
-
 - **The registry-lock contract is satisfiable by the actor it names, so an
   `issues.md` write can no longer succeed without the lock** (ISSUE-074,
   PR #132) — `agents/team-lead.md` forbade itself every `issues.md` write and
@@ -723,6 +774,35 @@ release tags are `claude-dev-kit--v<version>`.
   carried by **ISSUE-077** (binding the probe to the issue's own `Branch:` via
   `--json state,mergedAt,headRefName`, free in the same `gh` call), recorded as
   GAP-073a in `docs/test_plan.md`.
+
+### Decided
+
+- **The disarm-DIRECTION obligation is DECLINED, not deferred again** (ISSUE-088,
+  PR #145) — `docs/specs/SPEC-088.md` lands at `Status: accepted` recording
+  **DECLINE** for the property that `review/gate-evidence` was built to enforce.
+  Its predecessor ISSUE-081 consumed four review cycles and was dropped unmerged;
+  this closes the question rather than passing it on, which the issue's own AC-1
+  required. **No engine surface changed — zero files under `scripts/`.**
+
+  The measurements that decided it, re-derived rather than quoted: detection
+  recall is **1 of 5** against the symbol that actually failed open, so a
+  mechanism handing a reviewer the gates a PR adds would present an empty list on
+  most historical cases — the 0-of-4 failure of an unassisted prose obligation
+  wearing a mechanical badge. `detect_gates` iterates `REFUSAL_PATTERNS` directly
+  to decide gate-hood, so "widen detection" and "leave `REFUSAL_PATTERNS`
+  byte-unchanged" are **the same bytes**; a widening was measured as a probe and
+  rejected rather than landed, because adding `^\s*continue` moves whole-tree
+  detected gates 101 → 152 and the +51 are loop-skip idioms, not gates. And
+  refusal expressed by **omitting** a line is unreachable by any pattern
+  vocabulary at all, since a pattern matches an added line and omission adds
+  none — capping a vocabulary-only fix at 3 of 5.
+
+  `docs/specs/SPEC-081.md` is updated in place to stop over-claiming what a
+  widening would cost. Residuals carry named issues rather than roles:
+  **ISSUE-100** (does the decidable half ship on its own, and does the retained
+  15341-insertion branch survive), **ISSUE-101** (re-run the fail-open census, so
+  the decline's own failure rate is measured rather than remembered), and
+  ISSUE-087 for the three detection-boundary questions.
 
 ## 0.7.0 — 2026-10-10
 
