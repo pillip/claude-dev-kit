@@ -6314,6 +6314,8 @@ The question "has the arm-only fail-open shape recurred since ISSUE-088 declined
 
 ### ISSUE-102: spec_gate.py's SPEC-path resolution makes the sprint-mode auto_spec gate unsatisfiable — it can never return proceed
 
+> **STATUS CORRECTED 2026-12-12.** This read `Status: doing` while the work had shipped weeks earlier — merge commit `4a65414` is on `main` and the Board checkbox was already `[x]`. The queue builds its roster from these detail blocks, so a shipped issue left at `doing` is a false in-progress in the SSOT: the same defect class as ISSUE-105 (a false `done`), in the opposite direction. Found by counting open issues for the 0.8.0 release and reconciling the count against `git log`.
+
 > **Measured during ISSUE-088 from both locations by the implement sub-task, then independently re-reproduced by team-lead before filing.** `spec_path_exists` resolves the issue's `Spec:` value against the directory of the `issues.md` it read (`scripts/spec_gate.py:92` — `(issues_md_dir / spec_path).resolve().exists()`). The kit's Shared-Registry rule puts the `Spec:` field on **main's** `issues.md` and forbids committing registry files to feature branches; `/spec`'s Output Contract writes the SPEC file on the **branch**. So the two artifacts the gate must see together are, by the kit's own two rules, **guaranteed never to co-locate until merge**.
 >
 > Reproduced both ways on ISSUE-088 at `cc9fe5d`, identical reason string each time:
@@ -6331,7 +6333,7 @@ The question "has the arm-only fail-open shape recurred since ISSUE-088 declined
 - PRD-Ref: none (kit self-development; measured on ISSUE-088 / PR #145, 2026-10-31, from both locations and re-reproduced by team-lead. Native-memory review lessons: "a newly added defence must be tested in the DISARM direction and through its real consumer", "hand-rolled parsers must match the oracle's edge cases AND its intended boundary")
 - Priority: P1
 - Estimate: 0.5d
-- Status: doing
+- Status: done
 - Owner: developer
 - GH-Issue: 148
 - Branch: issue/ISSUE-102-spec-gate-satisfiable
@@ -6374,6 +6376,8 @@ A sprint-mode `Spec-Required` issue that has actually produced its SPEC reaches 
 
 ### ISSUE-103: Scope the implement/red checkpoint to the branch's own tests — any pre-existing failure certifies RED
 
+> **STATUS CORRECTED 2026-12-12.** This read `Status: doing` while the work had shipped weeks earlier — merge commit `6a5a5da` is on `main` and the Board checkbox was already `[x]`. The queue builds its roster from these detail blocks, so a shipped issue left at `doing` is a false in-progress in the SSOT: the same defect class as ISSUE-105 (a false `done`), in the opposite direction. Found by counting open issues for the 0.8.0 release and reconciling the count against `git log`.
+
 > **Found during ISSUE-088.** `verify_implement_red` in `scripts/verify_checkpoint.py` runs the **whole** suite and treats any non-zero exit as a successful RED. Its logic is deliberately inverted — pytest failing is the expected outcome — so **any** pre-existing unrelated failure anywhere in the suite certifies the TDD RED phase regardless of whether the branch's new tests fail, or even assert anything. The verifier already carries a hazard note covering exit-5 and JS mis-runs; this route is not covered.
 >
 > **The reason to file it even though it did not bite.** On PR #145 the RED was separately shown genuine by withholding the artifact under test and running the new module alone (11 failed / 1 passed, then 12 passed once restored). So the gate reported healthy *and* the underlying property happened to hold — which is exactly the state in which a defeated-capable control is cheapest to fix and least likely to be noticed. ISSUE-099 is a live example of the enabling condition: a standing suite failure that implementers are instructed to expect would silently satisfy this gate for every issue.
@@ -6389,7 +6393,7 @@ A sprint-mode `Spec-Required` issue that has actually produced its SPEC reaches 
 - PRD-Ref: none (kit self-development; found on ISSUE-088 / PR #145, 2026-10-31. Native-memory review lessons: "a newly added defence must be tested in the DISARM direction and through its real consumer", "a control whose legitimate quiet output is identical to its defeated output must emit counter-evidence")
 - Priority: P1
 - Estimate: 0.5d
-- Status: doing
+- Status: done
 - Owner: implementer
 - GH-Issue: 149
 - Branch: issue/ISSUE-103-red-scope
