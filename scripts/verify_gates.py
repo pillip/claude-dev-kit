@@ -8,6 +8,15 @@ Exit codes:
   0 — all blocking gates passed (or skipped)
   1 — at least one blocking gate failed
   2 — usage error
+
+Env knobs (also in README's behaviour-control section):
+  KIT_CHECKPOINT_TEST_TIMEOUT — seconds for a test-phase subprocess run.
+      Default 600; invalid or non-positive falls back to the default.
+  KIT_GATE_PROBE_TIMEOUT — seconds for ONE interpreter probe during
+      resolution (ISSUE-118). Default 60; invalid, non-numeric or
+      non-positive falls back to the default. Additive across candidates,
+      so a too-small value reports a slow-but-sound project as
+      `environment-unavailable`; it is named in the refusal it produces.
 """
 
 from __future__ import annotations
@@ -194,14 +203,41 @@ def _declares_locked_env(pp: Path) -> list[str]:
     venv carrying only `bin/python3`, ALL fell through to PATH, while the
     strictly less broken case of a venv that merely lacks pytest correctly
     refused. The response was discontinuous in the wrong direction.
+
+    Review fix (PR #157): a bare `.venv/` is NOT a declaration on its own. It
+    has to be corroborated by something the PROJECT says about itself —
+    `pyproject.toml`, `uv.lock` or `poetry.lock`. Without that corroboration an
+    abandoned `.venv` in a directory that is not a managed Python project
+    hijacked the gate. Measured at the real gate, fixture = `tests/test_x.py`
+    plus `venv.create(with_pip=False)`:
+
+        shape            main        before      after
+        no project file  unit pass   FAIL block  unit pass
+        pyproject.toml   unit pass   FAIL block  FAIL block
+
+    The second row is the refusal ISSUE-118 exists to produce and is retained;
+    the first was an over-refusal, and this batch's rule is that a declaration
+    can license a false pass inside a stated boundary and can never license
+    blocking legitimate work.
+
+    The corroboration set is deliberately SMALL — a `requirements.txt`-only
+    project with a broken `.venv` still falls through to PATH exactly as on
+    main — because every name added here converts a fall-through into a
+    refusal, which is the direction that needs evidence rather than intuition.
+
+    The property the split was built for survives: this repository carries both
+    `pyproject.toml` and `uv.lock`, so the dangling-symlink case that triggered
+    ISSUE-118 still refuses here rather than silently running on PATH.
     """
     markers = []
-    if (pp / ".venv").is_dir():
+    lockfiles = [n for n in ("uv.lock", "poetry.lock") if (pp / n).exists()]
+    # A project declaration, not an interpreter: presence is what counts, and
+    # it is read with `is_file()` so a DIRECTORY named `pyproject.toml` cannot
+    # corroborate anything.
+    corroborated = bool(lockfiles) or (pp / "pyproject.toml").is_file()
+    if (pp / ".venv").is_dir() and corroborated:
         markers.append(".venv/")
-    if (pp / "uv.lock").exists():
-        markers.append("uv.lock")
-    if (pp / "poetry.lock").exists():
-        markers.append("poetry.lock")
+    markers.extend(lockfiles)
     return markers
 
 
@@ -401,7 +437,10 @@ def _interpreter_refusal_output(interp: Interpreter) -> str:
         "The project declares a locked environment, so the gate will not fall back to\n"
         "whatever `python3` PATH happens to resolve — that is how an untested\n"
         "interpreter silently became the subject of a blocking verdict (ISSUE-118).\n"
-        "Fix the environment (e.g. `uv sync --extra dev`) and re-run."
+        "Fix the environment (e.g. `uv sync --extra dev`) and re-run.\n"
+        f"If the environment is sound but slow to build, raise {_PROBE_TIMEOUT_ENV} "
+        f"(seconds, default {_DEFAULT_PROBE_TIMEOUT}) — a probe timeout reaches\n"
+        "this same refusal."
     )
 
 
@@ -760,6 +799,13 @@ def run_gate_integration(project_path: Path, **_kwargs) -> GateResult:
             blocking=True,
             output="No integration tests found",
             duration_s=time.monotonic() - start,
+            # Review fix (PR #157): this SKIP is DECIDED by the resolved
+            # interpreter's `--collect-only`, so it is a verdict about that
+            # interpreter and has to say which one. Printed blank it reads as
+            # "nothing ran", when what happened is "this interpreter collected
+            # nothing" — a different claim, and the one a reader bisecting a
+            # drifted venv needs.
+            interpreter=interp.provenance,
         )
 
     has_compose = (pp / "docker-compose.yml").exists() or (pp / "docker-compose.yaml").exists()

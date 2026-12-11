@@ -1456,3 +1456,115 @@ class TestServerCommandIsShellQuoted:
         assert "pro ject" in cmd, cmd
         assert shlex.split(cmd)[0] == str(wrapper), shlex.split(cmd)
         assert shlex.split(cmd)[1:4] == ["-m", "pytest", "-q"], shlex.split(cmd)
+
+
+class TestABareVenvIsNotADeclaration:
+    """PR #157 review, the one High: a leftover `.venv` must not hijack the gate.
+
+    `_declares_locked_env` treated the mere existence of a `.venv/` directory as
+    a declaration. That split was deliberate and right for its own case — a
+    dangling `.venv/bin/python` left by a `brew upgrade` has to refuse rather
+    than silently run the blocking suite on PATH `python3`, which is the whole
+    of ISSUE-118. What it got wrong is the project that never declared
+    anything: an abandoned venv in a directory with no `pyproject.toml` and no
+    lockfile turned a PASS into a blocking FAIL.
+
+    Measured at the real gate, fixture = `tests/test_x.py` plus
+    `venv.create(with_pip=False)`:
+
+        shape                 main            PR before      PR after
+        no project file       unit pass       FAIL blocking   unit pass
+        pyproject.toml        unit pass       FAIL blocking   FAIL blocking
+
+    The second row is the refusal ISSUE-118 exists to produce and is retained.
+    The first is the over-refusal, and this batch's rule is that a declaration
+    can license a false pass inside a stated boundary and can never license
+    blocking legitimate work.
+    """
+
+    def test_a_venv_alone_declares_nothing(self, tmp_path):
+        (tmp_path / ".venv").mkdir()
+        assert vg._declares_locked_env(tmp_path) == []
+
+    @pytest.mark.parametrize(
+        "name, body",
+        [
+            ("pyproject.toml", '[project]\nname = "x"\nversion = "0.1.0"\n'),
+            ("uv.lock", "version = 1\n"),
+            ("poetry.lock", "# poetry\n"),
+        ],
+    )
+    def test_a_venv_plus_a_project_declaration_does_declare(self, tmp_path, name, body):
+        (tmp_path / ".venv").mkdir()
+        (tmp_path / name).write_text(body)
+        markers = vg._declares_locked_env(tmp_path)
+        assert ".venv/" in markers, (name, markers)
+
+    def test_the_corroboration_set_is_small_on_purpose(self, tmp_path):
+        """`requirements.txt` deliberately does NOT corroborate.
+
+        Every name added to the set converts a fall-through into a refusal, so
+        the set stays at what a *managed* project declares. A
+        `requirements.txt`-only project with a broken venv keeps main's
+        behaviour, which is the direction that needs no evidence.
+        """
+        (tmp_path / ".venv").mkdir()
+        (tmp_path / "requirements.txt").write_text("pytest\n")
+        assert vg._declares_locked_env(tmp_path) == []
+
+    def test_a_directory_named_pyproject_toml_corroborates_nothing(self, tmp_path):
+        """Read with `is_file()`: the check is about a project's declaration,
+        and a directory carrying that name is not one."""
+        (tmp_path / ".venv").mkdir()
+        (tmp_path / "pyproject.toml").mkdir()
+        assert vg._declares_locked_env(tmp_path) == []
+
+    def test_lockfiles_still_declare_without_a_venv(self, tmp_path):
+        """The pre-existing behaviour this fix must not disturb."""
+        (tmp_path / "uv.lock").write_text("version = 1\n")
+        assert vg._declares_locked_env(tmp_path) == ["uv.lock"]
+
+    def test_marker_order_is_preserved(self, tmp_path):
+        """The docstring promises "in order", and a consumer prints them."""
+        (tmp_path / ".venv").mkdir()
+        (tmp_path / "uv.lock").write_text("version = 1\n")
+        (tmp_path / "poetry.lock").write_text("# poetry\n")
+        assert vg._declares_locked_env(tmp_path) == [".venv/", "uv.lock", "poetry.lock"]
+
+    def test_this_repository_still_declares_so_118s_refusal_is_retained(self):
+        """The property the split was built for, asserted against the real repo.
+
+        A narrowing that also disarmed ISSUE-118 here would be a regression
+        dressed as a fix, so this pins the kit's own tree rather than a fixture.
+        """
+        root = Path(vg.__file__).resolve().parents[1]
+        assert (root / "pyproject.toml").is_file()
+        assert ".venv/" in vg._declares_locked_env(root) or not (root / ".venv").is_dir()
+
+
+class TestTheIntegrationSkipNamesItsInterpreter:
+    """PR #157 review, Medium: a SKIP decided BY an interpreter must name it.
+
+    The skip is reached only after the resolved interpreter's `--collect-only`
+    reports no integration tests, so it is a verdict about that interpreter.
+    Printed blank it reads as "nothing ran" rather than "this interpreter
+    collected nothing" — and telling the two apart is the entire point of the
+    provenance line.
+    """
+
+    @patch.object(vg, "_run")
+    def test_skip_carries_the_provenance_of_the_interpreter_that_collected(
+        self, mock_run, tmp_path
+    ):
+        mock_run.return_value = _mock_run(1, "", "no tests ran")
+        with patch.object(
+            vg, "resolve_interpreter",
+            return_value=vg.Interpreter(["python3"], "test-pinned"),
+        ):
+            result = vg.run_gate_integration(tmp_path)
+
+        assert result.status == "skip", result
+        assert result.interpreter == "test-pinned", (
+            "the integration SKIP printed no interpreter provenance, so a reader "
+            "cannot tell 'nothing ran' from 'this interpreter collected nothing'"
+        )
