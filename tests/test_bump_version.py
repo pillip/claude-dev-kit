@@ -371,3 +371,113 @@ class TestManifestIoAndRefusalClass:
         finally:
             if breakage == "unreadable":
                 path.chmod(0o644)
+
+
+class TestAmbiguousOrUnparseableManifestsRefuse:
+    """PR #159 review round 2 — three Mediums, all the same shape as the High.
+
+    Each one let the tool report success over a manifest a CONSUMER could not
+    read the intended value from. Measured against the reviewed head:
+
+        case                      before                 after
+        duplicate `version` key   rc=0, consumer 0.6.0   rc=2, nothing written
+        `\\u0076ersion` alias       rc=0, consumer 0.6.0   rc=2, nothing written
+        marketplace trailing ,    rc=0, mkt INVALID      rc=2, nothing written
+        marketplace // comments   rc=0, mkt INVALID      rc=2, nothing written
+        unwritable manifest       rc=**1** (the DRIFT    rc=2
+                                  code) + traceback
+
+    The duplicate-key cases are the fourth time this repo has hit that shape.
+    The standing lesson is to assert exactly ONE declaration exists before
+    reading it rather than picking a winner — `json.loads` resolves a duplicate
+    to the LAST and a first-wins scan to the first, so any choice makes the two
+    oracles disagree.
+    """
+
+    @pytest.mark.parametrize(
+        "plugin_body",
+        [
+            '{"name": "claude-dev-kit", "version": "DECOY", "version": "0.6.0"}',
+            '{"name": "claude-dev-kit", "\\u0076ersion": "DECOY", "version": "0.6.0"}',
+        ],
+        ids=["literal-duplicate", "unicode-escape-alias"],
+    )
+    def test_a_duplicate_version_key_is_refused(self, kit: Path, plugin_body):
+        path = kit / ".claude-plugin" / "plugin.json"
+        path.write_text(plugin_body + "\n")
+        before = path.read_bytes()
+        (kit / "VERSION").write_text("0.7.0\n")
+        mod = _load_module(kit)
+
+        assert mod.main([]) == 2
+        assert mod.main(["--check"]) == 2
+        assert path.read_bytes() == before, "a refusal wrote to the file"
+
+    def test_the_refusal_names_the_duplicate_key(self, kit: Path, capsys):
+        """The guard must fire, not merely be present.
+
+        It did not, at first: `_member_string_span` returned on the first match
+        and abandoned the generator, so the second key was never scanned and
+        the read-back caught these instead. A refusal that names the cause is
+        worth more than one that says "the write did not land".
+        """
+        (kit / ".claude-plugin" / "plugin.json").write_text(
+            '{"name": "claude-dev-kit", "version": "DECOY", "version": "0.6.0"}\n'
+        )
+        assert _load_module(kit).main(["--check"]) == 2
+        err = capsys.readouterr().err
+        assert "duplicate 'version' key" in err, err
+
+    @pytest.mark.parametrize(
+        "mkt_body",
+        [
+            '{"name": "claude-dev-kit", "plugins": [{"name": "claude-dev-kit",'
+            ' "source": "./", "version": "0.6.0",}]}',
+            '{\n  // not valid JSON\n  "name": "claude-dev-kit",\n'
+            '  "plugins": [{"name": "claude-dev-kit", "source": "./", "version": "0.6.0"}]\n}',
+        ],
+        ids=["trailing-comma", "comments"],
+    )
+    def test_an_unparseable_marketplace_is_refused(self, kit: Path, mkt_body):
+        """`plugin.json` was always parsed; the marketplace was only scanned, so
+        the tool wrote and then certified a file no consumer can load."""
+        path = kit / ".claude-plugin" / "marketplace.json"
+        path.write_text(mkt_body + "\n")
+        plugin = kit / ".claude-plugin" / "plugin.json"
+        before = plugin.read_bytes()
+        mod = _load_module(kit)
+
+        assert mod.main([]) == 2
+        assert mod.main(["--check"]) == 2
+        assert plugin.read_bytes() == before, "the sibling manifest was written anyway"
+
+    def test_an_unwritable_manifest_refuses_with_exit_2_not_the_drift_code(self, kit: Path):
+        """Exit 1 means DRIFT to `--check`'s caller; a write failure must not
+        borrow it. Raised in-line, `_write`'s `PermissionError` escaped as a
+        traceback at exit 1."""
+        (kit / "VERSION").write_text("9.9.9\n")
+        path = kit / ".claude-plugin" / "plugin.json"
+        path.chmod(0o444)
+        try:
+            assert _load_module(kit).main([]) == 2
+        finally:
+            path.chmod(0o644)
+
+    def test_a_write_that_lands_elsewhere_reverts(self, kit: Path, monkeypatch):
+        """The read-back is verified through `json`, the oracle a consumer uses
+        — not through the scanner that produced the bytes. A scanner-only check
+        is self-consistent and cannot catch a systematically mis-located span,
+        which is the defect class this module has produced twice."""
+        mod = _load_module(kit)
+        path = kit / ".claude-plugin" / "plugin.json"
+        before = path.read_bytes()
+        (kit / "VERSION").write_text("9.9.9\n")
+
+        # Force the write to land on a field no consumer reads.
+        real_span = mod._version_span_plugin
+        monkeypatch.setattr(
+            mod, "_version_span_plugin",
+            lambda text: (lambda s: (s[0] - 1, s[0] - 1, s[2]))(real_span(text)),
+        )
+        assert mod.main([]) == 2
+        assert path.read_bytes() == before, "the failed write was not reverted"

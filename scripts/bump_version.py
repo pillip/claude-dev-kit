@@ -107,8 +107,20 @@ def _read(path: Path) -> str:
 
 
 def _write(path: Path, text: str) -> None:
-    with path.open("w", encoding="utf-8", newline="") as fh:
-        fh.write(text)
+    """Write a manifest, preserving line endings.
+
+    Converts `OSError` the way `_read` does. Without this a read-only or
+    otherwise unwritable manifest escaped as a traceback at exit **1** — the
+    code `--check` uses for DRIFT — so CI could not tell "stale, run the
+    bumper" from "the bumper could not write".
+    """
+    try:
+        with path.open("w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    except OSError as exc:
+        raise BumpError(
+            f"{path.relative_to(KIT_ROOT)} is not writable: {exc.strerror or exc}"
+        ) from None
 
 
 def _skip_string(text: str, i: int) -> int:
@@ -139,11 +151,23 @@ def _members(text: str, obj_start: int):
     Only depth-1 members of this one object are yielded, so a nested object can
     never be mistaken for the subject. `value_start` points at the first
     character of the value.
+
+    A key that appears TWICE at this depth — literally, or spelled through a
+    `\\u` escape such as `"\\u0076ersion"` — is REFUSED rather than resolved.
+    `json.loads` resolves a duplicate mapping key to the LAST one while a
+    first-wins scan takes the first, so the two oracles disagree and the write
+    lands on a field no consumer reads: measured, that made the tool report
+    `WROTE … -> '0.7.0'` while `json.loads` still saw the stale version, and
+    `--check` then certified it. That is the same fail-open class as the
+    whole-file regex this scanner replaced, and this repo has now hit the
+    duplicate-key shape four times — the standing lesson is to assert exactly
+    ONE declaration exists before reading it, not to pick a winner.
     """
     assert text[obj_start] == "{", "object must start at a brace"
     i = obj_start + 1
     depth = 0
     key: str | None = None
+    seen: set[str] = set()
     while i < len(text):
         c = text[i]
         if c == '"':
@@ -157,6 +181,12 @@ def _members(text: str, obj_start: int):
                     k += 1
                 if k < len(text) and text[k] == ":":
                     key = json.loads(literal)
+                    if key in seen:
+                        raise BumpError(
+                            f"duplicate {key!r} key in a manifest object — refusing "
+                            "to guess which one a consumer reads"
+                        )
+                    seen.add(key)
                     k += 1
                     while k < len(text) and text[k] in " \t\r\n":
                         k += 1
@@ -187,11 +217,26 @@ def _string_span_at(text: str, value_start: int) -> tuple[int, int, str]:
 
 
 def _member_string_span(text: str, obj_start: int, key: str, where: Path):
-    """Span of `key`'s string value, among the depth-1 members of one object."""
-    for k, value_start, _end in _members(text, obj_start):
-        if k == key:
-            return _string_span_at(text, value_start)
-    raise BumpError(f'{where.relative_to(KIT_ROOT)}: no "{key}" field where one is required')
+    """Span of `key`'s string value, among the depth-1 members of one object.
+
+    The object is scanned to its END before a span is returned. Returning on
+    the first match abandoned the generator, so the duplicate-key refusal in
+    `_members` never ran and a `{"version": decoy, "version": real}` object
+    resolved to the decoy — exactly the disagreement with `json.loads`
+    (which takes the LAST) that the refusal exists to prevent. Found because
+    the probe showed the read-back catching these instead of the guard.
+    """
+    found = None
+    for k, value_start, end in _members(text, obj_start):
+        if end is not None:
+            break
+        if k == key and found is None:
+            found = _string_span_at(text, value_start)
+    if found is None:
+        raise BumpError(
+            f'{where.relative_to(KIT_ROOT)}: no "{key}" field where one is required'
+        )
+    return found
 
 
 def _version_span_plugin(text: str) -> tuple[int, int, str]:
@@ -283,6 +328,18 @@ def plan() -> list[tuple[Path, int, int, str]]:
         if not path.exists():
             raise BumpError(f"{path.relative_to(KIT_ROOT)} does not exist")
         text = _read(path)
+        # Both manifests are PARSED before either is written. `_plugin_name`
+        # already did this for plugin.json; marketplace.json was only ever
+        # scanned, so a file with `//` comments, a trailing comma or a BOM was
+        # written happily and then certified by `--check` — over a file no
+        # consumer can load. The scanner is deliberately NOT the arbiter of
+        # validity here: `json` is.
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise BumpError(
+                f"{path.relative_to(KIT_ROOT)} is not valid JSON: {exc}"
+            ) from None
         start, stop, current = locate(text)
         out.append((path, start, stop, current))
     return out
@@ -323,29 +380,65 @@ def main(argv: list[str] | None = None) -> int:
         print(f"PASS: both manifests already carry VERSION {version} — nothing to write")
         return 0
 
+    try:
+        _apply(stale, version)
+    except BumpError as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 2
+    print(f"PASS: {len(stale)} manifest(s) updated to VERSION {version}")
+    return 0
+
+
+def _apply(stale: list[tuple[Path, int, int, str]], version: str) -> None:
+    """Write each stale manifest, verifying the result against `json` itself.
+
+    Split out so every refusal below is raised inside a caller that converts it
+    to exit 2. Raised in-line it escaped as a traceback at exit 1 — the code
+    `--check` uses for DRIFT — so CI could not tell "stale, run the bumper"
+    from "the bumper broke", which is the distinction this module's own
+    docstring promises.
+    """
     for path, start, stop, current in stale:
         text = _read(path)
         updated = text[:start] + version + text[stop:]
-        # Read-back check on the SPECIFIC field, not merely "it still parses".
-        # The defect this replaces wrote a nested `version` and left the real
-        # one stale, so "valid JSON" was true of the broken output too.
         _write(path, updated)
+
+        # Read-back verification through `json` — the oracle a CONSUMER uses,
+        # not the scanner that just wrote the bytes. The review called the
+        # earlier self-consistent version out correctly: re-locating with the
+        # same scanner catches a stale offset or a truncated write, and cannot
+        # catch a systematically mis-located span, which is the exact defect
+        # class this whole module has now produced twice.
         after = _read(path)
-        locate = (
-            _version_span_plugin if path == PLUGIN_JSON
-            else (lambda s: _version_span_marketplace(s, _plugin_name()))
-        )
-        if locate(after)[2] != version:
+        try:
+            doc = json.loads(after)
+        except json.JSONDecodeError as exc:
+            _write(path, text)
+            raise BumpError(
+                f"{path.relative_to(KIT_ROOT)}: the write produced invalid JSON "
+                f"({exc}) — reverted, nothing changed"
+            ) from None
+
+        if path == PLUGIN_JSON:
+            landed = doc.get("version")
+        else:
+            entries = [
+                e for e in doc.get("plugins", [])
+                if isinstance(e, dict) and e.get("name") == _plugin_name()
+            ]
+            landed = entries[0].get("version") if entries else None
+
+        if landed != version:
             _write(path, text)
             raise BumpError(
                 f"{path.relative_to(KIT_ROOT)}: the write did not land on the "
-                f"expected field — reverted, nothing changed"
+                f"field a consumer reads (it sees {landed!r}, expected "
+                f"{version!r}) — reverted, nothing changed"
             )
+
         # An overwrite is announced, never silent: a hand edit that disagreed
         # with VERSION has just been discarded and the author must see it.
         print(f"WROTE: {path.relative_to(KIT_ROOT)} {current!r} -> {version!r}")
-    print(f"PASS: {len(stale)} manifest(s) updated to VERSION {version}")
-    return 0
 
 
 if __name__ == "__main__":
