@@ -84,11 +84,17 @@
 - [ ] ISSUE-111: Give the `INCOMPLETE` signal a structured field so no consumer greps a control signal out of human-readable prose _(track: platform, P1, 1d — SPEC-102 Open Question 1; mutant `S1` (drift the constant while the skill keeps the old phrase) SURVIVES on the shipped tree, so the cross-file marker contract is unpinned; contract change across spec_gate.py, implement SKILL.md.tmpl and gen_skills.py)_
 - [ ] ISSUE-112: Pin step 0c's bullet ORDER, not just its presence — the review-lesson-12 ordering property is unheld _(track: platform, P2, 0.5d — SPEC-102 Open Question 2; mutant `N9`: hoisting the gate re-run above `/spec $ARGUMENTS` leaves the suite green and restores the STOP that ISSUE-102 exists to remove)_
 - [ ] ISSUE-113: Convert the triaged mutation survivors into unexercised-guard pins — `R2 R4 R5 R9 A1 N8 N10` _(track: platform, P2, 1d — SPEC-102 Open Question 4; the triage category "unexercised guard" assumed absence was harmless and R2/R4 proved FATAL on input a widened enumeration newly reached, so a surviving mutant is evidence about the tests, not the guard)_
-- [ ] ISSUE-114: Enumerate and close the RED gate's four scope-ENFORCEMENT routes — the gate requests a scope and cannot enforce one _(track: platform, P1, 1.5d — SPEC-103 Open Question 1; four measured routes make the executed set differ from the requested set, including a dash-leading filename consumed by pytest as a flag)_
+- [ ] ISSUE-114: Enumerate and close the RED gate's four scope-ENFORCEMENT routes — the gate requests a scope and cannot enforce one _(track: platform, P1, 1.5d — SPEC-103 Open Question 1; four measured routes make the executed set differ from the requested set, including a dash-leading filename consumed by pytest as a flag. **REVIEW FAILED 2026-11-15** at `181ffa0` — reason `review-rework`: the npm leg's second `--` REMOVES scope on vitest and certifies a FALSE RED, reproduced at the real consumer where main correctly refuses the identical construction. PR #156 is open and unmerged; see docs/review_notes/ISSUE-114.md and docs/sprint_state.md)_
 - [x] ISSUE-115: Pin npm's legacy non-zero-is-RED contract behaviourally at exits 4 and 5 — mutant `M20` survives _(track: platform, P2, 0.5d — SPEC-103 Open Question 2; the mutation is an over-refusal against a shared contract review lesson 8 requires pinned, and the fix must be behavioural assertions rather than a comment-text guard — **SHIPPED 2026-11-15** (PR #154, squash c8d457b). `M20` killed behaviourally at exits 4 and 5; the comment-text guard removed rather than kept alongside, per SPEC-103; codes re-derived after ISSUE-117 so the basis is measurement rather than inheritance)_
 - [ ] ISSUE-116: Resolve mutant `M14` — make the attribution-scope widening behavioural or record it as equivalent and close it _(track: platform, P2, 0.5d — SPEC-103 Open Question 3; the two sets differ only by non-`.py` paths, which pytest does not blame absent a custom collector)_
 - [x] ISSUE-117: Distinguish the kit's SYNTHESISED 124/127 from a code the child chose — npm forwards exit codes verbatim _(track: platform, P1, 1d — SPEC-103 Open Question 4, which CONTRADICTS the figure SPEC-103 was dispatched with: a failure-count runner at exactly 127 failures is refused as "could not be executed" and at 124 as "timed out" with no timeout — **SHIPPED 2026-11-15** (PR #153, squash 0d4fa69). The chosen-127 evidence residual is declared and MEASURED rather than left undisclosed; the synthesised-tag catch-all fails closed. Post-merge smoke showed 5 failures traced to the gate's own unpinned interpreter, not to this change — control reproduced them at pre-117 main; carried by ISSUE-118)_
 - [ ] ISSUE-118: Pin the blocking gates' interpreter — `verify_gates` runs bare `python3`, which on a dev machine drifted to an untested 3.14 and turns every ship red _(track: platform, P1, 1d — measured 2026-11-15 on ISSUE-117's post-merge smoke: 5 failures under the gate's `python3` 3.14.7 and 0 under the canonical `uv run --extra dev` 3.11.13, with the SAME 5 reproducing at pre-117 main, so the gate blocks legitimate work)_
+- [ ] ISSUE-119: Decide route (e) — the RED gate's npm leg loses its scope to the project's own `test` script _(track: platform, P1, 1d — SPEC-114 route (e), disclosed by ISSUE-114 and left undecided: measured at npm 9.8.1 / node v18.18.0, four ordinary `scripts.test` shapes (`#`, `;`, `&&`, `|`) delete the forwarded scope entirely because npm appends to the script STRING, and with the npm leg's `no_run_codes = ()` / `attributes_failures = False` the resulting unscoped whole-suite run certifies RED off any standing failure — `"test": "jest #"` is a one-line bypass and `"jest | tee log"` does it by accident; both obvious closures ADD a refusal against ordinary pipelines, so declining with the measurement is a legitimate outcome; depends on 114)_
+- [ ] ISSUE-120: Stop the RED gate from refusing every test path that contains WHITESPACE — such a branch can never certify RED _(track: platform, P2, 0.5d — `_PYTEST_SUMMARY_RE`'s `(\S+)` truncates the nodeid at the first space, so a scoped `tests/my dir/test_dashfile.py` is never matched back and `_failed_test_files` returns empty; reproduced at the real consumer on both main @29b52ef and the ISSUE-114 branch, so pre-existing and general to whitespace in ANY scoped path rather than specific to ISSUE-114's dash route. Fails CLOSED but blocks legitimate work, which a declaration may never license; depends on 114)_
+- [ ] ISSUE-121: Validate the TYPE and the ENCODING of the paths `_existing` returns to the RED gate's scope _(track: platform, P3, 0.5d — two measured shapes in one ISSUE-048 function: `.exists()` admits a directory named `tests/test_link.py`, which ISSUE-114's `./` prefix makes pytest RECURSE into (measured scope expansion), contained today only incidentally by `_has_real_tests`' `IsADirectoryError`; and git's default C-quoting makes a non-ASCII test path arrive quoted, so the gate prints a FALSE `no test files found`. The same C-quoting is what makes newline/ESC output-forgery unreachable, so one mechanism carries two opposite consequences; depends on 114)_
+- [ ] ISSUE-122: The RED gate injects a jest-specific `--passWithNoTests` into every npm run — on mocha that flag alone destroys the scope and certifies a RED off a run that tested nothing _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-114's rework: mocha 10.8.2 consumes the unrecognised flag and the positional behind it, falls back to its default `./test/` spec and reports `Error: No test files found`, so a run that executed ZERO tests certifies the TDD RED phase; dash-leading filenames are not required. A scope-ENFORCEMENT route in SPEC-114's sense but not one of SPEC-103's four, and `./`-prefixing does not touch it; depends on 114)_
+- [ ] ISSUE-123: `uv` builds each checkout's `.venv` from whatever interpreter is newest at creation time, so three checkouts of one commit can test three different Pythons _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-118: main and one worktree at 3.11.13, a second worktree at 3.13.6, a series CI never exercises. ISSUE-118 removed the PATH dependency and ships VISIBILITY (every gate verdict prints its interpreter), which is a mitigation, not a closure. The obvious fix was measured WORSE and withdrawn: `.python-version` made CI's 3.12 job rebuild at 3.11 without the dev extra, so the coverage step died at exit 4 and the matrix collapsed to one series; depends on 118)_
+- [ ] ISSUE-124: Generate the plugin manifests' version from `VERSION` — `marketplace.json` has advertised 0.6.0 since the 0.7.0 release _(track: platform, P2, 0.5d — measured 2026-12-10: `VERSION` and `.claude-plugin/plugin.json` say 0.7.0 while `.claude-plugin/marketplace.json` says 0.6.0. Every release 0.3.0 through 0.6.0 bumped all three; the 0.7.0 bump `16151da` touched two and nothing checks they agree. Fix by GENERATING the derived fields from `VERSION`, not by linting them — a test that re-checks a recorded number is an issue generator; depends on none)_
 
 ### Doing
 
@@ -7022,15 +7028,15 @@ Each of the seven named survivors is either killed by a new pin or recorded as a
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-114.md
 - PRD-Ref: none (kit self-development; SPEC-103 Open Question 1; review lessons "relaxing or tightening a shared contract for a new caller class must be scoped to that class, with legacy failure modes pinned" and "a newly added defence must be tested in the DISARM direction and through its real consumer")
 - Priority: P1
 - Estimate: 1.5d
-- Status: backlog
+- Status: waiting
 - Owner:
-- Branch:
-- GH-Issue:
-- PR:
+- Branch: issue/ISSUE-114-red-gate-scope-enforcement
+- GH-Issue: 155
+- PR: https://github.com/pillip/claude-dev-kit/pull/156
 - Depends-On: ISSUE-103
 
 #### Goal
@@ -7255,3 +7261,355 @@ A blocking gate's verdict depends only on the repository and its locked environm
 
 #### Rollback
 `git revert` — reverting restores a blocking gate that tests whichever interpreter PATH offers, which is the state this issue was filed against.
+
+---
+
+### ISSUE-119: Decide route (e) — the RED gate's npm leg loses its scope to the project's own `test` script
+
+> `docs/specs/SPEC-114.md` route (e), disclosed by ISSUE-114 in the hazard note and left undecided there. **This carrier exists to DECIDE it, not to disclose it again.**
+>
+> Measured at the real consumer, **npm 9.8.1 / node v18.18.0**. npm appends the forwarded argv to the END of the `scripts.test` **string** before handing the result to a shell, and the gated party owns that string. Driving the gate's exact argv `npm run <s> -- --passWithNoTests -- tests/feature.test.ts`:
+>
+> - `"test": "node report.js"` → runner received `ARGC=3 ["--passWithNoTests","--","tests/feature.test.ts"]`
+> - `"test": "node report.js #"` → `ARGC=0`
+> - `"test": "node report.js; true"` → `ARGC=0`
+> - `"test": "node report.js && true"` → `ARGC=0`
+> - `"test": "node report.js | cat"` → scope never reached the runner
+>
+> Four ordinary script shapes delete the scope entirely. Because the append is **string-level, not argv-level**, ISSUE-114's `--` separator (route (c)'s fix) is already present in the argv above and does not help. And because the npm branch of `verify_implement_red` sets `no_run_codes = ()` and `attributes_failures = False`, the resulting **unscoped whole-suite** run then certifies RED off any standing failure: `"test": "jest #"` is a one-line gate bypass, and `"test": "jest | tee log"` does it by accident.
+>
+> Pre-existing and inside SPEC-103's declared "requested, not enforced" boundary, so not a regression — but it is the ISSUE-103 harm landing on the one leg that has no attribution leg to catch it.
+>
+> The two obvious closures — resolve the runner and invoke it directly, or refuse a `scripts.test` containing a trailing `#` / `;` / `|` / `&&` / `||` — each **ADD a refusal against projects whose test script is an ordinary pipeline.** So each needs its own disarm-direction measurement before it can ship, and **declining is a legitimate outcome if the measurement says so.**
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; SPEC-114 route (e); review lessons "a declaration can license a false pass inside a stated boundary and can never license blocking legitimate work" and "relaxing or tightening a shared contract for a new caller class must be scoped to that class")
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-114
+
+#### Goal
+Route (e) has a verdict: either the npm leg's executed set provably equals its requested set, or the leg's inability to carry a scope is declined in writing with the bypass stated — and no candidate fix ships without its disarm-direction measurement.
+
+#### Scope (In/Out)
+- In: the five measured `scripts.test` shapes; a decision per candidate closure (direct runner invocation; trailing-metacharacter refusal) with its disarm direction measured against an ordinary-pipeline project; the npm leg's `no_run_codes = ()` / `attributes_failures = False` pair, since they are what converts a lost scope into a certified RED; the gate's own npm-leg output text.
+- Out: routes (a)–(d), which ISSUE-114 owns; re-opening SPEC-103's attribution declination; ISSUE-116's `M14`; making the npm leg attribute failures, which is a different property than scoping.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given each of the five measured `scripts.test` shapes, when the decision is read, then each is recorded as scope-reached or scope-lost and none is left unaddressed.
+- [ ] Given a `scripts.test` measured at `ARGC=0` (e.g. `"jest #"`) and a standing unrelated suite failure, when the npm leg returns a green verdict, then either the scope provably reached the runner or the verdict text does not claim the branch's own tests failed.
+- [ ] Given a candidate closure, when it is evaluated against a project whose `scripts.test` is an ordinary pipeline, then its disarm direction is measured — and if it turns that project's current PASS into a REFUSE, the closure is DECLINED with that measurement recorded, not shipped.
+- [ ] Given whatever is declined, when the gate's npm-leg output is read, then it does not claim the scope was enforced.
+- [ ] Given the measurement record, when it is read, then it names the npm and node versions it was taken against, because the preceding npm figure this line of work inherited (ISSUE-117, npm 11.5.2 / node v22.18.0) was version-specific and wrong in general.
+
+#### Implementation Notes
+- Site: the npm branch of `verify_implement_red` in `scripts/verify_checkpoint.py` — the `cmd = ["npm", ...]` / `no_run_codes` / `attributes_failures` assignment, and the hazard note above the test-run step, which is where a declination must be recorded so the next pass does not rediscover route (e).
+- The append is into a shell command string the gated party authors, so nothing added to the kit's argv can bind it. Treat "can this leg carry a scope at all" as the question, not "which separator".
+- If the outcome is a declination, do not add an assertion on the declination's prose — record-accuracy tests manufacture issues (the same instruction ISSUE-115 shipped under).
+
+#### Tests
+- [ ] One real-consumer assertion per measured `scripts.test` shape, recording whether the scope reached the runner.
+- [ ] One disarm-direction measurement per candidate closure, against an ordinary-pipeline `scripts.test`.
+
+#### Rollback
+`git revert` — reverting restores a leg whose scope any `scripts.test` can delete, which is the shipped state; if a closure proves to over-refuse, prefer removing that closure to reverting the whole change.
+
+---
+
+### ISSUE-120: Stop the RED gate from refusing every test path that contains WHITESPACE — such a branch can never certify RED
+
+> Measured at the real consumer on **both `main` @`29b52ef` and the ISSUE-114 branch**, with a construction whose only changed test file is `tests/my dir/test_dashfile.py` — a **space** in the path, NOT a dash-leading name. Both print:
+>
+> `FAIL: RED phase — pytest exited 1 but blamed no test file in the branch's own delta — inconclusive, cannot verify genuine RED`
+>
+> Cause: `_PYTEST_SUMMARY_RE = re.compile(r"^(?:FAILED|ERROR)\s+(\S+)", re.MULTILINE)` in `scripts/verify_checkpoint.py` truncates the nodeid at the first whitespace, so the scoped path is never matched back and `_failed_test_files` returns empty.
+>
+> Two corrections to the inherited framing: it is **pre-existing** (main reproduces it), and it is a property of **whitespace in ANY scoped path** rather than of ISSUE-114's dash route — ISSUE-114's wording ("the dash path contains a space") understates its generality.
+>
+> It fails **CLOSED**, so no false pass. But it **blocks legitimate work**: a branch that genuinely wrote a failing test in such a path can never pass the RED gate, and the rule this line of work inherited from SPEC-102 and SPEC-103 is that a declaration can license a false pass inside a stated boundary and can **never** license blocking legitimate work.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; measured alongside ISSUE-114; review lessons "a declaration can never license blocking legitimate work" and "a hand-rolled parser that mirrors an oracle must match its edge cases")
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-114
+
+#### Goal
+A branch whose genuinely failing test lives at a path containing whitespace certifies RED, and the widened parse still cannot add a pass — only remove one.
+
+#### Scope (In/Out)
+- In: `_PYTEST_SUMMARY_RE`'s capture and any sibling parse keyed on `\S+`; the real-consumer construction with a space in the path, with its pre-fix control; the `FAILED <nodeid> - <msg>` and `ERROR <path>` forms at the pytest versions the module already pins.
+- Out: SPEC-103's attribution declination — attribution stays a refusal FILTER, not evidence; ISSUE-114's dash route (c); the npm leg's output format (ISSUE-119); ISSUE-121's path TYPE and ENCODING legs.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a branch whose only changed test file is `tests/my dir/test_dashfile.py` and whose test genuinely fails, when the RED gate runs at the real consumer, then it PASSES and the `blamed no test file in the branch's own delta` refusal does not fire.
+- [ ] Given that same construction on the pre-fix tree, when the gate runs, then the refusal reproduces — the control is recorded, so the pass is attributable to the change and not to the construction.
+- [ ] Given a summary line naming a nodeid the branch does not own — including one whose leading text matches a scoped path up to the first space — when the widened parse runs, then that path is not admitted to the attributed set.
+- [ ] Given the widened parse, when its contract is checked, then whatever it returns can still only ever REMOVE a pass, never add one — mutation-tested in that direction.
+
+#### Implementation Notes
+- Sites: `_PYTEST_SUMMARY_RE`, `_blamed_test_files` and `_failed_test_files` in `scripts/verify_checkpoint.py`. `_blamed_test_files`' docstring already states the only-ever-REMOVE contract; keep it true rather than restating it.
+- The scoped set is known at the call site, so matching the summary line against **membership in `scoped`** is available and cannot admit an unscoped path by construction — which is the shape that satisfies AC-3 and AC-4 without widening attribution.
+- A greedy capture must not swallow the ` - <msg>` tail of the `FAILED` form, and the `ERROR` form carries no such delimiter — so derive the shape from measurement at pytest 8.3.4 and 9.0.3 (the versions the module's own docstrings pin), not from the format's documentation.
+- `-rfE` and `--color=no` are already requested explicitly, so the stream's shape is not at the project's discretion here; do not add a second oracle.
+
+#### Tests
+- [ ] Real-consumer RED pass for the whitespace construction, plus its pre-fix control measurement.
+- [ ] Foreign-nodeid rejection pin, including the shares-a-prefix-up-to-the-space case, in both directions.
+
+#### Rollback
+`git revert` — reverting restores a gate that blocks a legitimate branch outright, so prefer narrowing the parse over reverting it.
+
+---
+
+### ISSUE-121: Validate the TYPE and the ENCODING of the paths `_existing` returns to the RED gate's scope
+
+> Two measured shapes, one function — `_existing` in `scripts/verify_checkpoint.py`, dating to ISSUE-048.
+>
+> **1. Type.** `_existing` filters on `.exists()`, which follows symlinks and accepts directories. A directory (or a symlink to one) named `tests/test_link.py` gives `exists()=True is_dir()=True`, and ISSUE-114's new `./` prefix makes such an argument unambiguously a directory for pytest to **RECURSE** into — measured, it would have executed `tests/test_link.py/test_many.py::test_a` and `::test_b`, i.e. scope expansion. The gate is safe today only **INCIDENTALLY**: `_has_real_tests` calls `read_text()`, which raises `IsADirectoryError`, which `except OSError: return False` catches, and the hollow-test check reports it as "no real assertions". Nothing records that as load-bearing, so a future softening of `_has_real_tests` to "unreadable → allow" turns it into a real bypass.
+>
+> **2. Encoding.** git C-quotes non-ASCII and control-character paths by default, so `tests/test_uni_\303\244\344\270\255.py` arrives **quoted** and `_existing` drops it as non-existent. If such a file is the branch's only test, the gate prints `FAIL: no test files found — write tests before RED phase`, which is **FALSE** — the file exists and has assertions. That is a computed-and-empty report of a could-not-compute state, and it blocks legitimate work.
+>
+> One mechanism, two opposite consequences: the SAME C-quoting is what makes newline/ESC output-forgery unreachable, so a fix that unquotes paths must not reintroduce that.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; measured alongside ISSUE-114; review lessons "input a gate reads is untrusted — validate on read" and "a gate whose subject is COMPUTED must distinguish 'computed and empty' from 'could not compute'")
+- Priority: P3
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-114
+
+#### Goal
+`_existing` returns only regular files the branch actually owns, with the directory containment held by its own check rather than by another function's error handling — and a path git C-quoted is not reported as absent.
+
+#### Scope (In/Out)
+- In: a type check in `_existing` with the symlink policy decided explicitly rather than inherited from `.exists()`; decoding git's C-quoted output (or requesting raw bytes) with the forgery property preserved; an audit of `_existing`'s consumers, since a type change reaches three gates.
+- Out: `_has_real_tests`' hollow-test vocabulary; ISSUE-094's `conftest.py` classification; ISSUE-120's whitespace parse; ISSUE-114's routes (a)–(d).
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a directory named `tests/test_link.py`, and separately a symlink to one, in the branch's delta, when `_existing` runs, then neither is returned to the scope — asserted against `_existing` directly, not via `_has_real_tests`' incidental `IsADirectoryError`.
+- [ ] Given `_has_real_tests` softened to treat an unreadable file as allowed, when the directory construction is re-run, then the scope still excludes the directory — so containment no longer depends on a second function's `except OSError`.
+- [ ] Given a branch whose only test file is `tests/test_uni_<non-ascii>.py` under git's default `core.quotePath`, when the RED gate runs at the real consumer, then the file is found and the `no test files found — write tests before RED phase` refusal does not fire; the pre-fix control is recorded.
+- [ ] Given the unquoting change, when a path containing a newline or an ESC byte arrives, then it cannot reach the gate's own output as unescaped bytes — mutation-tested in that direction, because the mechanism being changed is the one that currently makes forgery unreachable.
+- [ ] Given the type and encoding checks, when an ordinary project's test paths are run through them, then no new refusal appears — and if one does, that check is DECLINED with its measurement rather than shipped.
+
+#### Implementation Notes
+- Sites: `_existing` (~line 605) and `_has_real_tests` (~line 636) in `scripts/verify_checkpoint.py`; `_existing`'s output is consumed by `verify_implement_red` (~903), `verify_implement_test` (~1279) and the hollow check at ~1897, so decide and record the effect on each of the three rather than on the RED gate alone.
+- `git diff --name-only` / `ls-files` honour `core.quotePath`; `-z` yields NUL-separated raw bytes and sidesteps decoding entirely. Whichever is chosen, record the choice next to the forgery argument so the next pass cannot undo one property while fixing the other.
+- ISSUE-048's docstring states the phantom-path purpose `.exists()` was chosen for; keep that purpose satisfied while narrowing the predicate — the fix is a stricter test, not a different one.
+
+#### Tests
+- [ ] Directory and symlink-to-directory exclusion pins against `_existing` itself.
+- [ ] Independence pin: containment holds with `_has_real_tests` softened to allow unreadable files.
+- [ ] Real-consumer non-ASCII-path construction with its pre-fix control.
+- [ ] Newline/ESC forgery-preservation pin on the decoded path.
+
+#### Rollback
+`git revert` — reverting returns leg 1 to incidental containment and leg 2 to a false `no test files found`, so prefer narrowing the added checks over reverting them.
+
+### ISSUE-122: The RED gate injects a jest-specific `--passWithNoTests` into every npm run — on mocha that flag alone destroys the scope and certifies a RED off a run that tested nothing
+
+> Measured by the orchestrator on 2026-11-15 while reworking ISSUE-114, in a probe built to answer a different question (does `./`-prefixing the scope close route (c) on every installed runner). It does — and the same fixture showed that the flag the gate adds defeats the scope on mocha independently of how the paths are spelled.
+>
+> `verify_implement_red`'s npm leg builds `npm test -- --passWithNoTests <scoped paths>`. `--passWithNoTests` is **jest's** flag. Measured, mocha 10.8.2, node v18.18.0, npm 9.8.1, a bare `"test": "mocha"` script with no `.mocharc`, three passing test files at the project root:
+>
+> | argv forwarded to mocha | result |
+> |---|---|
+> | `./plain.test.js` | `1 passing` — scope honoured |
+> | `./-dash.test.js` | `1 passing` — scope honoured |
+> | `--passWithNoTests ./plain.test.js` | **`Error: No test files found: "test"`** — nothing ran |
+> | `--passWithNoTests ./-dash.test.js` | **`Error: No test files found: "test"`** — nothing ran |
+>
+> mocha consumes the unrecognised option and the positional behind it, then falls back to its default `./test/` spec and finds nothing. The run exits non-zero having executed **zero** tests.
+>
+> **Why that is a false pass and not a refusal.** This leg is configured `no_run_codes = ()` and `attributes_failures = False` — deliberately, and ISSUE-117 is what justified it: npm forwards child exit codes verbatim, so under the mocha/tap convention "exit code = number of failing tests" a non-zero code carries no runner semantics and refusing specific codes was measured to be an over-refusal. The consequence here is that a run which tested nothing is indistinguishable from a genuine RED, so **every mocha project's RED checkpoint can pass off a branch whose own new test passes.** Dash-leading filenames are not required; the flag is enough.
+>
+> This is a scope-ENFORCEMENT route in SPEC-114's sense — the executed set differs from the requested set — but it is **not** one of SPEC-103's four and not route (c). It predates ISSUE-114 and `./`-prefixing does not touch it.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; measured during ISSUE-114's rework, carried per SPEC-114's Open Questions)
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-114
+
+#### Goal
+The npm RED leg does not inject a runner-specific flag into a runner that does not recognise it, and a run that executed nothing is never certified as a RED.
+
+#### Scope (In/Out)
+- In:
+  - Measure, per runner, what `--passWithNoTests` does when the runner does not recognise it. jest 29.7.0 consumes it as intended and vitest 3.2.7 accepts it; mocha 10.8.2 destroys the scope. Anything else is unmeasured and must be recorded as unmeasured rather than inferred.
+  - Decide whether the gate probes for the runner before injecting a runner-specific flag, or drops the flag, or keeps it behind a detection step. Record the decision with its measurement.
+  - Whatever is chosen, run the **disarm** direction: omitting the flag re-opens the "no tests matched" outcome the flag exists to suppress, so the fix has a refusal direction of its own.
+- Out:
+  - Re-opening ISSUE-117's `no_run_codes = ()` decision for npm. That was measured and is correct for the reason recorded in SPEC-103 and SPEC-114; this issue is about not handing the runner an argv that makes a no-run look like a RED in the first place.
+  - Route (c) (dash-leading filenames), closed by ISSUE-114's `./` prefix on both argvs.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a mocha project whose own new test PASSES and a `main` carrying one standing unrelated failure, when the RED checkpoint runs, then it does not report PASS — asserted at the real consumer with real mocha, not against a parser model.
+- [ ] Given the same project with an ordinary (non-dash) scoped path, when the checkpoint runs, then the scope reaches the runner — the disarm direction, so the fix is not a blanket refusal of mocha projects.
+- [ ] Given a jest project, when the checkpoint runs, then its behaviour is byte-identical to today's — `--passWithNoTests` exists for jest and nothing about this change may cost it.
+- [ ] Given the per-runner matrix, when it is recorded, then each row is either measured at a real runner or labelled unmeasured; no row is inferred from another runner's behaviour.
+
+#### Implementation Notes
+- The armed direction is the mocha row. A probe that exercises only jest will confirm the flag is harmless, which is the error SPEC-114 made twice on this same leg — once via `util.parseArgs` as a stand-in oracle, once by generalising a vitest measurement to "JS runners".
+- The fixture must place test files where the runner's **default** spec does not already find them, or the control row passes for the wrong reason. A `.mocharc` or a script-embedded glob makes the scope irrelevant and turns the probe into a measurement of SPEC-114 route (e) instead.
+
+### ISSUE-123: `uv` builds each checkout's `.venv` from whatever interpreter is newest at creation time, so three checkouts of one commit can test three different Pythons
+
+> Measured by the orchestrator on 2026-11-15 while fixing ISSUE-118, and carried separately because the obvious fix for it was measured to be worse than the problem.
+>
+> ISSUE-118 stopped the blocking gates from resolving `python3` off PATH; they now resolve the project's `.venv`. That removes the PATH dependency and leaves a **creation-time** one. `uv` builds a venv from the newest interpreter satisfying `requires-python`, at whatever moment the venv happens to be created, and nothing in the repository pins it:
+>
+> | checkout of the same commit | `.venv` interpreter |
+> |---|---|
+> | main | 3.11.13 |
+> | `.worktrees/issue-ISSUE-114-…` | 3.11.13 |
+> | `.worktrees/issue-ISSUE-118-…` | **3.13.6** |
+> | PATH `python3` (for comparison) | 3.14.7 |
+>
+> `pyproject.toml` declares `requires-python = ">=3.11"` and CI tests **3.11 and 3.12**, so a 3.13.6 worktree runs its blocking gate on a series CI never exercises — the same defect class as ISSUE-118 with a quieter ambient source, and quieter is worse, because `.venv/` reads as "the project's environment".
+>
+> **Why the obvious fix is rejected and this is an open issue rather than a one-line change.** ISSUE-118's first attempt added `.python-version` pinning 3.11. Measured on a minimal locked project, uv 0.8.11, replaying this repo's CI steps exactly: the sync step passes `--python ${{ matrix.python-version }}`, but the **test** step (`.github/workflows/ci.yml`) runs `uv run pytest --cov=…` with no `--python`. With the pin present, the 3.12 matrix job built a 3.12.3 venv, then `uv run` **destroyed it and rebuilt at 3.11.13** — CI reported green for "3.12" having tested 3.11, and a second invocation in the same directory produced yet another answer. The pin relocated the defect from the dev host into CI. It was withdrawn.
+>
+> What ISSUE-118 ships instead is **visibility**: the resolved interpreter and version are printed in every gate verdict at the real consumer, so a drifted venv is legible rather than forbidden. That is a mitigation, not a closure — a human still has to read it.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; measured during ISSUE-118, which withdrew the candidate fix with its measurement)
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-118
+
+#### Goal
+A checkout's test environment is determined by the repository, not by when its venv happened to be created — without collapsing the CI matrix.
+
+#### Scope (In/Out)
+- In:
+  - Decide where the interpreter series is declared such that **both** CI matrix jobs keep testing their own version. Candidates, each needing its own measurement: add `--python ${{ matrix.python-version }}` to every `uv run` in CI and then pin with `.python-version`; set `UV_PYTHON` per job; or declare nothing and have the gate REFUSE a venv outside a repo-declared supported set.
+  - Whichever is chosen, re-measure the CI matrix end to end afterwards. The withdrawn attempt passed `uv lock --check` and looked clean; the collapse only appears when the sync and test steps are replayed in sequence.
+  - Decide refuse-vs-disclose for a venv outside the supported set. Note the asymmetry: refusing a stale venv blocks legitimate work on a common, easily-fixed condition, so disclosure is the conservative direction and the bar for refusing is high.
+- Out:
+  - Re-doing ISSUE-118's PATH fix. That shipped and is not in question here.
+  - Widening `requires-python` or the CI matrix.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given this repo's CI workflow replayed step by step, when the 3.12 matrix job runs its test step, then pytest executes under 3.12 — asserted by printing the interpreter from inside the test run, not by reading the workflow file.
+- [ ] Given the same replay for the 3.11 job, when its test step runs, then pytest executes under 3.11 — both rows, because a fix that pins everything to one version satisfies either row alone.
+- [ ] Given a fresh worktree created by `wt_setup.sh`, when its blocking gate runs, then the interpreter it reports is in the repo's supported set.
+- [ ] Given a venv outside the supported set, when the gate runs, then the chosen disposition (refuse or disclose) is what happens, and the opposite direction is mutation-tested.
+
+#### Implementation Notes
+- The measurement that matters is a **two-step replay**: build the venv with an explicit `--python`, then invoke `uv run` without one, in that order, in the same directory. A single invocation cannot see the recreate.
+- `uv lock --check` passing is not evidence about this; the lockfile records `requires-python`, not a build.
+- The withdrawn attempt and its measurement are in `scripts/verify_gates.py`'s ISSUE-118 comment block — read it before re-proposing `.python-version`, which is the shape that collapsed the matrix.
+
+### ISSUE-124: Generate the plugin manifests' version from `VERSION` — `marketplace.json` has advertised 0.6.0 since the 0.7.0 release
+
+> Measured 2026-12-10 on main @`29b52ef`, three files read directly:
+>
+> | file | version |
+> |---|---|
+> | `VERSION` | 0.7.0 |
+> | `.claude-plugin/plugin.json` | 0.7.0 |
+> | `.claude-plugin/marketplace.json` | **0.6.0** |
+>
+> This is a process gap, not a one-off slip. `git log -- .claude-plugin/marketplace.json` shows every release from 0.3.0 through 0.6.0 bumping it in the release commit (`2bd6a93`, `1ad1d38`, `2c5ace0`, `3f1989d`). The 0.7.0 release commit `16151da` lists "VERSION + .claude-plugin/plugin.json → 0.7.0" in its own body and did not touch the third file. Nothing in CI or the suite checks that the three agree, so it has been wrong for two months without a signal.
+>
+> **What is NOT established here, deliberately.** Whether Claude Code resolves a plugin's version from the marketplace entry or from `plugin.json` was not measured — the consequence of the drift is therefore stated as a wrong *advertisement* and no stronger. Related but separate: the installed marketplace checkout on the author's machine sits at `6140284` (the 0.5.0 release merge) with `origin/main` unfetched, so the live kit is 0.5.0; that is ISSUE-082's subject, not this one, and this issue must not be closed by updating a local checkout.
+>
+> **Why the fix is generation and not a lint.** A test asserting "these three numbers are equal" is a record-accuracy test, which this project treats as an issue generator: it fails at release time for a reason that is not a defect, and it still requires a human to type the number three times. The derived fields should be WRITTEN from `VERSION` by whatever performs the bump, so the drift is unrepresentable rather than detected.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; release-process defect found during the 2026-12-10 pre-release state review)
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+A release bumps one file and the plugin manifests follow from it, so the three versions cannot disagree.
+
+#### Scope (In/Out)
+- In: `VERSION` as the single source; the `version` field of `.claude-plugin/plugin.json` and of the entry in `.claude-plugin/marketplace.json`; the step or script that performs a release bump; the current 0.6.0 → 0.7.0 correction.
+- Out: ISSUE-082's stale installed checkout; whether the runtime resolves versions from the marketplace entry or the plugin manifest (unmeasured, and this issue does not depend on the answer); the CHANGELOG's `Unreleased` → version promotion; tagging.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given `VERSION` is changed to a new value, when the bump step runs, then both manifests carry that value and the diff touches no other field in either file.
+- [ ] Given the manifests are already correct, when the bump step runs again, then it is idempotent — the second run produces an empty diff.
+- [ ] Given a manifest was hand-edited to a different version, when the bump step runs, then the hand edit is overwritten rather than merged, and the overwrite is reported on stdout so it is not silent.
+- [ ] Given the repository at the time this issue closes, when the three versions are read, then they are equal — the 0.6.0 entry is corrected as part of the change.
+- [ ] Given the bump step writes JSON, when the result is compared to the input, then key order and formatting are preserved except for the one changed value (a reformatting diff makes the release commit unreviewable).
+
+#### Implementation Notes
+- `VERSION` is a single line with a trailing newline; read it with `.strip()` and reject an empty or non-`N.N.N` value rather than writing it onward.
+- `marketplace.json` nests the version inside `plugins[]`, keyed by `name == "claude-dev-kit"` — address it by that key, not by index, so adding a second plugin entry later cannot silently retarget the write.
+- Preserving formatting argues for a targeted text substitution over `json.load`/`json.dump`; if `json` is used, pin `indent=2` and verify the round-trip diff on the committed files is empty before relying on it.
+- The bump is also the natural place to fail if `CHANGELOG.md` still has content under `## Unreleased` while a release is being cut — but that is a separate obligation and is deliberately out of scope here.
+
+#### Tests
+- [ ] Round-trip on the real committed manifests: bump to a scratch version, assert both files changed to it, assert the diff is one line per file, bump back, assert byte-identity with HEAD.
+- [ ] Idempotence: two consecutive runs, second diff empty.
+- [ ] A malformed `VERSION` (empty, whitespace-only, `v0.7.0`) is refused without writing either manifest.
+- [ ] The `plugins[]` entry is located by name: a fixture with a second entry first in the array still updates the right one.
+
+#### Rollback
+`git revert`. Reverting restores a release process that can drift again but breaks nothing at runtime, so there is no urgency to the revert path.
+
+---
