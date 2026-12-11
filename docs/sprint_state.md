@@ -1011,3 +1011,86 @@ the overridden post-merge smoke failure recorded earlier in this file.
 2. An `issues.md` registry commit landed on a feature branch because the shell
    was still on it, and `git push origin main` reported success because main
    itself had not changed. Narration of a push is not a push.
+
+## 2026-12-12 — the 0.8.0 release pass: what "ready" turned out to mean
+
+The six scope items had all merged and the release was still **not** ready. The
+gap was the release ARTIFACT, which is worth recording because it is the kind
+of thing a green suite says nothing about.
+
+### The CHANGELOG described none of the release
+
+Measured before touching it: **ISSUE-099, 107, 118, 120, 124 and 126 had zero
+mentions in `## Unreleased`**, and the two hits for ISSUE-094 and ISSUE-114
+were incidental references inside OTHER entries, naming them as residual
+carriers. Six issues had shipped and the release note said nothing about any of
+them. Separately, `### Fixed` appeared four times and `### Changed` twice,
+because entries had been appended with their own headers over five months.
+
+Eight entries written, headers consolidated 8 → 4. Nothing dropped, and that is
+asserted rather than hoped: the merge script fails unless entry count after ==
+before + added (19 + 8 = 27), the set of lost entry first-lines is **empty**,
+and everything from `## 0.7.0` down is byte-identical.
+
+### A false IN-PROGRESS in the registry, found by arithmetic
+
+**ISSUE-102 and ISSUE-103 read `Status: doing` while both had shipped weeks
+earlier** — merge commits `4a65414` and `6a5a5da` on main, PRs #151 and #150,
+with both Board checkboxes already `[x]`. The queue builds its roster from the
+detail blocks, so a shipped issue left at `doing` is a false in-progress in the
+SSOT: the same defect class as ISSUE-105 (a false `done`) in the opposite
+direction.
+
+Found by reconciling the open-issue count against `git log` — the count I had
+reported to the owner, 35, was overstated; the real figure was 33. The same
+cross-check finds no other shipped-but-open issue, which is how a count becomes
+evidence instead of an assertion.
+
+### Two more P1s closed, both chosen for the same reason
+
+Classifying the 33 open issues by DIRECTION of harm — does it block legitimate
+work, or does it license a false pass? — left only six in the blocking
+direction, and one P1 among them.
+
+- **ISSUE-107** (PR #167). The review-subject gate's trigger set was strictly
+  larger than its satisfiable set, so a legacy receipt wedged the phase with no
+  way forward. Narrowed to the satisfiable set through the one predicate
+  `record-subject` itself uses, with the unsatisfiable case DISCLOSED — a
+  de-refusal leaving no trace would turn a visible wedge into an invisible
+  weakening.
+- **ISSUE-126** (PR #169). ISSUE-118 had fixed `verify_gates.py` only, leaving
+  four blocking paths plus `checkpoint.sh` resolving `python3` from PATH.
+  Measured with a shim `python3` first on PATH: all three gates died at exit 97
+  with no verdict, and all three now PASS identically to a clean PATH.
+
+### Three things worth not repeating
+
+1. **Resolution had to be LAZY.** Resolving the interpreter unconditionally in
+   `implement/test` would have refused a JS-only project over a Python
+   environment it never needed — an added refusal, the one direction forbidden.
+   The first version did exactly that and also raised `UnboundLocalError` on
+   every project with Python tests (5 suite failures), because provenance was
+   read from a variable bound only on the fallback path. Its sibling in
+   `ship/smoke` survived only because a conditional expression is lazy; that
+   one is now initialised explicitly and the JS-only path is EXERCISED rather
+   than reasoned about.
+2. **A surviving mutant was explained, not argued away.** Dropping
+   `implement/red`'s refusal branch left the suite green. Measured why: an empty
+   prefix makes the argv `["-m","pytest",…]`, which exits 127 with
+   `-m: command not found`, and ISSUE-117's no-run predicate refuses it — so it
+   fails CLOSED and no false pass was open. It is a diagnostic-accuracy gap (the
+   refusal blamed the runner for a broken interpreter) and is pinned on that
+   property.
+3. **ISSUE-107 predicted its own test defect in writing** — "both of the new
+   tests plant `payload: {diff_bytes: 810}` and pin only the trigger, so the gap
+   is untested in exactly the arm that matters." Both tests failed on the fix,
+   because they were asserting the wedge. Their fixture now carries all three
+   subject fields, so they pin the arm they were written for.
+
+### Release state
+
+`VERSION` promotion is deliberately NOT done yet: PR #167 and PR #169 are under
+independent review, and a 0.8.0 heading would claim work that is not on main.
+The bump mechanism itself is verified by dry run — one line per manifest, all
+three values agreeing, `--check` PASS — so the promotion is one edit plus one
+command once those two land.
