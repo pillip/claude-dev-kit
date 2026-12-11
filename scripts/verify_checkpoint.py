@@ -828,6 +828,97 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str, test_files: list[str]) 
     return False
 
 
+# ── the canonical interpreter, for this file's blocking gates (ISSUE-126) ──
+#
+# ISSUE-118 stopped `verify_gates.py` shelling bare `python3`; this file was
+# out of its scope and kept doing so at twelve call sites, four of them on
+# BLOCKING paths — `implement/red`, `implement/test` (via the coverage helper)
+# and `ship/smoke`. A blocking verdict therefore still depended on ambient
+# PATH: measured on one host, `tests/test_spec_gate.py` is 5 failed / 77 passed
+# under `/opt/homebrew/bin/python3` (3.14.7) and 83 passed under the canonical
+# 3.11.13, and `docs/sprint_state.md` records that exact signature as a
+# post-merge smoke failure an orchestrator had to override.
+#
+# The resolver is IMPORTED from `verify_gates`, never re-typed: it is memoised
+# there (resolution is not idempotent — probing the `uv` candidate creates
+# `.venv`) and this repo's standing lesson is that a duplicated oracle drifts.
+
+
+def _pytest_prefix(project: str | Path, *, gate: str) -> tuple[list[str], str, str]:
+    """``(argv_prefix, provenance, refusal)`` for one blocking pytest run.
+
+    `argv_prefix` goes in front of ``-m pytest …``. When `refusal` is
+    non-empty the caller must REFUSE rather than run anything: a declared
+    canonical environment that cannot be constructed means the gate could not
+    establish its subject, and testing a different subject is the defect
+    ISSUE-118 exists to prevent.
+
+    Falls back to bare ``python3`` — with provenance saying so — when
+    `verify_gates` cannot be imported. That keeps this file's gates working in
+    a checkout where the sibling is missing, which is strictly better than a
+    crash, and the provenance makes the fallback visible rather than silent.
+    """
+    try:
+        import verify_gates
+    except ImportError:
+        return (["python3"], "PATH python3 (verify_gates unavailable)", "")
+    interp = verify_gates.resolve_interpreter(Path(project))
+    if not interp.refusal:
+        return (list(interp.argv), interp.provenance, "")
+
+    # The declared environment could not be constructed. REFUSING here was the
+    # first version of this fix and the PR #169 review measured it as an ADDED
+    # REFUSAL — three project shapes that `main` runs and this branch blocked,
+    # at `implement/red`, which is NOT in `ADVISORY_PHASES` and so has no
+    # override:
+    #
+    #   pyproject + `.venv` without pytest, no lockfile   main PASS -> branch FAIL
+    #   pyproject + non-executable `.venv/bin/python`      main PASS -> branch FAIL
+    #   pyproject + dangling `.venv/bin/python`            main PASS -> branch FAIL
+    #
+    # The first is an ordinary pip/requirements project whose `.venv` is simply
+    # not what runs its tests. Blocking legitimate work is the one direction a
+    # declaration may never license, and the justification the first version
+    # gave — "the same choice `verify_gates`' unit gate makes" — understated
+    # the cost, because that gate is blocking only when `test_plan.md` carries
+    # a High/Critical risk flow.
+    #
+    # So the declared environment is preferred and its failure is DEGRADED, not
+    # refused: fall back to PATH `python3` with the reason stated. That is
+    # exactly ISSUE-118's own chosen mitigation — visibility rather than
+    # prohibition, with the residual carried by ISSUE-123 — and it adds no new
+    # false pass, because PATH `python3` is what every one of these shapes
+    # already ran on.
+    fallback = _run(["python3", "-c", "import pytest, sys; print(sys.version.split()[0])"],
+                    timeout=60, cwd=str(project))
+    if fallback.returncode == 0:
+        version = (fallback.stdout or "").strip().splitlines()
+        shown = version[-1] if version else "unknown"
+        return (
+            ["python3"],
+            f"PATH python3 (Python {shown}) — DEGRADED: {interp.refusal}; "
+            f"{interp.provenance}",
+            "",
+        )
+
+    # Neither the declared environment nor PATH can run pytest, so there is no
+    # interpreter to answer the question with. Refusing here blocks nothing
+    # that could have run.
+    return ([], interp.provenance, f"{gate}: {interp.refusal} (and PATH python3 cannot run pytest)")
+
+
+def _print_interpreter(provenance: str) -> None:
+    """Report which interpreter produced a verdict, on every status.
+
+    These verifiers print their own PASS/FAIL lines rather than building a
+    `GateResult`, so ISSUE-118's provenance field does not reach them — a
+    reader seeing `FAIL: post-merge smoke` otherwise gets no hint that the
+    answer depends on PATH order between two unrelated Python installs.
+    """
+    if provenance:
+        print(f"  interpreter: {provenance}")
+
+
 _PYTEST_SUMMARY_RE = re.compile(r"^(?:FAILED|ERROR)\s+(\S+)", re.MULTILINE)
 _PYTEST_SUMMARY_HEADER = "short test summary info"
 # pytest's terminal counts line: `1 failed, 1 passed in 0.01s`, `1 error in
@@ -1427,8 +1518,18 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         # Attribution is unaffected: pytest reports `FAILED tests/x.py::t` for
         # both `tests/x.py` and `./tests/x.py`, measured, so the `FAILED <file>`
         # parse and the `scoped` membership test still agree.
+        # ISSUE-126. REFUSAL DECISION for this site: refuse. This gate exists
+        # to establish that the branch's own tests fail, and a declared
+        # canonical environment it cannot construct means it has no subject to
+        # establish — running a different interpreter would answer a different
+        # question. Same choice `verify_gates`' unit gate makes.
+        red_argv, red_interp, red_refusal = _pytest_prefix(wt_path, gate="implement/red")
+        if red_refusal:
+            print(f"FAIL: RED phase — {red_refusal}")
+            _print_interpreter(red_interp)
+            return False
         cmd = [
-            "python3", "-m", "pytest", "-q", "--tb=short", "-rfE", "--color=no",
+            *red_argv, "-m", "pytest", "-q", "--tb=short", "-rfE", "--color=no",
             *(f"./{path}" for path in scoped),
         ]
         no_run_codes = (4, 5)
@@ -1671,12 +1772,21 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
 _MIN_COVERAGE = 60  # Minimum line coverage percentage
 
 
-def _run_python_tests_with_coverage(cwd: str | None) -> bool:
-    """Run pytest with coverage and enforce minimum threshold."""
+def _run_python_tests_with_coverage(cwd: str | None, argv: list[str] | None = None) -> bool:
+    """Run pytest with coverage and enforce minimum threshold.
+
+    ISSUE-126: `argv` is the interpreter prefix the CALLER resolved, so one
+    checkpoint invocation cannot report two different interpreters for the same
+    run. It defaults to a fresh resolution for any direct caller, and to bare
+    `python3` only if that resolution itself is unavailable.
+    """
     timeout = _test_timeout()
+    cov_argv = list(argv) if argv else _pytest_prefix(cwd or ".", gate="implement/test")[0]
+    if not cov_argv:
+        cov_argv = ["python3"]
     result = _run(
         [
-            "python3", "-m", "pytest", "-q", "--tb=short",
+            *cov_argv, "-m", "pytest", "-q", "--tb=short",
             "--cov=.", "--cov-report=term-missing",
             f"--cov-fail-under={_MIN_COVERAGE}",
         ],
@@ -1689,7 +1799,7 @@ def _run_python_tests_with_coverage(cwd: str | None) -> bool:
         # pytest-cov not installed — fall back to plain pytest
         if "no module named" in stderr_lower or "unrecognized arguments: --cov" in stderr_lower:
             print(f"WARN: pytest-cov not available, running without coverage enforcement")
-            result = _run(["python3", "-m", "pytest", "-q", "--tb=short"], cwd=cwd, timeout=timeout)
+            result = _run([*cov_argv, "-m", "pytest", "-q", "--tb=short"], cwd=cwd, timeout=timeout)
             if result.returncode != 0:
                 print(f"FAIL: pytest failed (exit {result.returncode})")
                 if result.stdout:
@@ -1914,16 +2024,33 @@ def verify_implement_test(issue_id: str, **_) -> bool:
     has_python, has_js = _detect_test_runners(wt)
 
     ok = True
+    # ISSUE-126: resolved LAZILY, and only when a Python run will actually
+    # happen. Resolving unconditionally would refuse a JS-only project over a
+    # Python environment it never needed — an ADDED refusal, which is the one
+    # direction this change may not take. Empty provenance means no Python ran,
+    # and `_print_interpreter` prints nothing for it.
+    test_argv: list[str] = []
+    test_interp = ""
+    if has_python or not has_js:
+        test_argv, test_interp, test_refusal = _pytest_prefix(
+            cwd or ".", gate="implement/test")
+        # REFUSAL DECISION for this site: refuse. A coverage or suite verdict
+        # from an interpreter the project never declared answers a different
+        # question than the one the gate asked.
+        if test_refusal:
+            print(f"FAIL: {test_refusal}")
+            _print_interpreter(test_interp)
+            return False
 
     if has_python:
-        ok = ok and _run_python_tests_with_coverage(cwd)
+        ok = ok and _run_python_tests_with_coverage(cwd, test_argv)
 
     if has_js:
         ok = ok and _run_js_tests_in_worktree(cwd)
 
     if not has_python and not has_js:
         # Fallback: try pytest anyway
-        result = _run(["python3", "-m", "pytest", "-q", "--tb=short"], cwd=cwd, timeout=_test_timeout())
+        result = _run([*test_argv, "-m", "pytest", "-q", "--tb=short"], cwd=cwd, timeout=_test_timeout())
         if result.returncode != 0:
             print(f"FAIL: pytest failed (exit {result.returncode})")
             if result.stdout:
@@ -1931,6 +2058,7 @@ def verify_implement_test(issue_id: str, **_) -> bool:
             return False
 
     if ok:
+        _print_interpreter(test_interp)
         print("PASS: tests passed")
 
     # Run verify_gates — blocking if test_plan.md has High/Critical risk flows
@@ -2644,11 +2772,32 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
 
     ok = True
     timeout = _test_timeout()
+    # Initialised explicitly rather than relying on the laziness of a
+    # conditional expression further down: the same shape cost an
+    # UnboundLocalError in `verify_implement_test` an hour ago, and "it happens
+    # not to be evaluated" is not a property a reader should have to derive.
+    smoke_interp = ""
 
     if has_python:
-        result = _run(["python3", "-m", "pytest", "-q", "--tb=short"], cwd=str(root), timeout=timeout)
+        # ISSUE-126. REFUSAL DECISION for this site, stated because the cost
+        # differs from the implement gates: refuse, but the refusal does NOT
+        # block legitimate work the way an implement-phase one would — the
+        # merge has already landed, so nothing is being held up. What it
+        # prevents is a post-merge "smoke passed on main" claim produced by an
+        # interpreter the project never declared, which is the exact shape
+        # `docs/sprint_state.md` records an orchestrator having to override.
+        smoke_argv, smoke_interp, smoke_refusal = _pytest_prefix(
+            root, gate="ship/smoke")
+        if smoke_refusal:
+            print(f"FAIL: {smoke_refusal}")
+            _print_interpreter(smoke_interp)
+            print("  The merge has already landed; this refusal holds up no "
+                  "work. Fix the environment and re-run the smoke phase.")
+            return False
+        result = _run([*smoke_argv, "-m", "pytest", "-q", "--tb=short"], cwd=str(root), timeout=timeout)
         if result.returncode != 0:
             print("FAIL: post-merge smoke test failed on main")
+            _print_interpreter(smoke_interp)
             if result.stdout:
                 print(result.stdout[-500:])
             print("  Consider reverting: git revert -m 1 <merge_commit>")
@@ -2667,6 +2816,7 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
         ok = ok and _run_verify_gates(str(root), blocking=True)
 
     if ok:
+        _print_interpreter(smoke_interp)
         print("PASS: post-merge smoke test passed on main")
     return ok
 
