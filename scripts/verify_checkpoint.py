@@ -634,6 +634,13 @@ def verify_implement_code(issue_id: str, **_) -> bool:
     return True
 
 
+# One pattern for "this file declares a test block", shared by the classifier
+# and by `_has_real_tests`. They drifted once: the classifier accepted a
+# member call like `it.skip(`/`it.each(` and the quality check did not, so such
+# a file was classified and then refused for having "no real assertions" —
+# exactly the misleading refusal ISSUE-094 exists to remove.
+_JS_TEST_BLOCK_RE = re.compile(r"\b(?:it|test|describe)\s*(?:\.\w+)?\s*[(`]")
+
 _TEST_NAME_RE = re.compile(
     r"(?:^|/)(?:test_[^/]+\.py|[^/]+_test\.py|[^/]+\.(?:spec|test)\.(?:ts|tsx|js|jsx))$"
 )
@@ -675,7 +682,14 @@ def _defines_test_functions(filepath: str, wt_path: str) -> bool:
     """
     full_path = Path(wt_path) / filepath
     try:
-        content = full_path.read_text(encoding="utf-8", errors="replace")
+        # `utf-8-sig`, not `utf-8`: a BOM is not `\s`, so with a plain read a
+        # `def test_` on LINE 1 of a BOM'd file did not match the `^` anchor —
+        # the file was dropped from the set and the gate refused a branch whose
+        # test really failed. Measured at the real consumer against a main
+        # control: main PASS / branch "FAIL: no test files were created or
+        # modified". An added refusal is the one direction this change may not
+        # take, so the BOM is stripped at the read.
+        content = full_path.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         # Unreadable: fall back to CLASSIFYING it, so an unreadable file is
         # judged by _has_real_tests (which refuses) instead of being dropped
@@ -684,9 +698,15 @@ def _defines_test_functions(filepath: str, wt_path: str) -> bool:
         return True
 
     if filepath.endswith(".py"):
-        return bool(re.search(r"^\s*(?:async\s+def|def)\s+test_\w*\s*\(", content, re.MULTILINE))
+        # `[ \t]*` rather than `\s*`: `\s` matches a newline, so under
+        # MULTILINE every line anchor could scan to EOF. Measured on a 324 KB
+        # whitespace-only file: 3.5 s with `\s*`, and 4x per doubling.
+        return bool(
+            re.search(r"^[ \t]*(?:async[ \t]+def|def)[ \t]+test_\w*[ \t]*\(",
+                      content, re.MULTILINE)
+        )
     if filepath.endswith((".ts", ".tsx", ".js", ".jsx")):
-        return bool(re.search(r"\b(?:it|test|describe)\s*(?:\.\w+)?\s*\(", content))
+        return bool(re.search(_JS_TEST_BLOCK_RE, content))
     return True
 
 
@@ -734,7 +754,7 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
 
     # JS/TS test files
     if filepath.endswith((".ts", ".tsx", ".js", ".jsx")):
-        has_test_block = bool(re.search(r"\b(?:it|test|describe)\s*\(", content))
+        has_test_block = bool(re.search(_JS_TEST_BLOCK_RE, content))
         has_expect = bool(re.search(
             r"\b(?:expect|assert|should|toEqual|toBe|toThrow|toHaveBeenCalled"
             r"|toContain|toMatch|rejects|resolves"
