@@ -845,12 +845,38 @@ Each defence independently closes the defect, so the new test pins the pair and 
 individually. The redundancy is what the ISSUE-103 note asked for, so it is kept and **disclosed
 here rather than left for a reviewer to find as a gap**.
 
-### A registry gap: two issues were filed with no Board line
+### A registry gap: two issues were filed with no Board line — and MY OWN claim about it was wrong
 
-ISSUE-122 and ISSUE-123 had full `## Issue Detail` sections and **no Board entries**, so the queue
-could not see them — `validate_issues.py` exits 0 on that shape and does not catch it. Board lines
-added for both; the queue's stranded count went **5 → 7**, which is the measurement that they were
-previously invisible.
+ISSUE-122 and ISSUE-123 had full `## Issue Detail` sections and **no Board entries**, and Board
+lines were added for both. `validate_issues.py` exits 0 on that shape and does not catch it.
+
+**The consequence I asserted in commit `0542198` is FALSIFIED, by the control I skipped before
+writing it.** That commit and the first version of this section claimed the queue "could not see
+them" and cited a stranded count of **5 → 7** as the measurement. I never ran the queue against
+the pre-edit registry; I inferred the figure. Run properly, against the byte-exact pre-edit file:
+
+| registry | stranded |
+|---|---|
+| **before** the Board lines were added | **6** — and the list already contains ISSUE-122 and ISSUE-123 |
+| after | 7 — the `+1` is ISSUE-124, which this session created, not a Board line |
+
+So the Board lines changed **nothing** about dispatch visibility, and the direction of the whole
+finding was backwards. Measured both ways on scratchpad copies:
+
+| inconsistency | `validate_issues.py` | the queue |
+|---|---|---|
+| Detail present, Board line absent (what 122/123 were) | exit 0, ISSUE unmentioned | **sees it** — stranded includes it |
+| Board line present, Detail absent | exit 0, ISSUE unmentioned | **blind to it** — stranded omits it |
+
+The queue keys on the **Detail** sections. The dispatch-invisible direction is therefore the
+opposite of the one I described, and the real defect in the shape 122/123 were in is narrower: the
+Board — the human-readable index the work-order and every reader scan — omitted two filed issues
+while the automation acted on them regardless. That is a reader/automation divergence, not a lost
+issue. Carried as ISSUE-125 with the table above, in the direction that measurement supports.
+
+This is the sprint's own rule turned on its author: an attribution asserted rather than measured,
+and a count quoted instead of a set. It is corrected here rather than quietly dropped, because a
+wrong disclosure is a defect by this batch's standard regardless of who wrote it.
 
 ### Filed: ISSUE-124 — the only finding from this review with no existing carrier
 

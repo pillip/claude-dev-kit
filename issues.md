@@ -95,6 +95,7 @@
 - [ ] ISSUE-122: The RED gate injects a jest-specific `--passWithNoTests` into every npm run — on mocha that flag alone destroys the scope and certifies a RED off a run that tested nothing _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-114's rework: mocha 10.8.2 consumes the unrecognised flag and the positional behind it, falls back to its default `./test/` spec and reports `Error: No test files found`, so a run that executed ZERO tests certifies the TDD RED phase; dash-leading filenames are not required. A scope-ENFORCEMENT route in SPEC-114's sense but not one of SPEC-103's four, and `./`-prefixing does not touch it; depends on 114)_
 - [ ] ISSUE-123: `uv` builds each checkout's `.venv` from whatever interpreter is newest at creation time, so three checkouts of one commit can test three different Pythons _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-118: main and one worktree at 3.11.13, a second worktree at 3.13.6, a series CI never exercises. ISSUE-118 removed the PATH dependency and ships VISIBILITY (every gate verdict prints its interpreter), which is a mitigation, not a closure. The obvious fix was measured WORSE and withdrawn: `.python-version` made CI's 3.12 job rebuild at 3.11 without the dev extra, so the coverage step died at exit 4 and the matrix collapsed to one series; depends on 118)_
 - [ ] ISSUE-124: Generate the plugin manifests' version from `VERSION` — `marketplace.json` has advertised 0.6.0 since the 0.7.0 release _(track: platform, P2, 0.5d — measured 2026-12-10: `VERSION` and `.claude-plugin/plugin.json` say 0.7.0 while `.claude-plugin/marketplace.json` says 0.6.0. Every release 0.3.0 through 0.6.0 bumped all three; the 0.7.0 bump `16151da` touched two and nothing checks they agree. Fix by GENERATING the derived fields from `VERSION`, not by linting them — a test that re-checks a recorded number is an issue generator; depends on none)_
+- [ ] ISSUE-125: Detect a Board / Issue-Detail disagreement — the queue dispatches from the Detail sections, so a Board-only entry is invisible to it and a Detail-only entry is invisible to every human _(track: platform, P2, 0.5d — measured 2026-12-11 in both directions on scratchpad copies: `validate_issues.py` exits 0 and names the issue in NEITHER direction. Detail without a Board line still dispatches (ISSUE-122/123 shipped in that shape for weeks and the queue saw them); a Board line without a Detail section is omitted from the queue's roster entirely. Found by falsifying this session's own unmeasured claim that the Board drives dispatch; depends on none)_
 
 ### Doing
 
@@ -7611,5 +7612,69 @@ A release bumps one file and the plugin manifests follow from it, so the three v
 
 #### Rollback
 `git revert`. Reverting restores a release process that can drift again but breaks nothing at runtime, so there is no urgency to the revert path.
+
+---
+
+### ISSUE-125: Detect a Board / Issue-Detail disagreement — the queue dispatches from the Detail sections, so a Board-only entry is invisible to it and a Detail-only entry is invisible to every human
+
+> Measured 2026-12-11 in **both** directions, on scratchpad copies of the real `issues.md`, by deleting one half of ISSUE-124's registration and running both consumers:
+>
+> | inconsistency | `validate_issues.py` | `sprint_queue.py next-action` |
+> |---|---|---|
+> | `### ISSUE-NNN:` detail present, Board line absent | exit **0**, issue unmentioned | **sees it** — appears in `stranded` |
+> | Board line present, detail section absent | exit **0**, issue unmentioned | **blind to it** — omitted from `stranded` |
+>
+> Neither direction is detected by anything. The two halves of a registration are written by hand in two places roughly 7 000 lines apart, and the file is edited under a lock by agents that batch several issues at once, so a half-registration is the expected failure rather than an exotic one — **ISSUE-122 and ISSUE-123 shipped in exactly the detail-without-Board shape** and sat that way until a manual read caught it.
+>
+> **The two directions have different victims, which is why one check is not enough.** A Board-only entry is invisible to **dispatch**: the queue builds its roster from the detail sections, so the work is never picked up no matter how long the sprint runs, and the Board — which a human reads — says it is backlogged. A detail-only entry is the mirror: the queue dispatches it, while the Board that the work-order and every reader scan does not list it at all. The first direction loses work silently; the second surprises a reader with work they never saw queued.
+>
+> **Provenance, stated because it is the reason the directions are recorded this way round.** This issue exists because the opposite claim was asserted without measurement in commit `0542198` — that the Board drives dispatch and that ISSUE-122/123 were invisible to the queue, with a quoted `5 → 7` stranded count that was never run. The control (the byte-exact pre-edit registry) reports **6**, and the list already contained both issues. The correction is recorded in `docs/sprint_state.md`.
+>
+> **This is not a record-accuracy lint.** It does not check that any prose, count or summary is correct; it checks that the two halves of one registration both exist. The ids are derivable from either half, so the check has an unambiguous oracle and cannot drift the way a phrasing guard does.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; found 2026-12-11 by falsifying an unmeasured claim made earlier in the same session)
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+A registration that exists in only one of the two sections fails `validate_issues.py` with the id and the missing half named, in both directions.
+
+#### Scope (In/Out)
+- In: `scripts/validate_issues.py`; the set of ids on the Board versus the set with `### ISSUE-NNN:` detail sections; the `Done`/`Drop` board sections, whose shipped entries must not be reported as missing details if that is how the file already represents them (measure before deciding); the exit class and message shape.
+- Out: whether a detail's FIELDS are correct (already validated); the Board's ordering or work-order prose; `sprint_queue.py`'s roster logic — this issue makes the disagreement visible, it does not change which half is authoritative; ISSUE-124's version generation.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given an issue with a detail section and no Board line, when the validator runs, then it exits non-zero and the message names the id and which half is missing.
+- [ ] Given an issue with a Board line and no detail section, when the validator runs, then it exits non-zero and the message names the id and which half is missing.
+- [ ] Given the repository's real `issues.md` at the time this lands, when the validator runs, then it passes — any pre-existing half-registration is repaired in the same change rather than the rule being loosened to accommodate it.
+- [ ] Given a Board line inside a fenced code block or an illustrative example, when the validator runs, then it is not counted as a registration — the file already contains fenced examples and the existing fence handling is reused, not re-typed.
+- [ ] Given the check is removed or inverted, when the suite runs, then a test fails in each direction — the two directions are pinned separately, because one implementation can easily satisfy only one.
+
+#### Implementation Notes
+- Both id sets are already derivable in the module: the Board scan and the `### ISSUE-NNN:` heading scan both exist for other checks. Reuse them rather than adding a third parse — this repo has a standing lesson about re-typing an oracle instead of importing it.
+- `sprint_queue.py` has fence-aware helpers (`_FENCE_RE` / `_unfenced`) written for this exact class of false positive; AC-4 should be satisfied by the shared helper, which is also what ISSUE-109 asks for. Do not copy the toggle into this validator.
+- Check what the `Done` and `Drop` board sections actually contain before choosing the rule — if shipped issues keep both halves, the check is symmetric and simple; if they are pruned on one side, the rule needs a section-aware exemption and that exemption must be measured on the real file, not assumed.
+- Report **every** disagreement in one run, not the first — a batched filing produces several at once, and a validator that stops at the first turns one fix into several round trips.
+
+#### Tests
+- [ ] One test per direction, each asserting the exit class and that the id appears in the message.
+- [ ] A fenced Board-shaped line is not a registration.
+- [ ] Multiple simultaneous disagreements are all reported in a single run.
+- [ ] The committed `issues.md` passes — a regression pin against the repair required by AC-3.
+
+#### Rollback
+`git revert`. Reverting restores a validator that cannot see a half-registration; nothing at runtime depends on the check, so the revert is safe and only the detection is lost.
 
 ---
