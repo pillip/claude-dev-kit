@@ -1793,3 +1793,228 @@ class TestKitCheckpointTestTimeoutShipSmoke:
         timeouts = self._run_smoke(tmp_path, monkeypatch)
         assert timeouts["pytest"] == 45
         assert timeouts["npm"] == 45
+
+
+class TestSupportModulesUnderTestsAreNotTestFiles:
+    """ISSUE-094: editing `tests/conftest.py` must not redden a blocking gate.
+
+    `_TEST_DIR_RE` classified every `.py` under `tests/` as a test file, so
+    `_has_real_tests` was asked about `conftest.py`, answered False, and both
+    `implement/tests-written` and `implement/red` refused with "test files have
+    no real assertions: tests/conftest.py".
+
+    Measured at the real consumer on a fresh ordinary project, the only
+    variable being whether conftest.py was in the delta:
+
+        delta = [tests/conftest.py, tests/test_envguard.py]  red FAIL -> PASS
+        delta = [tests/test_envguard.py]  (control)          red PASS -> PASS
+
+    Both branches carry the same genuinely failing test, so the first row was
+    blocking legitimate work — and this repo's own review lessons instruct
+    implementers to put hermetic env guards in `conftest.py`, i.e. the kit
+    reddened its own gate over an edit it asked for.
+    """
+
+    @pytest.mark.parametrize(
+        "name, body, defines",
+        [
+            ("tests/conftest.py", "import sys\nsys.path.insert(0, 'src')\n", False),
+            ("tests/__init__.py", "", False),
+            ("tests/helpers.py", "def build_user():\n    return {}\n", False),
+            ("tests/factories.py", "TEST_USER = {'id': 1}\n", False),
+            ("tests/test_real.py", "def test_x():\n    assert 1 == 1\n", True),
+            ("tests/test_async.py", "async def test_y():\n    assert True\n", True),
+            # A non-conventional NAME that does define a test: still a test
+            # file, which is the whole reason `_TEST_DIR_RE` exists.
+            ("tests/mytests.py", "def test_hidden():\n    assert 1\n", True),
+            ("tests/setup.ts", "export const x = 1;\n", False),
+            ("tests/thing.ts", "it('works', () => { expect(1).toBe(1); });\n", True),
+            ("tests/suite.ts", "describe.each([1])('x', () => {});\n", True),
+        ],
+    )
+    def test_classification(self, tmp_path, name, body, defines):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+        assert vc._defines_test_functions(name, str(tmp_path)) is defines, name
+
+    def test_an_unreadable_file_is_still_classified(self, tmp_path):
+        """Fails TOWARD the refusal: an unreadable file stays in the set so
+        `_has_real_tests` judges it, rather than being silently dropped and
+        shrinking the scope."""
+        assert vc._defines_test_functions("tests/gone.py", str(tmp_path)) is True
+
+    def test_conftest_is_dropped_but_the_real_test_survives(self, tmp_path):
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "conftest.py").write_text("import os\n")
+        (tmp_path / "tests" / "test_a.py").write_text("def test_a():\n    assert 1\n")
+        got = vc._branch_test_files(
+            ["tests/conftest.py", "tests/test_a.py"], str(tmp_path)
+        )
+        assert got == ["tests/test_a.py"], got
+
+    def test_a_delta_of_only_support_modules_still_refuses(self, tmp_path):
+        """The gate must not go green on a branch that wrote no test.
+
+        It refuses for the ACCURATE reason now — the caller prints "no test
+        files found" instead of "no real assertions" — but it still refuses.
+        """
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "conftest.py").write_text("import os\n")
+        assert vc._branch_test_files(["tests/conftest.py"], str(tmp_path)) == []
+
+    def test_a_hollow_test_with_a_nonconventional_name_is_still_caught(self, tmp_path):
+        """The fail-open this narrowing must not open.
+
+        `_TEST_DIR_RE` exists so a hollow test cannot hide in a file whose name
+        does not match the test-naming convention. Such a file DEFINES a test,
+        so it is still classified — and `_has_real_tests` still demands an
+        assertion of it.
+        """
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "mytests.py").write_text(
+            "def test_hollow():\n    pass\n"
+        )
+        classified = vc._branch_test_files(["tests/mytests.py"], str(tmp_path))
+        assert classified == ["tests/mytests.py"], classified
+        assert vc._has_real_tests("tests/mytests.py", str(tmp_path)) is False
+
+    def test_a_conventionally_named_file_is_classified_without_reading_it(self, tmp_path):
+        """`_TEST_NAME_RE` is unchanged: a `test_*.py` that defines no test is
+        still a test file, so `_has_real_tests` still refuses it as hollow.
+        Narrowing that path too would have been the real fail-open."""
+        (tmp_path / "test_empty.py").write_text("# nothing here\n")
+        assert vc._branch_test_files(["test_empty.py"], str(tmp_path)) == ["test_empty.py"]
+        assert vc._has_real_tests("test_empty.py", str(tmp_path)) is False
+
+    def test_neither_gate_re_implements_the_classification(self):
+        """The duplication is gone, asserted at the DELEGATION SEAM.
+
+        `implement/tests-written` and `implement/red` carried byte-identical
+        classification blocks; this repo's standing lesson is that the fix
+        belongs in the shared helper, because otherwise the two drift and only
+        one gate gets fixed.
+
+        The first version of this test counted the string `= _branch_test_files(`
+        and expected exactly 2. The PR #163 review was right to call that
+        spelling rather than behaviour: it breaks on a legitimate third caller
+        and is evaded by `all_test_files=_branch_test_files(`.
+
+        What this asserts instead is an ABSENCE with an unambiguous oracle —
+        neither gate body contains a classification of its own — and it does
+        not pretend to be the behavioural pin. The behavioural evidence is
+        recorded where it was taken: at the real consumer on a fresh ordinary
+        project, BOTH `tests-written` and `red` refused a conftest-carrying
+        delta before this change and neither mentions conftest after it, and
+        the mutation battery kills the narrowing from this module's tests.
+        """
+        src = Path(vc.__file__).read_text(encoding="utf-8")
+        assert "test_dir_pattern" not in src, (
+            "a local copy of the classification survived the extraction"
+        )
+
+        # Neither gate may re-implement the classification inline: the shared
+        # helper is the only place the patterns are consumed.
+        helper_start = src.index("def _branch_test_files(")
+        helper_end = src.index("def _has_real_tests(")
+        for gate_name in ("verify_implement_tests_written", "verify_implement_red"):
+            start = src.index(f"def {gate_name}(")
+            end = min(
+                (src.index(f"\ndef {n}(", start)
+                 for n in ("verify_implement_test", "verify_implement_push",
+                           "_summary_section_suppressed", "verify_implement_pr")
+                 if f"\ndef {n}(" in src[start:]),
+                default=len(src),
+            )
+            body = src[start:end]
+            for pattern in ("_TEST_DIR_RE", "_TEST_NAME_RE", "_TEST_SOURCE_SUFFIXES"):
+                assert pattern not in body, (
+                    f"{gate_name} consumes {pattern} directly — the classification "
+                    "belongs to the shared helper"
+                )
+        # And the helper is where they ARE consumed, so the absence above is
+        # not satisfied by the patterns having been deleted outright.
+        helper = src[helper_start:helper_end]
+        for pattern in ("_TEST_DIR_RE", "_TEST_NAME_RE", "_TEST_SOURCE_SUFFIXES"):
+            assert pattern in helper, f"{pattern} is consumed nowhere"
+
+
+class TestTheClassifierReadsWhatPytestCollects:
+    """PR #163 review — the High, plus the two bounds it exposed.
+
+    The classifier decides what the blocking gates see, so anything it drops is
+    a refusal added. Each row below was measured; the BOM row is the one that
+    changed a gate verdict in the forbidden direction.
+    """
+
+    def test_a_bom_does_not_hide_a_test_on_line_one(self, tmp_path):
+        """The High. `\\ufeff` is not `\\s`, so with a plain utf-8 read a
+        `def test_` on LINE 1 of a BOM'd file never matched the `^` anchor.
+
+        Measured at the real consumer against a main control: main
+        `PASS: 1 test file(s) with real assertions`, branch
+        `FAIL: no test files were created or modified` — a genuinely failing,
+        pytest-collected test dropped from the set, and the gate refusing with
+        a reason that was not true.
+        """
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "suite.py").write_bytes(
+            b"\xef\xbb\xbfdef test_bom():\n    assert 1 == 2\n"
+        )
+        assert vc._defines_test_functions("tests/suite.py", str(tmp_path)) is True
+        assert vc._branch_test_files(["tests/suite.py"], str(tmp_path)) == [
+            "tests/suite.py"
+        ]
+        # And the quality check agrees, so it is not classified-then-refused.
+        assert vc._has_real_tests("tests/suite.py", str(tmp_path)) is True
+
+    def test_the_indent_class_is_bounded(self, tmp_path):
+        """`\\s` matches a newline, so under MULTILINE every blank line is one
+        more anchor that can scan to EOF.
+
+        The pathological shape is BLANK LINES, not whitespace generally — a
+        file of only spaces is one line and one anchor, which is why a
+        spaces-only fixture let the unbounded pattern survive this test's first
+        version. Measured directly on the two patterns, 160 KB each:
+
+            spaces only (1 line)   bounded 0.0017s   unbounded 0.0015s
+            blank lines            bounded 0.0024s   unbounded  70.43s
+            space+newline pairs    bounded 0.0022s   unbounded  35.08s
+
+        A blank-line-heavy test file is entirely ordinary, a blocking gate reads
+        every changed test file, and 70 s per file is a gate that stops
+        finishing — so this is a bound, not a micro-optimisation.
+        """
+        import time
+
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "big.py").write_text("\n" * 160_000)
+        start = time.monotonic()
+        assert vc._defines_test_functions("tests/big.py", str(tmp_path)) is False
+        elapsed = time.monotonic() - start
+        assert elapsed < 1.0, f"{elapsed:.3f}s — the indent class is unbounded again"
+
+    @pytest.mark.parametrize(
+        "body, defines",
+        [
+            ("it.skip('x', () => { expect(1).toBe(1); });\n", True),
+            ("it.each([1])('x', () => { expect(1).toBe(1); });\n", True),
+            ("describe.only('x', () => { it('y', () => expect(1).toBe(1)); });\n", True),
+            ("it.each`a`('x', () => { expect(1).toBe(1); });\n", True),
+            ("export const helper = 1;\n", False),
+        ],
+    )
+    def test_the_js_classifier_and_the_quality_check_agree(self, tmp_path, body, defines):
+        """They had drifted: the classifier accepted a member call like
+        `it.skip(` and `_has_real_tests` did not, so such a file was classified
+        and THEN refused for having "no real assertions" — precisely the
+        misleading refusal ISSUE-094 exists to remove. One shared pattern now.
+        """
+        (tmp_path / "tests").mkdir()
+        path = tmp_path / "tests" / "thing.ts"
+        path.write_text(body)
+        assert vc._defines_test_functions("tests/thing.ts", str(tmp_path)) is defines
+        if defines:
+            assert vc._has_real_tests("tests/thing.ts", str(tmp_path)) is True, (
+                "classified as a test and then refused as hollow"
+            )
