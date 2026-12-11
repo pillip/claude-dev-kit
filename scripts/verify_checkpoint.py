@@ -2052,9 +2052,15 @@ def _review_subject_bound(wt: Path, issue_id: str, content: str) -> bool:
     this issue **that could satisfy it** — one carrying all three of
     ``rc.SUBJECT_FIELDS`` — so neither a fully degraded review nor a legacy
     receipt is asked for counter-evidence it cannot produce. Until ISSUE-107
-    this docstring described that conditionality and the code below did not
-    implement it: the trigger fired on any receipt with a matching
-    ``issue_id``, event type unchecked. Both halves reuse ``review_context`` rather than re-spelling
+    the trigger fired on any receipt with a matching ``issue_id``, whatever its
+    payload; the event type was already filtered by ``rc._read_receipts``, and
+    an earlier revision of this docstring wrongly said it was not.
+
+    Residual, disclosed rather than implied: satisfiable by SHAPE is not
+    satisfiable by VALUE. Three well-formed but STALE field values arm this
+    trigger and are then refused by ``record-subject`` — the same wedge through
+    a different door, reachable when the head advances between step 3.1 and
+    step 5.3. Both halves reuse ``review_context`` rather than re-spelling
     it: the heading detector there is fence-aware (a review note that quotes
     the heading is an illustration, never a record) and the receipt reader
     validates workspace-persisted state on read.
@@ -2081,12 +2087,16 @@ def _review_subject_bound(wt: Path, issue_id: str, content: str) -> bool:
         return False
 
     # ISSUE-107: the trigger is the SATISFIABLE set, consulted through the one
-    # predicate `record-subject` itself uses. It used to be `any receipt whose
-    # issue_id matches` — which did not even check `event_type`, though the
-    # docstring above said it did — so a legacy pre-ISSUE-096 receipt carrying
-    # none of the three subject fields made this gate demand `record-subject`
-    # while `record-subject` refused it at exit 2. Review step 5 forbids
-    # hand-editing the notes, so the phase was wedged with no way forward.
+    # predicate `record-subject` itself uses. It used to be "any receipt whose
+    # `issue_id` matches", so a legacy pre-ISSUE-096 receipt carrying none of
+    # the three subject fields made this gate demand `record-subject` while
+    # `record-subject` refused it at exit 2. Review step 5 forbids hand-editing
+    # the notes, so the phase was wedged with no way forward.
+    #
+    # Corrected after the PR #167 review: an earlier revision of this comment
+    # also said the trigger "did not even check `event_type`". It did — via
+    # `_read_receipts`, which drops anything outside `DELEGATION_EVENTS` before
+    # this code sees it. The missing field check was the whole defect.
     if not rc.satisfiable_delegations(receipts, issue_id):
         # A de-refusal that left no trace would turn the wedge into an
         # invisible weakening, so an unsatisfiable receipt is DISCLOSED. This
@@ -2101,7 +2111,12 @@ def _review_subject_bound(wt: Path, issue_id: str, content: str) -> bool:
                 f"satisfied and the {rc.SUBJECT_HEADING!r} block is NOT required "
                 f"here. The review is unverified rather than verified-clean "
                 f"(ISSUE-107); re-run the delegation through step 3.1's emit "
-                f"path to obtain a receipt that can carry counter-evidence."
+                f"path to obtain a receipt that can carry counter-evidence. "
+                f"Note the sibling case this does NOT cover: a receipt whose "
+                f"three fields are well-formed but STALE arms the requirement "
+                f"and is then refused by `record-subject`, which is the same "
+                f"wedge through a different door — re-run `delegate` after any "
+                f"commit that moves the head."
             )
         return True
     spans = rc._subject_blocks(content)

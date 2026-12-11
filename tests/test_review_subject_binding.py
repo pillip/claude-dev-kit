@@ -1851,10 +1851,64 @@ class TestTheTriggerIsTheSatisfiableSet:
         assert self._bound(tmp_path, [receipt], monkeypatch) is True
 
     def test_a_non_delegation_event_does_not_trigger(self, tmp_path, monkeypatch):
-        """The undocumented half of the gap: the trigger did not check
-        `event_type` at all, so ANY event for the issue armed it."""
+        """A trust-boundary check, NOT the defect this issue fixed.
+
+        Corrected after the PR #167 review: this used to claim the trigger
+        "did not check `event_type` at all". It did — `_read_receipts` drops
+        anything outside `DELEGATION_EVENTS` before the gate sees it, so this
+        monkeypatched input is a path production cannot reach. The test is
+        KEPT, because `satisfiable_delegations` is public and may be handed
+        unfiltered receipts, and a public predicate should not rely on its
+        caller's laziness. What it must not do is pose as the fix.
+        """
         other = self._receipt("review_degraded_path_used", "ISSUE-901", dict(self.FULL))
         assert self._bound(tmp_path, [other], monkeypatch) is True
+
+    def test_the_event_type_filter_is_already_upstream(self):
+        """The claim that replaced the wrong one, asserted at its real site."""
+        import review_context as rc
+
+        src = Path(rc.__file__).read_text(encoding="utf-8")
+        start = src.index("def _read_receipts(")
+        end = src.index("def satisfiable_delegations(")
+        assert "DELEGATION_EVENTS" in src[start:end], (
+            "`_read_receipts` no longer filters the event type, so the gate's "
+            "trigger would see events the fix assumes it never gets"
+        )
+
+    def test_a_stale_but_well_formed_receipt_still_arms_the_requirement(
+        self, tmp_path, monkeypatch
+    ):
+        """The residual, pinned so the disclosure is measured and not merely
+        written (PR #167 review M3).
+
+        Satisfiable by SHAPE is not satisfiable by VALUE. Three well-formed but
+        stale values arm the trigger, and `record-subject` then refuses them
+        `verification-missing` — the same wedge through a different door,
+        reachable when the head advances between step 3.1 and step 5.3.
+        """
+        stale = self._receipt(
+            "review_delegated_to_code_review", "ISSUE-901",
+            {"head_oid": "f" * 40, "diff_sha256": "e" * 64, "diff_bytes": 1},
+        )
+        assert self._bound(tmp_path, [stale], monkeypatch) is False
+
+    def test_the_predicate_treats_zero_as_present(self, tmp_path, monkeypatch):
+        """`in (None, "")` uses `==`, so `0` and `False` read as PRESENT.
+
+        That is the intended answer, not an accident: `diff_bytes: 0` is a real
+        value and a zero-byte diff is refused upstream at `collect`, so
+        treating it as absent here would hide the upstream refusal behind a
+        WARN-ed pass.
+        """
+        import review_context as rc
+
+        zero = self._receipt(
+            "review_delegated_to_code_review", "ISSUE-901",
+            {"head_oid": "a" * 40, "diff_sha256": "b" * 64, "diff_bytes": 0},
+        )
+        assert rc.satisfiable_delegations([zero], "ISSUE-901") == [zero]
+        assert self._bound(tmp_path, [zero], monkeypatch) is False
 
     def test_another_issues_receipt_does_not_trigger(self, tmp_path, monkeypatch):
         other = self._receipt(
@@ -1901,6 +1955,6 @@ class TestTheTriggerIsTheSatisfiableSet:
         delegations = [
             e for e in receipts
             if e["issue_id"] == "ISSUE-901"
-            and e["event_type"] in rc.DELEGATION_EVENT_TYPES
+            and e["event_type"] in rc.DELEGATION_EVENTS
         ]
         assert len(sat) + len(unsat) == len(delegations)

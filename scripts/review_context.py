@@ -804,42 +804,59 @@ def _read_receipts(root: Path) -> list[dict]:
 # is why `satisfiable_delegations` below exists (ISSUE-107).
 SUBJECT_FIELDS = ("head_oid", "diff_sha256", "diff_bytes")
 
-DELEGATION_EVENT_TYPES = frozenset(
-    f"review_delegated_to_{skill.replace('-', '_')}" for skill in DIMENSION_SKILLS.values()
-)
+
+def _is_satisfiable(event: dict, issue: str) -> bool:
+    """Whether one receipt could satisfy `record-subject` for `issue`.
+
+    The `event_type` and `isinstance(payload, dict)` checks duplicate what
+    `_read_receipts` already does, and they are KEPT deliberately: this
+    function is public and may be handed unfiltered input, and laziness never
+    overrides a trust-boundary check.
+    """
+    if event.get("issue_id") != issue:
+        return False
+    if event.get("event_type") not in DELEGATION_EVENTS:
+        return False
+    payload = event.get("payload")
+    if not isinstance(payload, dict):
+        return False
+    # `in (None, "")` uses `==`, so `0` and `False` read as PRESENT. That is
+    # correct: `diff_bytes: 0` is a real value, and a zero-byte diff is already
+    # refused upstream at `collect`.
+    return not any(payload.get(field) in (None, "") for field in SUBJECT_FIELDS)
 
 
 def satisfiable_delegations(receipts: list[dict], issue: str) -> list[dict]:
     """Receipts for `issue` that COULD satisfy `record-subject`.
 
-    The gate `_review_subject_bound` used to fire on any receipt whose
-    `issue_id` matched — not even checking `event_type`, though its docstring
-    said it did — while `_verified_dimensions` additionally requires a
-    delegation event type and all three `SUBJECT_FIELDS`. The trigger set was
-    therefore strictly larger than the satisfiable set, and the gap wedged the
-    review phase: the legacy pre-ISSUE-096 emit path writes a delegation event
-    with none of the three fields, so the checkpoint demanded `record-subject`
-    and `record-subject` refused with `reason=verification-missing` at exit 2.
-    Review step 5 forbids hand-editing the notes, so there was no way forward.
+    The gate `_review_subject_bound` fired on any receipt whose `issue_id`
+    matched, while `_verified_dimensions` additionally requires all three
+    `SUBJECT_FIELDS`. The trigger set was therefore strictly larger than the
+    satisfiable set, and the gap wedged the review phase: the legacy
+    pre-ISSUE-096 emit path writes a delegation event with none of the three
+    fields, so the checkpoint demanded `record-subject` and `record-subject`
+    refused with `reason=verification-missing` at exit 2. Review step 5 forbids
+    hand-editing the notes, so there was no way forward.
 
-    This is the one predicate both sides now consult, so the two cannot drift
-    apart again. It deliberately does NOT compare the field VALUES against a
-    subject — that is `_verified_dimensions`' job, and conflating "could be
-    satisfied" with "is satisfied" is how the gap opened in the first place.
+    **Correction, PR #167 review.** The first version of this docstring, and
+    four comment sites with it, also claimed the gate "did not even check
+    `event_type`, though its docstring said it did". That is FALSE of the
+    gate's behaviour: its only input is `_read_receipts`, which already drops
+    anything whose `event_type` is not in `DELEGATION_EVENTS`. The missing
+    `SUBJECT_FIELDS` check was the whole defect, and a wrong disclosure is a
+    defect by this batch's own standard.
+
+    **Residual, named rather than left implicit.** Satisfiable by SHAPE is not
+    satisfiable by VALUE: a receipt carrying three well-formed but STALE
+    values arms the trigger, and `record-subject` then refuses it
+    `verification-missing` — the same wedge through a different door. It is
+    reachable when the head advances between step 3.1 `delegate` and step 5.3
+    `record-subject`, which a "fix the review's findings" commit does. Closing
+    it would mean comparing against a freshly collected subject here, which is
+    `_verified_dimensions`' job and would make this predicate require the very
+    collection it exists to gate.
     """
-    out = []
-    for event in receipts:
-        if event.get("issue_id") != issue:
-            continue
-        if event.get("event_type") not in DELEGATION_EVENT_TYPES:
-            continue
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        if any(payload.get(field) in (None, "") for field in SUBJECT_FIELDS):
-            continue
-        out.append(event)
-    return out
+    return [event for event in receipts if _is_satisfiable(event, issue)]
 
 
 def unsatisfiable_delegations(receipts: list[dict], issue: str) -> list[dict]:
@@ -847,28 +864,35 @@ def unsatisfiable_delegations(receipts: list[dict], issue: str) -> list[dict]:
 
     Returned so the caller can DISCLOSE them rather than silently proceed. A
     de-refusal that leaves no trace would turn a wedge into an invisible
-    weakening, and this batch's rule licenses a stated boundary, not an unstated
-    one.
+    weakening, and this batch's rule licenses a stated boundary, not an
+    unstated one.
+
+    One pass over the same predicate, rather than recomputing the satisfiable
+    set and differencing it by `id()` — which also removes the aliasing hazard
+    of identity-comparing dicts that may legitimately be equal.
     """
-    satisfiable = {id(e) for e in satisfiable_delegations(receipts, issue)}
     return [
         event for event in receipts
         if event.get("issue_id") == issue
-        and event.get("event_type") in DELEGATION_EVENT_TYPES
-        and id(event) not in satisfiable
+        and event.get("event_type") in DELEGATION_EVENTS
+        and not _is_satisfiable(event, issue)
     ]
 
 
 def _verified_dimensions(receipts: list[dict], issue: str, subject: dict) -> list[str]:
     """Dimensions whose receipt matches THIS issue, head oid, bytes and digest."""
+    # Filtered through the shared predicate first (ISSUE-107, PR #167 review):
+    # this function used to re-derive the event type inline, so the claim that
+    # "both sides consult one predicate" was not actually established. What is
+    # left here is the VALUE comparison, which is this function's own job.
+    candidates = satisfiable_delegations(receipts, issue)
     found = []
     for dimension, skill in DIMENSION_SKILLS.items():
         event_type = f"review_delegated_to_{skill.replace('-', '_')}"
-        for event in receipts:
+        for event in candidates:
             payload = event["payload"]
             if (
                 event.get("event_type") == event_type
-                and event.get("issue_id") == issue
                 and payload.get("head_oid") == subject["head_oid"]
                 and payload.get("diff_sha256") == subject["diff_sha256"]
                 and payload.get("diff_bytes") == subject["diff_bytes"]
