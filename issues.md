@@ -56,8 +56,8 @@
 - [x] ISSUE-083: Resolve a remote-only branch to its remote tip in the worktree creator — a deleted local ref silently re-roots the worktree onto main _(track: platform, P1, 0.5d — observed first-hand during ISSUE-078's ship phase: `wt_setup.sh` reported success and returned a worktree at main's sha with no upstream for a branch whose reviewed commits were on the remote; reachable on the normal path because review cleanup deletes the local ref; depends on none)_
 - [ ] ISSUE-084: Decide whether a new guard that re-types an existing oracle is detectable, or make reuse the convention _(track: platform, P2, 0.5d — durable carrier for the duplicated-oracle rule SPEC-081 declined to encode: PR #135's `_tool_grants` was re-typed from `_split_tools` with no name/signature/location overlap, so no cheap syntactic rule catches it; depends on 081)_
 - [ ] ISSUE-085: Backfill the paired gate evidence for the ten shipped gates SPEC-081 recorded as unevidenced _(track: platform, P2, 1d — ten blocking guards carry neither a disarm battery nor a composite pin, and `verify_hollow_tests.py` has no test module at all; test surface only, behaviour unchanged; depends on 081)_
-- [ ] ISSUE-086: Close the gate-evidence detector's under-detection class — recognise `return None` and withheld refusals, after repairing attribution _(track: platform, P1, 1.5d — durable carrier for SPEC-081 amendment decision 2: recall is 4/6 genuine gate-adders, both false negatives refuse by `return None`, and recovering the recall costs 1 false BLOCK per 2 recalls because attribution cannot see a battery driven through a test helper — attribution must be repaired first; depends on 081)_
-- [ ] ISSUE-087: Widen or honestly bound the gate-evidence detection boundary, and stop reporting a miss as "no gate-adding change" _(track: platform, P2, 1d — durable carrier for SPEC-081 amendment decision 3: a gate is seen only inside an added `def` in a changed non-test `.py` file, so module-level gates, the kit's own eight `.sh` scripts, test-named source files and `class`-hinted hunks all print the byte-identical gate-free PASS line; commit 7949ccb, written to harden this gate, is invisible to it; depends on 081)_
+- [x] ISSUE-086: Close the gate-evidence detector's under-detection class — recognise `return None` and withheld refusals, after repairing attribution _(track: platform, P1, 1.5d — durable carrier for SPEC-081 amendment decision 2: recall is 4/6 genuine gate-adders, both false negatives refuse by `return None`, and recovering the recall costs 1 false BLOCK per 2 recalls because attribution cannot see a battery driven through a test helper — attribution must be repaired first; depends on 081)_ **DROPPED 2026-12-11 — subject absent from `main`.** The whole issue is the recall of `scripts/verify_gate_evidence.py`, a file that does not exist in `main`: ISSUE-081 is `Status: drop` and its PR #137 was never merged. Measured: `ls scripts/verify_gate_evidence.py` -> absent; `grep -r _gate_evidence_diff scripts/ tests/` -> no hits. Reopen only if ISSUE-100 decides to land the detector, whose work is retained on `origin/issue/ISSUE-081-gate-evidence`.
+- [x] ISSUE-087: Widen or honestly bound the gate-evidence detection boundary, and stop reporting a miss as "no gate-adding change" _(track: platform, P2, 1d — durable carrier for SPEC-081 amendment decision 3: a gate is seen only inside an added `def` in a changed non-test `.py` file, so module-level gates, the kit's own eight `.sh` scripts, test-named source files and `class`-hinted hunks all print the byte-identical gate-free PASS line; commit 7949ccb, written to harden this gate, is invisible to it; depends on 081)_ **DROPPED 2026-12-11 — subject absent from `main`.** The issue's Goal is about the `review/gate-evidence` phase's detection boundary, and that phase is not in `main`'s `VERIFIERS` table at all (ISSUE-081 `drop`, PR #137 unmerged). Measured: no `gate-evidence` key in `verify_checkpoint.VERIFIERS`; `_asserts_refusal`, `_attributed_by`, `_exemptions`, `_destring` all absent from `scripts/` and `tests/`. Reopen with ISSUE-100 if the detector lands.
 - [x] ISSUE-088: Decide the successor mechanism for the disarm-DIRECTION obligation, or decline the property outright _(track: platform, P1, 1d — durable carrier for SPEC-081 amendment decision 8: after the 2026-10-24 tier split the direction property is advisory, so the arm-only shape that shipped four consecutive fail-opens passes with a printed note; polarity is undecidable for a detector-shaped gate (598 of 4047 assert lines credited, ~40% bare counts), Option A and Option D are each 0 of 4, and the per-battery misclassification rate is 16 of 27 — decision issue, SPEC required, not a tightening of the direction predicate; ISSUE-081 was DROPPED, so this issue inherited the decision outright. **DECLINED 2026-10-31 (PR #145, SPEC-088 at Status accepted)**: detection recall re-derived at 1 of 5 against the symbol that actually failed open, detect_gates iterates REFUSAL_PATTERNS directly so the permitted widening and the forbidden edit are the same bytes, refusal-by-omission is unreachable by any pattern vocabulary, and ADOPT was satisfiable only by a 15341-insertion lift the split trigger forbids. Residuals carried by ISSUE-100, ISSUE-101 and ISSUE-087)_
 - [ ] ISSUE-089: Decide what corroboration makes it safe to resolve trunk through the remote-tracking ref — a bare branch name binds to the stale LOCAL `main` _(track: platform, P2, 1d — ISSUE-081 2026-10-24 rework residual: `_default_branch()` strips `refs/remotes/origin/main` to the bare `main`, which git DWIMs to `refs/heads/main`, so a branch forked from `origin/main`'s tip while the local trunk lags is diffed against the STALE LOCAL trunk and charged with commits it did not author — a wrong subject for the blocking `_gate_evidence_diff` AND for `_changed_files_vs_base`, shared with implement/red + implement/tests-written; the obvious fix NARROWS, which AC-9.3 forbids, so it needs a decision no ISSUE-081 AC names; decision issue, SPEC required; depends on 081)_
 - [ ] ISSUE-090: Decide how a record ABOUT a detector's trigger can live in the file that detector parses — three self-disarms in one issue _(track: platform, P2, 0.5d — learning-loop escalation: the review lesson "in a file a detector reads, never quote the detector's own trigger verbatim" reached Frequency 3 at High inside ISSUE-081 with no carrier (committed review notes' exemption marker moved a gate from evidenced to waived; a prior phase's descriptive prose parsed as a SECOND watermark declaration and `next-action` reported `rejected (2 field lines found, expected exactly one)`, disarming the sprint boundary silently across phases; the reviewer's own fix note re-armed it immediately); the live instance is fixed, the STRUCTURAL cause is not — in `parse_roster_watermark` the duplicate-count window is the whole file while acceptance is `## Meta`-scoped, so narrative prose can never be honoured but can always veto; decision issue, SPEC required, NOT a documentation lint; depends on none)_
@@ -68,7 +68,7 @@
 - [ ] ISSUE-095: Close the telemetry emitter's remaining containment escape — swapping a directory component still redirects the append outside the root _(track: platform, P1, 1d — ISSUE-070 / PR #141 review residual GAP-070e (Medium), empirically reproduced by the reviewing agent 2026-10-25: `O_NOFOLLOW` binds only the FINAL component and the post-open `fstat` validates the node's TYPE not its LOCATION, so a `.claude` directory-symlink swap inside the check→open window made `emit_event` return **True** and write `<outside>/runs/toc.jsonl`; the last open leg of the containment invariant ISSUE-070 exists to make falsifiable, and ISSUE-075 is sequenced to adopt this module's contract; GAP-070f + GAP-070g folded in; depends on 070)_
 - [x] ISSUE-096: Bind the delegated review to the PR's own diff — both runtime skills auto-collected an empty one on two consecutive PRs _(track: platform, P1, 1d — observed twice in one sprint (ISSUE-083 review / PR #139 and ISSUE-070 review / PR #141, 2026-10-25): `decide` returned `delegated` for both dimensions and the runtime skills then auto-collected their own diff against the MAIN checkout, so `security-review`'s prompt arrived with the literal `DIFF CONTENT: (Bash completed with no output)`; uncorrected, both passes would have returned a clean bill having reviewed nothing — a silent fail-open on a BLOCKING gate, on the primary path ISSUE-072 worked to make reachable; depends on none)_
 - [ ] ISSUE-097: Harden trace_query.py's read path and bound its timestamp coercion — the telemetry READER kept the defences its writer gained _(track: platform, P1, 1d — ISSUE-071 review Mediums without a carrier until now: a planted FIFO at a read target hangs it, `_parse_ts`'s catch is too narrow, and the AC-4 root gap leaves worktree streams unread from main; the write side was hardened by ISSUE-070/058 and the read side was never revisited)_
-- [ ] ISSUE-098: Retire the stale silent-no-op docstrings in synthesize_gate_results.py _(track: platform, P2, 0.5d — ISSUE-071 review Medium; the module still documents the emit behaviour ISSUE-067 replaced, so the file argues against its own code)_
+- [x] ISSUE-098: Retire the stale silent-no-op docstrings in synthesize_gate_results.py _(track: platform, P2, 0.5d — ISSUE-071 review Medium; the module still documents the emit behaviour ISSUE-067 replaced, so the file argues against its own code)_ **DROPPED 2026-12-11 — premise FALSIFIED, and dropped as already-satisfied rather than as declined.** The goal (the module stops arguing against its own code) is already true in `main`. The only two surviving mentions describe the CURRENT behaviour and explicitly contrast it with the old: `synthesize_gate_results.py:76` reads "...announcement naming the knob — **no longer** a silent no-op" and `:393` reads "...`unattributed` run id **instead of** silently dropping the event". No PR, because no edit is owed.
 - [ ] ISSUE-099: Make the containment-oracle test location-independent — it fails in every git worktree outside the main repo directory _(track: platform, P1, 0.5d — shipped to main by ISSUE-070 and reproduced on pure main at a scratch path by the 2026-10-25 ISSUE-081 re-review; worktrees are how every sprint phase runs, so a location-sensitive test in the suite the gates execute is a standing false signal)_
 - [ ] ISSUE-100: Decide whether the decidable half of gate-evidence ships on its own — and whether the 15341-insertion retained branch keeps living _(track: platform, P1, 1d — SPEC-088 Open Questions 1 and 7, which named only the role "next sprint planner". Detection-only closure measured at 23 symbols / 268 definition lines (vs 1310 for the full engine), but routing it needs a new review/gate-evidence phase plus four fixtures, and the blocking half was re-derived at 0 of 6. Deciding this is NOT deciding the direction property, which ISSUE-088 declined)_
 - [ ] ISSUE-101: Re-run the arm-only fail-open census on a schedule — the DECLINE's own failure rate currently rests on a prose obligation _(track: platform, P1, 0.5d — SPEC-088 Open Question 6, flagged High in the ISSUE-088 review as the sharpest self-application failure: it assigned falsification of the DECLINE to an unassisted obligation on "the reviewer who next records a fail-open finding", which is structurally the Option A that SPEC-088 itself measured at 0 of 4 and used as its main reason to decline ADOPT)_
@@ -5047,6 +5047,19 @@ Every blocking guard the kit already ships carries a disarm battery and a compos
 
 ### ISSUE-086: Close the gate-evidence detector's under-detection class — recognise `return None` and withheld refusals, after repairing attribution
 
+> **CLOSED 2026-12-11 as DROPPED — the subject does not exist in `main`, so there is nothing to fix.**
+>
+> This issue's Goal names `scripts/verify_gate_evidence.py` and its two measured false negatives. That file was never merged: **ISSUE-081 is `Status: drop` and PR #137 is unmerged.** Measured on `main` @`ae972e3`:
+>
+> | probe | result |
+> |---|---|
+> | `ls scripts/verify_gate_evidence.py` | **absent** |
+> | `grep -r _gate_evidence_diff scripts/ tests/` | **no hits** |
+> | `grep -rn 'gate.evidence' scripts/verify_checkpoint.py scripts/verify_gates.py` | **no hits** |
+>
+> Recall of a detector that is not installed is not a defect in `main`. Closing this is **not** a decision about whether gate-evidence should exist — that question is ISSUE-100's, and the 15 341-insertion branch `origin/issue/ISSUE-081-gate-evidence` @`6aeaf3d` still carries the work. If ISSUE-100 decides to land it, reopen this with the branch's detector as the subject rather than re-deriving it.
+
+
 > Durable carrier for **SPEC-081 amendment decision 2** (2026-10-14), filed because a deferred finding is only real if it has a durable carrier and a PR body is not one (review lesson 15). The amendment declared the `return None` under-detection class **out of scope for ISSUE-081** and recorded its measurements rather than improvising a closure, per review lesson 14 — work added to satisfy a request for a *decision* ships without acceptance criteria, and that is where the defects are. This issue is where it gets acceptance criteria.
 >
 > **Measured recall is 4 of 6 genuine gate-adders over 12 real merged diffs.** Both false negatives refuse by `return None`: `scripts/sprint_queue.py:_gh_pr_merge_state` (PR #127) and `parse_roster_watermark` (PR #129). `REFUSAL_PATTERNS` in `scripts/verify_gate_evidence.py` does not recognise `return None`, and the `return True`/`return False` fallback requires `_PREDICATE_SHAPE` or a `-> bool` annotation, which neither symbol has. A third shape is out of reach of **any** `return None` rule: PR #129's `cmd_next_action` refuses by **withholding** — 157 added lines, a conditional, and zero `return`/`exit`/`raise` among them; it filters the dispatch list instead.
@@ -5077,7 +5090,7 @@ Every blocking guard the kit already ships carries a disarm battery and a compos
 - PRD-Ref: none (kit self-development; SPEC-081 amendment decision 2 carrier. Native-memory review lessons: "a hand-rolled parser must match the oracle's edge cases AND its intended boundary — mutation-test guards in both directions", "work added to satisfy a request for a DECISION ships without acceptance criteria", "a deferred finding is only real if it has a durable carrier — a PR body is not one", "a newly added defence must be tested in the DISARM direction and through its real consumer")
 - Priority: P1
 - Estimate: 1.5d
-- Status: backlog
+- Status: drop
 - Owner:
 - Branch:
 - GH-Issue:
@@ -5138,6 +5151,13 @@ Every blocking guard the kit already ships carries a disarm battery and a compos
 
 ### ISSUE-087: Widen or honestly bound the gate-evidence detection boundary, and stop reporting a miss as "no gate-adding change"
 
+> **CLOSED 2026-12-11 as DROPPED — the phase this issue bounds does not exist in `main`.**
+>
+> The Goal is that "the `review/gate-evidence` phase either sees a gate at module level ... or it says, in the verdict line itself, which of those it did not look at". There is no such phase: `verify_checkpoint.VERIFIERS` has no `("review", "gate-evidence")` entry, and every symbol this issue names — `_asserts_refusal`, `_attributed_by`, `_exemptions`, `_destring` — is absent from `scripts/` and `tests/` on `main` @`ae972e3`. It all lives on the unmerged ISSUE-081 branch.
+>
+> A detection boundary cannot be widened or bounded on a detector that is not installed. Same caveat as ISSUE-086: this is **not** a verdict on whether gate-evidence should ship — that is ISSUE-100 — and the work is retained at `origin/issue/ISSUE-081-gate-evidence` @`6aeaf3d`.
+
+
 > Durable carrier for **SPEC-081 amendment decision 3** (2026-10-14), filed because a deferred finding is only real if it has a durable carrier and a PR body is not one (review lesson 15). The amendment retained the blocking tier and changed what the phase is allowed to **claim**: a gate is detected only inside an added `def` in a changed non-test `.py` file, and **a miss is currently indistinguishable from a clean pass**.
 >
 > Measured with a `def`/`class` control pair that isolates the mechanism — the `def`-hint control case **is** detected. Each of the four misses below prints the **byte-identical** line `PASS: gate-evidence — no gate-adding change in the diff`:
@@ -5194,7 +5214,7 @@ Every blocking guard the kit already ships carries a disarm battery and a compos
 - PRD-Ref: none (kit self-development; SPEC-081 amendment decision 3 carrier. Native-memory review lessons: "a hand-rolled parser must match the oracle's edge cases AND its intended boundary — mutation-test an absence-guard with the string actually removed, and prefer an occurrence-whitelist to a phrasing blacklist", "a deferred finding is only real if it has a durable carrier — a PR body is not one", "a newly added defence must be tested in the DISARM direction and through its real consumer")
 - Priority: P2
 - Estimate: 1.5d
-- Status: backlog
+- Status: drop
 - Owner:
 - Branch:
 - GH-Issue:
@@ -6047,6 +6067,18 @@ The delegated review path cannot report a verdict on a diff it never received: t
 
 ### ISSUE-098: Retire the stale silent-no-op docstrings in synthesize_gate_results.py
 
+> **CLOSED 2026-12-11 — the premise is FALSIFIED. Dropped as ALREADY-SATISFIED, not as declined.**
+>
+> The issue states that `scripts/synthesize_gate_results.py` "still documents the emit behaviour that ISSUE-067 replaced — the module describes a silent no-op where the shared emitter now announces its fallback". Measured on `main` @`ae972e3`, `grep -n 'silently skip|silent no-op|silently drop'` returns exactly two hits, and **both are the corrected text**:
+>
+> * `:76` — "...with one `[kit-telemetry]` stdout announcement naming the knob — **no longer a silent no-op**"
+> * `:393` — "...`unattributed` run id **instead of silently dropping** the event"
+>
+> Both describe what the code does today and name the superseded behaviour only to contrast with it, which is the opposite of arguing against itself. The described behaviour is also the tested one (`emit_event`'s announced fallback, ISSUE-067/070).
+>
+> Recorded as `drop` rather than `done` deliberately: `done` in this registry is tied to a merged PR, and there is no PR here because **no edit is owed**. Writing `done` would manufacture a record of work that never happened — which is the same class of defect this issue was filed about.
+
+
 > ISSUE-071 / PR #143 review (2026-10-25), Medium, carried here for the same reason as ISSUE-097: it was recorded only in review notes, which review lesson 15 says is not a carrier. `scripts/synthesize_gate_results.py` still documents the emit behaviour that ISSUE-067 replaced — the module describes a silent no-op where the shared emitter now announces its fallback. The file argues against its own code, which is the shape that makes a future reader trust the wrong half.
 >
 > Deliberately narrow: this is a documentation correction with no behavioural component, filed separately from ISSUE-097 so the hardening work is not held up by it and so neither issue inherits the other's risk profile.
@@ -6060,7 +6092,7 @@ The delegated review path cannot report a verdict on a diff it never received: t
 - PRD-Ref: none (kit self-development; ISSUE-071 / PR #143 review Medium; review lesson "A deferred finding is only real if it has a durable carrier")
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: drop
 - Owner:
 - Branch:
 - GH-Issue:
