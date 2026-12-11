@@ -799,7 +799,20 @@ class TestVerifyReviewRequiresTheSubjectBinding:
                     "event_type": "review_delegated_to_code_review",
                     "skill_or_script": "review_context",
                     "issue_id": issue_id,
-                    "payload": {"diff_bytes": 810},
+                    # ISSUE-107: all three of `review_context.SUBJECT_FIELDS`,
+                    # so this receipt is one `record-subject` COULD satisfy.
+                    # It used to carry `diff_bytes` alone, which the issue's own
+                    # text named as the defect in these tests: "both of the new
+                    # tests plant `payload: {diff_bytes: 810}` and pin only the
+                    # trigger, so the gap is untested in exactly the arm that
+                    # matters". An unsatisfiable receipt makes the gate proceed
+                    # (correctly, since demanding `record-subject` would wedge
+                    # the phase), so these tests were asserting the wedge.
+                    "payload": {
+                        "head_oid": "a" * 40,
+                        "diff_sha256": "b" * 64,
+                        "diff_bytes": 810,
+                    },
                 }
             )
             + "\n"
@@ -810,6 +823,27 @@ class TestVerifyReviewRequiresTheSubjectBinding:
         self._receipt(tmp_path)
         with patch.object(vc, "_run", return_value=_mock_run(0, stdout=wt_stdout)):
             assert vc.verify_review_review("ISSUE-001") is False
+
+    def test_pass_when_the_receipt_cannot_satisfy_record_subject(self, tmp_path, capsys):
+        """ISSUE-107's wedge, pinned at this gate's own seam.
+
+        The legacy pre-ISSUE-096 emit path writes a delegation receipt with none
+        of the subject fields. Demanding `record-subject` for it wedged the
+        phase — `record-subject` refuses such a receipt at exit 2 and review
+        step 5 forbids hand-editing the notes. The gate proceeds, and DISCLOSES.
+        """
+        (self._runs(tmp_path) / "review-ISSUE-001.jsonl").write_text(
+            json.dumps({
+                "event_type": "review_delegated_to_code_review",
+                "skill_or_script": "review_context",
+                "issue_id": "ISSUE-001",
+                "payload": {"pr_number": "7"},
+            }) + "\n"
+        )
+        wt_stdout = self._wt(tmp_path, self.SECTIONS)
+        with patch.object(vc, "_run", return_value=_mock_run(0, stdout=wt_stdout)):
+            assert vc.verify_review_review("ISSUE-001") is True
+        assert "unverified rather than verified-clean" in capsys.readouterr().out
 
     def test_pass_when_a_receipt_exists_and_so_does_the_block(self, tmp_path):
         wt_stdout = self._wt(tmp_path, self.SECTIONS + self.BLOCK)
