@@ -97,6 +97,7 @@
 - [x] ISSUE-124: Generate the plugin manifests' version from `VERSION` — `marketplace.json` has advertised 0.6.0 since the 0.7.0 release _(track: platform, P2, 0.5d — measured 2026-12-10: `VERSION` and `.claude-plugin/plugin.json` say 0.7.0 while `.claude-plugin/marketplace.json` says 0.6.0. Every release 0.3.0 through 0.6.0 bumped all three; the 0.7.0 bump `16151da` touched two and nothing checks they agree. Fix by GENERATING the derived fields from `VERSION`, not by linting them — a test that re-checks a recorded number is an issue generator; depends on none)_ **SHIPPED 2026-12-11 — PR #159.** TWO review rounds. Round 1 found a High: the regex span search matched a NESTED `version`, left both real fields stale and let `--check` certify the drift. Round 2 confirmed the closure and found three Mediums of the same shape (duplicate/aliasing key, unparseable marketplace, a write failure borrowing the DRIFT exit code) — all fixed, and the read-back is now verified through `json` rather than through the scanner that wrote the bytes.
 - [ ] ISSUE-125: Detect a Board / Issue-Detail disagreement — the queue dispatches from the Detail sections, so a Board-only entry is invisible to it and a Detail-only entry is invisible to every human _(track: platform, P2, 0.5d — measured 2026-12-11 in both directions on scratchpad copies: `validate_issues.py` exits 0 and names the issue in NEITHER direction. Detail without a Board line still dispatches (ISSUE-122/123 shipped in that shape for weeks and the queue saw them); a Board line without a Detail section is omitted from the queue's roster entirely. Found by falsifying this session's own unmeasured claim that the Board drives dispatch; depends on none)_
 - [x] ISSUE-126: Resolve the canonical interpreter in `verify_checkpoint.py` and `checkpoint.sh` too — ISSUE-118 fixed `verify_gates.py` and left 12 bare `python3` call sites, three of them blocking gates _(track: platform, P1, 1d — measured 2026-12-11 on main @`ee1623c` during the ISSUE-118 review: `verify_implement_red`, `verify_implement_test` and `verify_ship_smoke` all shell `python3 -m pytest` from PATH, and `checkpoint.sh:21` is `exec python3`. Live drift on this host: `tests/test_spec_gate.py` is 5 failed / 77 passed under `/opt/homebrew/bin/python3` (3.14.7) and 83 passed under the canonical 3.11.13 — which is the episode `docs/sprint_state.md` records as a post-merge smoke failure. ISSUE-118's provenance line does not cover these paths; depends on 118)_ **SHIPPED 2026-12-12 — PR #169.** Reviewed REWORK on three Highs, two of them introduced by the change itself: a failing post-merge smoke printed the PASS line (the mutant survived a 15-test control until an output assertion existed), the wrapper exec'd an unprobed candidate so a stub venv made every blocking checkpoint exit 0 with no output, and three project shapes `main` runs were REFUSED at `implement/red`. A declared environment's failure now DEGRADES to PATH with the reason stated; AC-4 is narrowed to the KIT's interpreter, with the reason recorded.
+- [ ] ISSUE-127: Report what the sprint queue could NOT dispatch — `DONE` is currently returned over work that never ran _(track: platform, P1, 0.5d — measured 2026-12-19 on a 35-issue product roster driven through the real queue: 10 iterations, 26 shipped, **9 never dispatched**, and the final verdict is `action: DONE` / `reason: "All issues are shipped, waiting, or dropped"` with no `stranded` and no `blocked` key. Two silent `continue`s in `compute_queues` cause it — `Manual: true` and an unresolved `Depends-On` — while the WATERMARK path already reports its equivalent as `stranded`/`unrostered` (ISSUE-068/069). This is restoring a symmetry, not inventing a control; depends on none)_
 
 ### Doing
 
@@ -7786,5 +7787,98 @@ A blocking checkpoint's verdict is a function of the repository, not of PATH ord
 
 #### Rollback
 `git revert`. Reverting restores a blocking surface whose verdict depends on PATH, which is the state that already cost one overridden ship gate — so prefer narrowing the change to fewer sites over reverting it wholesale.
+
+---
+
+### ISSUE-127: Report what the sprint queue could NOT dispatch — `DONE` is currently returned over work that never ran
+
+> **Measured 2026-12-19, driving the real `scripts/sprint_queue.py` with a 35-issue roster** produced by the kit's own `planner` agent from one product-level goal ("Stripe subscription billing: three monthly tiers, a checkout flow, a billing page … invoice history with downloadable PDFs, and webhook handling"), on a fresh non-kit JS project. The roster validates (`validate_issues.py` exit 0).
+>
+> Drained iteration by iteration, marking each wave shipped exactly as the sprint loop does, `--parallel 3` / `--max-iterations 20`:
+>
+> ```
+> iter  dispatched
+>   1   1: 001
+>   2   2: 002, 005
+>   3   3: 006, 007, 009
+>  ...
+>  10   2: 034, 035
+>  11   DONE
+>
+> iterations used : 10 of 20
+> issues shipped  : 26 of 35
+> never dispatched: 9  (003, 004, 019, 020, 021, 022, 023, 024, 030)
+> ```
+>
+> **The final verdict, verbatim, with 9 of 35 undispatched:**
+>
+> ```
+> action   : DONE
+> exit code: 1
+> targets  : []
+> stranded : (key absent)
+> blocked  : (key absent)
+> reason   : All issues are shipped, waiting, or dropped
+>            [roster-watermark: pinned at ISSUE-035 — 0 of 33 Board backlog issue(s) are above it]
+> ```
+>
+> None of the nine is shipped, waiting or dropped. They are `backlog`, in the roster, and were never offered to a single iteration.
+>
+> **The two causes, both silent `continue`s in `compute_queues`.** `Manual: true` is filtered out (`# Filter out manual issues`), and an issue whose `Depends-On` is unresolved is skipped. Neither is recorded anywhere in the response. In the measured roster the two compound: `003`/`004` are Manual (provision the Stripe account, register the webhook endpoint), `019` depends on `004`, and `020 → 021..024 → 030` depend on `019` — so **two manual issues silently strand seven automated ones**, about 7 of the 30 estimated developer-days, and the whole webhook half of the feature.
+>
+> **Why this is a symmetry fix rather than a new control.** The WATERMARK path already does exactly this: ISSUE-068/069 added `unrostered` and `stranded` so that a `DONE` carrying Board-registered-but-unrostered issues cannot read as a clean sprint, and `skills/sprint/SKILL.md` instructs the caller to "NOT report a clean sprint" when `stranded` is present. The dependency/manual path has no equivalent key, so the identical situation — rostered work that did not run — is reported in one case and hidden in the other.
+>
+> **Why it is not licensable as a false pass inside a stated boundary.** This batch's governing rule permits a false pass only inside a boundary that is STATED. Nothing states this one: the key is absent, the reason sentence actively asserts the opposite ("All issues are shipped, waiting, or dropped"), and `exit 1` on DONE is the same code a genuinely complete sprint returns. A reader has no signal to act on.
+>
+> Scope note: this issue is about REPORTING. Whether a sprint should be able to dispatch past a Manual dependency, or re-order around one, is a different question and deliberately not asked here.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; measured 2026-12-19 while testing whether one product goal fits one sprint)
+- Priority: P1
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+A `DONE` verdict either means every rostered issue reached a terminal state, or it names the ones that did not and why.
+
+#### Scope (In/Out)
+- In: `compute_queues`' two silent exclusions (`Manual: true`, unresolved `Depends-On`); the `next-action` response shape; the `reason` sentence that currently asserts completeness; `skills/sprint/SKILL.md`'s step-5/6 handling of the new key, mirroring how it already handles `stranded`.
+- Out: changing WHICH issues are dispatchable — no dispatch-order or Manual-bypass change belongs here, and widening the dispatchable set is a different issue with a different risk profile. Also out: the `stranded`/`unrostered` watermark keys, which already work and must keep their current shape.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a roster in which some issues are excluded by `Manual: true`, when `next-action` returns `DONE`, then the response carries those ids under a key distinct from `stranded`, and the `reason` no longer asserts that all issues are shipped/waiting/dropped.
+- [ ] Given a roster in which some issues are excluded by an unresolved `Depends-On`, when `next-action` returns `DONE`, then the response carries those ids **with the unresolved dependency named**, so a reader can act without re-deriving the graph.
+- [ ] Given the measured 35-issue roster at the state where 26 are shipped, when `next-action` runs, then the response names exactly `003, 004, 019, 020, 021, 022, 023, 024, 030` — no more and no fewer. This is the regression pin and the number is the measurement, not a guess.
+- [ ] Given a roster where every rostered issue really is shipped/waiting/dropped, when `next-action` returns `DONE`, then the new key is **absent or empty** and the output is unchanged from today — the signal must not fire on a genuinely complete sprint, or it becomes noise the reader learns to skip.
+- [ ] Given both exclusion causes present at once, when the response is read, then the two are DISTINGUISHABLE: "a human must do this" and "this is waiting on another issue" send the reader to different places.
+- [ ] Given the new key, when the sprint skill consumes a `DONE` carrying it, then step 6 reports those issues as unrun rather than reporting a clean sprint — the same obligation `stranded` already carries, stated at the same place.
+- [ ] Given the exclusions are reported, when the change is mutation-tested, then removing either report fails at least one test, and so does making it fire on a complete sprint.
+
+#### Implementation Notes
+- The set is already computed: it is the rostered ids minus (`ship_ready` ∪ `review_ready` ∪ `implement_ready` ∪ `in_flight` ∪ resolved). Deriving it a second way would be a duplicated oracle, which this repo has been bitten by repeatedly — take the difference, do not re-walk the graph.
+- `stranded` is the precedent for both the key shape and the skill-side obligation; read `cmd_next_action`'s synthesis of it and mirror the structure rather than inventing a second idiom.
+- The `reason` string is consumed by the sprint skill's step 5 routing. Changing its wording is part of the fix, not incidental — "All issues are shipped, waiting, or dropped" is the false claim.
+- A Manual issue is excluded by design (`agents`/the loop cannot do it); the fix is to say so, not to dispatch it. Keep that distinction visible in the message or the next reader will try to make Manual issues run.
+- The exit code should stay as it is. A DONE-with-unrun-work already exits 1, same as a clean DONE; changing exit semantics is a separate contract change and is out of scope.
+
+#### Tests
+- [ ] One test per exclusion cause: Manual-excluded and dependency-excluded, each asserting the id appears with its cause.
+- [ ] The 35-issue regression fixture at the 26-shipped state, asserting the exact nine-id set.
+- [ ] The negative: a genuinely complete roster produces no new key (or an empty one) and byte-identical output otherwise.
+- [ ] A roster mixing both causes, asserting the two are distinguishable.
+- [ ] Mutation: dropping either report, and making the report fire on a complete sprint, each fail.
+
+#### Rollback
+`git revert`. Reverting restores a `DONE` that can silently cover undispatched work; nothing at runtime depends on the new key, so the revert is safe and only the visibility is lost.
 
 ---
