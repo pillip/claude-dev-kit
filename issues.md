@@ -98,6 +98,8 @@
 - [ ] ISSUE-125: Detect a Board / Issue-Detail disagreement — the queue dispatches from the Detail sections, so a Board-only entry is invisible to it and a Detail-only entry is invisible to every human _(track: platform, P2, 0.5d — measured 2026-12-11 in both directions on scratchpad copies: `validate_issues.py` exits 0 and names the issue in NEITHER direction. Detail without a Board line still dispatches (ISSUE-122/123 shipped in that shape for weeks and the queue saw them); a Board line without a Detail section is omitted from the queue's roster entirely. Found by falsifying this session's own unmeasured claim that the Board drives dispatch; depends on none)_
 - [x] ISSUE-126: Resolve the canonical interpreter in `verify_checkpoint.py` and `checkpoint.sh` too — ISSUE-118 fixed `verify_gates.py` and left 12 bare `python3` call sites, three of them blocking gates _(track: platform, P1, 1d — measured 2026-12-11 on main @`ee1623c` during the ISSUE-118 review: `verify_implement_red`, `verify_implement_test` and `verify_ship_smoke` all shell `python3 -m pytest` from PATH, and `checkpoint.sh:21` is `exec python3`. Live drift on this host: `tests/test_spec_gate.py` is 5 failed / 77 passed under `/opt/homebrew/bin/python3` (3.14.7) and 83 passed under the canonical 3.11.13 — which is the episode `docs/sprint_state.md` records as a post-merge smoke failure. ISSUE-118's provenance line does not cover these paths; depends on 118)_ **SHIPPED 2026-12-12 — PR #169.** Reviewed REWORK on three Highs, two of them introduced by the change itself: a failing post-merge smoke printed the PASS line (the mutant survived a 15-test control until an output assertion existed), the wrapper exec'd an unprobed candidate so a stub venv made every blocking checkpoint exit 0 with no output, and three project shapes `main` runs were REFUSED at `implement/red`. A declared environment's failure now DEGRADES to PATH with the reason stated; AC-4 is narrowed to the KIT's interpreter, with the reason recorded.
 - [ ] ISSUE-127: Report what the sprint queue could NOT dispatch — `DONE` is currently returned over work that never ran _(track: platform, P1, 0.5d — measured 2026-12-19 on a 35-issue product roster driven through the real queue: 10 iterations, 26 shipped, **9 never dispatched**, and the final verdict is `action: DONE` / `reason: "All issues are shipped, waiting, or dropped"` with no `stranded` and no `blocked` key. Two silent `continue`s in `compute_queues` cause it — `Manual: true` and an unresolved `Depends-On` — while the WATERMARK path already reports its equivalent as `stranded`/`unrostered` (ISSUE-068/069). This is restoring a symmetry, not inventing a control; depends on none)_
+- [ ] ISSUE-128: Lift the sprint's `Scope:` into the `## Meta` schema — the practice invented the field and the schema never caught up _(track: platform, P1, 0.5d — measured 2026-12-19: 8 of 12 historical sprints declare a `- Scope:` line, and every one of the last 9 does, while `templates/sprint_state.md` has no such field. It is unvalidated prose, so nothing can tell a drifted scope from a correct one. REPORT ONLY — the 4 sprints with no Scope all completed 100%, so refusing an absent one would block work that succeeded; depends on none)_
+- [ ] ISSUE-129: Require a VERDICT on the sprint's declared scope at close — `Status: completed` currently means the loop ended, not that anything was achieved _(track: platform, P1, 1d — the durable carrier for the theme-level closure gap: ISSUE-081 is `Status: drop` and still left 5 live obligations, ~72% of open issues were spawned by other issues, and 10 issues have >=3 dependents, so `Depends-On` is acting as a de-facto epic with no way to close one. Needs ISSUE-127 first: a verdict on work the sprint cannot see it skipped would be false by construction; depends on ISSUE-127, ISSUE-128)_
 
 ### Doing
 
@@ -7880,5 +7882,145 @@ A `DONE` verdict either means every rostered issue reached a terminal state, or 
 
 #### Rollback
 `git revert`. Reverting restores a `DONE` that can silently cover undispatched work; nothing at runtime depends on the new key, so the revert is safe and only the visibility is lost.
+
+---
+
+### ISSUE-128: Lift the sprint's `Scope:` into the `## Meta` schema — the practice invented the field and the schema never caught up
+
+> **Measured 2026-12-19 across all 12 distinct sprints in `docs/` (13 archive files; `pipeline-gates` and `boundaries` are two checkpoints of one sprint, grouped by identical roster).**
+>
+> | | |
+> |---|---|
+> | sprints declaring a `- Scope:` line | **8 of 12** |
+> | of the last 9 sprints | **9 of 9** — unanimous since 2026-10-10 |
+> | the field in `templates/sprint_state.md` | **absent** |
+>
+> `## Meta` ships `Started / Iteration / Parallel / Status / Roster-Watermark` and nothing that says what the sprint is FOR. The practice invented the field because it was needed; the schema never followed. The archive FILENAMES carry the same information (`spec055`, `failopen`, `integrity`, `gate-evidence`, `emitter`, `pipeline-gates`, `issue088`, `boundaries`) — when a filename is doing a field's job, the field is missing.
+>
+> **Why it matters beyond tidiness: unvalidated prose cannot be checked.** Nothing reads `Scope:`, so nothing can tell a correct scope from a drifted one, and nothing downstream can verify a claim against it. This is the shape ISSUE-069 and ISSUE-080 already paid for on other `## Meta` fields — a field that only a human reads is a field that silently goes wrong.
+>
+> **This issue is REPORT-ONLY, and that bound is measured rather than chosen.** Four sprints carry no `Scope:` at all — `iter8`, `sprint2`, `sprint2-final`, `spec055` — and **all four completed 100% of their rosters**. Refusing an absent scope would have blocked work that succeeded, which is the one direction this project's governing rule says a declaration may never license. So: parse it, echo it, signal its absence; never refuse on it.
+>
+> It is also a prerequisite rather than an end in itself. ISSUE-129 needs a machine-read declaration to render a verdict against; this issue supplies it and does nothing more.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; measured 2026-12-19 while deciding whether a unit above the issue is needed)
+- Priority: P1
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+A sprint's declared scope is a machine-read field, echoed where an operator sees it, and its absence is visible — without any sprint being refused for lacking one.
+
+#### Scope (In/Out)
+- In: a `Scope:` entry in `templates/sprint_state.md`'s `## Meta`; a parser for it reusing the existing `_meta_section_bounds` locator; the value (or its absence) surfaced in `next-action`'s output the way `roster-watermark` already is; docs for the field.
+- Out: refusing, warning-as-failure, or any exit-code change on an absent or malformed scope. Out: validating the scope's CONTENT or comparing it to the roster — that is ISSUE-129's job and conflating the two is how a presence check becomes a content gate. Out: back-filling the field into the 4 archives that lack it; they are historical records, not live state.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a `## Meta` carrying `- Scope: <text>`, when `next-action` runs, then the parsed scope appears in the output and the exit code is unchanged from today.
+- [ ] Given a `## Meta` with NO `Scope:` line, when `next-action` runs, then the output says so in a named way and the action, targets and exit code are **byte-identical to today's** — asserted against the four real archives that lack the field, so the no-refusal bound is pinned on real inputs rather than a fixture.
+- [ ] Given a `Scope:` line that is empty, whitespace-only, or duplicated within `## Meta`, when the parser runs, then it reports the shape it found rather than raising, and still does not refuse.
+- [ ] Given the field is located, when the locator is reviewed, then it is the EXISTING `## Meta` locator and not a second one — a re-typed oracle diverges, and this module has already been bitten by that on `parse_roster_watermark`.
+- [ ] Given the template, when a new sprint is started from it, then the field is present with a placeholder that cannot be mistaken for a real scope.
+- [ ] Given the change, when mutation-tested, then removing the parse, and making an absent scope refuse, each fail a test.
+
+#### Implementation Notes
+- `parse_roster_watermark` is the model for both the three-way return (present / absent / malformed) and for how the result is surfaced in `reason` with a bracketed sentinel. Mirror it; do not invent a second idiom.
+- `_meta_section_bounds` (`scripts/sprint_queue.py:586`) is the locator to reuse. Note it is fence-blind — ISSUE-080 carries that — so this issue inherits the existing behaviour and must not fix or worsen it; say so in the code rather than silently depending on it.
+- The scope text is multi-line in practice (the live one is 653 characters with markdown emphasis). Decide and state whether the field is single-line-with-continuation or first-line-only, and pin it either way: an unstated answer is what lets a long scope half-parse.
+- Keep the surfaced form SHORT in `reason`. The live scopes run to several hundred characters, and a reason string that dumps one is a reason string nobody reads.
+
+#### Tests
+- [ ] Present / absent / empty / duplicated, one test each.
+- [ ] The four real archives with no `Scope:` produce byte-identical action, targets and exit code to today.
+- [ ] A live archive WITH a scope parses to its first line.
+- [ ] Mutation: dropping the parse, and refusing on absence, each fail.
+
+#### Rollback
+`git revert`. Reverting restores an unread prose field; nothing depends on the parse until ISSUE-129 lands, so the revert is safe in isolation and must be paired with reverting ISSUE-129 if that has shipped.
+
+---
+
+### ISSUE-129: Require a VERDICT on the sprint's declared scope at close — `Status: completed` currently means the loop ended, not that anything was achieved
+
+> **The durable carrier for the theme-level closure gap**, measured 2026-12-19.
+>
+> A sprint already IS the kit's theme unit in practice — 8 of 12 declare a scope, the last 9 unanimously, and every archive filename names a theme. What a sprint cannot do is CONCLUDE one. `Status: completed` means the loop exited; it says nothing about the scope it declared, and `## Meta` has no field in which to say anything.
+>
+> **What that costs, in measurements rather than argument:**
+>
+> | | |
+> |---|---|
+> | open issues spawned BY another issue | **~72%** |
+> | issues with >= 3 dependents (de-facto epics) | **10** — ISSUE-081 has 5, and 096 / 103 / 114 have 4 each |
+> | ISSUE-081 | `Status: drop` — abandoned — and **still left 5 live obligations** |
+> | roster completion, sprints from 2026-10-14 | **62%** (16 rostered, 10 done across 5 sprints) |
+>
+> ISSUE-081 is the sharpest case: the work was dropped after four review cycles and its five residuals are still open, because nothing can close a theme as a whole. When those residuals were finally closed (ISSUE-086/087, 2026-12-11) the only available justification was an EXTERNAL fact — the subject does not exist in `main` — not a theme-level decision. A verdict mechanism would have closed five issues with one DECLINE.
+>
+> ISSUE-100 is the same shape in the opposite direction: its title is literally a theme decision — "decide whether the decidable half of gate-evidence ships on its own" — carried in an issue-shaped box because there is no theme-shaped one.
+>
+> **Why this needs ISSUE-127 first, and is not merely ordered after it.** A verdict on a scope is a claim about what the sprint achieved. The queue currently returns `DONE` with `reason: "All issues are shipped, waiting, or dropped"` while rostered issues sit undispatched — measured at 9 of 35 on a real product roster. A verdict rendered on top of that report would be false BY CONSTRUCTION: the sprint cannot attest to work it cannot see it skipped.
+>
+> **Why not a separate theme/epic object.** That was considered and rejected on the measurement: all 32 open issues live in the verification/orchestration machinery, and that machinery does not converge (081 -> 5 open, 096 -> 4, 114 -> 4, 083 -> 3, 070 -> 3, 102 -> 3) while the packaging work did (022 -> 4 filed, 0 open). A new state machine added there inherits the same silence; the gap is not "nowhere to express a theme" but "an expressed theme never concludes".
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; the theme-closure gap, measured 2026-12-19)
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-127, ISSUE-128
+
+#### Goal
+Closing a sprint requires stating what became of its declared scope, and what became of every rostered issue that did not ship — so a theme can be finished or declined as a whole instead of leaving orphaned residuals.
+
+#### Scope (In/Out)
+- In: a verdict field in `## Meta` with a closed vocabulary; a per-issue disposition for every rostered issue that is not shipped at close; the close-time check that both exist; the sprint skill's close step.
+- Out: dispatching differently, re-ordering, or bypassing `Manual` — nothing about WHICH work runs. Out: a new theme/epic object or a second state file. Out: retroactively verdicting the 12 archived sprints. Out: deciding ISSUE-100 or ISSUE-081's residuals; this issue builds the mechanism that could close them, and using it is a separate act.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a sprint being closed with a declared scope, when the close step runs, then it refuses to write `Status: completed` without a verdict drawn from a stated closed vocabulary (at minimum: achieved / partial / declined).
+- [ ] Given a sprint whose roster contains issues that never shipped, when it is closed, then each one carries a one-line disposition naming what happens to it (carried / dropped / superseded / blocked-on), and a close with an unaccounted-for rostered issue is refused.
+- [ ] Given a sprint with NO declared scope (ISSUE-128 allows this), when it is closed, then the verdict requirement does not fire and the close behaves exactly as today — the four historical scope-less sprints must remain closeable.
+- [ ] Given a verdict of `declined`, when it is written, then the disposition lines are what close the residuals, and the mechanism is exercised once end-to-end on a constructed theme with >= 3 dependents to show one DECLINE closing them together.
+- [ ] Given a verdict that claims `achieved` while ISSUE-127's report names undispatched rostered issues, when the close step runs, then it is REFUSED — the verdict may not contradict the dispatch report, which is the whole reason this depends on ISSUE-127.
+- [ ] Given the change, when mutation-tested, then removing the verdict requirement, removing the per-issue disposition, and allowing `achieved` to contradict the dispatch report each fail a test.
+
+#### Implementation Notes
+- This is `Spec-Required` and the SPEC's real work is the VOCABULARY, not the plumbing. Three verdicts may be too few or too many; decide against the 12 archived sprints by asking which verdict each would have carried, and record the ones that do not fit.
+- The disposition vocabulary must distinguish "a human must do this" from "waiting on another issue" — ISSUE-127 establishes that distinction in the dispatch report and this must not re-type it.
+- A close-time refusal is a NEW refusal and therefore needs its disarm direction measured before it ships: a sprint that legitimately has nothing to account for must close exactly as it does today. The four scope-less archives are the natural disarm corpus.
+- Resist making the verdict a free-text field. The live `Scope:` lines are several hundred characters of prose precisely because nothing constrains them; a free-text verdict would land in the same place and be equally uncheckable.
+
+#### Tests
+- [ ] Close with scope + verdict + full dispositions: passes.
+- [ ] Close with scope and no verdict: refused.
+- [ ] Close with an unaccounted rostered issue: refused.
+- [ ] Close with no scope: unchanged from today, driven against the four real scope-less archives.
+- [ ] `achieved` contradicting ISSUE-127's report: refused.
+- [ ] One end-to-end DECLINE closing a >= 3-dependent theme in a single act.
+- [ ] Mutation: each of the three requirements removed, each fails.
+
+#### Rollback
+`git revert`, and revert ISSUE-128 with it only if nothing else came to depend on the parse. Reverting restores a `completed` that means "the loop ended", so prefer narrowing the verdict vocabulary over reverting the mechanism.
 
 ---
