@@ -2504,7 +2504,6 @@ NOT_RUNNING_SCOPE = {
     "state": "not-running",
     "text": None,
     "detail": None,
-    "present": False,
 }
 
 

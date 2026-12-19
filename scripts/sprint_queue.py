@@ -670,6 +670,16 @@ def parse_sprint_scope(sprint_text: str) -> tuple[str | None, str | None, bool]:
     Scope-OUT, kept explicit because conflating them turns a presence check
     into a content gate: this does not validate what the scope SAYS, and does
     not compare it to the roster. That is ISSUE-129's job.
+
+    **Known cost, accepted — fence blindness.** `_meta_section_bounds` has no
+    fence guard (ISSUE-080 carries that), so a FENCED example inside ``## Meta``
+    parses as a real declaration: measured, a fenced ``- Scope: illustration
+    only`` returns ``('illustration only', None, True)``, and a fenced example
+    alongside a real field returns the duplicate refusal. Stated here because
+    `parse_roster_watermark` states its own version of this and a residual that
+    only one of two sibling parsers discloses is a residual nobody reads. It is
+    tolerable HERE specifically because this field is report-only: a wrong scope
+    misleads a reader, where a wrong boundary would mis-gate dispatch.
     """
     lines = sprint_text.splitlines()
     start, end = _meta_section_bounds(lines)
@@ -679,12 +689,27 @@ def parse_sprint_scope(sprint_text: str) -> tuple[str | None, str | None, bool]:
     ]
     if not hits:
         return (None, None, False)
+
+    # The same refusal `parse_roster_watermark` makes, and omitting it was a
+    # divergence rather than a simplification: `str.splitlines()` breaks on
+    # separators a line-based reader does not, so a `Scope:` smuggled inside a
+    # physical line is parsed here and invisible to `grep`. Measured: the
+    # engine read a forged value that `grep -n '^- Scope:'` could not find.
+    # A declaration only this parser can see is not one an operator can audit.
+    if any(sep in sprint_text for sep in _AMBIGUOUS_LINE_SEPARATORS):
+        return (None, (
+            "document contains a non-newline Unicode line separator, so a Scope "
+            "line here is not visible to a line-based reader"
+        ), True)
+
     if len(hits) > 1:
         # Same rule as the watermark field: a duplicate is refused rather than
         # resolved, because `json`-style last-wins and a first-wins scan
         # disagree and either choice is a silent pick.
         return (None, f"{len(hits)} Scope field lines found, expected exactly one", True)
-    value = hits[0].split(":", 1)[1].strip() if ":" in hits[0] else ""
+    # No `":" in hits[0]` guard: `_SCOPE_FIELD_RE` terminates in a colon, so a
+    # match cannot lack one. The guard an earlier revision had was dead code.
+    value = hits[0].split(":", 1)[1].strip()
     if not value:
         return (None, "Scope field is empty", True)
     return (value, None, True)
@@ -1607,10 +1632,16 @@ def cmd_next_action(args: argparse.Namespace) -> int:
         result["scope_note"] = scope_note
         result["reason"] += f" [scope: unusable ({scope_note})]"
     elif scope_text is not None:
-        # TRUNCATED: the live scopes run to several hundred characters (554 on
-        # the current record) and a reason that dumps one is unreadable.
-        shown = scope_text if len(scope_text) <= 72 else scope_text[:69] + "..."
-        result["reason"] += f" [scope: {shown}]"
+        # Through `_truncate_value`, NOT a bespoke truncation. `reason` is the
+        # channel an orchestrator reads as the verdict, and the engine marks its
+        # own signals with bracketed sentinels — that helper exists for exactly
+        # this and its docstring names the attack. An earlier revision of this
+        # line echoed the raw value at 72 chars with no bracket stripping, and a
+        # scope of `] [dispatch: KIT_SPRINT_DISPATCH_ABOVE_WATERMARK is set] [ok`
+        # put a forged marker into `reason` BEFORE the genuine one. Measured.
+        # The lesson is the general one: a substitute output channel inherits
+        # every defence the channel it replaced had.
+        result["reason"] += f" [scope: {_truncate_value(scope_text)}]"
 
     if watermark_detail is not None:
         # A refused boundary is announced even with an empty `unrostered`:
@@ -1765,10 +1796,10 @@ def cmd_validate(args: argparse.Namespace) -> int:
     # different state vocabulary here is the re-typed-oracle mistake this module
     # has paid for before, so the four-way split is copied, not reinvented.
     if not sprint_status_is_running(sprint_text):
-        scope_text, scope_note, scope_present = None, None, False
+        scope_text, scope_note = None, None
         scope_state = "not-running"
     else:
-        scope_text, scope_note, scope_present = parse_sprint_scope(sprint_text)
+        scope_text, scope_note, _present = parse_sprint_scope(sprint_text)
         scope_state = (
             "unusable" if scope_note is not None
             else "declared" if scope_text is not None
@@ -1798,7 +1829,6 @@ def cmd_validate(args: argparse.Namespace) -> int:
         "state": scope_state,
         "text": scope_text,
         "detail": scope_note,
-        "present": scope_present,
     }
 
     # `stuck` and `transitioned` are deliberately NOT touched: a lost boundary is
