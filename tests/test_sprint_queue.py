@@ -2616,3 +2616,108 @@ class TestFencedCodeBlocksAreNotRosterState:
             "~approx~",
             "``y``",
         ]
+
+
+class TestTheSprintScopeField:
+    """ISSUE-128 — the sprint's declared scope becomes a machine-read field.
+
+    Measured across all 12 distinct sprints in `docs/` (13 archive files;
+    `pipeline-gates` and `boundaries` are two checkpoints of one sprint,
+    grouped by identical roster): 8 declare a `- Scope:` line and the last 9 do
+    unanimously, while `templates/sprint_state.md` had no such field. The
+    practice invented it and the schema never followed — the archive FILENAMES
+    were doing the field's job.
+
+    The hard bound here is that this must never cause a refusal. Four sprints
+    carry no scope at all and **all four completed 100% of their rosters**, so
+    refusing an absent one would have blocked work that succeeded.
+    """
+
+    REPO = Path(__file__).resolve().parents[1]
+    NO_SCOPE = (
+        "2026-08-11-iter8", "2026-08-11-sprint2",
+        "2026-08-11-sprint2-final", "2026-10-09-spec055",
+    )
+
+    @staticmethod
+    def _meta(*fields: str) -> str:
+        body = "\n".join(fields)
+        return (
+            "# Sprint State\n\n## Meta\n"
+            "- Started: 2026-12-19\n- Iteration: 1 / 20\n- Parallel: 3\n"
+            f"- Status: running\n- Roster-Watermark: ISSUE-001\n{body}\n\n"
+            "## Issue Progress\n| Issue | Status | Attempts | Last Error | Phase |\n"
+            "|-------|--------|----------|------------|-------|\n"
+            "| ISSUE-001 | backlog | 0 | - | backlog |\n"
+        )
+
+    def test_a_declared_scope_is_parsed(self):
+        scope, note, present = sq.parse_sprint_scope(self._meta("- Scope: close the RED gate"))
+        assert (scope, note, present) == ("close the RED gate", None, True)
+
+    def test_an_absent_scope_is_reported_not_refused(self):
+        scope, note, present = sq.parse_sprint_scope(self._meta())
+        assert scope is None and note is None and present is False
+
+    @pytest.mark.parametrize("line", ["- Scope:", "- Scope:   ", "- Scope:\t"])
+    def test_an_empty_scope_is_noted_not_raised(self, line):
+        scope, note, present = sq.parse_sprint_scope(self._meta(line))
+        assert scope is None and present is True
+        assert note and "empty" in note
+
+    def test_a_duplicate_scope_is_refused_rather_than_resolved(self):
+        """Same rule the watermark field uses: last-wins and first-wins
+        disagree, so either choice is a silent pick."""
+        scope, note, present = sq.parse_sprint_scope(
+            self._meta("- Scope: first", "- Scope: second"))
+        assert scope is None and present is True
+        assert note and "expected exactly one" in note
+
+    @pytest.mark.parametrize(
+        "line",
+        ["- Scope: x", "* Scope: x", "+ Scope: x", "  - Scope: x",
+         "- **Scope**: x", "- _Scope_: x", "> - Scope: x", "- SCOPE: x"],
+    )
+    def test_the_bullet_and_emphasis_alphabet_matches_the_watermark_field(self, line):
+        """ISSUE-069's lesson: the fail-open direction of a presence check is
+        NON-detection, so the surface forms CommonMark admits must all match."""
+        _scope, _note, present = sq.parse_sprint_scope(self._meta(line))
+        assert present is True, line
+
+    def test_a_scope_outside_meta_is_not_the_field(self):
+        text = self._meta() + "\n## Notes\n- Scope: this is prose, not the field\n"
+        _scope, _note, present = sq.parse_sprint_scope(text)
+        assert present is False
+
+    def test_the_field_is_one_physical_line_however_long(self):
+        """Measured on the live record: 554 characters on a single line. A
+        continuation convention is deliberately not invented — an unstated
+        answer is what lets a long scope half-parse."""
+        long_scope = "a" * 600
+        scope, note, _present = sq.parse_sprint_scope(self._meta(f"- Scope: {long_scope}"))
+        assert scope == long_scope and note is None
+
+    def test_the_template_carries_the_field_with_an_unusable_placeholder(self):
+        meta = (self.REPO / "templates" / "sprint_state.md").read_text(encoding="utf-8")
+        assert re.search(r"^- Scope:", meta, re.MULTILINE), "template has no Scope field"
+        scope, _note, present = sq.parse_sprint_scope(meta)
+        assert present is True
+        assert scope and "REPLACE ME" in scope, (
+            "the placeholder must not be mistakable for a real scope"
+        )
+
+    @pytest.mark.parametrize("archive", NO_SCOPE)
+    def test_the_real_scope_less_archives_still_declare_nothing(self, archive):
+        """The no-refusal bound, pinned on the REAL inputs rather than a
+        fixture: these four completed 100% of their rosters without the field."""
+        text = (self.REPO / "docs" / f"sprint_state.archive-{archive}.md").read_text(
+            encoding="utf-8", errors="replace")
+        scope, note, present = sq.parse_sprint_scope(text)
+        assert present is False and scope is None and note is None
+
+    def test_a_real_archive_with_a_scope_parses_its_line(self):
+        text = (self.REPO / "docs" / "sprint_state.archive-2026-10-11-failopen.md").read_text(
+            encoding="utf-8", errors="replace")
+        scope, note, present = sq.parse_sprint_scope(text)
+        assert present is True and note is None
+        assert scope and scope.startswith("**silent fail-open guards**"), scope[:60]
