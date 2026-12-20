@@ -5,6 +5,31 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+### Added
+
+- **The sprint's `Scope:` is part of the `## Meta` schema** (ISSUE-128,
+  PR #172) — `scripts/sprint_queue.py` parses a one-line `Scope:` field and
+  `validate` reports its `state` as `declared`, `absent`, `unusable`, or
+  `not-running`, so a sprint says what it is FOR in the file the loop already
+  reads.
+
+  **Why it exists.** 8 of 12 archived sprints already declared a theme in prose
+  — the unit was never too small, it just had no schema slot and therefore no
+  consumer. The field is OPTIONAL and its absence is reported, never refused:
+  the governing rule is that a declaration may license a false pass inside a
+  stated boundary and may never block legitimate work, and refusing a
+  scope-less sprint would have blocked every sprint that predates the field.
+
+  **Known cost, accepted and disclosed.** The parser is line-based, so a
+  `Scope:` inside a fenced code block reads as declared. Smuggling past a
+  line-based reader via U+2028-class separators IS refused, and the echoed
+  value goes through `_truncate_value` so it cannot spell a sentinel into
+  agent-consumed output.
+
+  `next-action` omits the key when the sprint declares nothing, because several
+  watermark pins assert that command's output by full-dict equality and a
+  field whose absence does not change behaviour must not change the shape.
+
 ## 0.8.0 — 2026-12-12
 
 ### Added
