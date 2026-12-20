@@ -634,6 +634,87 @@ def _truncate_value(value: str) -> str:
     return cleaned if len(cleaned) <= 40 else cleaned[:40] + "…"
 
 
+# ISSUE-128: the sprint's declared scope. The bullet/emphasis alphabet is the
+# SAME one `_WATERMARK_FIELD_RE` uses and for the same reason (ISSUE-069): a
+# field-shaped line must be recognised in every form CommonMark admits, because
+# the fail-open direction of a presence check is NON-detection.
+_SCOPE_FIELD_RE = re.compile(
+    r"^[\s\u00a0\u200b>+*\-_~`]*scope[*_~`\s\u00a0]*:",
+    re.IGNORECASE,
+)
+
+
+def parse_sprint_scope(sprint_text: str) -> tuple[str | None, str | None, bool]:
+    """Read the sprint's declared scope from sprint_state's ``## Meta``.
+
+    Returns ``(scope, note, present)``, mirroring `parse_roster_watermark`'s
+    three-way shape so the two cannot drift into different idioms:
+      * ``scope`` — the text after the colon when exactly one usable field was
+        found, else ``None``.
+      * ``note`` — ``None`` when absent or accepted; a short reason when a field
+        was found but could not be used (empty, or duplicated).
+      * ``present`` — whether a field-shaped line exists in ``## Meta`` at all.
+
+    **This function never causes a refusal, and that bound is measured.** Four
+    of the twelve archived sprints carry no ``Scope:`` at all — `iter8`,
+    `sprint2`, `sprint2-final`, `spec055` — and all four completed 100% of
+    their rosters. Refusing an absent scope would have blocked work that
+    succeeded, which this project's governing rule never licenses. The caller
+    reports; it does not gate.
+
+    **The field is ONE physical line**, however long. Measured on the live
+    record: 554 characters on a single line. A continuation convention is
+    deliberately NOT invented here — an unstated answer is what lets a long
+    scope half-parse, so the answer is stated and pinned instead.
+
+    Scope-OUT, kept explicit because conflating them turns a presence check
+    into a content gate: this does not validate what the scope SAYS, and does
+    not compare it to the roster. That is ISSUE-129's job.
+
+    **Known cost, accepted — fence blindness.** `_meta_section_bounds` has no
+    fence guard (ISSUE-080 carries that), so a FENCED example inside ``## Meta``
+    parses as a real declaration: measured, a fenced ``- Scope: illustration
+    only`` returns ``('illustration only', None, True)``, and a fenced example
+    alongside a real field returns the duplicate refusal. Stated here because
+    `parse_roster_watermark` states its own version of this and a residual that
+    only one of two sibling parsers discloses is a residual nobody reads. It is
+    tolerable HERE specifically because this field is report-only: a wrong scope
+    misleads a reader, where a wrong boundary would mis-gate dispatch.
+    """
+    lines = sprint_text.splitlines()
+    start, end = _meta_section_bounds(lines)
+    hits = [
+        lines[i] for i in range(start, end)
+        if _SCOPE_FIELD_RE.match(lines[i])
+    ]
+    if not hits:
+        return (None, None, False)
+
+    # The same refusal `parse_roster_watermark` makes, and omitting it was a
+    # divergence rather than a simplification: `str.splitlines()` breaks on
+    # separators a line-based reader does not, so a `Scope:` smuggled inside a
+    # physical line is parsed here and invisible to `grep`. Measured: the
+    # engine read a forged value that `grep -n '^- Scope:'` could not find.
+    # A declaration only this parser can see is not one an operator can audit.
+    if any(sep in sprint_text for sep in _AMBIGUOUS_LINE_SEPARATORS):
+        return (None, (
+            "document contains a non-newline Unicode line separator, so a Scope "
+            "line here is not visible to a line-based reader"
+        ), True)
+
+    if len(hits) > 1:
+        # Same rule as the watermark field: a duplicate is refused rather than
+        # resolved, because `json`-style last-wins and a first-wins scan
+        # disagree and either choice is a silent pick.
+        return (None, f"{len(hits)} Scope field lines found, expected exactly one", True)
+    # No `":" in hits[0]` guard: `_SCOPE_FIELD_RE` terminates in a colon, so a
+    # match cannot lack one. The guard an earlier revision had was dead code.
+    value = hits[0].split(":", 1)[1].strip()
+    if not value:
+        return (None, "Scope field is empty", True)
+    return (value, None, True)
+
+
 def parse_roster_watermark(
     sprint_text: str,
     issues_meta: dict[str, dict],
@@ -1514,6 +1595,54 @@ def cmd_next_action(args: argparse.Namespace) -> int:
     # Scope rules out ("never a silently emptied `unrostered_ids`"), reached via
     # a VALID value rather than a bad one. The boundary in force is the audit
     # record for a restraint mechanism: always state it.
+    # ISSUE-128: the declared scope.
+    #
+    # It goes in a structured KEY, and reaches `reason` only when there is
+    # something actionable to say. The first version appended a sentinel on
+    # every run, including `[scope: not declared]`, and broke seven pins in
+    # `test_sprint_queue_watermark.py` — correctly. Those tests assert the
+    # reason string by FULL EQUALITY on purpose (review lesson 4: an
+    # occurrence-whitelist, not a phrasing blacklist), precisely so nobody adds
+    # annotation noise to a pinned contract surface without deciding to.
+    #
+    # The ISSUE-069 lesson invoked in the first version — "a field that only
+    # speaks when present is silent exactly where it is needed" — does not
+    # apply here, and over-applying it was the error. The WATERMARK's absence
+    # CHANGES BEHAVIOUR (it falls back to the max-rostered-ID derivation), so it
+    # must be announced. The scope's absence changes nothing: this field is
+    # report-only by design, because four archived sprints have no scope and all
+    # four completed 100% of their rosters. Absence is still observable — as
+    # `scope: null` in the payload, the same way `stranded`/`unrostered` are
+    # keys rather than prose — it simply does not spend a line of the operator's
+    # verdict on a non-event.
+    # This module carries TWO deliberate key conventions and they must not be
+    # conflated. `validate` emits `roster_boundary` UNCONDITIONALLY, because it
+    # is a diagnostic and a key that speaks only when it has something to say is
+    # absent exactly where it is needed. `next-action` is a dispatch DECISION
+    # whose payload is pinned by full-dict equality in
+    # `test_sprint_queue_watermark.py`, and there `unrostered`/`stranded` are
+    # OMITTED when empty — the tests assert `"stranded" not in out`. The scope
+    # follows the command it is on: omitted here, unconditional on `validate`
+    # (see `cmd_validate`). A first version added `scope: null` on every run and
+    # broke six of those pins, correctly.
+    scope_text, scope_note, _scope_present = parse_sprint_scope(sprint_text)
+    if scope_text is not None:
+        result["scope"] = scope_text
+    if scope_note is not None:
+        result["scope_note"] = scope_note
+        result["reason"] += f" [scope: unusable ({scope_note})]"
+    elif scope_text is not None:
+        # Through `_truncate_value`, NOT a bespoke truncation. `reason` is the
+        # channel an orchestrator reads as the verdict, and the engine marks its
+        # own signals with bracketed sentinels — that helper exists for exactly
+        # this and its docstring names the attack. An earlier revision of this
+        # line echoed the raw value at 72 chars with no bracket stripping, and a
+        # scope of `] [dispatch: KIT_SPRINT_DISPATCH_ABOVE_WATERMARK is set] [ok`
+        # put a forged marker into `reason` BEFORE the genuine one. Measured.
+        # The lesson is the general one: a substitute output channel inherits
+        # every defence the channel it replaced had.
+        result["reason"] += f" [scope: {_truncate_value(scope_text)}]"
+
     if watermark_detail is not None:
         # A refused boundary is announced even with an empty `unrostered`:
         # silence would be indistinguishable from health.
@@ -1657,6 +1786,25 @@ def cmd_validate(args: argparse.Namespace) -> int:
         else {}
     )
     boundary = check_roster_boundary(sprint_text, issues_meta)
+    # ISSUE-128: the diagnostic command reports the scope on EVERY call,
+    # including when it is absent — the same reasoning `roster_boundary`
+    # carries. `state` is one of declared / absent / unusable so a consumer can
+    # tell "checked and absent" from "this build has no scope leg".
+    # Mirrors `check_roster_boundary`'s shape EXACTLY, `not-running` included:
+    # a non-running sprint is not checked, and saying "absent" about a file that
+    # was never examined would be a claim the code did not make. Re-deriving a
+    # different state vocabulary here is the re-typed-oracle mistake this module
+    # has paid for before, so the four-way split is copied, not reinvented.
+    if not sprint_status_is_running(sprint_text):
+        scope_text, scope_note = None, None
+        scope_state = "not-running"
+    else:
+        scope_text, scope_note, _present = parse_sprint_scope(sprint_text)
+        scope_state = (
+            "unusable" if scope_note is not None
+            else "declared" if scope_text is not None
+            else "absent"
+        )
 
     # Review fix (M4): the degradation above is a recorded decision, but it used
     # to be SILENT — a single mistyped character in `--issues` turned a rejected
@@ -1676,6 +1824,12 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
     result = validate_transitions(sprint_rows, args.action, targets)
     result["roster_boundary"] = boundary
+    # ISSUE-128: unconditional, beside the boundary it mirrors.
+    result["scope"] = {
+        "state": scope_state,
+        "text": scope_text,
+        "detail": scope_note,
+    }
 
     # `stuck` and `transitioned` are deliberately NOT touched: a lost boundary is
     # not a stuck target, and putting one there would make the loop retry a phase

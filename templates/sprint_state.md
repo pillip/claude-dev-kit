@@ -6,6 +6,7 @@
 - Parallel: 3
 - Status: running | paused | completed
 - Roster-Watermark: ISSUE-NNN
+- Scope: <REPLACE ME — one line saying what this sprint is for>
 
 ## Issue Progress
 | Issue | Status | Attempts | Last Error | Phase |

@@ -2496,9 +2496,27 @@ def _parser_detail(replay):
     )[1]
 
 
+#: The scope leg's shape on a non-running sprint (ISSUE-128). Mirrors
+#: NOT_RUNNING_BOUNDARY: a sprint that is not running is not CHECKED, and
+#: saying "absent" about a file never examined would be a claim the code did
+#: not make.
+NOT_RUNNING_SCOPE = {
+    "state": "not-running",
+    "text": None,
+    "detail": None,
+}
+
+
 def _without_boundary(result):
-    """`validate`'s output minus the new key — i.e. the transition legs alone."""
-    return {key: value for key, value in result.items() if key != "roster_boundary"}
+    """`validate`'s output minus its ANNOTATION keys — the transition legs alone.
+
+    `roster_boundary` (ISSUE-078) and `scope` (ISSUE-128) are both unconditional
+    annotations on `validate`, so neither belongs in the verdict-equality
+    comparison. Each is pinned separately and explicitly by the callers, which
+    is what keeps stripping them here from weakening the pin.
+    """
+    annotations = {"roster_boundary", "scope"}
+    return {key: value for key, value in result.items() if key not in annotations}
 
 
 # ── ISSUE-078 AC-1 ──────────────────────────────────────────────────
@@ -2777,6 +2795,9 @@ class TestAC3NoOverFiringOnNonRunningStates:
         ):
             exit_code, out = replay.run_validate(capsys, action, "ISSUE-010")
             assert out["roster_boundary"] == NOT_RUNNING_BOUNDARY, (status, action)
+            # ISSUE-128: the scope leg is pinned alongside, so stripping it in
+            # `_without_boundary` cannot hide a change in its shape.
+            assert out["scope"] == NOT_RUNNING_SCOPE, (status, action)
             assert _without_boundary(out) == expected_verdict, (status, action)
             assert exit_code == expected_exit, (status, action)
 

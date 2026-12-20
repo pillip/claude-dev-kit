@@ -653,6 +653,37 @@ before the gate runs. Server-based gates (e2e-web, api) use
 `scripts/gate_server.sh` to start the app, poll a health endpoint, run
 the test command, and clean up the process group on exit.
 
+### Sprint state — the `## Meta` fields
+
+`docs/sprint_state.md` is the live sprint's record. Two of its `## Meta` fields
+are read by `scripts/sprint_queue.py` rather than by humans alone:
+
+- `Roster-Watermark: ISSUE-NNN` — the roster boundary, pinned at sprint start so
+  it cannot drift upward as the roster grows. Work registered mid-sprint lands
+  above it and is reported (`unrostered`, and `stranded` on a `DONE`) but never
+  dispatched. See the `KIT_SPRINT_DISPATCH_ABOVE_WATERMARK` entry below.
+- `Scope: <one line>` — what this sprint is FOR (ISSUE-128). **Report-only: a
+  sprint with no `Scope:` is never refused, and that bound is measured** — four
+  of the twelve archived sprints carry no scope and all four completed 100% of
+  their rosters, so refusing an absent one would block work that succeeds. The
+  field is ONE physical line however long (the live record is 554 characters);
+  there is deliberately no continuation convention, because an unstated answer
+  is what lets a long scope half-parse. A duplicate or empty `Scope:` is
+  reported as unusable rather than resolved, the same rule the watermark uses.
+
+Where each surfaces:
+
+| command | `Roster-Watermark` | `Scope` |
+|---|---|---|
+| `next-action` | `[roster-watermark: …]` in `reason` | `scope` key, and a `[scope: …]` note, **only when declared or unusable** |
+| `validate` | `roster_boundary` key, unconditional | `scope` key, unconditional, with `state` one of `declared` / `absent` / `unusable` / `not-running` |
+
+The split is deliberate: `validate` is a diagnostic, where a key that speaks
+only when it has something to say is absent exactly where it is needed;
+`next-action` is a dispatch decision whose payload is pinned by equality, where
+an unconditional annotation is noise. Adding one to `next-action` broke six of
+those pins during ISSUE-128 and the pins were right.
+
 ### Behaviour-control environment variables
 
 A few environment variables tune gate behaviour without editing code. All are
