@@ -2845,3 +2845,298 @@ class TestTheSprintScopeField:
         scope, note, present = sq.parse_sprint_scope(text)
         assert present is True and note is None
         assert scope and scope.startswith("**silent fail-open guards**"), scope[:60]
+
+
+# ── TestUndispatchedWorkIsReported (ISSUE-127) ──────────────────────
+
+
+class TestUndispatchedWorkIsReported:
+    """`DONE` must name the rostered issues it never dispatched.
+
+    Measured 2026-12-19 on a 35-issue roster the kit's own `planner` produced
+    from one product goal (Stripe subscription billing), driven through the
+    real queue: 10 iterations, 26 shipped, **9 never dispatched**, and the
+    verdict was `DONE / "All issues are shipped, waiting, or dropped"` with no
+    key naming any of the nine. Two silent `continue`s in `compute_queues`
+    caused it — `Manual: true` and an unresolved `Depends-On`.
+    """
+
+    #: The dependency structure recorded in ISSUE-127 at measurement time.
+    #:
+    #: HONESTY NOTE, because this matters for how much the pin below is worth:
+    #: the generated roster itself lived in a scratchpad that has since been
+    #: cleared, so this is reconstructed from the structure the issue records,
+    #: not a copy of the original bytes. What survived the loss — and what the
+    #: issue states — is the part that makes the pin meaningful: WHICH nine ids
+    #: never ran, WHY each one did not, and the chain that connects them. The
+    #: titles are descriptive stand-ins; nothing asserts them.
+    #:
+    #: The shape that makes this more than "construct an input matching a known
+    #: answer" is the CHAIN DEPTH. `030` sits three hops from the manual root
+    #: (`004` → `019` → `020` → `030`), so a fix that reports only the direct
+    #: dependents of an excluded issue yields `019` and stops. The nine-id
+    #: assertion fails in that case, which is a genuine, non-circular
+    #: discriminator rather than a restatement of the fixture.
+    MANUAL = {
+        "003": "Provision the Stripe account and API keys",
+        "004": "Register the production webhook endpoint",
+    }
+    #: issue -> the dependency that is never resolved
+    CHAIN = {
+        "019": "ISSUE-004",
+        "020": "ISSUE-019",
+        "021": "ISSUE-020",
+        "022": "ISSUE-020",
+        "023": "ISSUE-020",
+        "024": "ISSUE-020",
+        "030": "ISSUE-024",
+    }
+    NEVER_RAN = sorted(MANUAL) + sorted(CHAIN)
+
+    def _roster(self, tmp_path):
+        """The 35-issue roster at the state where 26 are shipped."""
+        rows, board = [], []
+        for n in range(1, 36):
+            num = f"{n:03d}"
+            if num in self.MANUAL:
+                board.append(_make_issue(num=num, title=self.MANUAL[num],
+                                         status="backlog", manual="true"))
+                rows.append((f"ISSUE-{num}", "active", "0", "—", "backlog"))
+            elif num in self.CHAIN:
+                board.append(_make_issue(num=num, status="backlog",
+                                         depends_on=self.CHAIN[num]))
+                rows.append((f"ISSUE-{num}", "active", "0", "—", "backlog"))
+            else:
+                board.append(_make_issue(num=num, status="done"))
+                rows.append((f"ISSUE-{num}", "active", "1", "—", "shipped"))
+        sprint = tmp_path / "sprint_state.md"
+        # Pinned at the top of the roster so nothing here is ALSO reported as
+        # unrostered — this fixture is about the roster's own undispatched
+        # work, and `stranded` owns the other population.
+        sprint.write_text(_make_sprint_state(rows, watermark="ISSUE-035"))
+        issues = tmp_path / "issues.md"
+        issues.write_text("\n".join(board))
+        return sprint, issues
+
+    def _run(self, tmp_path, capsys, rows=None, board=None):
+        if rows is None:
+            sprint, issues = self._roster(tmp_path)
+        else:
+            sprint = tmp_path / "sprint_state.md"
+            sprint.write_text(_make_sprint_state(rows))
+            issues = tmp_path / "issues.md"
+            issues.write_text(board)
+        exit_code = sq.main([
+            "next-action", "--sprint-state", str(sprint),
+            "--issues", str(issues), "--max-parallel", "3",
+            "--no-check-merged",
+        ])
+        return exit_code, json.loads(capsys.readouterr().out)
+
+    # ── AC-3: the regression pin ────────────────────────────────────
+
+    def test_the_measured_roster_names_exactly_the_nine_that_never_ran(
+        self, tmp_path, capsys
+    ):
+        """AC-3. The number is the measurement, not a guess."""
+        _, out = self._run(tmp_path, capsys)
+        assert out["action"] == "DONE"
+        named = sorted(e["issue"] for e in out["excluded"])
+        assert named == [f"ISSUE-{n}" for n in self.NEVER_RAN]
+
+    def test_the_deepest_chain_link_is_reported_not_just_the_direct_dependent(
+        self, tmp_path, capsys
+    ):
+        """The non-circular half of AC-3, asserted on its own so a failure says
+        WHICH property broke.
+
+        `030` is three hops from the manual root. Reporting only what directly
+        depends on an excluded issue passes the "some ids are reported" bar and
+        still loses the whole tail of the chain.
+        """
+        _, out = self._run(tmp_path, capsys)
+        named = {e["issue"] for e in out["excluded"]}
+        assert "ISSUE-030" in named, "the tail of the dependency chain vanished"
+        assert "ISSUE-024" in named
+
+    def test_the_shipped_twenty_six_are_not_reported_as_undispatched(
+        self, tmp_path, capsys
+    ):
+        """The other direction: `excluded` must not become "every issue"."""
+        _, out = self._run(tmp_path, capsys)
+        named = {e["issue"] for e in out["excluded"]}
+        assert len(named) == 9
+        assert "ISSUE-001" not in named and "ISSUE-035" not in named
+
+    # ── AC-1 / AC-2 / AC-5: cause fidelity ──────────────────────────
+
+    def test_a_manual_issue_is_reported_with_the_manual_cause(
+        self, tmp_path, capsys
+    ):
+        """AC-1."""
+        _, out = self._run(tmp_path, capsys)
+        causes = {e["issue"]: e["cause"] for e in out["excluded"]}
+        assert causes["ISSUE-003"] == "manual"
+        assert causes["ISSUE-004"] == "manual"
+
+    def test_a_blocked_issue_names_its_unresolved_dependency(
+        self, tmp_path, capsys
+    ):
+        """AC-2: a reader must not have to re-derive the graph."""
+        _, out = self._run(tmp_path, capsys)
+        detail = {e["issue"]: e["detail"] for e in out["excluded"]}
+        assert "ISSUE-004" in detail["ISSUE-019"]
+        assert "ISSUE-024" in detail["ISSUE-030"]
+
+    def test_the_two_causes_are_distinguishable(self, tmp_path, capsys):
+        """AC-5: "a human must do this" and "waiting on another issue" send the
+        reader to different places, so they must not collapse into one label."""
+        _, out = self._run(tmp_path, capsys)
+        causes = {e["cause"] for e in out["excluded"]}
+        assert causes == {"manual", "unresolved-dependency"}
+        manual = next(e for e in out["excluded"] if e["cause"] == "manual")
+        blocked = next(
+            e for e in out["excluded"] if e["cause"] == "unresolved-dependency"
+        )
+        assert manual["detail"] != blocked["detail"]
+        assert "person" in manual["detail"]
+
+    def test_the_reason_no_longer_claims_everything_is_resolved(
+        self, tmp_path, capsys
+    ):
+        """AC-1's second half. The old sentence was measured FALSE here."""
+        _, out = self._run(tmp_path, capsys)
+        assert "All issues are shipped, waiting, or dropped" not in out["reason"]
+        assert "never ran" in out["reason"]
+
+    def test_the_reason_counts_each_cause(self, tmp_path, capsys):
+        """2 manual + 7 blocked, stated where a reader sees it first."""
+        _, out = self._run(tmp_path, capsys)
+        assert "2 need a person" in out["reason"]
+        assert "7 waiting on another issue" in out["reason"]
+
+    def test_the_exit_code_is_unchanged(self, tmp_path, capsys):
+        """Implementation note: DONE-with-unrun-work keeps exit 1, the same as a
+        clean DONE. Changing exit semantics is a separate contract change and
+        was explicitly out of scope."""
+        exit_code, _ = self._run(tmp_path, capsys)
+        assert exit_code == 1
+
+    # ── AC-4: the signal must not fire on a complete sprint ─────────
+
+    def test_a_genuinely_complete_sprint_is_byte_identical(
+        self, tmp_path, capsys
+    ):
+        """AC-4. A control that fires on the good case is noise a reader learns
+        to skip, which is how the next real signal gets missed."""
+        rows = [(f"ISSUE-{n:03d}", "active", "1", "—", "shipped")
+                for n in range(1, 6)]
+        board = "\n".join(_make_issue(num=f"{n:03d}", status="done")
+                          for n in range(1, 6))
+        exit_code, out = self._run(tmp_path, capsys, rows=rows, board=board)
+        assert exit_code == 1
+        assert out["action"] == "DONE"
+        assert "excluded" not in out
+        assert out["reason"] == "All issues are shipped, waiting, or dropped"
+
+    def test_a_resolved_dependency_is_not_reported(self, tmp_path, capsys):
+        """The exclusion is about an UNRESOLVED dependency. An issue whose
+        blocker shipped is dispatchable and must not appear."""
+        rows = [
+            ("ISSUE-001", "active", "1", "—", "shipped"),
+            ("ISSUE-002", "active", "1", "—", "shipped"),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="done", depends_on="ISSUE-001"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows=rows, board=board)
+        assert "excluded" not in out
+
+    def test_a_dropped_issue_is_not_reported_as_undispatched(
+        self, tmp_path, capsys
+    ):
+        """`dropped` is a terminal state a person chose. The old sentence was
+        right about those, and they must stay out of the new key."""
+        rows = [
+            ("ISSUE-001", "active", "1", "—", "shipped"),
+            ("ISSUE-002", "dropped", "0", "—", "backlog"),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="backlog", manual="true"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows=rows, board=board)
+        assert "excluded" not in out
+
+    # ── Population split vs stranded/unrostered ─────────────────────
+
+    def test_a_discovered_issue_is_reported_by_stranded_not_twice(
+        self, tmp_path, capsys
+    ):
+        """`excluded` and `stranded` name DISJOINT populations.
+
+        `augment_roster_from_board` synthesises a row for each discovered Board
+        issue, so `compute_queues` cannot tell one from a real roster row and
+        records a blocked discovered issue as excluded too. That id is already
+        named by `stranded` and in `reason`; carrying it here as well would
+        report one issue twice under two cause vocabularies, which is what
+        AC-1's "a key distinct from `stranded`" exists to prevent.
+        """
+        rows = [("ISSUE-001", "active", "1", "—", "shipped")]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            # below the derived watermark and unresolved
+            _make_issue(num="000", status="backlog"),
+            _make_issue(num="002", status="backlog", depends_on="ISSUE-000"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows=rows, board=board)
+        assert out["action"] == "DONE"
+        assert out["stranded"] == ["ISSUE-002"]
+        assert "ISSUE-002" not in {
+            e["issue"] for e in out.get("excluded", [])
+        }, "reported twice under two different keys"
+
+    def test_both_populations_are_reported_when_both_exist(
+        self, tmp_path, capsys
+    ):
+        """The split must not silence either side: a rostered manual issue and
+        a discovered blocked issue are reported by their own keys, together."""
+        rows = [
+            ("ISSUE-001", "active", "1", "—", "shipped"),
+            ("ISSUE-002", "active", "0", "—", "backlog"),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="backlog", manual="true"),
+            _make_issue(num="000", status="backlog"),
+            _make_issue(num="003", status="backlog", depends_on="ISSUE-000"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows=rows, board=board)
+        assert out["stranded"] == ["ISSUE-003"]
+        assert [e["issue"] for e in out["excluded"]] == ["ISSUE-002"]
+
+    # ── Consumer contract ───────────────────────────────────────────
+
+    def test_flattening_the_queues_does_not_crash_on_excluded(self):
+        """`compute_queues` returns `excluded` alongside the four queues, and it
+        holds DICTS. A consumer that flattens `.values()` raises
+        `TypeError: unhashable type: 'dict'` — which is exactly what
+        `diagnose_carry_forward_gaps` did until it was made to enumerate the
+        four queue keys. Pinned so the next consumer is not caught by it.
+        """
+        rows = sq.parse_sprint_table(_make_sprint_state([
+            ("ISSUE-001", "active", "0", "—", "backlog"),
+        ]))
+        meta = sq.parse_issues_metadata(
+            _make_issue(num="001", status="backlog", manual="true")
+        )
+        queues = sq.compute_queues(rows, meta)
+        assert queues["excluded"], "the manual issue should be recorded"
+        flattened = {
+            iid
+            for key in ("ship_ready", "review_ready", "implement_ready",
+                        "in_flight")
+            for iid in queues[key]
+        }
+        assert flattened == set()

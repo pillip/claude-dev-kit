@@ -1130,7 +1130,16 @@ def compute_queues(
 ) -> dict[str, list[str]]:
     """Compute the four pipeline queues from sprint state and issue metadata.
 
-    Returns dict with keys: ship_ready, review_ready, implement_ready, in_flight.
+    Returns the four pipeline queues — ``ship_ready``, ``review_ready``,
+    ``implement_ready``, ``in_flight`` — each a list of issue ids, PLUS
+    ``excluded`` (ISSUE-127), which is **not a queue**: it is a list of
+    ``{issue, cause, detail}`` dicts naming the rostered issues this pass could
+    not dispatch.
+
+    Consumers that flatten "all the issue ids" must enumerate the four queue
+    keys rather than iterating ``.values()`` — ``excluded`` holds dicts, and a
+    blanket flatten over it raises. `diagnose_carry_forward_gaps` does exactly
+    that enumeration and says so.
     """
     # Build a set of resolved issues (shipped or dropped in sprint state)
     resolved_phases = {"shipped"}
@@ -1143,6 +1152,8 @@ def compute_queues(
     ship_ready: list[str] = []
     review_ready: list[str] = []
     implement_ready: list[str] = []
+    # ISSUE-127: rostered issues this pass could not dispatch, with the cause.
+    excluded: list[dict[str, str]] = []
     in_flight: list[str] = []
 
     for row in sprint_rows:
@@ -1162,8 +1173,24 @@ def compute_queues(
             in_flight.append(issue_id)
         elif phase == "backlog":
             meta = issues_meta.get(issue_id, {})
-            # Filter out manual issues
+            # ISSUE-127: both exclusions below used to be SILENT `continue`s, so
+            # a rostered issue could sit out every iteration and the run would
+            # still report `DONE / "All issues are shipped, waiting, or
+            # dropped"`. Measured on a 35-issue product roster: 10 iterations,
+            # 26 shipped, 9 never dispatched, no key naming any of them. The
+            # WATERMARK path has reported its equivalent since ISSUE-068/069 as
+            # `unrostered`/`stranded`; this is the missing symmetry.
+            #
+            # A Manual issue is excluded BY DESIGN — the loop cannot do it — so
+            # the fix is to say so, not to dispatch it. The two causes stay
+            # distinguishable because they send the reader to different places:
+            # "a human must do this" versus "this is waiting on another issue".
             if meta.get("manual", False):
+                excluded.append({
+                    "issue": issue_id,
+                    "cause": "manual",
+                    "detail": "Manual: true — a person must do this; the loop cannot",
+                })
                 continue
             # Filter out issues with unresolved dependencies
             deps = meta.get("depends_on", [])
@@ -1179,6 +1206,16 @@ def compute_queues(
                     if m.get("status") in ("done", "drop", "dropped")
                 }
             if deps and not all(d in dep_resolved for d in deps):
+                # The unresolved deps are NAMED, so a reader can act without
+                # re-walking the graph (AC-2). In the measured roster two Manual
+                # issues stranded seven automated ones through exactly this
+                # chain, and the chain was invisible.
+                blocking = [d for d in deps if d not in dep_resolved]
+                excluded.append({
+                    "issue": issue_id,
+                    "cause": "unresolved-dependency",
+                    "detail": "waiting on " + ", ".join(blocking),
+                })
                 continue
             implement_ready.append(issue_id)
 
@@ -1194,6 +1231,11 @@ def compute_queues(
         "review_ready": review_ready,
         "implement_ready": implement_ready,
         "in_flight": in_flight,
+        # Not a queue — the complement. Kept here rather than re-derived by the
+        # caller because the set is already computed at the point of exclusion;
+        # taking it again from the outside would be a second oracle, which this
+        # module has been bitten by before.
+        "excluded": excluded,
     }
 
 
@@ -1221,7 +1263,16 @@ def diagnose_carry_forward_gaps(
     "Board-resolved, only the row is missing" would be false advice.
     """
     rostered = {row.get("issue", "") for row in sprint_rows}
-    queued = {issue_id for queue in queues.values() for issue_id in queue}
+    # The four PIPELINE queues, enumerated rather than `queues.values()`.
+    # ISSUE-127 added an `excluded` entry whose members are dicts, not issue
+    # ids, and a blanket `.values()` flatten raised `TypeError: unhashable type:
+    # 'dict'` on it. Naming the four is also stricter than the flatten was: a
+    # future non-queue key cannot be swept in silently either.
+    queued = {
+        issue_id
+        for key in ("ship_ready", "review_ready", "implement_ready", "in_flight")
+        for issue_id in queues.get(key, [])
+    }
 
     gaps: list[tuple[str, list[str]]] = []
     for row in sprint_rows:
@@ -1303,10 +1354,44 @@ def choose_action(
             "reason": f"{len(queues['in_flight'])} issue(s) stuck in progress: {', '.join(queues['in_flight'])}",
         }
 
+    # ISSUE-127: a DONE that covers undispatched rostered work must say so, and
+    # must stop claiming the opposite. The old sentence — "All issues are
+    # shipped, waiting, or dropped" — was measured FALSE on a 35-issue roster
+    # where 9 rostered issues had never been offered to a single iteration.
+    #
+    # The key is OMITTED when there is nothing to report, which is this
+    # command's convention (`unrostered`/`stranded` do the same and the pins in
+    # `test_sprint_queue_watermark.py` assert their absence by full-dict
+    # equality). A genuinely complete sprint is therefore byte-identical to
+    # before — the signal must not fire on it, or it becomes noise a reader
+    # learns to skip.
+    excluded = queues.get("excluded", [])
+    if not excluded:
+        return {
+            "action": "DONE",
+            "targets": [],
+            "reason": "All issues are shipped, waiting, or dropped",
+        }
+
+    manual = [e["issue"] for e in excluded if e["cause"] == "manual"]
+    blocked = [e for e in excluded if e["cause"] == "unresolved-dependency"]
+    parts = []
+    if manual:
+        parts.append(f"{len(manual)} need a person ({', '.join(manual)})")
+    if blocked:
+        parts.append(
+            f"{len(blocked)} waiting on another issue "
+            f"({', '.join(e['issue'] for e in blocked)})"
+        )
     return {
         "action": "DONE",
         "targets": [],
-        "reason": "All issues are shipped, waiting, or dropped",
+        "reason": (
+            f"No issue is dispatchable, but {len(excluded)} rostered issue(s) "
+            f"never ran: {'; '.join(parts)}. They are NOT shipped, waiting or "
+            "dropped — see `excluded` for the cause of each."
+        ),
+        "excluded": excluded,
     }
 
 
@@ -1554,6 +1639,25 @@ def cmd_next_action(args: argparse.Namespace) -> int:
     dispatched_above_ids = [
         iid for iid in queues["implement_ready"] if iid in set(unrostered_ids)
     ]
+
+    # ISSUE-127: `excluded` and `unrostered`/`stranded` must name DISJOINT
+    # populations. `augment_roster_from_board` above synthesises a row for every
+    # discovered Board issue, so by the time `compute_queues` runs it cannot
+    # tell a synthesised row from a real roster row and will record a
+    # dependency-blocked discovered issue as `excluded` too. That id is already
+    # reported — on DONE, every unrostered id lands in `stranded` AND is named
+    # in `reason` — so keeping it here would report one issue twice under two
+    # keys with two different cause vocabularies, which is what AC-1's "a key
+    # distinct from `stranded`" exists to prevent. Nothing is lost by dropping
+    # it: the ONLY ids removed are ids `stranded`/`unrostered` carry.
+    #
+    # What remains in `excluded` is therefore exactly ISSUE-127's measured
+    # population: issues in the sprint's own roster that never ran.
+    if unrostered_ids:
+        discovered = set(unrostered_ids)
+        queues["excluded"] = [
+            e for e in queues["excluded"] if e["issue"] not in discovered
+        ]
 
     result = choose_action(queues, args.max_parallel)
 

@@ -147,7 +147,16 @@ Never commit these files to feature branches.
       before, and the exit code is unchanged either way: a stranded DONE still exits 1 and still
       reports `action: "DONE"`, so the `stranded` key is the only signal you get.
 
-      - If action = **DONE** → if the output carries a `stranded` list, do NOT report a clean sprint: carry those IDs into the step 6 report as registered-but-unrun issues. Then **go to step 5.**
+      On a DONE the result may also carry **`excluded`** (ISSUE-127) — rostered issues this sprint
+      never dispatched, each an object with `issue`, `cause`, and `detail`. Treat it with exactly
+      the same suspicion as `stranded`: the exit code is 1 either way, which is also what a clean
+      DONE returns, so the key is the only signal. Before ISSUE-127 these were silent, and a
+      measured run finished `DONE / "All issues are shipped, waiting, or dropped"` with 9 of 35
+      rostered issues never offered to a single iteration — two `Manual: true` issues had stranded
+      seven automated ones through a dependency chain. When the key is absent, every rostered issue
+      really did reach a terminal state.
+
+      - If action = **DONE** → if the output carries a `stranded` list **or an `excluded` list**, do NOT report a clean sprint: carry those IDs into the step 6 report as registered-but-unrun issues. Then **go to step 5.** The two name different populations and are not interchangeable — `stranded` is Board-registered work that was never in this sprint's roster, `excluded` is work that WAS in the roster and still never ran. An `excluded` entry carries its own `cause`: `manual` means a person has to do it and no iteration ever could, `unresolved-dependency` means it was waiting on another issue, and the `detail` names which one.
       - If action = **STUCK** → Log warning with the `reason`. Increment attempt counts for stuck issues in sprint_state.md. If attempts ≥ 3, escalate. Otherwise continue to next iteration.
       - If action = **PIPELINE**, **SHIP**, **REVIEW**, or **FINALIZE** → proceed to step 4d with the action and targets from the script output. A target that also appears in `unrostered` has no Issue Progress row yet — see the unrostered-target note in step 4d.
 
@@ -316,6 +325,7 @@ Never commit these files to feature branches.
    - Issues waiting (blocked/deferred)
    - New issues discovered during sprint
    - **Registered but never run** — the `stranded` IDs from the final `next-action` output: in `issues.md` backlog, never rostered, and not dispatchable (usually an unresolved `Depends-On`)
+   - **Rostered but never dispatched** — the `excluded` entries from the final `next-action` output: issues that WERE in this sprint's roster and never ran. Report each with its `cause`, because the two send the reader somewhere different: a `manual` issue needs a person (no future iteration will ever pick it up, so the sprint is not "nearly done" — it is blocked on a human), while an `unresolved-dependency` issue names the blocker in its `detail`. A manual issue at the head of a chain silently strands everything behind it, so report the chain together rather than as unrelated line items.
 
 ## Agent Selection
 
