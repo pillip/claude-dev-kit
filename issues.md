@@ -7873,7 +7873,47 @@ A `DONE` verdict either means every rostered issue reached a terminal state, or 
 - A Manual issue is excluded by design (`agents`/the loop cannot do it); the fix is to say so, not to dispatch it. Keep that distinction visible in the message or the next reader will try to make Manual issues run.
 - **Measured on implementation**: the two keys needed a POPULATION split, not just distinct names. `augment_roster_from_board` synthesises a row per discovered Board issue before `compute_queues` runs, so a blocked discovered issue was recorded as `excluded` as well — one issue reported twice under two cause vocabularies. `cmd_next_action` now drops exactly the ids `stranded` already carries; nothing is silenced, because on a DONE every unrostered id is named in `stranded` AND in `reason`. Caught by `test_done_annotated_with_stranded_discovered_issue`, a deliberate byte-pin, not by inspection.
 - **Measured on implementation**: adding `excluded` to `compute_queues`' return broke `diagnose_carry_forward_gaps` with `TypeError: unhashable type: 'dict'` — it flattened `queues.values()`, which now contains dicts. Fixed by enumerating the four queue keys, with the contract stated in the docstring and pinned by a test, so the next consumer is not caught by it.
-- **Mutation result**: 6 of 6 killed — dropping either report, firing on a complete sprint, dropping the blocker name from `detail`, undoing the stranded/excluded split, and collapsing the two causes into one label. Run with bytecode caching defeated.
+- **Round-1 independent review returned REWORK** (PR #173), two Highs. Both were
+  in reporting written the same session, which is where this repo's Highs keep
+  landing. (1) A `Phase` cell matching none of the handled classes fell through
+  every branch — not queued, not resolved, not excluded — and ALSO escaped
+  `in_flight -> STUCK -> attempts >= 3`, so no human was told either. Reproduced
+  on a TRACKED file in this repo, `docs/sprint_state.archive-2026-10-25-pipeline-gates.md`,
+  whose phase cells carry prose annotations: both rows vanished and the verdict
+  was this issue's own false sentence while the file's tables recorded both PRs
+  open. Worse, round 1 had written "when the key is absent, every rostered issue
+  really did reach a terminal state" into the agent-consumed skill — turning a
+  silence into a misleading assurance with no stated boundary, the exact failure
+  mode this issue condemns. Fixed with a third cause, an exhaustive `else`, and
+  skill text stating the BASIS plus the DONE-only boundary. (2) The new echoes
+  were unbounded in the same function whose sibling echo carries a comment
+  explaining that harm: `reason` 258,701 B, one `detail` 86,189 B, `excluded`
+  264,900 B. None pre-existing — main emits 91 B on the same input because it
+  drops all 60 rows silently. Fixed to 389 B / 237 B / 9,120 B via
+  `_truncate_value` and five-entry caps with exact counts; the id cap cannot
+  clip a legitimate id (9-digit admission bound = 15 chars vs a 40-char cap,
+  asserted).
+- **Measured on review**: `excluded` did not belong inside the queues mapping.
+  One bad shape produced three defects — the TypeError, a docstring telling
+  consumers to hand-enumerate four keys, and that enumeration omitting
+  `finalize_ready`, silently narrowing `diagnose_carry_forward_gaps`' contract.
+  Returning `(queues, excluded)` makes the mapping homogeneous and the flatten
+  correct for any queue added later.
+- **A test premise of mine was wrong in the SAFE-to-get-wrong direction and is
+  corrected as such**: `parse_sprint_table` lowercases and strips the phase, so
+  a capitalised `REVIEWED` is dispatched normally. Reporting it would be a FALSE
+  exclusion, so that case is now pinned as must-not-fire.
+- **Mutation result**: 14 of 14 killed, bytecode caching defeated and restore
+  asserted — each of the three reports dropped, the unrecognised-phase branch
+  removed, the branch made to fire on shipped rows, the key made to fire on a
+  complete sprint, the causes collapsed, the blocker names dropped, each of the
+  four echoes unbound, the population split undone, and the flatten narrowed.
+  The flatten mutant survived the first rework pass and is now pinned at the
+  contract level, parametrized over every queue key.
+- **Canonical test figure**: 3035 passed / 6 skipped in a clean TRACKED
+  checkout. A local tree holding the untracked archives reports 3061 / 1, and
+  round 1 cited that number — the ISSUE-128 lesson recurring in the PR citing
+  it.
 - The exit code should stay as it is. A DONE-with-unrun-work already exits 1, same as a clean DONE; changing exit semantics is a separate contract change and is out of scope.
 
 #### Tests
