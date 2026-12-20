@@ -1094,3 +1094,61 @@ independent review, and a 0.8.0 heading would claim work that is not on main.
 The bump mechanism itself is verified by dry run — one line per manifest, all
 three values agreeing, `--check` PASS — so the promotion is one edit plus one
 command once those two land.
+
+---
+
+## Session record — 2026-12-20, post-0.8.0 theme-closure work
+
+0.8.0 shipped on 2026-12-12 (tag `claude-dev-kit--v0.8.0`). This session's work
+answers the question the release left open: a sprint is already the theme unit —
+8 of 12 archived sprints declared a theme in prose — so the gap was never SIZE,
+it was CLOSURE. Three issues in dependency order: 128 gives the theme a schema
+slot, 127 makes a `DONE` stop lying about what it covered, 129 will require a
+verdict against the declared scope at sprint close.
+
+**ISSUE-128 — shipped** (PR #172, squash `875c361`). `Scope:` joins the `## Meta`
+schema; `validate` reports its state as declared/absent/unusable/not-running.
+Two review Highs, both in work written the same session: the echoed value could
+forge a sentinel (fixed by routing it through the `_truncate_value` sanitiser
+that already existed and already named the attack), and the no-refusal pin
+rested on four UNTRACKED archives, so CI's fresh checkout had none of them and
+the pin raised `FileNotFoundError` there. Moved onto a tracked fixture with the
+real archives kept as a skip-when-absent check. The CHANGELOG entry was missed
+at merge and backfilled in `86b6d4b`.
+
+**ISSUE-127 — implemented, under independent review** (PR #173). `compute_queues`
+had two silent `continue`s, so a rostered issue could sit out every iteration
+while the run reported `DONE / "All issues are shipped, waiting, or dropped"`.
+Measured: 10 iterations, 26 of 35 shipped, **9 never dispatched**, no key naming
+any of them — two `Manual: true` issues stranded seven automated ones through a
+dependency chain. Now reported as `excluded` with a per-issue cause; the key is
+omitted when empty so a genuinely complete sprint stays byte-identical. Suite
+3036 passed / 1 skipped; mutation 6 of 6 killed.
+
+Three defects surfaced during implementation, none by inspection:
+- The two keys needed a POPULATION split, not just distinct names —
+  `augment_roster_from_board` synthesises a row per discovered Board issue, so a
+  blocked discovered issue was reported twice under two cause vocabularies.
+  Caught by a deliberate byte-pin.
+- `TypeError: unhashable type: 'dict'` — `diagnose_carry_forward_gaps` flattened
+  `queues.values()`, which now holds dicts.
+- The skill obligation was written into the GENERATED `SKILL.md` instead of
+  `SKILL.md.tmpl`, where the next generator run would have silently deleted it.
+  Caught by the generator-as-oracle test, which is the control that matters for
+  generated instruction files; recorded as a review lesson.
+
+**Open and honest residual:** AC-3's regression pin is carried by a
+RECONSTRUCTION. The planner-generated 35-issue roster lived in a session
+scratchpad that has since been cleared, so the test rebuilds the input from the
+dependency structure recorded in the issue rather than from the original bytes.
+The input is therefore authored from a known answer. The claim that chain depth
+keeps it non-circular is stated in the AC and handed to the reviewer to attack
+rather than asserted as settled.
+
+**ISSUE-129 — filed, not started.** Depends on 127 and 128: require a verdict on
+the declared scope at sprint close.
+
+**Owner decisions still open.** Whether to track the seven untracked
+`docs/sprint_state.archive-*.md` files (it changes CI's collected count, which
+is why it is a decision and not a cleanup), and ISSUE-082's live `Skill`-grant
+probe, which needs a session restart to measure.
