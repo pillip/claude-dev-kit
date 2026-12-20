@@ -1696,6 +1696,44 @@ class TestCarryForwardGapDiagnosis:
         }
         return rows, meta
 
+    @pytest.mark.parametrize("queue_key", [
+        "ship_ready", "review_ready", "implement_ready", "in_flight",
+        "finalize_ready",
+    ])
+    def test_every_queue_suppresses_the_advice_including_caller_set_ones(
+        self, queue_key
+    ):
+        """A row sitting in ANY queue is being handled, so the stall advice
+        must not fire for it — whichever queue that is.
+
+        `finalize_ready` is the one that matters and the reason this is
+        parametrized rather than asserted once. `compute_queues` never returns
+        it; `cmd_next_action` SETS it during crash recovery (ISSUE-052), so it
+        exists in the mapping this function receives but not in the mapping it
+        was written against. An ISSUE-127 revision replaced the `.values()`
+        flatten with a hand-written list of four keys — to dodge a `TypeError`
+        caused by putting the exclusion dicts inside the mapping — and that
+        list omitted `finalize_ready`, silently narrowing this function's input
+        contract so a finalize-queued row started attracting advice it used to
+        be exempt from. Found by independent review of PR #173 (F3).
+
+        The fix that makes this pass is returning the exclusions separately, so
+        the mapping is homogeneous and `.values()` is correct for every queue
+        present — including any queue added after this test was written, which
+        a hand-written key list cannot promise.
+        """
+        rows, meta = self._gap_fixture()
+        queues, _excluded = compute_queues(rows, meta)
+        assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == [
+            ("ISSUE-069", ["ISSUE-068"]),
+        ], "control: the row is diagnosed while it sits in no queue"
+
+        queues = {**queues, queue_key: [*queues.get(queue_key, []), "ISSUE-069"]}
+        assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == [], (
+            f"a row in {queue_key} is already being handled and must not be "
+            "diagnosed as stalled"
+        )
+
     def test_board_resolved_rowless_dep_is_diagnosed(self):
         rows, meta = self._gap_fixture()
         queues, _excluded = compute_queues(rows, meta)
