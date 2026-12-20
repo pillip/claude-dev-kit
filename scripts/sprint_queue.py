@@ -1127,19 +1127,31 @@ def augment_roster_from_board(
 def compute_queues(
     sprint_rows: list[dict[str, str]],
     issues_meta: dict[str, dict],
-) -> dict[str, list[str]]:
-    """Compute the four pipeline queues from sprint state and issue metadata.
+) -> tuple[dict[str, list[str]], list[dict[str, str]]]:
+    """Compute the pipeline queues and the rostered work this pass cannot run.
 
-    Returns the four pipeline queues — ``ship_ready``, ``review_ready``,
-    ``implement_ready``, ``in_flight`` — each a list of issue ids, PLUS
-    ``excluded`` (ISSUE-127), which is **not a queue**: it is a list of
-    ``{issue, cause, detail}`` dicts naming the rostered issues this pass could
-    not dispatch.
+    Returns ``(queues, excluded)``:
 
-    Consumers that flatten "all the issue ids" must enumerate the four queue
-    keys rather than iterating ``.values()`` — ``excluded`` holds dicts, and a
-    blanket flatten over it raises. `diagnose_carry_forward_gaps` does exactly
-    that enumeration and says so.
+    * ``queues`` — ``ship_ready``, ``review_ready``, ``implement_ready``,
+      ``in_flight``, each a list of issue ids. HOMOGENEOUS: every value is a
+      list of strings, so flattening ``.values()`` is safe.
+    * ``excluded`` (ISSUE-127) — a list of ``{issue, cause, detail}`` dicts
+      naming the rostered issues this pass could not dispatch, and why.
+
+    ``excluded`` is returned SEPARATELY rather than as a fifth key, which the
+    PR #173 review asked for and which the first revision got wrong. Putting a
+    list-of-dicts inside the queues dict is what produced a
+    ``TypeError: unhashable type: 'dict'`` in `diagnose_carry_forward_gaps`,
+    then a defensive docstring telling consumers to enumerate four keys by
+    hand, and then — because that hand-written enumeration omitted one — a
+    silently NARROWED input contract that stopped counting ``finalize_ready``.
+    Three defects from one shape. A heterogeneous value does not belong in a
+    homogeneous mapping; the caller unpacks two things because there are two.
+
+    Every active row reaches exactly one of: a queue, ``resolved_issues``, or
+    ``excluded``. That exhaustiveness is the whole basis on which an ABSENT
+    ``excluded`` may be read as "every rostered issue reached a terminal
+    state", so the ``else`` branch below is load-bearing, not defensive.
     """
     # Build a set of resolved issues (shipped or dropped in sprint state)
     resolved_phases = {"shipped"}
@@ -1155,6 +1167,30 @@ def compute_queues(
     # ISSUE-127: rostered issues this pass could not dispatch, with the cause.
     excluded: list[dict[str, str]] = []
     in_flight: list[str] = []
+
+    def _exclude(issue_id: str, cause: str, detail: str) -> None:
+        """Record one exclusion, with the echoed id capped.
+
+        PR #173 review, F2, second half. The first fix bounded `reason` and
+        `detail` but not the `issue` field, and `excluded` is on stdout too:
+        60 rows carrying 4309-char ids still produced **264,900 bytes** of
+        `excluded` (measured; `reason` was 421 B beside it). That size is
+        entirely attributable to this change — main emits 91 B on the same
+        input, because main silently drops all 60, which is the defect.
+
+        The cap cannot clip a legitimate id. `_ROSTER_ID_RE` admits at most 9
+        digits, so the longest admissible id is `ISSUE-999999999` — 15
+        characters, against `_truncate_value`'s 40. Only ids that already
+        exceed this module's own admission bound are touched, which is why
+        bounding here does not block legitimate work. Two over-long ids can
+        collide after truncation; both are already inadmissible, and the
+        `detail` sends the reader to the roster cell either way.
+        """
+        excluded.append({
+            "issue": _truncate_value(issue_id),
+            "cause": cause,
+            "detail": detail,
+        })
 
     for row in sprint_rows:
         issue_id = row["issue"]
@@ -1186,11 +1222,11 @@ def compute_queues(
             # distinguishable because they send the reader to different places:
             # "a human must do this" versus "this is waiting on another issue".
             if meta.get("manual", False):
-                excluded.append({
-                    "issue": issue_id,
-                    "cause": "manual",
-                    "detail": "Manual: true — a person must do this; the loop cannot",
-                })
+                _exclude(
+                    issue_id,
+                    "manual",
+                    "Manual: true — a person must do this; the loop cannot",
+                )
                 continue
             # Filter out issues with unresolved dependencies
             deps = meta.get("depends_on", [])
@@ -1211,13 +1247,57 @@ def compute_queues(
                 # issues stranded seven automated ones through exactly this
                 # chain, and the chain was invisible.
                 blocking = [d for d in deps if d not in dep_resolved]
-                excluded.append({
-                    "issue": issue_id,
-                    "cause": "unresolved-dependency",
-                    "detail": "waiting on " + ", ".join(blocking),
-                })
+                # Bounded echo (PR #173 review, F2). `_parse_depends_on` uses an
+                # UNBOUNDED `ISSUE-\d+` over untrusted files, unlike
+                # `_ROSTER_ID_RE`. Unbounded here, 60 rows carrying 20 huge dep
+                # ids each produced 5.1 MB of stdout with an 86 KB `detail` —
+                # the same harm the carry-forward note below was already fixed
+                # for, in the same function, with the same two tools. Caps at
+                # five because that note caps at five; a reader who needs the
+                # sixth blocker reads `issues.md`.
+                shown = [_truncate_value(d) for d in blocking[:5]]
+                if len(blocking) > 5:
+                    shown.append(f"and {len(blocking) - 5} more")
+                _exclude(
+                    issue_id,
+                    "unresolved-dependency",
+                    "waiting on " + ", ".join(shown),
+                )
                 continue
             implement_ready.append(issue_id)
+        elif issue_id not in resolved_issues:
+            # F1 from the PR #173 review, and the reason this branch is not
+            # defensive padding. The four branches above handle `reviewed`,
+            # `implemented`, the three IN_FLIGHT phases and `backlog`. ANY
+            # other `Phase` cell used to fall through all of them: not queued,
+            # not resolved, not reported. `PHASES` exists in this module and is
+            # referenced nowhere, and no path validates the phase vocabulary,
+            # so nothing upstream catches it either.
+            #
+            # Reproduced on a TRACKED file in this repository, not a fixture:
+            # `docs/sprint_state.archive-2026-10-25-pipeline-gates.md` carries
+            # ANNOTATED phase cells ("implementing — SPEC-102 ... IN FLIGHT at
+            # `5a285c7`"). Both rows vanished and the verdict was `DONE / "All
+            # issues are shipped, waiting, or dropped"` while the same file's
+            # tables recorded both PRs open. Stripping only the annotation
+            # suffixes — nothing else — turns the verdict into `SHIP`.
+            #
+            # This shape is WORSE than the two causes this issue was filed for:
+            # a fallen-through `implementing` row also escapes the
+            # `in_flight -> STUCK -> attempts >= 3` escalation, so its Attempts
+            # counter never moves and no human is ever told.
+            #
+            # Resolved rows are excepted because `shipped` is terminal and is
+            # SUPPOSED to match nothing here — reporting those would make the
+            # key fire on every completed issue, which is the "noise a reader
+            # learns to skip" failure the omit-when-empty rule guards against.
+            _exclude(
+                issue_id,
+                "unrecognised-phase",
+                f"Phase {_truncate_value(phase) or '(empty)'} is not one of "
+                f"{', '.join(PHASES)} — this row was never dispatchable and "
+                "never escalated; fix the Phase cell",
+            )
 
     # Sort implement_ready by priority (P0 first)
     implement_ready.sort(
@@ -1226,17 +1306,16 @@ def compute_queues(
         )
     )
 
+    # `excluded` is collected at the POINT of exclusion rather than re-derived
+    # by the caller: taking the complement from outside would be a second
+    # oracle, which this module has been bitten by before. It is returned
+    # alongside the queues, not inside them — see the docstring.
     return {
         "ship_ready": ship_ready,
         "review_ready": review_ready,
         "implement_ready": implement_ready,
         "in_flight": in_flight,
-        # Not a queue — the complement. Kept here rather than re-derived by the
-        # caller because the set is already computed at the point of exclusion;
-        # taking it again from the outside would be a second oracle, which this
-        # module has been bitten by before.
-        "excluded": excluded,
-    }
+    }, excluded
 
 
 def diagnose_carry_forward_gaps(
@@ -1263,16 +1342,15 @@ def diagnose_carry_forward_gaps(
     "Board-resolved, only the row is missing" would be false advice.
     """
     rostered = {row.get("issue", "") for row in sprint_rows}
-    # The four PIPELINE queues, enumerated rather than `queues.values()`.
-    # ISSUE-127 added an `excluded` entry whose members are dicts, not issue
-    # ids, and a blanket `.values()` flatten raised `TypeError: unhashable type:
-    # 'dict'` on it. Naming the four is also stricter than the flatten was: a
-    # future non-queue key cannot be swept in silently either.
-    queued = {
-        issue_id
-        for key in ("ship_ready", "review_ready", "implement_ready", "in_flight")
-        for issue_id in queues.get(key, [])
-    }
+    # EVERY queue, not a hand-written subset. An earlier ISSUE-127 revision put
+    # the `excluded` dicts inside this mapping, which made a blanket flatten
+    # raise `TypeError: unhashable type: 'dict'`; the enumeration written to
+    # dodge that listed four keys and silently omitted `finalize_ready`, which
+    # `cmd_next_action` also sets — so a caller-set queue stopped suppressing
+    # the carry-forward advice it used to suppress. Returning `excluded`
+    # separately makes the mapping homogeneous again and the flatten correct by
+    # construction: a queue added later is covered without editing this line.
+    queued = {issue_id for queue in queues.values() for issue_id in queue}
 
     gaps: list[tuple[str, list[str]]] = []
     for row in sprint_rows:
@@ -1302,6 +1380,7 @@ def diagnose_carry_forward_gaps(
 def choose_action(
     queues: dict[str, list[str]],
     max_parallel: int,
+    excluded: list[dict[str, str]] | None = None,
 ) -> dict:
     """Apply strict priority to choose ONE action.
 
@@ -1365,7 +1444,6 @@ def choose_action(
     # equality). A genuinely complete sprint is therefore byte-identical to
     # before — the signal must not fire on it, or it becomes noise a reader
     # learns to skip.
-    excluded = queues.get("excluded", [])
     if not excluded:
         return {
             "action": "DONE",
@@ -1373,16 +1451,28 @@ def choose_action(
             "reason": "All issues are shipped, waiting, or dropped",
         }
 
-    manual = [e["issue"] for e in excluded if e["cause"] == "manual"]
-    blocked = [e for e in excluded if e["cause"] == "unresolved-dependency"]
+    # Bounded echo (PR #173 review, F2). Issue ids come from untrusted files
+    # through an unbounded `ISSUE-\d+`; unbounded here, 60 rostered rows with
+    # 4301-digit ids produced a 258 KB `reason` that buried `action` and
+    # `targets` under a quarter megabyte of digits — in the exact string an LLM
+    # orchestrator reads as the verdict. The counts stay exact; only the
+    # enumeration is capped, so "a count is not a set" is not reintroduced: the
+    # full set is in `excluded`, which is machine-read and need not be capped.
+    def _listed(ids: list[str]) -> str:
+        shown = [_truncate_value(i) for i in ids[:5]]
+        if len(ids) > 5:
+            shown.append(f"and {len(ids) - 5} more")
+        return ", ".join(shown)
+
     parts = []
-    if manual:
-        parts.append(f"{len(manual)} need a person ({', '.join(manual)})")
-    if blocked:
-        parts.append(
-            f"{len(blocked)} waiting on another issue "
-            f"({', '.join(e['issue'] for e in blocked)})"
-        )
+    for cause, phrasing in (
+        ("manual", "need a person"),
+        ("unresolved-dependency", "waiting on another issue"),
+        ("unrecognised-phase", "carry an unrecognised Phase"),
+    ):
+        ids = [e["issue"] for e in excluded if e["cause"] == cause]
+        if ids:
+            parts.append(f"{len(ids)} {phrasing} ({_listed(ids)})")
     return {
         "action": "DONE",
         "targets": [],
@@ -1569,7 +1659,7 @@ def cmd_next_action(args: argparse.Namespace) -> int:
         sprint_rows, issues_meta, pinned_watermark=pinned_watermark
     )
 
-    queues = compute_queues(sprint_rows, issues_meta)
+    queues, excluded_rows = compute_queues(sprint_rows, issues_meta)
 
     # ISSUE-052 crash-recovery: for reviewed/ship-ready issues, probe the PR merge
     # state before proposing SHIP. An already-merged PR (a crash between merge and
@@ -1655,11 +1745,11 @@ def cmd_next_action(args: argparse.Namespace) -> int:
     # population: issues in the sprint's own roster that never ran.
     if unrostered_ids:
         discovered = set(unrostered_ids)
-        queues["excluded"] = [
-            e for e in queues["excluded"] if e["issue"] not in discovered
+        excluded_rows = [
+            e for e in excluded_rows if e["issue"] not in discovered
         ]
 
-    result = choose_action(queues, args.max_parallel)
+    result = choose_action(queues, args.max_parallel, excluded_rows)
 
     # ISSUE-068: annotate the result whenever unrostered Board issues exist.
     # Without them, the output stays byte-identical to the legacy behavior.
@@ -1681,11 +1771,20 @@ def cmd_next_action(args: argparse.Namespace) -> int:
                 f"sprint roster auto-considered: {', '.join(unrostered_ids)}]"
             )
 
-    # ISSUE-069: every new signal lands in `reason` — the top-level key set stays
-    # {action, targets, reason, unrostered, stranded}, which the sprint skill and
-    # team-lead read. Only the ABSENT-field state stays quiet when there is
-    # nothing above the boundary, which is what keeps the legacy `reason`
-    # byte-pins intact (a legacy sprint_state has no field at all).
+    # ISSUE-069: every watermark signal lands in `reason` rather than in a new
+    # key, which the sprint skill and team-lead read. Only the ABSENT-field
+    # state stays quiet when there is nothing above the boundary, which is what
+    # keeps the legacy `reason` byte-pins intact (a legacy sprint_state has no
+    # field at all).
+    #
+    # This comment used to assert that the top-level key set "stays frozen at
+    # {action, targets, reason, unrostered, stranded}". That stopped being true
+    # the moment ISSUE-128 added `scope` and ISSUE-127 added `excluded` — and it
+    # was still asserting it roughly forty lines after `excluded` was put into
+    # the payload (PR #173 review, F4). The durable rule is not a frozen key
+    # list, it is: **every key is omitted when it has nothing to say**, so a
+    # run with nothing to report is byte-identical to a legacy run and the
+    # `reason` byte-pins hold. Add keys freely; do not emit empty ones.
 
     # Note A — which boundary was in force, and why.
     #

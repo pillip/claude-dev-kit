@@ -153,10 +153,23 @@ Never commit these files to feature branches.
       DONE returns, so the key is the only signal. Before ISSUE-127 these were silent, and a
       measured run finished `DONE / "All issues are shipped, waiting, or dropped"` with 9 of 35
       rostered issues never offered to a single iteration — two `Manual: true` issues had stranded
-      seven automated ones through a dependency chain. When the key is absent, every rostered issue
-      really did reach a terminal state.
+      seven automated ones through a dependency chain. Three causes exist: `manual` (a person must
+      do it — no future iteration will pick it up), `unresolved-dependency` (the `detail` names the
+      blocker), and `unrecognised-phase` (the row's `Phase` cell matches no known phase, so the row
+      was never dispatchable AND never escalated).
 
-      - If action = **DONE** → if the output carries a `stranded` list **or an `excluded` list**, do NOT report a clean sprint: carry those IDs into the step 6 report as registered-but-unrun issues. Then **go to step 5.** The two name different populations and are not interchangeable — `stranded` is Board-registered work that was never in this sprint's roster, `excluded` is work that WAS in the roster and still never ran. An `excluded` entry carries its own `cause`: `manual` means a person has to do it and no iteration ever could, `unresolved-dependency` means it was waiting on another issue, and the `detail` names which one.
+      **The key's absence is only as good as two boundaries, and both are stated here rather than
+      left for you to assume.** (1) It is emitted on **DONE only** — a sprint that ends by
+      exhausting `--max-iterations` never reaches the DONE branch, so undispatched rostered work is
+      not reported there at all; run `next-action` once more at close if you need the answer.
+      (2) Within a DONE, absence means every rostered row reached a queue, a terminal state, or
+      `excluded` — that exhaustiveness is a property of `compute_queues`, pinned by
+      `test_every_active_row_reaches_a_queue_resolved_or_excluded`, and it is the ONLY reason
+      absence may be read as completeness. An earlier revision of this paragraph asserted that
+      completeness flatly, while an annotated `Phase` cell in this repo's own archived sprint state
+      made it false; do not restore a bare guarantee here.
+
+      - If action = **DONE** → if the output carries a `stranded` list **or an `excluded` list**, do NOT report a clean sprint: carry those IDs into the step 6 report as registered-but-unrun issues. Then **go to step 5.** The two name different populations and are not interchangeable — `stranded` is Board-registered work that was never in this sprint's roster, `excluded` is work that WAS in the roster and still never ran. An `excluded` entry carries its own `cause`: `manual` means a person has to do it and no iteration ever could, `unresolved-dependency` means it was waiting on another issue and the `detail` names which one, and `unrecognised-phase` means the row's `Phase` cell is not a phase the queue knows — that row was invisible to dispatch and to escalation alike, so fix the cell before trusting any later verdict about this sprint.
       - If action = **STUCK** → Log warning with the `reason`. Increment attempt counts for stuck issues in sprint_state.md. If attempts ≥ 3, escalate. Otherwise continue to next iteration.
       - If action = **PIPELINE**, **SHIP**, **REVIEW**, or **FINALIZE** → proceed to step 4d with the action and targets from the script output. A target that also appears in `unrostered` has no Issue Progress row yet — see the unrostered-target note in step 4d.
 
@@ -325,7 +338,7 @@ Never commit these files to feature branches.
    - Issues waiting (blocked/deferred)
    - New issues discovered during sprint
    - **Registered but never run** — the `stranded` IDs from the final `next-action` output: in `issues.md` backlog, never rostered, and not dispatchable (usually an unresolved `Depends-On`)
-   - **Rostered but never dispatched** — the `excluded` entries from the final `next-action` output: issues that WERE in this sprint's roster and never ran. Report each with its `cause`, because the two send the reader somewhere different: a `manual` issue needs a person (no future iteration will ever pick it up, so the sprint is not "nearly done" — it is blocked on a human), while an `unresolved-dependency` issue names the blocker in its `detail`. A manual issue at the head of a chain silently strands everything behind it, so report the chain together rather than as unrelated line items.
+   - **Rostered but never dispatched** — the `excluded` entries from the final `next-action` output: issues that WERE in this sprint's roster and never ran. The key only appears on a **DONE**, so if the sprint ended by exhausting `--max-iterations` instead, run `next-action` one more time to get it rather than reporting its absence as "nothing was missed". Report each with its `cause`, because the two send the reader somewhere different: a `manual` issue needs a person (no future iteration will ever pick it up, so the sprint is not "nearly done" — it is blocked on a human), while an `unresolved-dependency` issue names the blocker in its `detail`. A manual issue at the head of a chain silently strands everything behind it, so report the chain together rather than as unrelated line items.
 
 ## Agent Selection
 

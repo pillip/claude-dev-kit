@@ -1698,7 +1698,7 @@ class TestCarryForwardGapDiagnosis:
 
     def test_board_resolved_rowless_dep_is_diagnosed(self):
         rows, meta = self._gap_fixture()
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert queues["implement_ready"] == [], "TC-068d: table-only, still filtered"
         assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == [
             ("ISSUE-069", ["ISSUE-068"]),
@@ -1708,7 +1708,7 @@ class TestCarryForwardGapDiagnosis:
     def test_each_board_resolved_status_is_diagnosed(self, board_status):
         rows, meta = self._gap_fixture()
         meta["ISSUE-068"] = _meta(status=board_status)
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         gaps = sq.diagnose_carry_forward_gaps(rows, meta, queues)
         assert gaps == [("ISSUE-069", ["ISSUE-068"])], board_status
 
@@ -1720,7 +1720,7 @@ class TestCarryForwardGapDiagnosis:
         """
         rows, meta = self._gap_fixture()
         meta["ISSUE-068"] = _meta(status="done (security sign-off pending)")
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == []
 
     def test_dep_with_a_row_in_the_table_is_not_diagnosed(self):
@@ -1740,7 +1740,7 @@ class TestCarryForwardGapDiagnosis:
             "ISSUE-068": _meta(status="done"),
             "ISSUE-069": _meta(depends_on=["ISSUE-068"]),
         }
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert "ISSUE-069" not in queues["implement_ready"]
         assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == []
 
@@ -1753,7 +1753,7 @@ class TestCarryForwardGapDiagnosis:
             "ISSUE-068": _meta(status="backlog"),
             "ISSUE-069": _meta(depends_on=["ISSUE-068"]),
         }
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == []
 
     def test_synthesized_rows_are_not_diagnosed(self):
@@ -1768,7 +1768,7 @@ class TestCarryForwardGapDiagnosis:
             rows, meta, pinned_watermark=60
         )
         assert unrostered == ["ISSUE-069"]
-        queues = compute_queues(augmented, meta)
+        queues, _excluded = compute_queues(augmented, meta)
         assert queues["implement_ready"] == ["ISSUE-069"]
         assert sq.diagnose_carry_forward_gaps(augmented, meta, queues) == []
 
@@ -1787,7 +1787,7 @@ class TestCarryForwardGapDiagnosis:
                 "ISSUE-069", phase="backlog", attempts="0",
                 status=mutation["status_cell"],
             )
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == [], mutation
 
     def test_a_queued_row_is_not_diagnosed(self):
@@ -1797,13 +1797,13 @@ class TestCarryForwardGapDiagnosis:
             "ISSUE-068": _meta(status="done"),
             "ISSUE-069": _meta(depends_on=[]),
         }
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert queues["implement_ready"] == ["ISSUE-069"]
         assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == []
 
     def test_diagnosis_mutates_neither_rows_nor_queues(self):
         rows, meta = self._gap_fixture()
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         rows_snapshot = copy.deepcopy(rows)
         meta_snapshot = copy.deepcopy(meta)
         queues_snapshot = copy.deepcopy(queues)
@@ -1819,7 +1819,7 @@ class TestCarryForwardGapDiagnosis:
             "ISSUE-068": _meta(status="dropped"),
             "ISSUE-069": _meta(depends_on=["ISSUE-067", "ISSUE-068"]),
         }
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == [
             ("ISSUE-069", ["ISSUE-067", "ISSUE-068"]),
         ]

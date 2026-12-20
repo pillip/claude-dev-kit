@@ -173,25 +173,25 @@ class TestParseIssuesMetadata:
 class TestComputeQueues:
     def test_ship_ready_from_reviewed(self):
         rows = [{"issue": "ISSUE-001", "status": "active", "attempts": "1", "last_error": "—", "phase": "reviewed"}]
-        queues = compute_queues(rows, {})
+        queues, _excluded = compute_queues(rows, {})
         assert queues["ship_ready"] == ["ISSUE-001"]
         assert queues["review_ready"] == []
 
     def test_review_ready_from_implemented(self):
         rows = [{"issue": "ISSUE-001", "status": "active", "attempts": "1", "last_error": "—", "phase": "implemented"}]
-        queues = compute_queues(rows, {})
+        queues, _excluded = compute_queues(rows, {})
         assert queues["review_ready"] == ["ISSUE-001"]
 
     def test_implement_ready_basic(self):
         rows = [{"issue": "ISSUE-001", "status": "active", "attempts": "0", "last_error": "—", "phase": "backlog"}]
         meta = {"ISSUE-001": {"manual": False, "depends_on": [], "priority": "p1", "status": "backlog"}}
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert queues["implement_ready"] == ["ISSUE-001"]
 
     def test_implement_ready_filters_manual(self):
         rows = [{"issue": "ISSUE-001", "status": "active", "attempts": "0", "last_error": "—", "phase": "backlog"}]
         meta = {"ISSUE-001": {"manual": True, "depends_on": [], "priority": "p1", "status": "backlog"}}
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert queues["implement_ready"] == []
 
     def test_implement_ready_filters_unresolved_deps(self):
@@ -202,7 +202,7 @@ class TestComputeQueues:
         meta = {
             "ISSUE-001": {"manual": False, "depends_on": ["ISSUE-002"], "priority": "p1", "status": "backlog"},
         }
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert queues["implement_ready"] == []
 
     def test_implement_ready_includes_resolved_deps(self):
@@ -213,7 +213,7 @@ class TestComputeQueues:
         meta = {
             "ISSUE-001": {"manual": False, "depends_on": ["ISSUE-002"], "priority": "p1", "status": "backlog"},
         }
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert queues["implement_ready"] == ["ISSUE-001"]
 
     def test_in_flight_detection(self):
@@ -221,7 +221,7 @@ class TestComputeQueues:
             {"issue": "ISSUE-001", "status": "active", "attempts": "1", "last_error": "—", "phase": "implementing"},
             {"issue": "ISSUE-002", "status": "active", "attempts": "1", "last_error": "—", "phase": "reviewing"},
         ]
-        queues = compute_queues(rows, {})
+        queues, _excluded = compute_queues(rows, {})
         assert set(queues["in_flight"]) == {"ISSUE-001", "ISSUE-002"}
 
     def test_all_shipped_returns_empty_queues(self):
@@ -229,7 +229,7 @@ class TestComputeQueues:
             {"issue": "ISSUE-001", "status": "active", "attempts": "1", "last_error": "—", "phase": "shipped"},
             {"issue": "ISSUE-002", "status": "active", "attempts": "1", "last_error": "—", "phase": "shipped"},
         ]
-        queues = compute_queues(rows, {})
+        queues, _excluded = compute_queues(rows, {})
         assert all(v == [] for v in queues.values())
 
     def test_skips_dropped_and_waiting_issues(self):
@@ -238,7 +238,7 @@ class TestComputeQueues:
             {"issue": "ISSUE-002", "status": "waiting", "attempts": "2", "last_error": "err", "phase": "implemented"},
         ]
         meta = {"ISSUE-001": {"manual": False, "depends_on": [], "priority": "p1", "status": "backlog"}}
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert queues["implement_ready"] == []
         assert queues["review_ready"] == []
 
@@ -253,7 +253,7 @@ class TestComputeQueues:
             "ISSUE-002": {"manual": False, "depends_on": [], "priority": "p0", "status": "backlog"},
             "ISSUE-003": {"manual": False, "depends_on": [], "priority": "p1", "status": "backlog"},
         }
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert queues["implement_ready"] == ["ISSUE-002", "ISSUE-003", "ISSUE-001"]
 
     def test_deps_resolved_by_dropped_status(self):
@@ -264,7 +264,7 @@ class TestComputeQueues:
         meta = {
             "ISSUE-001": {"manual": False, "depends_on": ["ISSUE-002"], "priority": "p1", "status": "backlog"},
         }
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert queues["implement_ready"] == ["ISSUE-001"]
 
 
@@ -1356,7 +1356,7 @@ class TestComputeQueuesUnrostered:
         }
         augmented, unrostered = sq.augment_roster_from_board(rows, meta)
         assert unrostered == ["ISSUE-063"]
-        queues = compute_queues(augmented, meta)
+        queues, _excluded = compute_queues(augmented, meta)
         assert queues["implement_ready"] == ["ISSUE-063"]
 
     def test_synthesized_row_dep_on_shipped_rostered_row_is_ready(self):
@@ -1366,7 +1366,7 @@ class TestComputeQueuesUnrostered:
             "ISSUE-063": _board_meta(depends_on=["ISSUE-056"]),
         }
         augmented, _ = sq.augment_roster_from_board(rows, meta)
-        queues = compute_queues(augmented, meta)
+        queues, _excluded = compute_queues(augmented, meta)
         assert queues["implement_ready"] == ["ISSUE-063"]
 
     def test_synthesized_dep_on_other_synthesized_backlog_is_flagged_only(self):
@@ -1379,7 +1379,7 @@ class TestComputeQueuesUnrostered:
         }
         augmented, unrostered = sq.augment_roster_from_board(rows, meta)
         assert unrostered == ["ISSUE-063", "ISSUE-064"]
-        queues = compute_queues(augmented, meta)
+        queues, _excluded = compute_queues(augmented, meta)
         assert queues["implement_ready"] == ["ISSUE-063"]
         assert all("ISSUE-064" not in members for members in queues.values())
 
@@ -1394,7 +1394,7 @@ class TestComputeQueuesUnrostered:
             }
             augmented, unrostered = sq.augment_roster_from_board(rows, meta)
             assert unrostered == ["ISSUE-064"], board_status
-            queues = compute_queues(augmented, meta)
+            queues, _excluded = compute_queues(augmented, meta)
             assert queues["implement_ready"] == ["ISSUE-064"], board_status
 
     def test_legacy_rostered_row_without_key_stays_filtered(self):
@@ -1410,7 +1410,7 @@ class TestComputeQueuesUnrostered:
             "ISSUE-063": _board_meta(status="done"),  # Board-done, NO sprint row
             "ISSUE-064": _board_meta(depends_on=["ISSUE-063"]),
         }
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert queues["implement_ready"] == []
 
     def test_priority_sort_spans_rostered_and_synthesized(self):
@@ -1424,7 +1424,7 @@ class TestComputeQueuesUnrostered:
             "ISSUE-063": _board_meta(priority="p0"),
         }
         augmented, _ = sq.augment_roster_from_board(rows, meta)
-        queues = compute_queues(augmented, meta)
+        queues, _excluded = compute_queues(augmented, meta)
         assert queues["implement_ready"] == ["ISSUE-063", "ISSUE-057"]
 
 
@@ -1667,7 +1667,7 @@ class TestAnnotatedBoardStatusFailsClosed:
         }
         augmented, unrostered = sq.augment_roster_from_board(rows, meta)
         assert unrostered == ["ISSUE-064"]
-        queues = compute_queues(augmented, meta)
+        queues, _excluded = compute_queues(augmented, meta)
         assert queues["implement_ready"] == []
 
     def test_bare_keywords_keep_their_behavior(self):
@@ -1680,7 +1680,7 @@ class TestAnnotatedBoardStatusFailsClosed:
         }
         augmented, unrostered = sq.augment_roster_from_board(rows, meta)
         assert unrostered == ["ISSUE-064"]
-        assert compute_queues(augmented, meta)["implement_ready"] == ["ISSUE-064"]
+        assert compute_queues(augmented, meta)[0]["implement_ready"] == ["ISSUE-064"]
 
     def test_parser_returns_the_raw_annotated_value(self):
         """Documents what the filters receive: the whole lowercased Status value."""
@@ -1980,7 +1980,7 @@ class TestWatermarkIsolationFromSubsectionTables:
         }
         augmented, _ = sq.augment_roster_from_board(rows, meta)
         assert "ISSUE-900" not in [r["issue"] for r in augmented], augmented
-        queues = compute_queues(augmented, meta)
+        queues, _excluded = compute_queues(augmented, meta)
         assert all("ISSUE-900" not in members for members in queues.values()), queues
 
     def test_five_column_subsection_table_never_enters_a_queue(self):
@@ -2002,7 +2002,7 @@ class TestWatermarkIsolationFromSubsectionTables:
             "ISSUE-100": _board_meta(status="done"),
             "ISSUE-900": _board_meta(status="backlog"),
         }
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert queues["implement_ready"] == [], queues
         assert all("ISSUE-900" not in members for members in queues.values()), queues
 
@@ -3118,12 +3118,19 @@ class TestUndispatchedWorkIsReported:
 
     # ── Consumer contract ───────────────────────────────────────────
 
-    def test_flattening_the_queues_does_not_crash_on_excluded(self):
-        """`compute_queues` returns `excluded` alongside the four queues, and it
-        holds DICTS. A consumer that flattens `.values()` raises
-        `TypeError: unhashable type: 'dict'` — which is exactly what
-        `diagnose_carry_forward_gaps` did until it was made to enumerate the
-        four queue keys. Pinned so the next consumer is not caught by it.
+    def test_the_queues_mapping_stays_homogeneous_and_flattenable(self):
+        """`compute_queues` returns `(queues, excluded)`, not a fifth key.
+
+        The first revision of ISSUE-127 put the exclusion DICTS inside the
+        queues mapping, and that one shape produced three defects: a
+        `TypeError: unhashable type: 'dict'` in `diagnose_carry_forward_gaps`,
+        a docstring telling consumers to hand-enumerate the queue keys, and a
+        hand-enumeration that omitted `finalize_ready` and so silently narrowed
+        that function's input contract.
+
+        This pins the property that prevents all three: every value in `queues`
+        is a list of issue ids, so `.values()` can be flattened by any consumer
+        without knowing which keys exist.
         """
         rows = sq.parse_sprint_table(_make_sprint_state([
             ("ISSUE-001", "active", "0", "—", "backlog"),
@@ -3131,12 +3138,323 @@ class TestUndispatchedWorkIsReported:
         meta = sq.parse_issues_metadata(
             _make_issue(num="001", status="backlog", manual="true")
         )
-        queues = sq.compute_queues(rows, meta)
-        assert queues["excluded"], "the manual issue should be recorded"
-        flattened = {
-            iid
-            for key in ("ship_ready", "review_ready", "implement_ready",
-                        "in_flight")
-            for iid in queues[key]
-        }
-        assert flattened == set()
+        queues, excluded = sq.compute_queues(rows, meta)
+        assert excluded, "the manual issue should be recorded"
+        assert all(isinstance(v, list) for v in queues.values())
+        assert all(isinstance(i, str) for v in queues.values() for i in v)
+        assert {iid for q in queues.values() for iid in q} == set()
+
+
+# ── TestUnrecognisedPhaseIsReported (PR #173 review, F1) ────────────
+
+
+class TestUnrecognisedPhaseIsReported:
+    """A `Phase` cell matching none of the handled classes must not vanish.
+
+    `compute_queues` dispatches on `reviewed`, `implemented`, the three
+    IN_FLIGHT phases, and `backlog`. Any other cell used to fall through every
+    branch: not queued, not resolved, not reported. `PHASES` is defined in the
+    module and referenced nowhere, and no path validates the phase vocabulary,
+    so nothing upstream caught it either.
+
+    Found by independent review of PR #173 and reproduced on a TRACKED file in
+    this repository, not on a fixture — which is why the first test below reads
+    that file rather than building one.
+    """
+
+    REPO_ROOT = Path(__file__).resolve().parents[1]
+    #: The archive whose Phase cells carry prose annotations.
+    ANNOTATED = "sprint_state.archive-2026-10-25-pipeline-gates.md"
+
+    def _run(self, tmp_path, capsys, rows, board, watermark=None):
+        sprint = tmp_path / "sprint_state.md"
+        sprint.write_text(_make_sprint_state(rows, watermark=watermark))
+        issues = tmp_path / "issues.md"
+        issues.write_text(board)
+        exit_code = sq.main([
+            "next-action", "--sprint-state", str(sprint),
+            "--issues", str(issues), "--max-parallel", "3",
+            "--no-check-merged",
+        ])
+        return exit_code, json.loads(capsys.readouterr().out)
+
+    def test_the_real_annotated_archive_no_longer_reports_a_clean_done(
+        self, capsys
+    ):
+        r"""The reproduction that produced the finding, pinned on its real input.
+
+        Two rows read `implementing — SPEC-102 … IN FLIGHT at \`5a285c7\`` and
+        `reviewed — holds at \`d0fac1f\` until ISSUE-102 lands`. Both fell
+        through every branch, and the verdict was `DONE / "All issues are
+        shipped, waiting, or dropped"` while the same file's own tables recorded
+        both PRs OPEN and both issues `waiting / review-rework`.
+        """
+        archive = self.REPO_ROOT / "docs" / self.ANNOTATED
+        if not archive.is_file():
+            pytest.skip(f"{self.ANNOTATED} is absent from this checkout")
+        exit_code = sq.main([
+            "next-action", "--sprint-state", str(archive),
+            "--issues", str(self.REPO_ROOT / "issues.md"),
+            "--max-parallel", "3", "--no-check-merged",
+        ])
+        out = json.loads(capsys.readouterr().out)
+        assert exit_code == 1
+        named = {e["issue"] for e in out.get("excluded", [])}
+        assert {"ISSUE-102", "ISSUE-103"} <= named
+        assert "All issues are shipped, waiting, or dropped" not in out["reason"]
+
+    @pytest.mark.parametrize("phase", [
+        "implementing — SPEC-102 + declaration pass IN FLIGHT",
+        "blocked",
+        "",
+        "done",
+        "in progress",
+    ])
+    def test_a_row_whose_phase_matches_nothing_is_reported(
+        self, tmp_path, capsys, phase
+    ):
+        """The shape, independent of the one archive that exposed it."""
+        rows = [
+            ("ISSUE-001", "active", "1", "—", "shipped"),
+            ("ISSUE-002", "active", "0", "—", phase),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="backlog"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows, board)
+        entry = next(
+            (e for e in out.get("excluded", []) if e["issue"] == "ISSUE-002"),
+            None,
+        )
+        assert entry is not None, f"a {phase!r} row vanished"
+        assert entry["cause"] == "unrecognised-phase"
+
+    @pytest.mark.parametrize("cell", ["REVIEWED", "Backlog", " implemented "])
+    def test_a_case_or_space_variant_is_handled_not_excluded(
+        self, tmp_path, capsys, cell
+    ):
+        """A case-only or padded variant must NOT reach the new cause.
+
+        Written because the first draft of the test above asserted the
+        opposite — it assumed dispatch was case-sensitive and listed `REVIEWED`
+        as invisible. `parse_sprint_table` lowercases and strips the cell, so
+        those rows are dispatched normally. Reporting them would be a false
+        exclusion: the row IS dispatchable, and telling an orchestrator
+        otherwise is the direction this repo's rule forbids outright.
+        """
+        rows = [("ISSUE-002", "active", "0", "—", cell)]
+        board = _make_issue(num="002", status="backlog")
+        _, out = self._run(tmp_path, capsys, rows, board)
+        assert not [
+            e for e in out.get("excluded", [])
+            if e["cause"] == "unrecognised-phase"
+        ], f"{cell!r} was wrongly reported as unrecognised"
+
+    def test_a_shipped_row_is_not_reported(self, tmp_path, capsys):
+        """`shipped` matches no dispatch branch either, and MUST stay silent.
+
+        It is terminal, so reporting it would make the key fire on every
+        completed issue — the "noise a reader learns to skip" failure that the
+        omit-when-empty rule exists to prevent. The guard is membership in
+        `resolved_issues`, not a second phase list.
+        """
+        rows = [(f"ISSUE-{n:03d}", "active", "1", "—", "shipped")
+                for n in range(1, 4)]
+        board = "\n".join(_make_issue(num=f"{n:03d}", status="done")
+                          for n in range(1, 4))
+        _, out = self._run(tmp_path, capsys, rows, board)
+        assert "excluded" not in out
+        assert out["reason"] == "All issues are shipped, waiting, or dropped"
+
+    def test_a_dropped_row_with_an_odd_phase_is_not_reported(
+        self, tmp_path, capsys
+    ):
+        """`dropped`/`waiting` are terminal by STATUS, whatever the phase says."""
+        rows = [
+            ("ISSUE-001", "active", "1", "—", "shipped"),
+            ("ISSUE-002", "dropped", "0", "—", "nonsense"),
+            ("ISSUE-003", "waiting", "0", "—", "nonsense"),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="backlog"),
+            _make_issue(num="003", status="backlog"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows, board)
+        assert "excluded" not in out
+
+    def test_the_detail_names_the_offending_cell_and_the_valid_vocabulary(
+        self, tmp_path, capsys
+    ):
+        """A reader must be able to fix the cell without reading the source."""
+        rows = [
+            ("ISSUE-001", "active", "1", "—", "shipped"),
+            ("ISSUE-002", "active", "0", "—", "implementing — stuff"),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="backlog"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows, board)
+        detail = out["excluded"][0]["detail"]
+        assert "implementing" in detail
+        for phase in ("backlog", "implemented", "reviewed", "shipped"):
+            assert phase in detail
+
+    def test_every_active_row_reaches_a_queue_resolved_or_excluded(self):
+        """The exhaustiveness the skill's absence-means-complete claim rests on.
+
+        This is the invariant, asserted directly rather than through the CLI:
+        with the `else` branch in place there is no fall-through, so an ABSENT
+        `excluded` really does mean every rostered row reached a terminal
+        state. Without it the claim is false and the skill text is a false
+        assurance — which is exactly what the review found.
+        """
+        phases = PHASES_UNDER_TEST = [
+            "backlog", "implementing", "implemented", "reviewing", "reviewed",
+            "shipping", "shipped", "blocked", "", "nonsense", "REVIEWED",
+            "implementing — annotated",
+        ]
+        rows = [
+            {"issue": f"ISSUE-{n:03d}", "status": "active", "attempts": "0",
+             "last_error": "—", "phase": p}
+            for n, p in enumerate(PHASES_UNDER_TEST, start=1)
+        ]
+        meta = sq.parse_issues_metadata("\n".join(
+            _make_issue(num=f"{n:03d}", status="backlog")
+            for n in range(1, len(phases) + 1)
+        ))
+        queues, excluded = sq.compute_queues(rows, meta)
+        accounted = (
+            {iid for q in queues.values() for iid in q}
+            | {e["issue"] for e in excluded}
+            | {r["issue"] for r in rows if r["phase"] == "shipped"}
+        )
+        assert accounted == {r["issue"] for r in rows}, (
+            "a row reached neither a queue, nor resolved, nor excluded"
+        )
+
+
+# ── TestTheExclusionEchoIsBounded (PR #173 review, F2) ──────────────
+
+
+class TestTheExclusionEchoIsBounded:
+    """The echoed ids come from untrusted files through an unbounded pattern.
+
+    `_parse_depends_on` and `parse_issues_metadata` use an unbounded
+    `ISSUE-\\d+`, and the roster parser admits ids longer than
+    `_ROSTER_ID_RE`'s 9-digit bound. Measured before the fix: `reason` reached
+    258,701 B, one `detail` reached 86,189 B, and `excluded` alone reached
+    264,900 B. The harm is burial — `reason` is the string an orchestrator
+    reads as the verdict.
+
+    `main` emits 91 B on the same input only because it drops all 60 rows
+    silently, so none of this size is pre-existing: it is wholly attributable
+    to reporting, which is why reporting has to be bounded.
+    """
+
+    def _run(self, tmp_path, capsys, rows, board):
+        sprint = tmp_path / "sprint_state.md"
+        sprint.write_text(
+            "# Sprint State\n\n## Meta\n- Started: 2026-12-20\n"
+            "- Iteration: 1 / 20\n- Parallel: 3\n- Status: running\n\n"
+            "## Issue Progress\n"
+            "| Issue | Status | Attempts | Last Error | Phase |\n"
+            "|---|---|---|---|---|\n" + "".join(rows)
+        )
+        issues = tmp_path / "issues.md"
+        issues.write_text(board)
+        sq.main([
+            "next-action", "--sprint-state", str(sprint),
+            "--issues", str(issues), "--max-parallel", "3",
+            "--no-check-merged",
+        ])
+        return json.loads(capsys.readouterr().out)
+
+    HUGE = "9" * 4301
+
+    def test_a_pathological_id_cannot_inflate_the_verdict_string(
+        self, tmp_path, capsys
+    ):
+        """60 Manual rows with 4309-char ids. `reason` was 258,701 B."""
+        rows, board = [], []
+        for n in range(60):
+            iid = f"ISSUE-{self.HUGE}{n:02d}"
+            rows.append(f"| {iid} | active | 0 | - | backlog |\n")
+            board.append(
+                f"### {iid}: x\n- Track: product\n- Priority: P1\n"
+                f"- Status: backlog\n- Depends-On: none\n- Manual: true\n\n"
+                "#### Acceptance Criteria (DoD)\n"
+                "- [ ] Given a, when b, then c\n"
+            )
+        out = self._run(tmp_path, capsys, rows, "\n".join(board))
+        assert len(out["reason"]) < 2000, len(out["reason"])
+        assert "and 55 more" in out["reason"], "the count must stay exact"
+        assert "60 need a person" in out["reason"]
+
+    def test_a_pathological_id_cannot_inflate_the_structured_key(
+        self, tmp_path, capsys
+    ):
+        """`excluded` is on stdout too — it was 264,900 B while `reason` was 421.
+
+        Capping it cannot clip a legitimate id: `_ROSTER_ID_RE` admits at most
+        9 digits, so the longest admissible id is 15 characters against the
+        40-character cap. That non-interference is asserted below, because a
+        bound that could clip a real id would block legitimate work.
+        """
+        rows, board = [], []
+        for n in range(60):
+            iid = f"ISSUE-{self.HUGE}{n:02d}"
+            rows.append(f"| {iid} | active | 0 | - | backlog |\n")
+            board.append(
+                f"### {iid}: x\n- Track: product\n- Priority: P1\n"
+                f"- Status: backlog\n- Depends-On: none\n- Manual: true\n\n"
+                "#### Acceptance Criteria (DoD)\n"
+                "- [ ] Given a, when b, then c\n"
+            )
+        out = self._run(tmp_path, capsys, rows, "\n".join(board))
+        assert len(json.dumps(out["excluded"])) < 20_000
+        assert len(out["excluded"]) == 60, "every exclusion is still reported"
+        assert max(len(e["issue"]) for e in out["excluded"]) <= 45
+
+    @pytest.mark.parametrize("issue_id", [
+        "ISSUE-001", "ISSUE-127", "ISSUE-999999999",
+    ])
+    def test_the_cap_never_touches_an_admissible_id(self, issue_id):
+        """The bound must not be able to block or garble legitimate work."""
+        assert sq._truncate_value(issue_id) == issue_id
+
+    def test_a_long_dependency_list_is_capped_with_the_count_kept_exact(
+        self, tmp_path, capsys
+    ):
+        """One `detail` reached 86,189 B from 20 huge dep ids."""
+        deps = ", ".join(f"ISSUE-{self.HUGE}{k:02d}" for k in range(20))
+        rows = [
+            "| ISSUE-001 | active | 1 | - | shipped |\n",
+            "| ISSUE-002 | active | 0 | - | backlog |\n",
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            f"### ISSUE-002: x\n- Track: product\n- Priority: P1\n"
+            f"- Status: backlog\n- Depends-On: {deps}\n\n"
+            "#### Acceptance Criteria (DoD)\n- [ ] Given a, when b, then c\n",
+        ])
+        out = self._run(tmp_path, capsys, rows, board)
+        detail = out["excluded"][0]["detail"]
+        assert len(detail) < 1000, len(detail)
+        assert "and 15 more" in detail, "the omission must be disclosed"
+
+    def test_a_pathological_phase_cell_is_capped(self, tmp_path, capsys):
+        """The new `unrecognised-phase` detail echoes the cell, so it is bounded
+        at introduction rather than after the next review."""
+        rows = [
+            "| ISSUE-001 | active | 1 | - | shipped |\n",
+            f"| ISSUE-002 | active | 0 | - | implementing {'z' * 5000} |\n",
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="backlog"),
+        ])
+        out = self._run(tmp_path, capsys, rows, board)
+        assert len(out["excluded"][0]["detail"]) < 500

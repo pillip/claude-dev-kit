@@ -662,8 +662,12 @@ release tags are `claude-dev-kit--v<version>`.
   one in the sprint log. It is read at call time, not import time. The
   annotations report the gate's **outcome**, not its intention: `withheld_ids`
   records what was actually removed and the note is omitted entirely when the
-  knob was not the lever holding anything back. The top-level JSON key set stays
-  frozen at `{action, targets, reason, unrostered, stranded}` — no new key.
+  knob was not the lever holding anything back. The top-level JSON key set was
+  unchanged by ISSUE-069 itself — `{action, targets, reason, unrostered,
+  stranded}` — though it is not frozen in general: ISSUE-128 later added `scope`
+  and ISSUE-127 added `excluded`. What holds across all of them is that every
+  key is omitted when it has nothing to say, which is what keeps a quiet run
+  byte-identical to a legacy one.
   With **no** `Roster-Watermark` line, behaviour is byte-identically the legacy
   `max(rostered_nums)` derivation plus one named fallback note (AC-6; verified at
   ship by differential against post-ISSUE-076 main over 8 no-field fixtures).
