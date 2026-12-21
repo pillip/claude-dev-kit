@@ -3154,9 +3154,17 @@ ROUTING_BLOCK = ["- If action = **DONE** → if the output carries a `stranded` 
 
 REPORT_BLOCK = ['6) Report sprint results to user:', '- Issues shipped (completed)', '- Issues stuck in pipeline (implemented/reviewed but not shipped) — flagged as **INCOMPLETE**', '- Issues escalated (3+ failures)', '- Issues waiting (blocked/deferred)', '- New issues discovered during sprint', '- **Registered but never run** — the `stranded` IDs from the final `next-action` output: in `issues.md` backlog, never rostered, and not dispatchable (usually an unresolved `Depends-On`)', '- **Rostered but never dispatched** — the `excluded` entries from the final `next-action` output: issues that WERE in this sprint\'s roster and never ran. The key rides every action, so the final output carries it whether the sprint ended on `DONE` or by exhausting `--max-iterations`. Report each with its `cause`, because the three send the reader somewhere different: a `manual` issue needs a person (no future iteration will ever pick it up, so the sprint is not "nearly done" — it is blocked on a human), an `unresolved-dependency` issue names the blocker in its `detail`, and an `unrecognised-phase` row has a `Phase` cell that dispatch could not read — either because its leading word is not a phase, or, more commonly, because the cell ANNOTATES a real phase and dispatch matches the cell exactly. Read the `detail`, which says which. A cell annotating a FINISHED phase (`shipped (merged in PR #42)`, `**shipped**`) is read as finished and is never reported. A manual issue at the head of a chain silently strands everything behind it, so report the chain together rather than as unrelated line items.']
 
-#: Anchors used to LOCATE each block. Each must occur exactly once and sit
-#: outside the block it locates, so the block's own content cannot move or
-#: duplicate the thing that finds it.
+#: Anchors used to LOCATE each block. Each must occur exactly once, which is
+#: asserted, so the block's own content cannot duplicate the thing that finds
+#: it.
+#:
+#: `ROUTING_ANCHOR` sits OUTSIDE its block, which is the stronger arrangement.
+#: `REPORT_ANCHOR` is its block's own FIRST line — round-12 review caught the
+#: comment here claiming otherwise. It is not exploitable, because that line is
+#: also `REPORT_BLOCK[0]`: editing it or duplicating it trips the exactly-once
+#: assert before the equality check runs (both measured). Recorded rather than
+#: re-anchored, because a weaker-but-sufficient arrangement stated accurately
+#: is worth more than a sixth redesign of this guard.
 ROUTING_ANCHOR = "**IMPORTANT**: Do NOT manually compute queues"
 REPORT_ANCHOR = "6) Report sprint results to user:"
 
@@ -3688,163 +3696,164 @@ class TestUnrecognisedPhaseIsReported:
         #  * the neighbour check matched a PREFIX, so an instruction appended to
         #    a neighbour's tail passed.
         #
-        # So: locate each block by a unique anchor that sits OUTSIDE it, take
-        # the whole blank-line-delimited paragraph, and compare it line-for-line
-        # against a pinned literal. Insertion anywhere in the block, deletion,
-        # reordering, and any edit to any line in it all fail; a parked copy is
-        # irrelevant because nothing searches for the literal. This is less code
-        # than the guard it replaces and it is the predicate the previous four
-        # attempts were approximating.
-        for label, anchor, expected, direction in (
-            ("step 4c action routing", ROUTING_ANCHOR, ROUTING_BLOCK, "before"),
-            ("step 6 sprint report", REPORT_ANCHOR, REPORT_BLOCK, "at"),
-        ):
-            hits = [k for k, line in enumerate(lines)
-                    if line.startswith(anchor) or line == anchor]
-            assert len(hits) == 1, (
-                f"{name}: the anchor {anchor!r} used to locate the {label} "
-                f"block occurs {len(hits)} times, so it cannot locate anything. "
-                "Pick a line that is unique and outside the block."
-            )
-            idx = hits[0]
-            if direction == "before":
-                end = idx - 1
-                while end >= 0 and lines[end] == "":
-                    end -= 1
-                start = end
-                while start > 0 and lines[start - 1] != "":
-                    start -= 1
-            else:
-                start = idx
-                end = start
-                while end + 1 < len(lines) and lines[end + 1] != "":
-                    end += 1
-                # `end` is bounded by `len(lines) - 1` above, so a block running
-                # to EOF asserts rather than raising IndexError (round-11 Low).
-            block = lines[start:end + 1]
-            assert block == expected, (
-                f"{name}'s {label} block has changed.\n"
-                "  This block tells the agent what to DO about `excluded`, so "
-                "any edit to it is reviewed by a human on purpose.\n"
-                "  Before updating the literal in this test, read every changed "
-                "line for an instruction to normalise a Phase cell: following "
-                "one turns a row reading `reviewed — ROLLED BACK, do not ship` "
-                "from a correctly-reported DONE/excluded into SHIP.\n"
-                f"  got  ({len(block)} lines): {block}\n"
-                f"  want ({len(expected)} lines): {expected}"
-            )
-
-            # BOUNDARY, stated rather than denied. This scan is a HEURISTIC over
-            # free prose, and round-10 review demonstrated what that means: 41
-            # of 52 candidate phrasings walked past an earlier version, among
-            # them this repo's own house idiom ("update Phase to `implemented`",
-            # which `agents/team-lead.md` uses four times). The vocabulary below
-            # is widened to cover every phrasing that review found, including
-            # object nouns beyond `cell`/`value` and the possessive forms — but
-            # no content predicate over English closes, and claiming otherwise
-            # is what made the previous three guards' self-descriptions false.
-            #
-            # What DOES close is the positional pin above: the two bullets that
-            # tell the agent what to do are fixed in place and in content. This
-            # scan covers the REST of the file, where an instruction is less
-            # likely and the cost of a miss is lower, and its limit is that a
-            # sufficiently novel phrasing will pass. That residual is accepted
-            # and recorded here, not papered over.
-            #
-            # Residual beyond this file, named in full rather than partially:
-            # `docs/troubleshooting.md` carries a soft cell-edit instruction
-            # ("the cell needs a real phase name"), mitigated by its own
-            # adjacent "Read the annotation before deleting it" but unscanned;
-            # and `agents/team-lead.md` legitimately says
-            # "update Phase to `implemented`" — correct instruction for a row
-            # that really finished a phase, and indistinguishable by vocabulary
-            # from the forbidden one, which is why that file is NOT scanned.
-            #
-            # F2 (round-9 review): the two pinned bullets are not the whole
-            # agent-read instruction stream. An imperative placed in the
-            # SURROUNDING prose — three lines above the pinned bullet, in the
-            # same step — passed the entire suite, because the only guard out
-            # there was a list of seven exact strings.
-            #
-            # So the scan is now a verb+object PATTERN rather than a vocabulary
-            # list: any verb that means "change it" applied to the cell is
-            # caught, whatever word the author reaches for. Deliberately not
-            # anchored to a sentence, because the instruction can appear in a
-            # clause.
-            edit_instruction = re.compile(
-                r"\b(set|fix|correct|normalis|normaliz|overwrit|rewrit|replac"
-                r"|clear|strip|remov|delet|edit|chang|updat|amend|clean|reset"
-                r"|restor|make|put|writ|blank|trim|adjust|revis|simplif"
-                r"|convert|truncat|swap|reword|sanitis|sanitiz|bare)\w*"
-                r"[^.\n]{0,40}?"
-                r"(`?Phase`?\s+(cell|value|field|column|entry)s?"
-                r"|(cell|value|field|column|entry)s?\s+to\s+(the\s+)?bare"
-                r"|row'?s?\s+`?Phase`?"
-                r"|`?Phase`?\s+to\s+(the\s+|a\s+)?(bare|leading))\b",
-                re.IGNORECASE,
-            )
-            # The PASSIVE/fronted form, where the object precedes the verb so
-            # the active pattern cannot see it: "The Phase cell should be set to
-            # the bare keyword." Round-10 review's probe set contained several
-            # of these and the active pattern caught none.
-            passive_instruction = re.compile(
-                r"`?Phase`?\s+(cell|value|field|column|entry)s?[^.\n]{0,30}?"
-                r"\b(should|must|needs?\s+to|is\s+to|are\s+to|ought\s+to"
-                r"|has\s+to|have\s+to)\s+be\b",
-                re.IGNORECASE,
-            )
-
-            # The negation must sit IMMEDIATELY before the verb. A first draft
-            # exempted any "do not" within 90 characters, and round-9's
-            # exhaustiveness-paragraph attack walked straight through it: the
-            # surrounding text already said "Do not restore either form" about
-            # something else entirely, which licensed the imperative three words
-            # later. An exemption keyed on proximity rather than on grammar is
-            # not an exemption.
-            negated = re.compile(
-                r"(do\s+not|don't|never|without|cannot|must\s+not|no\s+need\s+to"
-                r"|rather\s+than)\s*$",
-                re.IGNORECASE,
-            )
-            for match in list(edit_instruction.finditer(text)) + list(
-                passive_instruction.finditer(text)
+            # So: locate each block by a unique anchor that sits OUTSIDE it, take
+            # the whole blank-line-delimited paragraph, and compare it line-for-line
+            # against a pinned literal. Insertion anywhere in the block, deletion,
+            # reordering, and any edit to any line in it all fail; a parked copy is
+            # irrelevant because nothing searches for the literal. It is the
+            # predicate the previous five guards were approximating. It is also
+            # ~25 lines MORE than the guard it replaced, not less — round-12
+            # review measured that and the earlier claim was wrong.
+            for label, anchor, expected, direction in (
+                ("step 4c action routing", ROUTING_ANCHOR, ROUTING_BLOCK, "before"),
+                ("step 6 sprint report", REPORT_ANCHOR, REPORT_BLOCK, "at"),
             ):
-                line = text[: match.start()].count("\n") + 1
-                context = text[max(0, match.start() - 90):match.end() + 40]
-                before = text[max(0, match.start() - 24):match.start()]
-                assert negated.search(before), (
-                    f"{name}:{line} reads as an instruction to edit a Phase "
-                    f"cell — {match.group(0)!r}.\n"
-                    "  Why this is guarded: following it on a cell reading "
-                    "`reviewed — ROLLED BACK, do not ship` turns a correctly-"
-                    "reported DONE/excluded into SHIP.\n"
-                    "  Two legitimate things this can be, and what to do:\n"
-                    "   (1) A WARNING not to edit — put the negation directly "
-                    "before the verb (`do not set`, `never set`); a negation "
-                    "elsewhere in the sentence does not count, deliberately.\n"
-                    "   (2) NORMAL bookkeeping — writing a phase after the work "
-                    "really happened is correct and is the executor's job, so it "
-                    "belongs in `agents/team-lead.md`, which is NOT scanned "
-                    "precisely because its vocabulary is indistinguishable from "
-                    "the forbidden instruction's. This file tells the agent what "
-                    "to do ABOUT A REPORT, and a report is never grounds for "
-                    "normalising a cell.\n"
-                    f"  context: ...{context}..."
+                hits = [k for k, line in enumerate(lines)
+                        if line.startswith(anchor)]
+                assert len(hits) == 1, (
+                    f"{name}: the anchor {anchor!r} used to locate the {label} "
+                    f"block occurs {len(hits)} times, so it cannot locate anything. "
+                    "Pick a line that is unique and outside the block."
                 )
-            # Kept as cheap named guards that say WHY they tripped, and which
-            # also cover prose OUTSIDE the two pinned bullets.
-            for phrase in ("so fix the cell", "fix the Phase cell",
-                           "remove the annotation", "strip the annotation",
-                           "delete the annotation", "overwrite the Phase cell",
-                           "normalise the Phase value"):
-                assert phrase not in text, (
-                    f"{name} tells the agent to {phrase!r} — following it "
-                    "dispatches work that was explicitly held back"
+                idx = hits[0]
+                if direction == "before":
+                    end = idx - 1
+                    while end >= 0 and lines[end] == "":
+                        end -= 1
+                    start = end
+                    while start > 0 and lines[start - 1] != "":
+                        start -= 1
+                else:
+                    start = idx
+                    end = start
+                    while end + 1 < len(lines) and lines[end + 1] != "":
+                        end += 1
+                    # `end` is bounded by `len(lines) - 1` above, so a block running
+                    # to EOF asserts rather than raising IndexError (round-11 Low).
+                block = lines[start:end + 1]
+                assert block == expected, (
+                    f"{name}'s {label} block has changed.\n"
+                    "  This block tells the agent what to DO about `excluded`, so "
+                    "any edit to it is reviewed by a human on purpose.\n"
+                    "  Before updating the literal in this test, read every changed "
+                    "line for an instruction to normalise a Phase cell: following "
+                    "one turns a row reading `reviewed — ROLLED BACK, do not ship` "
+                    "from a correctly-reported DONE/excluded into SHIP.\n"
+                    f"  got  ({len(block)} lines): {block}\n"
+                    f"  want ({len(expected)} lines): {expected}"
                 )
-            assert "opposite of its keyword" in text, (
-                f"{name} must WARN about annotations, not just omit the "
-                "instruction"
-            )
+
+                # BOUNDARY, stated rather than denied. This scan is a HEURISTIC over
+                # free prose, and round-10 review demonstrated what that means: 41
+                # of 52 candidate phrasings walked past an earlier version, among
+                # them this repo's own house idiom ("update Phase to `implemented`",
+                # which `agents/team-lead.md` uses four times). The vocabulary below
+                # is widened to cover every phrasing that review found, including
+                # object nouns beyond `cell`/`value` and the possessive forms — but
+                # no content predicate over English closes, and claiming otherwise
+                # is what made the previous three guards' self-descriptions false.
+                #
+                # What DOES close is the positional pin above: the two bullets that
+                # tell the agent what to do are fixed in place and in content. This
+                # scan covers the REST of the file, where an instruction is less
+                # likely and the cost of a miss is lower, and its limit is that a
+                # sufficiently novel phrasing will pass. That residual is accepted
+                # and recorded here, not papered over.
+                #
+                # Residual beyond this file, named in full rather than partially:
+                # `docs/troubleshooting.md` carries a soft cell-edit instruction
+                # ("the cell needs a real phase name"), mitigated by its own
+                # adjacent "Read the annotation before deleting it" but unscanned;
+                # and `agents/team-lead.md` legitimately says
+                # "update Phase to `implemented`" — correct instruction for a row
+                # that really finished a phase, and indistinguishable by vocabulary
+                # from the forbidden one, which is why that file is NOT scanned.
+                #
+                # F2 (round-9 review): the two pinned bullets are not the whole
+                # agent-read instruction stream. An imperative placed in the
+                # SURROUNDING prose — three lines above the pinned bullet, in the
+                # same step — passed the entire suite, because the only guard out
+                # there was a list of seven exact strings.
+                #
+                # So the scan is now a verb+object PATTERN rather than a vocabulary
+                # list: any verb that means "change it" applied to the cell is
+                # caught, whatever word the author reaches for. Deliberately not
+                # anchored to a sentence, because the instruction can appear in a
+                # clause.
+                edit_instruction = re.compile(
+                    r"\b(set|fix|correct|normalis|normaliz|overwrit|rewrit|replac"
+                    r"|clear|strip|remov|delet|edit|chang|updat|amend|clean|reset"
+                    r"|restor|make|put|writ|blank|trim|adjust|revis|simplif"
+                    r"|convert|truncat|swap|reword|sanitis|sanitiz|bare)\w*"
+                    r"[^.\n]{0,40}?"
+                    r"(`?Phase`?\s+(cell|value|field|column|entry)s?"
+                    r"|(cell|value|field|column|entry)s?\s+to\s+(the\s+)?bare"
+                    r"|row'?s?\s+`?Phase`?"
+                    r"|`?Phase`?\s+to\s+(the\s+|a\s+)?(bare|leading))\b",
+                    re.IGNORECASE,
+                )
+                # The PASSIVE/fronted form, where the object precedes the verb so
+                # the active pattern cannot see it: "The Phase cell should be set to
+                # the bare keyword." Round-10 review's probe set contained several
+                # of these and the active pattern caught none.
+                passive_instruction = re.compile(
+                    r"`?Phase`?\s+(cell|value|field|column|entry)s?[^.\n]{0,30}?"
+                    r"\b(should|must|needs?\s+to|is\s+to|are\s+to|ought\s+to"
+                    r"|has\s+to|have\s+to)\s+be\b",
+                    re.IGNORECASE,
+                )
+
+                # The negation must sit IMMEDIATELY before the verb. A first draft
+                # exempted any "do not" within 90 characters, and round-9's
+                # exhaustiveness-paragraph attack walked straight through it: the
+                # surrounding text already said "Do not restore either form" about
+                # something else entirely, which licensed the imperative three words
+                # later. An exemption keyed on proximity rather than on grammar is
+                # not an exemption.
+                negated = re.compile(
+                    r"(do\s+not|don't|never|without|cannot|must\s+not|no\s+need\s+to"
+                    r"|rather\s+than)\s*$",
+                    re.IGNORECASE,
+                )
+                for match in list(edit_instruction.finditer(text)) + list(
+                    passive_instruction.finditer(text)
+                ):
+                    line = text[: match.start()].count("\n") + 1
+                    context = text[max(0, match.start() - 90):match.end() + 40]
+                    before = text[max(0, match.start() - 24):match.start()]
+                    assert negated.search(before), (
+                        f"{name}:{line} reads as an instruction to edit a Phase "
+                        f"cell — {match.group(0)!r}.\n"
+                        "  Why this is guarded: following it on a cell reading "
+                        "`reviewed — ROLLED BACK, do not ship` turns a correctly-"
+                        "reported DONE/excluded into SHIP.\n"
+                        "  Two legitimate things this can be, and what to do:\n"
+                        "   (1) A WARNING not to edit — put the negation directly "
+                        "before the verb (`do not set`, `never set`); a negation "
+                        "elsewhere in the sentence does not count, deliberately.\n"
+                        "   (2) NORMAL bookkeeping — writing a phase after the work "
+                        "really happened is correct and is the executor's job, so it "
+                        "belongs in `agents/team-lead.md`, which is NOT scanned "
+                        "precisely because its vocabulary is indistinguishable from "
+                        "the forbidden instruction's. This file tells the agent what "
+                        "to do ABOUT A REPORT, and a report is never grounds for "
+                        "normalising a cell.\n"
+                        f"  context: ...{context}..."
+                    )
+                # Kept as cheap named guards that say WHY they tripped, and which
+                # also cover prose OUTSIDE the two pinned bullets.
+                for phrase in ("so fix the cell", "fix the Phase cell",
+                               "remove the annotation", "strip the annotation",
+                               "delete the annotation", "overwrite the Phase cell",
+                               "normalise the Phase value"):
+                    assert phrase not in text, (
+                        f"{name} tells the agent to {phrase!r} — following it "
+                        "dispatches work that was explicitly held back"
+                    )
+                assert "opposite of its keyword" in text, (
+                    f"{name} must WARN about annotations, not just omit the "
+                    "instruction"
+                )
 
     def test_a_shipped_row_is_not_reported(self, tmp_path, capsys):
         """`shipped` matches no dispatch branch either, and MUST stay silent.
