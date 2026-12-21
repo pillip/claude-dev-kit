@@ -7843,11 +7843,11 @@ A blocking checkpoint's verdict is a function of the repository, not of PATH ord
 - PRD-Ref: none (kit self-development; measured 2026-12-19 while testing whether one product goal fits one sprint)
 - Priority: P1
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-127-report-undispatched
 - GH-Issue:
-- PR:
+- PR: #173 (squash 32ad0a6)
 - Depends-On: none
 
 #### Goal
