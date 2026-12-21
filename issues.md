@@ -7903,25 +7903,37 @@ A `DONE` verdict either means every rostered issue reached a terminal state, or 
   corrected as such**: `parse_sprint_table` lowercases and strips the phase, so
   a capitalised `REVIEWED` is dispatched normally. Reporting it would be a FALSE
   exclusion, so that case is now pinned as must-not-fire.
-- **Mutation result**: 22 of 22 killed, bytecode caching defeated and restore
-  asserted. Includes the mutation that DEFEATED round 2 — narrowing the
-  terminality guard so an annotated `shipped` cell is reported as unrun, which
-  0 tests caught then and 12 catch now — plus the substring variant that would
-  let `shippedfoo` escape, re-keying the guard on the id, re-sanitising the
-  structured id, reverting to DONE-only emission, and making the phrasing table
-  the sole cause vocabulary. The figure was 6, then 14, then 22 across three
-  review rounds; each round's killer mutation had survived the previous round's
-  suite.
-- **Canonical test figure**: 3029 passed / 11 skipped / 11 failed in a clean
-  TRACKED checkout — and the 11 failures all sit in the untouched
-  `tests/test_red_gate_scoping.py`, environmental (npm/shell spawn), attributed
-  by stashing this diff in the SAME tree and watching the identical 11 fail.
-  Excluding that module: 2888 passed / 6 skipped / 0 failed. Round 1 cited
-  3036/1 and round 2 cited 3035/6, both taken in a tree holding untracked
-  archives or before later tests landed — the canonical-environment lesson
-  recurring twice inside the PR that cites it, which is why the figure now
-  names the module it excludes and how attribution was established.
-  it.
+- **Mutation result**: every mutation in the harness is killed, and the harness
+  is published as a SET rather than a count because the count disagreed with
+  itself across rounds (the registry said 22 while the same commit's message
+  said 26). Bytecode caching defeated, restore asserted. The set covers:
+  dropping each of the three cause reports; narrowing terminality to an exact
+  match (round 2's killer); anchoring the phase head at the cell start (round
+  3's killer); widening terminality so nothing is reported; adding
+  `implemented`, `reviewing`, `shipping`, `reviewed`, `implementing` or
+  `backlog` to the terminal set (round 4's killers — all six survived its suite
+  and all six are killed now); making the head a substring match; removing the
+  branch; firing on every non-backlog row; re-keying the guard on the id;
+  firing on a complete sprint; reverting to DONE-only emission; collapsing two
+  causes; dropping the blocker names; making the phrasing table the sole
+  vocabulary; unbinding or re-sanitising each of the four echoes; removing the
+  dependency slice; undoing the stranded/excluded split; and narrowing the
+  queue flatten. Each round's killer had survived the previous round's suite,
+  which is the only reason the set is this large.
+- **Test figures are deliberately NOT pinned here, after three rounds of
+  getting them wrong.** Round 1 cited 3036/1, round 2 cited 3035/6, round 3
+  "corrected" that to 3029/11/11 — and round-4 review measured 3047/11/11 in a
+  clean tracked checkout on a different interpreter, while the same commit's
+  own message said 2932/1. The absolute pass count is a function of the
+  interpreter and of which untracked files a tree holds, so every figure quoted
+  was true somewhere and wrong where it was written. What is reproducible and
+  therefore recorded instead: **CI is green on 3.11 and 3.12**; the only
+  failures in any local run sit in the untouched
+  `tests/test_red_gate_scoping.py` (npm/shell spawn), attributed by stashing
+  this diff in the SAME tree and watching the identical failures; and the
+  skipped tests are the untracked-archive guards. This follows the repo's own
+  rule — prefer dropping an unguardable hardcoded count over letting it drift —
+  which three rounds of chasing the number should have applied the first time.
 - The exit code should stay as it is. A DONE-with-unrun-work already exits 1, same as a clean DONE; changing exit semantics is a separate contract change and is out of scope.
 
 #### Tests

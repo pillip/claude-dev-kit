@@ -1122,8 +1122,9 @@ while the run reported `DONE / "All issues are shipped, waiting, or dropped"`.
 Measured: 10 iterations, 26 of 35 shipped, **9 never dispatched**, no key naming
 any of them — two `Manual: true` issues stranded seven automated ones through a
 dependency chain. Now reported as `excluded` with a per-issue cause; the key is
-omitted when empty so a genuinely complete sprint stays byte-identical. Suite
-3036 passed / 1 skipped; mutation 6 of 6 killed.
+omitted when empty so a genuinely complete sprint stays byte-identical. CI green on 3.11 and 3.12; the mutation set is published in
+`issues.md` rather than as a count, after the count disagreed with itself
+across review rounds.
 
 Three defects surfaced during implementation, none by inspection:
 - The two keys needed a POPULATION split, not just distinct names —

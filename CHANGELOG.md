@@ -21,8 +21,8 @@ release tags are `claude-dev-kit--v<version>`.
   reported its equivalent as `unrostered`/`stranded` since ISSUE-068/069, so
   this restores a symmetry rather than adding a control.
 
-  Two rounds of independent review found three more defects, all in the
-  reporting itself. A `Phase` cell matching none of the handled classes fell
+  Four rounds of independent review found further defects, every one of them
+  in the reporting rather than the diagnosis. A `Phase` cell matching none of the handled classes fell
   through every branch — reproduced on a tracked archive in this repo — and
   also escaped `in_flight -> STUCK -> attempts >= 3`, so nothing surfaced it;
   it is now a third cause, `unrecognised-phase`. Closing that opened the
@@ -33,7 +33,8 @@ release tags are `claude-dev-kit--v<version>`.
   disclosed with a workaround that does not work — re-running `next-action`
   cannot change the state — so the boundary was closed instead of disclosed.
 
-  Every echoed value is bounded (`reason` 258,821 -> 389 B measured), with
+  Every echoed value is bounded (`reason` 258,821 -> 389 B, `excluded`
+  264,900 -> 9,120 B, both reproduced by a later reviewer to the byte), with
   counts kept exact and the full set recoverable from the key. The key is
   omitted when empty, so a sprint that skipped nothing is byte-identical to
   before.

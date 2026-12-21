@@ -271,6 +271,45 @@ def _phase_head(cell: str) -> str:
     return match.group(1) if match else ""
 
 
+
+def _unrecognised_detail(phase: str) -> str:
+    """Why this row was skipped — accurate for BOTH shapes it can have.
+
+    Round-3 review asked for a non-self-contradicting message and round-4
+    review found the fix had created a worse contradiction: appending "reads as
+    <head>" made the sentence refute itself for every annotated NON-terminal
+    cell, which is the PR's own motivating case. ``implementing — SPEC-102 …``
+    produced *"reads as implementing, which is not one of backlog,
+    implementing, …"* — and the pin written for the property used ``[blocked]``,
+    the one head word that genuinely is not a phase, so it could not see it.
+
+    There are two distinct reasons a row reaches this branch, and conflating
+    them is what produced the false sentence:
+
+    * the head IS a known phase, but dispatch matches the cell EXACTLY, so an
+      annotation makes the row invisible — the vocabulary is fine, the
+      decoration is the problem;
+    * the head is not a phase at all — the cell is wrong.
+
+    Both messages end at the same place (the row never dispatched and never
+    escalated), because that consequence is what the reader has to act on.
+    """
+    head = _phase_head(phase)
+    cell = _cap_value(phase) or "(empty)"
+    if head in PHASES:
+        return (
+            f"Phase {cell} reads as {head}, a real phase, but dispatch matches "
+            "the cell exactly — the annotation is what made this row invisible. "
+            "It never dispatched and never escalated; remove the annotation, "
+            "keeping any note in Last Error instead"
+        )
+    return (
+        f"Phase {cell} reads as {head or '(nothing)'}, which is not one of "
+        f"{', '.join(PHASES)} — this row never dispatched and never escalated; "
+        "fix the Phase cell"
+    )
+
+
 def parse_sprint_table(text: str) -> list[dict[str, str]]:
     """Parse the Issue Progress table from sprint_state.md.
 
@@ -1352,23 +1391,31 @@ def compute_queues(
                 # for, in the same function, with the same two tools. Caps at
                 # five because that note caps at five; a reader who needs the
                 # sixth blocker reads `issues.md`.
-                # F8 (round-3 review): a blocker whose own Phase cell is an
+                # Round-3 review (F8): a blocker whose own Phase cell is an
                 # ANNOTATED terminal one is silent in this report — it reads as
-                # finished — while this row is reported as waiting on it, and
-                # nothing said the annotation was the cause. The advice was
-                # therefore unactionable. Naming it here rather than reporting
-                # the blocker itself keeps the over-fire closed: a finished row
-                # still is not called unrun.
+                # finished — while this row is reported as waiting on it, so
+                # the reader looks up a row that says shipped and learns
+                # nothing. Naming the condition here, rather than reporting the
+                # blocker itself, keeps the over-fire closed.
+                #
+                # Round-4 review then replayed the first version's ADVICE, which
+                # said "remove the annotation", and measured what following it
+                # does: on `shipped — ROLLED BACK, needs re-ship` it erases the
+                # only record of the rollback and dispatches the dependent onto
+                # it. So this states the FACT and prescribes nothing. The engine
+                # cannot know whether an annotation is bookkeeping or a warning,
+                # and a remediation an agent executes must not depend on which.
                 annotated = {
                     r["issue"] for r in sprint_rows
                     if r["issue"] in set(blocking)
-                    and r["issue"] not in resolved_issues
                     and _phase_head(r["phase"]) in _TERMINAL_PHASES
                 }
                 shown = [
                     _truncate_value(d)
-                    + (" — its Phase cell is annotated, so it does not resolve"
-                       " dependencies; remove the annotation"
+                    + (" (its Phase cell reads as a finished phase but is"
+                       " annotated, and dispatch matches exactly, so it does"
+                       " not resolve this dependency — read the cell before"
+                       " changing it)"
                        if d in annotated else "")
                     for d in blocking[:5]
                 ]
@@ -1413,10 +1460,7 @@ def compute_queues(
             _exclude(
                 issue_id,
                 "unrecognised-phase",
-                f"Phase {_cap_value(phase) or '(empty)'} reads as "
-                f"{_phase_head(phase) or '(nothing)'}, which is not one of "
-                f"{', '.join(PHASES)} — this row was never dispatchable and "
-                "never escalated; fix the Phase cell",
+                _unrecognised_detail(phase),
             )
 
     # Sort implement_ready by priority (P0 first)

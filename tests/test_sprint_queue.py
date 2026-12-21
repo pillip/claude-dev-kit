@@ -3349,43 +3349,55 @@ class TestUnrecognisedPhaseIsReported:
         assert [e["issue"] for e in out.get("excluded", [])] == ["ISSUE-050"]
         assert "All issues are shipped, waiting, or dropped" not in out["reason"]
 
-    def test_the_detail_cannot_contradict_itself(self, tmp_path, capsys):
-        """Round-3 review, F4: the `detail` echoed the cell through the
-        SANITISER, so `[shipped]` produced "Phase **shipped** is not one of …
-        shipped" — an instruction that argues with itself.
+    @pytest.mark.parametrize("cell", [
+        "[blocked]",                      # head is genuinely not a phase
+        "[implementing] — annotated",     # head IS a phase: the round-4 case
+        "**reviewed** — on hold",
+    ])
+    def test_the_detail_cannot_contradict_itself(self, tmp_path, capsys, cell):
+        """Round-3 review F4 asked for a detail that does not argue with
+        itself; round-4 review found the fix had made it worse AND that this
+        test could not see it, because the only case it exercised was
+        `[blocked]` — the one head word that genuinely is not a phase. A
+        fixture authored to match a known answer.
 
-        Round 2 had already established the rule for the `issue` field: a field
-        naming a thing the reader is told to go fix must be CAPPED, not
-        rewritten. The sibling site was missed. The detail now shows both the
-        cell verbatim and the word it reads as, so the two can never disagree.
+        Parametrized over both shapes now: the cell is always shown verbatim
+        (capped, never rewritten), and the sentence never claims a word is
+        outside a list it appears in.
         """
         rows = [
             ("ISSUE-001", "done", "1", "—", "shipped"),
-            ("ISSUE-002", "active", "0", "—", "[blocked]"),
+            ("ISSUE-002", "active", "0", "—", cell),
         ]
         board = "\n".join([
             _make_issue(num="001", status="done"),
             _make_issue(num="002", status="backlog"),
         ])
         _, out = self._run(tmp_path, capsys, rows, board)
-        detail = out["excluded"][0]["detail"]
-        assert "[blocked]" in detail, "the cell must be shown verbatim"
-        assert "reads as blocked" in detail
+        detail = next(e["detail"] for e in out["excluded"]
+                      if e["issue"] == "ISSUE-002")
+        assert cell.lower() in detail, "the cell must be shown verbatim"
+        head = sq._phase_head(cell.lower())
+        if "is not one of" in detail:
+            assert head not in sq.PHASES, (
+                f"says {head!r} is not a phase while listing it: {detail}"
+            )
 
-    def test_a_dependent_names_the_annotation_as_the_cause(
+    def test_a_dependent_names_the_annotation_as_a_FACT_not_an_instruction(
         self, tmp_path, capsys
     ):
-        """Round-3 review, F8: an annotated-terminal blocker is silent here —
-        it reads as finished, correctly — while its dependents are reported as
-        waiting on it, and nothing said the annotation was why.
+        """Round-3 F8 asked for the dependent to say WHY its blocker looks
+        finished. Round-4 review then REPLAYED the first version's advice —
+        "remove the annotation" — and measured the result: on a blocker reading
+        `shipped — ROLLED BACK, needs re-ship`, following it erases the only
+        record of the rollback and dispatches the dependent onto it.
 
-        The advice was therefore unactionable: the operator sees "waiting on
-        ISSUE-001", looks at ISSUE-001, and finds a row that says shipped.
-        Naming it in the DEPENDENT rather than reporting the blocker keeps the
-        over-fire closed — a finished row still is not called unrun.
+        So the note states the condition and prescribes nothing. The engine
+        cannot know whether an annotation is bookkeeping or a warning, and a
+        remediation an autonomous agent will execute must not depend on which.
         """
         rows = [
-            ("ISSUE-001", "done", "1", "—", "shipped (merged in PR #42)"),
+            ("ISSUE-001", "done", "1", "—", "shipped — ROLLED BACK, re-ship"),
             ("ISSUE-002", "active", "0", "—", "backlog"),
         ]
         board = "\n".join([
@@ -3393,14 +3405,17 @@ class TestUnrecognisedPhaseIsReported:
             _make_issue(num="002", status="backlog", depends_on="ISSUE-001"),
         ])
         _, out = self._run(tmp_path, capsys, rows, board)
-        entry = out["excluded"][0]
-        assert entry["issue"] == "ISSUE-002"
-        assert entry["cause"] == "unresolved-dependency"
+        entry = next(e for e in out["excluded"]
+                     if e["cause"] == "unresolved-dependency")
         assert "annotated" in entry["detail"]
-        assert "remove the annotation" in entry["detail"]
+        assert "read the cell before changing it" in entry["detail"]
+        assert "remove the annotation" not in entry["detail"], (
+            "an executable instruction here erases rollback records"
+        )
         assert "ISSUE-001" not in {
             e["issue"] for e in out["excluded"]
-        }, "the finished blocker must still not be called unrun"
+            if e["cause"] == "unrecognised-phase"
+        }, "the blocker still must not be called unrun"
 
     def test_an_UNannotated_blocker_gets_no_annotation_note(
         self, tmp_path, capsys
@@ -3426,8 +3441,10 @@ class TestUnrecognisedPhaseIsReported:
 
         It is terminal, so reporting it would make the key fire on every
         completed issue — the "noise a reader learns to skip" failure that the
-        omit-when-empty rule exists to prevent. The guard is membership in
-        `resolved_issues`, not a second phase list.
+        omit-when-empty rule exists to prevent. The guard is `_phase_head` in
+        `_TERMINAL_PHASES`, deliberately NOT membership in `resolved_issues`:
+        this docstring claimed the latter for two rounds after that stopped
+        being true (round-4 review, F8).
         """
         rows = [(f"ISSUE-{n:03d}", "active", "1", "—", "shipped")
                 for n in range(1, 4)]
@@ -3454,13 +3471,21 @@ class TestUnrecognisedPhaseIsReported:
         _, out = self._run(tmp_path, capsys, rows, board)
         assert "excluded" not in out
 
-    def test_the_detail_names_the_offending_cell_and_the_valid_vocabulary(
+    def test_an_UNKNOWN_head_names_the_cell_and_the_valid_vocabulary(
         self, tmp_path, capsys
     ):
-        """A reader must be able to fix the cell without reading the source."""
+        """A reader must be able to fix the cell without reading the source.
+
+        Scoped to the case where the head really is not a phase. The previous
+        version asserted the vocabulary list appears for EVERY reported row,
+        which is how it came to pin a contradiction: for an annotated real
+        phase the engine was saying "reads as implementing, which is not one of
+        … implementing …" and this test required both halves of that sentence
+        to be present.
+        """
         rows = [
             ("ISSUE-001", "active", "1", "—", "shipped"),
-            ("ISSUE-002", "active", "0", "—", "implementing — stuff"),
+            ("ISSUE-002", "active", "0", "—", "nonsense"),
         ]
         board = "\n".join([
             _make_issue(num="001", status="done"),
@@ -3468,27 +3493,86 @@ class TestUnrecognisedPhaseIsReported:
         ])
         _, out = self._run(tmp_path, capsys, rows, board)
         detail = out["excluded"][0]["detail"]
-        assert "implementing" in detail
+        assert "nonsense" in detail
         for phase in ("backlog", "implemented", "reviewed", "shipped"):
             assert phase in detail
+
+    @pytest.mark.parametrize("cell", [
+        "implementing — SPEC-102 + declaration pass IN FLIGHT at `5a285c7`",
+        "reviewed — holds at `d0fac1f` until ISSUE-102 lands",
+        "backlog (deferred to next sprint)",
+        "**implemented**, PR #99 open",
+        "reviewing — second pass",
+    ])
+    def test_an_ANNOTATED_REAL_phase_is_not_told_it_is_unknown(
+        self, tmp_path, capsys, cell
+    ):
+        """Round-4 review, F1. This is the PR's own motivating input class.
+
+        The head of `implementing — SPEC-102 …` IS a real phase; what stopped
+        the row dispatching is that dispatch matches the cell EXACTLY. Telling
+        the reader the phase "is not one of backlog, implementing, …" while
+        naming `implementing` in that very list is a sentence that refutes
+        itself, and an agent's cheapest reading of it is "the key is a tool
+        bug" — which routes straight back to reporting a clean sprint, the
+        outcome this whole branch exists to prevent.
+
+        The row must still be REPORTED (it genuinely never ran and never
+        escalated); only the explanation changes.
+        """
+        rows = [
+            ("ISSUE-001", "active", "1", "—", "shipped"),
+            ("ISSUE-002", "active", "0", "—", cell),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="backlog"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows, board)
+        entry = next(e for e in out["excluded"] if e["issue"] == "ISSUE-002")
+        assert entry["cause"] == "unrecognised-phase"
+        detail = entry["detail"]
+        assert "is not one of" not in detail, (
+            f"the head IS a real phase; this sentence refutes itself: {detail}"
+        )
+        assert "a real phase" in detail
+        assert "annotation" in detail
 
     #: The terminal phase heads, written out INDEPENDENTLY of the module.
     #: Deliberately not `sq._TERMINAL_PHASES`: a test that calls the predicate
     #: it is checking proves nothing. Written as a literal, the duplication
     #: fails in the SAFE direction — if the implementation widens terminality
-    #: beyond this list, rows start vanishing from both the queues and
-    #: `excluded`, and the assertion below fails rather than silently accepting
-    #: a new silent-drop class.
+    #: beyond this list, the annotated rows in `extra` vanish from both the
+    #: queues and `excluded`, and the assertion below fires rather than
+    #: silently accepting a new silent-drop class. Round-4 review proved that
+    #: property did NOT hold with the previous fixture and it is now carried by
+    #: the annotated non-terminal cases below.
     TERMINAL_HEADS = {"shipped"}
 
     @pytest.mark.parametrize("extra", [
+        # The shapes that have broken this invariant across four rounds.
         "shipped — ROLLED BACK, needs re-ship",
         "**shipped**",
         "✅ shipped",
         "shippedfoo",
-        "implementing — annotated",
         "nonsense",
         "",
+        # Round-4 review, F2: widening `_TERMINAL_PHASES` to `implemented`,
+        # `reviewing` or `shipping` passed all 558 tests while silently
+        # restoring the DONE-over-unrun-work output. The old fixture held BARE
+        # `implemented`/`reviewing`/`shipping`, which hit exact-match dispatch
+        # and got QUEUED, so widening the terminal set changed nothing those
+        # rows could reveal. An ANNOTATED form of each non-terminal phase is
+        # what makes the drift visible: it reaches this branch today, and
+        # vanishes from both the queues and `excluded` the moment its phase is
+        # called terminal. That is the "fails closed" property the docstring
+        # claims, and this is what makes the claim true.
+        "backlog (deferred)",
+        "implementing — in flight",
+        "implemented — PR #99 open, review pending",
+        "reviewing — second pass",
+        "reviewed — holds until ISSUE-102 lands",
+        "shipping — merge queued",
     ])
     def test_every_active_row_reaches_a_queue_terminal_or_excluded(self, extra):
         """The invariant the skill's absence-means-complete reading rests on.
