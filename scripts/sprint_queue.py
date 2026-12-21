@@ -294,7 +294,15 @@ def _unrecognised_detail(phase: str) -> str:
     Both messages end at the same place (the row never dispatched and never
     escalated), because that consequence is what the reader has to act on.
 
-    **Neither message prescribes an edit, and BOTH used to.** Round-4 review
+    **The rule both branches follow: state the condition, name the consequence,
+    warn — and prescribe no edit.** It is stated as a rule rather than as a
+    claim about this function because the claim form went stale twice: round 5
+    asserted it of both branches while only the first obeyed, and round 6
+    measured that. If you are adding a third message here, the rule is the thing
+    to satisfy; `test_the_message_does_not_tell_an_agent_to_strip_a_WARNING`
+    enforces it over both branches and is where a new one must be added.
+
+    The two measurements behind the rule. Round-4 review
     established, by replaying it, that "remove the annotation" destroys
     information when the annotation is a warning. The fix applied that to the
     dependency note and then put the identical imperative in the first branch

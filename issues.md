@@ -7903,59 +7903,43 @@ A `DONE` verdict either means every rostered issue reached a terminal state, or 
   corrected as such**: `parse_sprint_table` lowercases and strips the phase, so
   a capitalised `REVIEWED` is dispatched normally. Reporting it would be a FALSE
   exclusion, so that case is now pinned as must-not-fire.
-- **Mutation result**: every mutation in the harness is killed, and the harness
-  is published as a SET rather than a count because the count disagreed with
-  itself across rounds (the registry said 22 while the same commit's message
-  said 26). Bytecode caching defeated, restore asserted. The set covers:
-  dropping each of the three cause reports; narrowing terminality to an exact
-  match (round 2's killer); anchoring the phase head at the cell start (round
-  3's killer); widening terminality so nothing is reported; adding
-  `implemented`, `reviewing`, `shipping`, `reviewed`, `implementing` or
-  `backlog` to the terminal set — of these, `implemented`, `reviewing` and
-  `shipping` SURVIVED round 4's suite (the other three were already caught,
-  by unrelated tests); all six are killed now. The published claim here
-  briefly said "all six survived", which round-5 review measured as false
-  against the previous commit pair — the paragraph written to end four
-  rounds of wrong figures contained a wrong figure of its own; making the head a substring match; removing the
-  branch; firing on every non-backlog row; re-keying the guard on the id;
-  firing on a complete sprint; reverting to DONE-only emission; collapsing two
-  causes; dropping the blocker names; making the phrasing table the sole
-  vocabulary; unbinding or re-sanitising each of the four echoes; removing the
-  dependency slice; undoing the stranded/excluded split; and narrowing the
-  queue flatten. Each round's killer had survived the previous round's suite,
-  which is the only reason the set is this large.
-- **Test figures are deliberately NOT pinned here, after three rounds of
-  getting them wrong.** Round 1 cited 3036/1, round 2 cited 3035/6, round 3
-  "corrected" that to 3029/11/11 — and round-4 review measured 3047/11/11 in a
-  clean tracked checkout on a different interpreter, while the same commit's
-  own message said 2932/1. The absolute pass count is a function of the
-  interpreter and of which untracked files a tree holds, so every figure quoted
-  was true somewhere and wrong where it was written. What is reproducible and
-  therefore recorded instead: **CI is green on 3.11 and 3.12**; the only
-  failures in any local run sit in the untouched
-  `tests/test_red_gate_scoping.py` (npm/shell spawn), attributed by stashing
-  this diff in the SAME tree and watching the identical failures; and the
-  skips are DELIBERATE: four are the archive guards
-  (`test_the_real_scope_less_archives_agree_when_present`, parametrized over
-  the four scope-less archives that are untracked by design), plus one or two
-  environmental ones depending on the sandbox. Their bound is not lost —
-  `test_a_scope_less_meta_declares_nothing_and_is_not_refused` carries it
-  unconditionally on a TRACKED fixture, which is the ISSUE-128 lesson about
-  pins resting on untracked files.
+- **Mutation result** — published as a SET, not a count, because the count
+  disagreed with itself across rounds. Each entry is a real mutation of
+  `scripts/sprint_queue.py` and each is killed by the committed suite; the
+  harness lives in a session scratchpad, so the durable artefact is this list
+  plus the tests that kill it. Dropping each of the three cause reports;
+  narrowing terminality to an exact match; anchoring the phase head at the cell
+  start; widening terminality so nothing is reported; adding `implemented`,
+  `reviewing`, `shipping`, `reviewed`, `implementing` or `backlog` to the
+  terminal set; making the head a substring match; removing the branch; firing
+  on every non-backlog row; re-keying the guard on the issue id; firing on a
+  complete sprint; reverting to DONE-only emission; collapsing two causes;
+  dropping the blocker names; making the phrasing table the sole vocabulary;
+  unbinding or re-sanitising each of the four echoes; removing the dependency
+  slice; dropping its "and N more" disclosure; restoring "remove the
+  annotation" to the annotated-phase message; restoring "fix the Phase cell" to
+  the unknown-head message; dropping the opposite-of-its-keyword warning;
+  undoing the stranded/excluded population split; and narrowing the queue
+  flatten.
 
-  This sentence has now been wrong twice, in opposite directions, and both
-  times for the same reason: measured in a local tree that holds the untracked
-  archives on disk. Round 4's broad `git add -A docs/` had swept those seven
-  files into the branch — an OWNER decision, since it changes what CI collects,
-  and one never made — which made the guards stop skipping; the claim then
-  said they were the only skips. Round 5 un-tracked them, restoring the skips,
-  and the claim was rewritten to deny them. Measured in a clean tracked
-  checkout, which is the only environment that matters: 573 passed / 4 skipped
-  for the two sprint-queue suites, all four skips being archive guards. The
-  branch carries the same five archives as main. This follows the repo's own
-  rule — prefer dropping an unguardable hardcoded count over letting it drift —
-  which three rounds of chasing the number should have applied the first time.
-- The exit code should stay as it is. A DONE-with-unrun-work already exits 1, same as a clean DONE; changing exit semantics is a separate contract change and is out of scope.
+  Of those, the ones that mattered most are the five that each SURVIVED the
+  suite as it stood when they were written — one per review round — because
+  each marks a direction the tests were not yet asserting: the exact-match
+  terminality narrowing, the cell-start head anchoring, three of the six
+  terminal-set widenings, the dependency-slice removal, and the unknown-head
+  imperative. A mutation that survives is the only reliable evidence that a
+  test was missing.
+
+- **Verification claims are deliberately limited to what re-running can
+  settle.** No absolute pass count is recorded here: four consecutive rounds
+  quoted one and four were wrong, because the number depends on the interpreter
+  and on which untracked files the measuring tree holds. What is recorded:
+  CI is green on 3.11 and 3.12 (the matrix in `.github/workflows/ci.yml`);
+  local failures are confined to `tests/test_red_gate_scoping.py`, which this
+  change does not touch, attributed by stashing the diff in the SAME tree; and
+  in a clean tracked checkout the two sprint-queue suites skip exactly the four
+  scope-less-archive guards, whose bound is carried unconditionally by a
+  tracked fixture.
 
 #### Tests
 - [x] One test per exclusion cause: Manual-excluded and dependency-excluded, each asserting the id appears with its cause.
