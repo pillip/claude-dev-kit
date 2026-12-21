@@ -293,15 +293,31 @@ def _unrecognised_detail(phase: str) -> str:
 
     Both messages end at the same place (the row never dispatched and never
     escalated), because that consequence is what the reader has to act on.
+
+    **Neither message prescribes an edit, and the first one used to.** Round-4
+    review established, by replaying it, that "remove the annotation" destroys
+    information when the annotation is a warning. The fix applied that to the
+    dependency note and then put the identical imperative HERE, in the same
+    commit — "remove the annotation, keeping any note in Last Error instead".
+    Round-5 review replayed it too and measured the cost: following it turns
+    ``reviewed — ROLLED BACK, do not ship`` into ``SHIP`` and
+    ``backlog (blocked — do NOT auto-dispatch)`` into ``PIPELINE``. That second
+    cell is this module's OWN example, quoted a few hundred lines up as the
+    reason dispatch matching is exact. The preservation half did not mitigate
+    it either: ``Last Error`` is parsed and read by nothing, and team-lead is
+    told to overwrite it.
+
+    So: state the condition, name the consequence, and warn. The engine cannot
+    tell bookkeeping from a warning, and the consumer executes what it reads.
     """
     head = _phase_head(phase)
     cell = _cap_value(phase) or "(empty)"
     if head in PHASES:
         return (
             f"Phase {cell} reads as {head}, a real phase, but dispatch matches "
-            "the cell exactly — the annotation is what made this row invisible. "
-            "It never dispatched and never escalated; remove the annotation, "
-            "keeping any note in Last Error instead"
+            "the cell exactly, so this row never dispatched and never "
+            "escalated. Read the cell before changing it: an annotation often "
+            "says the opposite of its keyword"
         )
     return (
         f"Phase {cell} reads as {head or '(nothing)'}, which is not one of "

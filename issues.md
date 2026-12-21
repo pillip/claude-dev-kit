@@ -7911,8 +7911,12 @@ A `DONE` verdict either means every rostered issue reached a terminal state, or 
   match (round 2's killer); anchoring the phase head at the cell start (round
   3's killer); widening terminality so nothing is reported; adding
   `implemented`, `reviewing`, `shipping`, `reviewed`, `implementing` or
-  `backlog` to the terminal set (round 4's killers — all six survived its suite
-  and all six are killed now); making the head a substring match; removing the
+  `backlog` to the terminal set — of these, `implemented`, `reviewing` and
+  `shipping` SURVIVED round 4's suite (the other three were already caught,
+  by unrelated tests); all six are killed now. The published claim here
+  briefly said "all six survived", which round-5 review measured as false
+  against the previous commit pair — the paragraph written to end four
+  rounds of wrong figures contained a wrong figure of its own; making the head a substring match; removing the
   branch; firing on every non-backlog row; re-keying the guard on the id;
   firing on a complete sprint; reverting to DONE-only emission; collapsing two
   causes; dropping the blocker names; making the phrasing table the sole
@@ -7931,7 +7935,15 @@ A `DONE` verdict either means every rostered issue reached a terminal state, or 
   failures in any local run sit in the untouched
   `tests/test_red_gate_scoping.py` (npm/shell spawn), attributed by stashing
   this diff in the SAME tree and watching the identical failures; and the
-  skipped tests are the untracked-archive guards. This follows the repo's own
+  skips are environmental too, not archive guards: `mknod` is not permitted
+  in this sandbox, `vitest` cannot be installed, and one probe is
+  interpreter-dependent. Round-5 review measured 7 where this claim said
+  otherwise — and found the reason: a broad `git add -A docs/` in the
+  round-4 commit had swept the seven previously-untracked
+  `sprint_state.archive-*.md` files into the branch, which is an OWNER
+  decision (it changes what CI collects) and was never made. Those files
+  have been un-tracked again; the branch now carries the same five
+  archives as main. This follows the repo's own
   rule — prefer dropping an unguardable hardcoded count over letting it drift —
   which three rounds of chasing the number should have applied the first time.
 - The exit code should stay as it is. A DONE-with-unrun-work already exits 1, same as a clean DONE; changing exit semantics is a separate contract change and is out of scope.

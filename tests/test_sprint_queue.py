@@ -3436,6 +3436,41 @@ class TestUnrecognisedPhaseIsReported:
         assert "annotated" not in dep["detail"]
         assert dep["detail"] == "waiting on ISSUE-001"
 
+    @pytest.mark.parametrize("cell", [
+        "reviewed — ROLLED BACK, do not ship",
+        "backlog (blocked — do NOT auto-dispatch)",
+        "implemented — PR reverted, do not review",
+    ])
+    def test_the_message_does_not_tell_an_agent_to_strip_a_WARNING(
+        self, tmp_path, capsys, cell
+    ):
+        """Replay the remediation, as this repo's own rule requires.
+
+        Each cell carries an annotation that says the OPPOSITE of its keyword.
+        Round-5 review measured what following "remove the annotation" does to
+        them: SHIP, PIPELINE and REVIEW respectively, on work explicitly marked
+        not to be dispatched. The message must therefore contain no instruction
+        to strip it — only the condition, the consequence, and a warning.
+        """
+        rows = [
+            ("ISSUE-001", "active", "1", "—", "shipped"),
+            ("ISSUE-002", "active", "0", "—", cell),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="backlog"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows, board)
+        detail = next(e["detail"] for e in out["excluded"]
+                      if e["issue"] == "ISSUE-002")
+        for imperative in ("remove the annotation", "strip the annotation",
+                           "delete the annotation", "fix the Phase cell"):
+            assert imperative not in detail, (
+                f"{imperative!r} applied to {cell!r} dispatches work marked "
+                "not to be dispatched"
+            )
+        assert "opposite of its keyword" in detail
+
     def test_a_shipped_row_is_not_reported(self, tmp_path, capsys):
         """`shipped` matches no dispatch branch either, and MUST stay silent.
 
@@ -3537,6 +3572,20 @@ class TestUnrecognisedPhaseIsReported:
         )
         assert "a real phase" in detail
         assert "annotation" in detail
+        # Round-5 review: the first version of THIS message ended "remove the
+        # annotation, keeping any note in Last Error instead", added in the very
+        # commit that removed the identical imperative from the dependency
+        # note. Replayed, it turns `reviewed — ROLLED BACK, do not ship` into
+        # SHIP and `backlog (blocked — do NOT auto-dispatch)` — this module's
+        # own example of why dispatch matches exactly — into PIPELINE. An
+        # engine that cannot tell bookkeeping from a warning must not prescribe
+        # the edit, because the consumer executes what it reads.
+        assert "remove the annotation" not in detail
+        assert "Last Error" not in detail, (
+            "Last Error is parsed and read by nothing; directing a note there "
+            "preserves nothing"
+        )
+        assert "Read the cell before changing it" in detail
 
     #: The terminal phase heads, written out INDEPENDENTLY of the module.
     #: Deliberately not `sq._TERMINAL_PHASES`: a test that calls the predicate

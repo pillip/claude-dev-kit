@@ -662,8 +662,8 @@ are read by `scripts/sprint_queue.py` rather than by humans alone:
   it cannot drift upward as the roster grows. Work registered mid-sprint lands
   above it and is reported (`unrostered`, and `stranded` on a `DONE`) but never
   dispatched. See the `KIT_SPRINT_DISPATCH_ABOVE_WATERMARK` entry below.
-- On a `DONE`, `next-action` also emits **`excluded`** (ISSUE-127) when rostered
-  issues never ran — `{issue, cause, detail}` each, where `cause` is `manual`
+- `next-action` also emits **`excluded`** (ISSUE-127) whenever rostered issues
+  never ran — `{issue, cause, detail}` each, where `cause` is `manual`
   (a person must do it), `unresolved-dependency` (the `detail` names the
   blocker), or `unrecognised-phase` (the row's `Phase` cell matches no known
   phase, so it was invisible to dispatch and to escalation alike). This is the
