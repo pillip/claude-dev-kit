@@ -3251,6 +3251,89 @@ class TestUnrecognisedPhaseIsReported:
             if e["cause"] == "unrecognised-phase"
         ], f"{cell!r} was wrongly reported as unrecognised"
 
+    @pytest.mark.parametrize("cell", [
+        "shipped (merged in PR #42)",
+        "shipped — squashed as c8d457b",
+        "shipped, registry finalised",
+        "shipped\t(2026-12-20)",
+    ])
+    def test_an_ANNOTATED_terminal_phase_is_not_reported(
+        self, tmp_path, capsys, cell
+    ):
+        """The OVER-FIRE direction, which the first version of this branch got
+        wrong and which no test caught.
+
+        Round-2 independent review measured it: a row reading
+        `shipped (merged in PR #42)` was reported as "never ran … NOT shipped,
+        waiting or dropped", `main` gets that input RIGHT, and the sprint skill
+        turns the key into "do NOT report a clean sprint" — so a 100%-complete
+        sprint could no longer be closed. A mutation narrowing the guard
+        survived all 530 tests at the time, because every existing test pinned
+        the under-fire direction only.
+
+        Annotated cells are not hypothetical: this repo's own archived sprint
+        states contain them, which is also what exposed the original drop.
+
+        This is the direction the repo's rule forbids outright — a control may
+        license a false pass inside a stated boundary, and may NEVER block
+        legitimate work — so it is pinned on four annotation styles rather than
+        one.
+        """
+        rows = [
+            ("ISSUE-001", "done", "0", "—", cell),
+            ("ISSUE-002", "done", "0", "—", "shipped"),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="done"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows, board)
+        assert "excluded" not in out, (
+            f"{cell!r} is a finished row and must not be reported as unrun"
+        )
+        assert out["reason"] == "All issues are shipped, waiting, or dropped"
+
+    def test_a_lookalike_phase_is_still_reported(self, tmp_path, capsys):
+        """The terminal-prefix match must not become a substring match.
+
+        `shippedfoo` is not `shipped`, and admitting it would let any cell
+        beginning with those seven characters escape the report — turning the
+        over-fire fix into a new under-fire.
+        """
+        rows = [
+            ("ISSUE-001", "active", "1", "—", "shipped"),
+            ("ISSUE-002", "active", "0", "—", "shippedfoo"),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="backlog"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows, board)
+        assert [e["issue"] for e in out["excluded"]] == ["ISSUE-002"]
+
+    def test_a_duplicate_row_is_judged_on_its_own_terms(
+        self, tmp_path, capsys
+    ):
+        """Exhaustiveness is per-ROW, not per-ID (round-2 review, F4).
+
+        The first version guarded on `issue_id not in resolved_issues`, so one
+        terminal row immunised every other row carrying the same id and a
+        duplicate fell through silently — the exact defect this branch exists
+        to close, re-created by the fix for it.
+        """
+        rows = [
+            ("ISSUE-001", "done", "1", "—", "shipped"),
+            ("ISSUE-050", "waiting", "0", "—", "backlog"),
+            ("ISSUE-050", "active", "0", "—", "blocked on vendor"),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="050", status="backlog"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows, board)
+        assert [e["issue"] for e in out.get("excluded", [])] == ["ISSUE-050"]
+        assert "All issues are shipped, waiting, or dropped" not in out["reason"]
+
     def test_a_shipped_row_is_not_reported(self, tmp_path, capsys):
         """`shipped` matches no dispatch branch either, and MUST stay silent.
 
@@ -3423,7 +3506,105 @@ class TestTheExclusionEchoIsBounded:
     ])
     def test_the_cap_never_touches_an_admissible_id(self, issue_id):
         """The bound must not be able to block or garble legitimate work."""
-        assert sq._truncate_value(issue_id) == issue_id
+        assert sq._cap_value(issue_id) == issue_id
+
+    def test_the_structured_id_is_capped_but_never_REWRITTEN(
+        self, tmp_path, capsys
+    ):
+        """Round-2 review, F3: the first fix capped the id with the SANITISER.
+
+        `_truncate_value` also strips square brackets, which is correct for
+        `reason` — that channel carries bracketed engine sentinels an untrusted
+        echo must not be able to spell — and wrong for the structured field
+        that NAMES a row. A roster cell `[ISSUE-002]` was reported as
+        `ISSUE-002`: an id matching no row in that roster, and had a real
+        `ISSUE-002` row existed, the agent told to "fix the Phase cell" would
+        have been sent to the wrong one.
+        """
+        rows = [
+            "| ISSUE-001 | done | 1 | - | shipped |\n",
+            "| [ISSUE-002] | active | 0 | - | blocked |\n",
+        ]
+        board = _make_issue(num="001", status="done")
+        out = self._run(tmp_path, capsys, rows, board)
+        assert [e["issue"] for e in out["excluded"]] == ["[ISSUE-002]"], (
+            "the structured id must name the roster cell verbatim"
+        )
+
+    def test_the_reason_echo_still_sanitises(self, tmp_path, capsys):
+        """The other half of F3: `reason` must KEEP stripping brackets.
+
+        Splitting the two helpers must not quietly disarm the sanitiser on the
+        channel it was added for. The engine marks its own signals with
+        bracketed sentinels, so an id echoed into `reason` must not be able to
+        spell a lookalike beside them.
+        """
+        rows = [
+            "| ISSUE-001 | done | 1 | - | shipped |\n",
+            "| [dispatch: ENABLED] | active | 0 | - | blocked |\n",
+        ]
+        board = _make_issue(num="001", status="done")
+        out = self._run(tmp_path, capsys, rows, board)
+        assert "[dispatch: ENABLED]" not in out["reason"]
+        assert "dispatch: ENABLED" in out["reason"], (
+            "control: the value IS echoed — only its brackets are removed"
+        )
+
+    def test_an_unknown_cause_still_appears_in_the_reason(self):
+        """Round-2 review, F5: the phrasing table must not BE the vocabulary.
+
+        `choose_action` used a hand-written tuple of causes as the only source
+        for grouping, so a cause added to `compute_queues` and not added there
+        produced an exact count beside an EMPTY enumeration, with no error. A
+        count is not a set, so the set must not be able to silently empty
+        itself.
+        """
+        result = sq.choose_action(
+            {"ship_ready": [], "review_ready": [], "implement_ready": [],
+             "in_flight": []},
+            3,
+            [{"issue": "ISSUE-009", "cause": "some-future-cause",
+              "detail": "x"}],
+        )
+        assert result["action"] == "DONE"
+        assert "ISSUE-009" in result["reason"]
+        assert "some-future-cause" in result["reason"]
+
+    def test_the_key_rides_every_action_not_only_done(
+        self, tmp_path, capsys
+    ):
+        """Round-2 review, F2: a DONE-only key reported nothing on a sprint
+        that ends by exhausting `--max-iterations`, and the disclosed
+        remediation ("run `next-action` once more") was measured FALSE —
+        re-running does not change the state, so the second run is identical.
+
+        Closed rather than disclosed: the key now rides every action. This is
+        the reviewer's own reproduction — one dispatchable issue, one Manual,
+        and one depending on the Manual, which yields PIPELINE forever.
+        """
+        rows = [(f"ISSUE-{n:03d}", "active", "0", "—", "backlog")
+                for n in (1, 2, 3)]
+        board = "\n".join([
+            _make_issue(num="001", status="backlog"),
+            _make_issue(num="002", status="backlog", manual="true"),
+            _make_issue(num="003", status="backlog", depends_on="ISSUE-002"),
+        ])
+        sprint = tmp_path / "sprint_state.md"
+        sprint.write_text(_make_sprint_state(rows, watermark="ISSUE-003"))
+        issues = tmp_path / "issues.md"
+        issues.write_text(board)
+        sq.main([
+            "next-action", "--sprint-state", str(sprint),
+            "--issues", str(issues), "--max-parallel", "3",
+            "--no-check-merged",
+        ])
+        out = json.loads(capsys.readouterr().out)
+        assert out["action"] == "PIPELINE"
+        assert out["targets"] == ["ISSUE-001"]
+        assert [(e["issue"], e["cause"]) for e in out["excluded"]] == [
+            ("ISSUE-002", "manual"),
+            ("ISSUE-003", "unresolved-dependency"),
+        ]
 
     def test_a_long_dependency_list_is_capped_with_the_count_kept_exact(
         self, tmp_path, capsys

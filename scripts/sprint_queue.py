@@ -514,6 +514,12 @@ def ship_merge_decision(pr_ref, *, merge_state_fn=None):
 # generator in this repo emits.
 _ROSTER_ID_RE = re.compile(r"ISSUE-([0-9]{1,9})")
 
+# ISSUE-127 (round-2 review): a phase cell whose leading token is a terminal
+# phase is terminal for REPORTING, annotation and all. Used ONLY by
+# `_row_is_terminal`; dependency resolution keeps its exact match. The negative
+# lookahead stops `shippedfoo` matching; the parser lowercases and strips first.
+_TERMINAL_PHASE_RE = re.compile(r"shipped(?![a-z0-9])")
+
 # Board ``Status`` comparisons below are deliberately EXACT, not prefix matches.
 # Real issues.md entries do annotate the field (this repo carries
 # ``drop (superseded by ISSUE-033, 2026-07-16)``), and tolerating the annotation
@@ -632,6 +638,24 @@ def _truncate_value(value: str) -> str:
     """
     cleaned = value.replace("[", "").replace("]", "")
     return cleaned if len(cleaned) <= 40 else cleaned[:40] + "…"
+
+
+def _cap_value(value: str) -> str:
+    """Cap an untrusted value WITHOUT rewriting it. 40 chars + an ellipsis.
+
+    `_truncate_value` also strips square brackets, which is right for `reason`
+    — that channel carries bracketed engine sentinels an echo must not be able
+    to spell — and wrong for a structured field that NAMES a row. Measured in
+    the PR #173 round-2 review: a roster cell `[ISSUE-002]` was reported as
+    `ISSUE-002`, which names no row in that roster and, had a real `ISSUE-002`
+    row existed, would have pointed the agent at the wrong one. The caller is
+    told to go fix the cell, so the cell's identity is the payload.
+
+    Truncation can still make two over-long ids collide. That is accepted and
+    bounded: see `_exclude`, which states why no admissible id reaches this
+    path at all.
+    """
+    return value if len(value) <= 40 else value[:40] + "…"
 
 
 # ISSUE-128: the sprint's declared scope. The bullet/emphasis alphabet is the
@@ -1168,6 +1192,37 @@ def compute_queues(
     excluded: list[dict[str, str]] = []
     in_flight: list[str] = []
 
+    def _row_is_terminal(row: dict[str, str]) -> bool:
+        """Is this ROW finished? For REPORTING only — never for dispatch.
+
+        Deliberately separate from `resolved_issues`, which gates dependency
+        resolution and which ISSUE-068 made an EXACT match on purpose: an
+        annotation usually says the opposite of its keyword, so
+        `done (security sign-off still pending)` must not resolve a dependency.
+        That reasoning is about an admission filter, where failing closed is the
+        safe side. Reporting is the other direction — failing closed there means
+        telling an orchestrator that finished work "never ran", and the skill
+        turns that into "do NOT report a clean sprint", so a complete sprint can
+        no longer be closed.
+
+        Measured in the PR #173 round-2 review: a row reading
+        `shipped (merged in PR #42)` was reported as never run, and main gets
+        that input RIGHT. Annotated cells are not hypothetical — this repo's own
+        archived sprint states contain them.
+
+        So: a phase whose leading token is a terminal phase is terminal here,
+        with the annotation ignored. `(?![a-z0-9])` keeps `shippedfoo` out; the
+        parser has already lowercased and stripped the cell.
+
+        Keyed on the ROW, not the issue id. The previous guard asked whether the
+        ID appeared in `resolved_issues`, so one terminal row immunised every
+        other row carrying the same id, and a duplicate row fell through
+        silently — the exact defect this branch exists to close (F4).
+        """
+        if row["status"] in resolved_statuses:
+            return True
+        return bool(_TERMINAL_PHASE_RE.match(row["phase"]))
+
     def _exclude(issue_id: str, cause: str, detail: str) -> None:
         """Record one exclusion, with the echoed id capped.
 
@@ -1178,16 +1233,24 @@ def compute_queues(
         entirely attributable to this change — main emits 91 B on the same
         input, because main silently drops all 60, which is the defect.
 
-        The cap cannot clip a legitimate id. `_ROSTER_ID_RE` admits at most 9
-        digits, so the longest admissible id is `ISSUE-999999999` — 15
-        characters, against `_truncate_value`'s 40. Only ids that already
-        exceed this module's own admission bound are touched, which is why
-        bounding here does not block legitimate work. Two over-long ids can
-        collide after truncation; both are already inadmissible, and the
-        `detail` sends the reader to the roster cell either way.
+        The cap cannot clip a legitimate id: the canonical form is `ISSUE-` plus
+        at most 9 digits (`_ROSTER_ID_RE`), so 15 characters against a cap of
+        40. Note what that argument does NOT rest on — `parse_sprint_table`
+        takes cell 0 VERBATIM and never applies `_ROSTER_ID_RE`, which is
+        exactly why 4309-character ids reached this output in the first place.
+        An earlier version of this docstring claimed only ids "exceeding this
+        module's own admission bound" are touched, which was false about this
+        path; the conclusion survives because no canonical id is long enough to
+        clip, not because anything upstream enforces it.
+
+        `_cap_value`, not `_truncate_value`: the latter also strips square
+        brackets, and rewriting the id a reader is told to go fix is a defect in
+        its own right (round-2 review, F3). Two over-long ids can still collide
+        after capping; both are already non-canonical, and the `detail` sends
+        the reader to the roster cell either way.
         """
         excluded.append({
-            "issue": _truncate_value(issue_id),
+            "issue": _cap_value(issue_id),
             "cause": cause,
             "detail": detail,
         })
@@ -1265,7 +1328,7 @@ def compute_queues(
                 )
                 continue
             implement_ready.append(issue_id)
-        elif issue_id not in resolved_issues:
+        elif not _row_is_terminal(row):
             # F1 from the PR #173 review, and the reason this branch is not
             # defensive padding. The four branches above handle `reviewed`,
             # `implemented`, the three IN_FLIGHT phases and `backlog`. ANY
@@ -1287,10 +1350,13 @@ def compute_queues(
             # `in_flight -> STUCK -> attempts >= 3` escalation, so its Attempts
             # counter never moves and no human is ever told.
             #
-            # Resolved rows are excepted because `shipped` is terminal and is
-            # SUPPOSED to match nothing here — reporting those would make the
-            # key fire on every completed issue, which is the "noise a reader
-            # learns to skip" failure the omit-when-empty rule guards against.
+            # Terminal rows are excepted because `shipped` is SUPPOSED to match
+            # nothing here — reporting those would make the key fire on every
+            # completed issue, the "noise a reader learns to skip" failure the
+            # omit-when-empty rule guards against. `_row_is_terminal` is why
+            # that exception survives an ANNOTATED terminal cell, which the
+            # first version of this branch got wrong in the forbidden
+            # direction; read its docstring before narrowing it.
             _exclude(
                 issue_id,
                 "unrecognised-phase",
@@ -1464,15 +1530,27 @@ def choose_action(
             shown.append(f"and {len(ids) - 5} more")
         return ", ".join(shown)
 
+    # The phrasing table is a CONVENIENCE, not the vocabulary. Grouping walks
+    # the causes actually present, so a cause added to `compute_queues` and not
+    # added here still appears — under its own slug rather than prose. The
+    # round-2 review measured the alternative: with a hand-written tuple as the
+    # only source, renaming or adding a cause produced an exact count beside an
+    # EMPTY enumeration and no error. A count is not a set, so the set must not
+    # be able to silently empty itself.
+    phrasing = {
+        "manual": "need a person",
+        "unresolved-dependency": "waiting on another issue",
+        "unrecognised-phase": "carry an unrecognised Phase",
+    }
+    grouped: dict[str, list[str]] = {}
+    for entry in excluded:
+        grouped.setdefault(entry["cause"], []).append(entry["issue"])
     parts = []
-    for cause, phrasing in (
-        ("manual", "need a person"),
-        ("unresolved-dependency", "waiting on another issue"),
-        ("unrecognised-phase", "carry an unrecognised Phase"),
-    ):
-        ids = [e["issue"] for e in excluded if e["cause"] == cause]
-        if ids:
-            parts.append(f"{len(ids)} {phrasing} ({_listed(ids)})")
+    for cause, ids in grouped.items():
+        parts.append(
+            f"{len(ids)} {phrasing.get(cause, f'have cause {cause}')} "
+            f"({_listed(ids)})"
+        )
     return {
         "action": "DONE",
         "targets": [],
@@ -1481,7 +1559,6 @@ def choose_action(
             f"never ran: {'; '.join(parts)}. They are NOT shipped, waiting or "
             "dropped — see `excluded` for the cause of each."
         ),
-        "excluded": excluded,
     }
 
 
@@ -1750,6 +1827,26 @@ def cmd_next_action(args: argparse.Namespace) -> int:
         ]
 
     result = choose_action(queues, args.max_parallel, excluded_rows)
+
+    # ISSUE-127 round-2 review, F2. The key used to be emitted on DONE only,
+    # and the skill disclosed that boundary with a remediation — "run
+    # `next-action` once more at close" — which the reviewer measured as FALSE:
+    # re-running does not change the state, so the second run returns the same
+    # non-DONE action and the same absent key. A sprint that ends by exhausting
+    # `--max-iterations`, or that parks on STUCK, therefore reported its
+    # undispatched rostered work NOWHERE.
+    #
+    # Disclosing a boundary whose stated workaround does not work is worse than
+    # having no workaround, so the boundary is CLOSED instead: the key is
+    # attached to every action, still omitted when empty. The `reason` rewrite
+    # stays DONE-only, because "All issues are shipped, waiting, or dropped" is
+    # the only sentence that was actively false.
+    #
+    # This cannot fire on a quiet run: `excluded_rows` is empty whenever no
+    # rostered row was skipped, which is what keeps every `reason` byte-pin and
+    # the complete-sprint byte-identity intact.
+    if excluded_rows:
+        result["excluded"] = excluded_rows
 
     # ISSUE-068: annotate the result whenever unrostered Board issues exist.
     # Without them, the output stays byte-identical to the legacy behavior.

@@ -5,6 +5,62 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+### Added
+
+- **A `DONE` names the rostered work it never dispatched** (ISSUE-127, PR #173)
+  — `scripts/sprint_queue.py` emits `excluded`, a list of
+  `{issue, cause, detail}`, on every action whenever a rostered row was
+  skipped.
+
+  **Why it exists, measured.** `compute_queues` had two silent `continue`s —
+  `Manual: true` and an unresolved `Depends-On` — so a rostered issue could sit
+  out every iteration while the run reported `DONE / "All issues are shipped,
+  waiting, or dropped"`. On a 35-issue roster: 10 iterations, 26 shipped,
+  **9 never dispatched**, no key naming any of them. Two manual issues stranded
+  seven automated ones through a dependency chain. The watermark path has
+  reported its equivalent as `unrostered`/`stranded` since ISSUE-068/069, so
+  this restores a symmetry rather than adding a control.
+
+  Two rounds of independent review found three more defects, all in the
+  reporting itself. A `Phase` cell matching none of the handled classes fell
+  through every branch — reproduced on a tracked archive in this repo — and
+  also escaped `in_flight -> STUCK -> attempts >= 3`, so nothing surfaced it;
+  it is now a third cause, `unrecognised-phase`. Closing that opened the
+  opposite defect: an ANNOTATED terminal cell (`shipped (merged in PR #42)`)
+  was reported as never run, which would have stopped a complete sprint being
+  closed, so terminality for REPORTING is now separate from the exact match
+  that gates dependency resolution. And the key was first emitted on DONE only,
+  disclosed with a workaround that does not work — re-running `next-action`
+  cannot change the state — so the boundary was closed instead of disclosed.
+
+  Every echoed value is bounded (`reason` 258,701 -> 389 B measured), with
+  counts kept exact and the full set recoverable from the key. The key is
+  omitted when empty, so a sprint that skipped nothing is byte-identical to
+  before.
+
+- **The sprint's `Scope:` is part of the `## Meta` schema** (ISSUE-128,
+  PR #172) — `scripts/sprint_queue.py` parses a one-line `Scope:` field and
+  `validate` reports its `state` as `declared`, `absent`, `unusable`, or
+  `not-running`, so a sprint says what it is FOR in the file the loop already
+  reads.
+
+  **Why it exists.** 8 of 12 archived sprints already declared a theme in prose
+  — the unit was never too small, it just had no schema slot and therefore no
+  consumer. The field is OPTIONAL and its absence is reported, never refused:
+  the governing rule is that a declaration may license a false pass inside a
+  stated boundary and may never block legitimate work, and refusing a
+  scope-less sprint would have blocked every sprint that predates the field.
+
+  **Known cost, accepted and disclosed.** The parser is line-based, so a
+  `Scope:` inside a fenced code block reads as declared. Smuggling past a
+  line-based reader via U+2028-class separators IS refused, and the echoed
+  value goes through `_truncate_value` so it cannot spell a sentinel into
+  agent-consumed output.
+
+  `next-action` omits the key when the sprint declares nothing, because several
+  watermark pins assert that command's output by full-dict equality and a
+  field whose absence does not change behaviour must not change the shape.
+
 ## 0.8.0 — 2026-12-12
 
 ### Added

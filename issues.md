@@ -7872,7 +7872,7 @@ A `DONE` verdict either means every rostered issue reached a terminal state, or 
 - The `reason` string is consumed by the sprint skill's step 5 routing. Changing its wording is part of the fix, not incidental — "All issues are shipped, waiting, or dropped" is the false claim.
 - A Manual issue is excluded by design (`agents`/the loop cannot do it); the fix is to say so, not to dispatch it. Keep that distinction visible in the message or the next reader will try to make Manual issues run.
 - **Measured on implementation**: the two keys needed a POPULATION split, not just distinct names. `augment_roster_from_board` synthesises a row per discovered Board issue before `compute_queues` runs, so a blocked discovered issue was recorded as `excluded` as well — one issue reported twice under two cause vocabularies. `cmd_next_action` now drops exactly the ids `stranded` already carries; nothing is silenced, because on a DONE every unrostered id is named in `stranded` AND in `reason`. Caught by `test_done_annotated_with_stranded_discovered_issue`, a deliberate byte-pin, not by inspection.
-- **Measured on implementation**: adding `excluded` to `compute_queues`' return broke `diagnose_carry_forward_gaps` with `TypeError: unhashable type: 'dict'` — it flattened `queues.values()`, which now contains dicts. Fixed by enumerating the four queue keys, with the contract stated in the docstring and pinned by a test, so the next consumer is not caught by it.
+- **Measured on implementation**: adding `excluded` to `compute_queues`' return broke `diagnose_carry_forward_gaps` with `TypeError: unhashable type: 'dict'` — it flattened `queues.values()`, which now contains dicts. First 'fixed' by enumerating the four queue keys — which omitted `finalize_ready` and silently NARROWED the function's input contract, found by round-2 review (F3). Really fixed by returning `(queues, excluded)` so the mapping is homogeneous and the `.values()` flatten is correct for any queue added later, pinned over every queue key including caller-set ones. The hand-enumeration is gone; this note previously claimed it was the fix and contradicted itself twenty lines later, which is the registry drift the SSOT rule exists to prevent.
 - **Round-1 independent review returned REWORK** (PR #173), two Highs. Both were
   in reporting written the same session, which is where this repo's Highs keep
   landing. (1) A `Phase` cell matching none of the handled classes fell through
@@ -7917,11 +7917,15 @@ A `DONE` verdict either means every rostered issue reached a terminal state, or 
 - The exit code should stay as it is. A DONE-with-unrun-work already exits 1, same as a clean DONE; changing exit semantics is a separate contract change and is out of scope.
 
 #### Tests
-- [ ] One test per exclusion cause: Manual-excluded and dependency-excluded, each asserting the id appears with its cause.
-- [ ] The 35-issue regression fixture at the 26-shipped state, asserting the exact nine-id set.
-- [ ] The negative: a genuinely complete roster produces no new key (or an empty one) and byte-identical output otherwise.
-- [ ] A roster mixing both causes, asserting the two are distinguishable.
-- [ ] Mutation: dropping either report, and making the report fire on a complete sprint, each fail.
+- [x] One test per exclusion cause: Manual-excluded and dependency-excluded, each asserting the id appears with its cause.
+- [x] The 35-issue regression fixture at the 26-shipped state, asserting the exact nine-id set.
+- [x] The negative: a genuinely complete roster produces no new key (or an empty one) and byte-identical output otherwise.
+- [x] A roster mixing both causes, asserting the two are distinguishable.
+- [x] Mutation: dropping either report, and making the report fire on a complete sprint, each fail.
+- [x] The OVER-FIRE direction: an annotated terminal cell (`shipped (merged in PR #42)`) must NOT be reported — four annotation styles, plus a `shippedfoo` lookalike that must still be reported, plus a duplicate-row case proving exhaustiveness is per-ROW not per-ID. Added after round-2 review measured a guard-narrowing mutation surviving all 530 tests.
+- [x] The structured `issue` field is capped but never REWRITTEN (a `[ISSUE-002]` cell stays `[ISSUE-002]`), while the `reason` echo still strips brackets.
+- [x] An unknown cause still appears in `reason` rather than emptying the enumeration.
+- [x] The key rides a non-DONE action, pinned on the reviewer's own PIPELINE reproduction.
 
 #### Rollback
 `git revert`. Reverting restores a `DONE` that can silently cover undispatched work; nothing at runtime depends on the new key, so the revert is safe and only the visibility is lost.
