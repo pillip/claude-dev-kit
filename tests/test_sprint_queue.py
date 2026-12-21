@@ -3145,12 +3145,20 @@ class TestUndispatchedWorkIsReported:
         assert {iid for q in queues.values() for iid in q} == set()
 
 
-#: The two `skills/sprint/SKILL.md` bullets that tell the agent what to DO
-#: about `excluded`, pinned verbatim. See
+#: The two `skills/sprint/SKILL.md` BLOCKS that tell the agent what to do
+#: about `excluded`, pinned as whole blank-line-delimited paragraphs and
+#: located by an anchor OUTSIDE each block. Lines are stripped, so
+#: indentation changes are tolerated and content changes are not. See
 #: `test_the_SKILL_does_not_tell_the_agent_to_edit_the_cell_either`.
-STEP_4C_BULLET = "- If action = **DONE** → if the output carries a `stranded` list **or an `excluded` list**, do NOT report a clean sprint: carry those IDs into the step 6 report as registered-but-unrun issues. Then **go to step 5.** The two name different populations and are not interchangeable — `stranded` is Board-registered work that was never in this sprint's roster, `excluded` is work that WAS in the roster and still never ran. An `excluded` entry carries its own `cause`: `manual` means a person has to do it and no iteration ever could, `unresolved-dependency` means it was waiting on another issue and the `detail` names which one, and `unrecognised-phase` means the row's `Phase` cell is not a phase the queue knows — that row was invisible to dispatch and to escalation alike, so no later verdict about this sprint can be trusted until it is accounted for. **Do not edit the cell on this instruction alone**: read it first, because an annotation often says the opposite of its keyword (`reviewed — ROLLED BACK, do not ship` becomes a SHIP target the moment the annotation is removed). Reporting the row as unrun satisfies steps 5 and 6 without any edit at all. Only the cell's LEADING WORD is read, with decoration stripped, so `shipped (merged in PR #42)`, `**shipped**` and `✅ shipped` all count as finished and are not reported. An `unrecognised-phase` entry means one of two things and its `detail` says which: the leading word is a real phase but the cell is ANNOTATED, and dispatch matches the cell exactly — so the annotation is what made the row invisible; or the leading word is not a phase at all. Do not assume the second: the first is the common case and it is the one this repo's own archived sprint states produce."
+ROUTING_BLOCK = ["- If action = **DONE** → if the output carries a `stranded` list **or an `excluded` list**, do NOT report a clean sprint: carry those IDs into the step 6 report as registered-but-unrun issues. Then **go to step 5.** The two name different populations and are not interchangeable — `stranded` is Board-registered work that was never in this sprint's roster, `excluded` is work that WAS in the roster and still never ran. An `excluded` entry carries its own `cause`: `manual` means a person has to do it and no iteration ever could, `unresolved-dependency` means it was waiting on another issue and the `detail` names which one, and `unrecognised-phase` means the row's `Phase` cell is not a phase the queue knows — that row was invisible to dispatch and to escalation alike, so no later verdict about this sprint can be trusted until it is accounted for. **Do not edit the cell on this instruction alone**: read it first, because an annotation often says the opposite of its keyword (`reviewed — ROLLED BACK, do not ship` becomes a SHIP target the moment the annotation is removed). Reporting the row as unrun satisfies steps 5 and 6 without any edit at all. Only the cell's LEADING WORD is read, with decoration stripped, so `shipped (merged in PR #42)`, `**shipped**` and `✅ shipped` all count as finished and are not reported. An `unrecognised-phase` entry means one of two things and its `detail` says which: the leading word is a real phase but the cell is ANNOTATED, and dispatch matches the cell exactly — so the annotation is what made the row invisible; or the leading word is not a phase at all. Do not assume the second: the first is the common case and it is the one this repo's own archived sprint states produce.", '- If action = **STUCK** → Log warning with the `reason`. Increment attempt counts for stuck issues in sprint_state.md. If attempts ≥ 3, escalate. Otherwise continue to next iteration.', '- If action = **PIPELINE**, **SHIP**, **REVIEW**, or **FINALIZE** → proceed to step 4d with the action and targets from the script output. A target that also appears in `unrostered` has no Issue Progress row yet — see the unrostered-target note in step 4d.']
 
-STEP_6_BULLET = '   - **Rostered but never dispatched** — the `excluded` entries from the final `next-action` output: issues that WERE in this sprint\'s roster and never ran. The key rides every action, so the final output carries it whether the sprint ended on `DONE` or by exhausting `--max-iterations`. Report each with its `cause`, because the three send the reader somewhere different: a `manual` issue needs a person (no future iteration will ever pick it up, so the sprint is not "nearly done" — it is blocked on a human), an `unresolved-dependency` issue names the blocker in its `detail`, and an `unrecognised-phase` row has a `Phase` cell that dispatch could not read — either because its leading word is not a phase, or, more commonly, because the cell ANNOTATES a real phase and dispatch matches the cell exactly. Read the `detail`, which says which. A cell annotating a FINISHED phase (`shipped (merged in PR #42)`, `**shipped**`) is read as finished and is never reported. A manual issue at the head of a chain silently strands everything behind it, so report the chain together rather than as unrelated line items.'
+REPORT_BLOCK = ['6) Report sprint results to user:', '- Issues shipped (completed)', '- Issues stuck in pipeline (implemented/reviewed but not shipped) — flagged as **INCOMPLETE**', '- Issues escalated (3+ failures)', '- Issues waiting (blocked/deferred)', '- New issues discovered during sprint', '- **Registered but never run** — the `stranded` IDs from the final `next-action` output: in `issues.md` backlog, never rostered, and not dispatchable (usually an unresolved `Depends-On`)', '- **Rostered but never dispatched** — the `excluded` entries from the final `next-action` output: issues that WERE in this sprint\'s roster and never ran. The key rides every action, so the final output carries it whether the sprint ended on `DONE` or by exhausting `--max-iterations`. Report each with its `cause`, because the three send the reader somewhere different: a `manual` issue needs a person (no future iteration will ever pick it up, so the sprint is not "nearly done" — it is blocked on a human), an `unresolved-dependency` issue names the blocker in its `detail`, and an `unrecognised-phase` row has a `Phase` cell that dispatch could not read — either because its leading word is not a phase, or, more commonly, because the cell ANNOTATES a real phase and dispatch matches the cell exactly. Read the `detail`, which says which. A cell annotating a FINISHED phase (`shipped (merged in PR #42)`, `**shipped**`) is read as finished and is never reported. A manual issue at the head of a chain silently strands everything behind it, so report the chain together rather than as unrelated line items.']
+
+#: Anchors used to LOCATE each block. Each must occur exactly once and sit
+#: outside the block it locates, so the block's own content cannot move or
+#: duplicate the thing that finds it.
+ROUTING_ANCHOR = "**IMPORTANT**: Do NOT manually compute queues"
+REPORT_ANCHOR = "6) Report sprint results to user:"
 
 
 # ── TestUnrecognisedPhaseIsReported (PR #173 review, F1) ────────────
@@ -3463,10 +3471,19 @@ class TestUnrecognisedPhaseIsReported:
         "abandoned — DO NOT RESUME",
         "reverted — do not re-ship",
         "on hold — do not dispatch",
-        # The two slots the pin never reached: `_cap_value`'s truncation
-        # branch, and the `(empty)`/`(nothing)` substitutions. `or "(empty)"`
-        # was pinned by NOTHING in the repository until these were added —
-        # round-10 review measured `or "(empty)" -> or ""` surviving the suite.
+        # The two slots the pin never reached. `or "(empty)"` and
+        # `{head or '(nothing)'}` were pinned by NOTHING in the repository
+        # until these were added — round-10 review measured both mutations
+        # surviving the suite, and both now fail on the `""` case.
+        #
+        # The 80-character case is weaker and round-11 review said so: it
+        # EXECUTES `_cap_value`'s truncation branch but cannot DETECT a change
+        # to it, because the expectation is rebuilt by calling the same
+        # function — two candidate sources that already agree. The truncation
+        # bound itself is pinned by
+        # `TestTheExclusionEchoIsBounded::test_a_pathological_phase_cell_is_capped`,
+        # which asserts a length independently. Kept here for the composition,
+        # not as the bound's guard.
         "blocked — " + "z" * 80,
         "",
     ])
@@ -3549,12 +3566,11 @@ class TestUnrecognisedPhaseIsReported:
         ), f"the warning must be the last thing said: {detail}"
         assert "never dispatched and never escalated" in detail
 
-        # The imperative blocklist
-        # that used to sit here are gone. Round-9 review established they
-        # were strictly subsumed — every mutation tripped the full-equality
-        # assert first, so they never got to speak — and ~25 lines whose
-        # only remaining value is a prettier failure message are not worth
-        # the reading cost. The full pin prints both strings when it trips.
+        # The six-string imperative blocklist that used to sit here is gone:
+        # a synonym walks straight past it, as round 7 measured. The suffix
+        # and clause asserts above are NOT gone — round-10 review refuted the
+        # "strictly subsumed" reasoning that had deleted them, and the
+        # measurement is recorded with them.
 
     def test_the_DONE_reason_is_pinned_in_full(self, tmp_path, capsys):
         """Round-8 review, (c): the `reason` had NO guard at all.
@@ -3649,69 +3665,74 @@ class TestUnrecognisedPhaseIsReported:
         alone is a defect of its own.
         """
         root = Path(__file__).resolve().parents[1]
-
-        # A blocklist is NOT the control here — round-8 review defeated the
-        # previous version of this test with one ordinary sentence appended to
-        # step 4c ("set the Phase cell to the bare keyword so the row becomes
-        # dispatchable again"), regenerated the skill, and watched the whole
-        # suite and the CI freshness gate pass. Measured harm: the row's
-        # `DONE`/`excluded` becomes `SHIP` on a cell reading
-        # `reviewed — ROLLED BACK, do not ship`.
-        #
-        # So the two bullets that tell the agent what to DO about `excluded` are
-        # pinned VERBATIM. Any sentence added to either — in any vocabulary —
-        # fails, because the bullet no longer matches. Editing them on purpose
-        # means editing this literal, which is exactly the human review step an
-        # agent-executed instruction deserves.
-        # (label, pinned line, expected previous line prefix, expected next)
-        pinned = (
-            ("step 4c routing", STEP_4C_BULLET,
-             "", "- If action = **STUCK**"),
-            ("step 6 report", STEP_6_BULLET,
-             "- **Registered but never run**", ""),
-        )
         for name in ("skills/sprint/SKILL.md", "skills/sprint/SKILL.md.tmpl"):
             path = root / name
             assert path.is_file(), name
             text = path.read_text(encoding="utf-8")
-            # POSITIONAL, not just present. Four guards have now been defeated
-            # in this series, each in one round, because each was a CONTENT
-            # predicate over free prose: a blocklist (round 7), a suffix pin
-            # (round 8), a containment pin (round 9), and a line-presence pin
-            # (round 10 — park a pristine copy of the bullet in an HTML comment
-            # at EOF and the live bullet is free to be rewritten in any
-            # vocabulary, measured passing the whole suite).
-            #
-            # So the pin is on the bullet's PLACE in the document, not on its
-            # existence anywhere in it: the line must occur EXACTLY ONCE (which
-            # kills the parked copy), and its immediate neighbours must be the
-            # expected structural ones (which kills any sentence inserted
-            # before or after it, in any wording, since an insertion displaces a
-            # neighbour). Together with the line equality that is already here,
-            # nothing can be added to or around either bullet without failing.
             lines = [line.strip() for line in text.splitlines()]
-            for label, bullet, prev_start, next_start in pinned:
-                occurrences = [k for k, line in enumerate(lines)
-                               if line == bullet.strip()]
-                assert len(occurrences) == 1, (
-                    f"{name}'s {label} bullet occurs {len(occurrences)} times. "
-                    "Exactly one is required: a second copy anywhere — including "
-                    "inside an HTML comment — would let the live bullet be "
-                    "rewritten while this pin still matched."
-                )
-                idx = occurrences[0]
-                before, after = lines[idx - 1], lines[idx + 1]
-                assert before.startswith(prev_start), (
-                    f"{name}'s {label} bullet has something new BEFORE it: "
-                    f"{before[:90]!r}. Read it for any instruction to normalise "
-                    "a Phase cell — an annotation often says the opposite of "
-                    "its keyword — then update this test's expectation."
-                )
-                assert after.startswith(next_start), (
-                    f"{name}'s {label} bullet has something new AFTER it: "
-                    f"{after[:90]!r}. Same question: is it an instruction to "
-                    "normalise a Phase cell?"
-                )
+
+            # BLOCK equality, located by an anchor OUTSIDE the block. Round-11
+        # review killed the previous "positional" guard three ways at once, and
+        # the root cause was that it located AN OCCURRENCE of a literal and then
+        # checked THAT occurrence's neighbours — the occurrence, the neighbours
+        # and their tails all being things the editor controls:
+        #
+        #  * `prev_start` for step 4c and `next_start` for step 6 were the empty
+        #    string, and `anything.startswith("")` is unconditionally True, so
+        #    half the neighbour asserts were dead code. A new bullet inserted
+        #    before the routing bullet, or after the report bullet, passed the
+        #    whole suite;
+        #  * rewriting the live bullet made the pristine literal occur exactly
+        #    ONCE — as the parked copy in an EOF comment — which satisfied the
+        #    occurrence count by means of the attack;
+        #  * the neighbour check matched a PREFIX, so an instruction appended to
+        #    a neighbour's tail passed.
+        #
+        # So: locate each block by a unique anchor that sits OUTSIDE it, take
+        # the whole blank-line-delimited paragraph, and compare it line-for-line
+        # against a pinned literal. Insertion anywhere in the block, deletion,
+        # reordering, and any edit to any line in it all fail; a parked copy is
+        # irrelevant because nothing searches for the literal. This is less code
+        # than the guard it replaces and it is the predicate the previous four
+        # attempts were approximating.
+        for label, anchor, expected, direction in (
+            ("step 4c action routing", ROUTING_ANCHOR, ROUTING_BLOCK, "before"),
+            ("step 6 sprint report", REPORT_ANCHOR, REPORT_BLOCK, "at"),
+        ):
+            hits = [k for k, line in enumerate(lines)
+                    if line.startswith(anchor) or line == anchor]
+            assert len(hits) == 1, (
+                f"{name}: the anchor {anchor!r} used to locate the {label} "
+                f"block occurs {len(hits)} times, so it cannot locate anything. "
+                "Pick a line that is unique and outside the block."
+            )
+            idx = hits[0]
+            if direction == "before":
+                end = idx - 1
+                while end >= 0 and lines[end] == "":
+                    end -= 1
+                start = end
+                while start > 0 and lines[start - 1] != "":
+                    start -= 1
+            else:
+                start = idx
+                end = start
+                while end + 1 < len(lines) and lines[end + 1] != "":
+                    end += 1
+                # `end` is bounded by `len(lines) - 1` above, so a block running
+                # to EOF asserts rather than raising IndexError (round-11 Low).
+            block = lines[start:end + 1]
+            assert block == expected, (
+                f"{name}'s {label} block has changed.\n"
+                "  This block tells the agent what to DO about `excluded`, so "
+                "any edit to it is reviewed by a human on purpose.\n"
+                "  Before updating the literal in this test, read every changed "
+                "line for an instruction to normalise a Phase cell: following "
+                "one turns a row reading `reviewed — ROLLED BACK, do not ship` "
+                "from a correctly-reported DONE/excluded into SHIP.\n"
+                f"  got  ({len(block)} lines): {block}\n"
+                f"  want ({len(expected)} lines): {expected}"
+            )
 
             # BOUNDARY, stated rather than denied. This scan is a HEURISTIC over
             # free prose, and round-10 review demonstrated what that means: 41
@@ -3730,7 +3751,11 @@ class TestUnrecognisedPhaseIsReported:
             # sufficiently novel phrasing will pass. That residual is accepted
             # and recorded here, not papered over.
             #
-            # Residual beyond this file: `agents/team-lead.md` legitimately says
+            # Residual beyond this file, named in full rather than partially:
+            # `docs/troubleshooting.md` carries a soft cell-edit instruction
+            # ("the cell needs a real phase name"), mitigated by its own
+            # adjacent "Read the annotation before deleting it" but unscanned;
+            # and `agents/team-lead.md` legitimately says
             # "update Phase to `implemented`" — correct instruction for a row
             # that really finished a phase, and indistinguishable by vocabulary
             # from the forbidden one, which is why that file is NOT scanned.
