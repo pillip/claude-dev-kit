@@ -3517,41 +3517,12 @@ class TestUnrecognisedPhaseIsReported:
             f"want: {expected}"
         )
 
-        # Retained below: the suffix and clause assertions the full pin
-        # subsumes, plus the blocklist, as cheap named guards that say WHY when
-        # they trip.
-        # SHAPE, not a blocklist. Round-7 review refuted the previous version:
-        # it listed six forbidden strings and claimed a synonym would still be
-        # caught "because an imperative replaces the warning rather than joining
-        # it" — an assumption nothing enforced. Appending six different
-        # imperatives AFTER the warning, leaving it intact, survived all 578
-        # tests, and appending is exactly where rounds 5 and 6's imperatives
-        # actually sat.
-        #
-        # The message must therefore END with the warning. Anything a future
-        # edit appends — any wording, synonym or not — breaks that and fails
-        # here, which is the only form of this assertion that does not depend on
-        # guessing the next author's vocabulary.
-        assert detail.endswith(
-            "Read the cell before changing it: an annotation often says the "
-            "opposite of its keyword"
-        ), f"the warning must be the LAST thing said, so nothing follows it: {detail}"
-
-        # The consequence clause was unenforced by anything until round 7
-        # measured it: deleting "never dispatched and never escalated" from
-        # either branch passed the whole suite. It is the half of the rule a
-        # reader acts on, so it is asserted here with the rest.
-        assert "never dispatched and never escalated" in detail
-
-        # Kept as a cheap, explicit guard for the exact strings three rounds
-        # removed, on top of the shape assertion above.
-        for imperative in ("remove the annotation", "strip the annotation",
-                           "delete the annotation", "fix the Phase cell",
-                           "correct the Phase cell", "replace the Phase cell"):
-            assert imperative not in detail, (
-                f"{imperative!r} applied to {cell!r} dispatches work marked "
-                "not to be dispatched"
-            )
+        # The suffix assert, the clause assert and the imperative blocklist
+        # that used to sit here are gone. Round-9 review established they
+        # were strictly subsumed — every mutation tripped the full-equality
+        # assert first, so they never got to speak — and ~25 lines whose
+        # only remaining value is a prettier failure message are not worth
+        # the reading cost. The full pin prints both strings when it trips.
 
     def test_the_DONE_reason_is_pinned_in_full(self, tmp_path, capsys):
         """Round-8 review, (c): the `reason` had NO guard at all.
@@ -3668,12 +3639,63 @@ class TestUnrecognisedPhaseIsReported:
             path = root / name
             assert path.is_file(), name
             text = path.read_text(encoding="utf-8")
+            # LINE equality, not containment. Round-9 review defeated the
+            # containment version by APPENDING one ordinary sentence to the end
+            # of a pinned bullet: the literal is still a substring of the longer
+            # line, so `in text` was satisfied. That is the `endswith` gap's
+            # mirror image, at the opposite end — and appending is the dominant
+            # attack shape in this whole series, as the sibling test's own
+            # comment says. Matching the stripped LINE closes both ends at once.
+            lines = [line.strip() for line in text.splitlines()]
             for label, bullet in pinned.items():
-                assert bullet in text, (
-                    f"{name}'s {label} bullet has changed. If that was "
-                    "deliberate, re-read it for any instruction to normalise a "
-                    "Phase cell — an annotation often says the opposite of its "
-                    "keyword — then update the literal in this test."
+                assert bullet.strip() in lines, (
+                    f"{name}'s {label} bullet is no longer byte-identical — "
+                    "something was added, removed or changed on that line. If "
+                    "that was deliberate, re-read the whole line for any "
+                    "instruction to normalise a Phase cell (an annotation often "
+                    "says the opposite of its keyword), then update the literal "
+                    "in this test."
+                )
+
+            # F2 (round-9 review): the two pinned bullets are not the whole
+            # agent-read instruction stream. An imperative placed in the
+            # SURROUNDING prose — three lines above the pinned bullet, in the
+            # same step — passed the entire suite, because the only guard out
+            # there was a list of seven exact strings.
+            #
+            # So the scan is now a verb+object PATTERN rather than a vocabulary
+            # list: any verb that means "change it" applied to the cell is
+            # caught, whatever word the author reaches for. Deliberately not
+            # anchored to a sentence, because the instruction can appear in a
+            # clause.
+            edit_instruction = re.compile(
+                r"\b(set|fix|correct|normalis|normaliz|overwrit|rewrit|replac"
+                r"|clear|strip|remov|delet|edit|chang|updat|amend|clean)\w*\s+"
+                r"(it|them|the\s+)?(`?Phase`?\s+)?(cell|value)s?\b",
+                re.IGNORECASE,
+            )
+            # The negation must sit IMMEDIATELY before the verb. A first draft
+            # exempted any "do not" within 90 characters, and round-9's
+            # exhaustiveness-paragraph attack walked straight through it: the
+            # surrounding text already said "Do not restore either form" about
+            # something else entirely, which licensed the imperative three words
+            # later. An exemption keyed on proximity rather than on grammar is
+            # not an exemption.
+            negated = re.compile(
+                r"(do\s+not|don't|never|without|cannot|must\s+not|no\s+need\s+to"
+                r"|rather\s+than)\s*$",
+                re.IGNORECASE,
+            )
+            for match in edit_instruction.finditer(text):
+                line = text[: match.start()].count("\n") + 1
+                context = text[max(0, match.start() - 90):match.end() + 40]
+                before = text[max(0, match.start() - 24):match.start()]
+                assert negated.search(before), (
+                    f"{name}:{line} appears to instruct an edit to the Phase "
+                    f"cell — {match.group(0)!r}. Following such an instruction "
+                    "turns a row reading `reviewed — ROLLED BACK, do not ship` "
+                    "into a SHIP target. If this is a WARNING rather than an "
+                    f"instruction, phrase it so.\n  context: ...{context}..."
                 )
             # Kept as cheap named guards that say WHY they tripped, and which
             # also cover prose OUTSIDE the two pinned bullets.
