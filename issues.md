@@ -7887,7 +7887,7 @@ A `DONE` verdict either means every rostered issue reached a terminal state, or 
   mode this issue condemns. Fixed with a third cause, an exhaustive `else`, and
   skill text stating the BASIS plus the DONE-only boundary. (2) The new echoes
   were unbounded in the same function whose sibling echo carries a comment
-  explaining that harm: `reason` 258,701 B, one `detail` 86,189 B, `excluded`
+  explaining that harm: `reason` 258,821 B, one `detail` 86,229 B, `excluded`
   264,900 B. None pre-existing — main emits 91 B on the same input because it
   drops all 60 rows silently. Fixed to 389 B / 237 B / 9,120 B via
   `_truncate_value` and five-entry caps with exact counts; the id cap cannot
@@ -7903,16 +7903,24 @@ A `DONE` verdict either means every rostered issue reached a terminal state, or 
   corrected as such**: `parse_sprint_table` lowercases and strips the phase, so
   a capitalised `REVIEWED` is dispatched normally. Reporting it would be a FALSE
   exclusion, so that case is now pinned as must-not-fire.
-- **Mutation result**: 14 of 14 killed, bytecode caching defeated and restore
-  asserted — each of the three reports dropped, the unrecognised-phase branch
-  removed, the branch made to fire on shipped rows, the key made to fire on a
-  complete sprint, the causes collapsed, the blocker names dropped, each of the
-  four echoes unbound, the population split undone, and the flatten narrowed.
-  The flatten mutant survived the first rework pass and is now pinned at the
-  contract level, parametrized over every queue key.
-- **Canonical test figure**: 3035 passed / 6 skipped in a clean TRACKED
-  checkout. A local tree holding the untracked archives reports 3061 / 1, and
-  round 1 cited that number — the ISSUE-128 lesson recurring in the PR citing
+- **Mutation result**: 22 of 22 killed, bytecode caching defeated and restore
+  asserted. Includes the mutation that DEFEATED round 2 — narrowing the
+  terminality guard so an annotated `shipped` cell is reported as unrun, which
+  0 tests caught then and 12 catch now — plus the substring variant that would
+  let `shippedfoo` escape, re-keying the guard on the id, re-sanitising the
+  structured id, reverting to DONE-only emission, and making the phrasing table
+  the sole cause vocabulary. The figure was 6, then 14, then 22 across three
+  review rounds; each round's killer mutation had survived the previous round's
+  suite.
+- **Canonical test figure**: 3029 passed / 11 skipped / 11 failed in a clean
+  TRACKED checkout — and the 11 failures all sit in the untouched
+  `tests/test_red_gate_scoping.py`, environmental (npm/shell spawn), attributed
+  by stashing this diff in the SAME tree and watching the identical 11 fail.
+  Excluding that module: 2888 passed / 6 skipped / 0 failed. Round 1 cited
+  3036/1 and round 2 cited 3035/6, both taken in a tree holding untracked
+  archives or before later tests landed — the canonical-environment lesson
+  recurring twice inside the PR that cites it, which is why the figure now
+  names the module it excludes and how attribution was established.
   it.
 - The exit code should stay as it is. A DONE-with-unrun-work already exits 1, same as a clean DONE; changing exit semantics is a separate contract change and is out of scope.
 

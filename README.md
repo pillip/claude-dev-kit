@@ -671,8 +671,13 @@ are read by `scripts/sprint_queue.py` rather than by humans alone:
   could strand seven automated ones through a dependency chain and the run
   still reported `DONE / "All issues are shipped, waiting, or dropped"`
   (measured: 9 of 35 rostered issues never offered to a single iteration).
-  Emitted on `DONE` only, and omitted entirely when there is nothing to
-  report — so a genuinely complete sprint is byte-identical to before.
+  Emitted on **every** action — `PIPELINE`, `SHIP`, `REVIEW`, `FINALIZE`,
+  `STUCK` and `DONE` — so skipped work surfaces at the first iteration that
+  skips something rather than at close, and omitted entirely when there is
+  nothing to report, so a sprint that skipped nothing is byte-identical to
+  before. A cell that merely annotates a finished phase
+  (`shipped (merged in PR #42)`, `**shipped**`) is read as finished and is
+  deliberately NOT reported.
 - `Scope: <one line>` — what this sprint is FOR (ISSUE-128). **Report-only: a
   sprint with no `Scope:` is never refused, and that bound is measured** — four
   of the twelve archived sprints carry no scope and all four completed 100% of

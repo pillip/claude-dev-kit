@@ -33,7 +33,7 @@ release tags are `claude-dev-kit--v<version>`.
   disclosed with a workaround that does not work — re-running `next-action`
   cannot change the state — so the boundary was closed instead of disclosed.
 
-  Every echoed value is bounded (`reason` 258,701 -> 389 B measured), with
+  Every echoed value is bounded (`reason` 258,821 -> 389 B measured), with
   counts kept exact and the full set recoverable from the key. The key is
   omitted when empty, so a sprint that skipped nothing is byte-identical to
   before.

@@ -238,6 +238,39 @@ def unparsed_roster_rows(text: str) -> list[str]:
     return _scan_issue_progress(text)[1]
 
 
+
+def _phase_head(cell: str) -> str:
+    """The leading word of a ``Phase`` cell, decoration stripped.
+
+    ``**shipped**`` -> ``shipped``; ``shipped (merged in PR #42)`` ->
+    ``shipped``; ``✅ shipped`` -> ``shipped``; ``shippedfoo`` ->
+    ``shippedfoo``; ``not shipped`` -> ``not``. The parser has already
+    lowercased and stripped the cell.
+
+    **For REPORTING only.** Dependency resolution and dispatch keep their exact
+    match, which ISSUE-068 made exact deliberately: an annotation usually says
+    the opposite of its keyword, so ``done (security sign-off still pending)``
+    must not resolve a dependency. That reasoning is about an ADMISSION FILTER,
+    where failing closed is the safe side. Reporting is the other direction —
+    failing closed there tells an orchestrator that finished work never ran,
+    and the sprint skill turns that into "do NOT report a clean sprint", so a
+    complete sprint can no longer be closed. The two directions cannot share
+    one predicate, which is why this is a second, named one.
+
+    Round-2 review caught the first version of this (an exact match, so
+    ``shipped (merged in PR #42)`` was reported as unrun). Round-3 review caught
+    the second (``match()`` on ``shipped(?![a-z0-9])``, so any decoration BEFORE
+    the word defeated it: ``**shipped**``, ``` `shipped` ```, ``~~shipped~~``,
+    ``✅ shipped``). Both were regressions against main on a complete sprint.
+    This module already conceded the point — `_SPRINT_VALUE_DECORATION` exists
+    "so ``**running**`` … read as running" — and `agents/team-lead.md` presents
+    the phase vocabulary to the writing agent in bold. Take the leading word;
+    do not try to enumerate ornaments.
+    """
+    match = _PHASE_HEAD_RE.match(cell)
+    return match.group(1) if match else ""
+
+
 def parse_sprint_table(text: str) -> list[dict[str, str]]:
     """Parse the Issue Progress table from sprint_state.md.
 
@@ -514,11 +547,17 @@ def ship_merge_decision(pr_ref, *, merge_state_fn=None):
 # generator in this repo emits.
 _ROSTER_ID_RE = re.compile(r"ISSUE-([0-9]{1,9})")
 
-# ISSUE-127 (round-2 review): a phase cell whose leading token is a terminal
-# phase is terminal for REPORTING, annotation and all. Used ONLY by
-# `_row_is_terminal`; dependency resolution keeps its exact match. The negative
-# lookahead stops `shippedfoo` matching; the parser lowercases and strips first.
-_TERMINAL_PHASE_RE = re.compile(r"shipped(?![a-z0-9])")
+#: ISSUE-127: the terminal phases, for REPORTING only. Dependency resolution
+#: keeps the EXACT match ISSUE-068 gave it on purpose — see `_phase_head`.
+_TERMINAL_PHASES = frozenset({"shipped"})
+
+#: The leading word of a `Phase` cell, with decoration removed.
+#: `[^a-z0-9]*` rather than `strip(_SPRINT_VALUE_DECORATION)` because the
+#: round-3 review measured `✅ shipped` defeating the decoration set — the
+#: writer is an LLM and the set cannot enumerate every ornament it reaches for.
+#: Leading non-alphanumerics are never part of a phase name, so skipping them
+#: all is both wider and simpler than a character allowlist.
+_PHASE_HEAD_RE = re.compile(r"[^a-z0-9]*([a-z0-9]+)")
 
 # Board ``Status`` comparisons below are deliberately EXACT, not prefix matches.
 # Real issues.md entries do annotate the field (this repo carries
@@ -1172,10 +1211,21 @@ def compute_queues(
     Three defects from one shape. A heterogeneous value does not belong in a
     homogeneous mapping; the caller unpacks two things because there are two.
 
-    Every active row reaches exactly one of: a queue, ``resolved_issues``, or
+    Every active row reaches exactly one of: a queue, a TERMINAL state, or
     ``excluded``. That exhaustiveness is the whole basis on which an ABSENT
     ``excluded`` may be read as "every rostered issue reached a terminal
     state", so the ``else`` branch below is load-bearing, not defensive.
+
+    "Terminal" here means dropped/waiting by status, or ``_phase_head`` in
+    ``_TERMINAL_PHASES`` — NOT membership in ``resolved_issues``. The round-2
+    fix made those two different sets, and this docstring went on claiming the
+    narrower one for a round: a row reading ``shipped — ROLLED BACK`` reached
+    neither a queue, nor ``resolved_issues``, nor ``excluded``, so the stated
+    invariant was false and round 1's silent-drop shape was re-opened for
+    shipped-prefixed cells (round-3 review, F3). Deliberate consequence of the
+    wider set: such a row is treated as finished HERE while still failing to
+    resolve a dependency, so its dependents name the annotation in their own
+    ``detail`` rather than this row being called unrun.
     """
     # Build a set of resolved issues (shipped or dropped in sprint state)
     resolved_phases = {"shipped"}
@@ -1193,35 +1243,19 @@ def compute_queues(
     in_flight: list[str] = []
 
     def _row_is_terminal(row: dict[str, str]) -> bool:
-        """Is this ROW finished? For REPORTING only — never for dispatch.
+        """Is this ROW finished, for REPORTING purposes? See `_phase_head`.
 
-        Deliberately separate from `resolved_issues`, which gates dependency
-        resolution and which ISSUE-068 made an EXACT match on purpose: an
-        annotation usually says the opposite of its keyword, so
-        `done (security sign-off still pending)` must not resolve a dependency.
-        That reasoning is about an admission filter, where failing closed is the
-        safe side. Reporting is the other direction — failing closed there means
-        telling an orchestrator that finished work "never ran", and the skill
-        turns that into "do NOT report a clean sprint", so a complete sprint can
-        no longer be closed.
+        Keyed on the ROW, not the issue id: the round-1 version asked whether
+        the ID appeared in `resolved_issues`, so one terminal row immunised
+        every other row with the same id and a duplicate fell through silently
+        (round-2 review, F4).
 
-        Measured in the PR #173 round-2 review: a row reading
-        `shipped (merged in PR #42)` was reported as never run, and main gets
-        that input RIGHT. Annotated cells are not hypothetical — this repo's own
-        archived sprint states contain them.
-
-        So: a phase whose leading token is a terminal phase is terminal here,
-        with the annotation ignored. `(?![a-z0-9])` keeps `shippedfoo` out; the
-        parser has already lowercased and stripped the cell.
-
-        Keyed on the ROW, not the issue id. The previous guard asked whether the
-        ID appeared in `resolved_issues`, so one terminal row immunised every
-        other row carrying the same id, and a duplicate row fell through
-        silently — the exact defect this branch exists to close (F4).
+        The dropped/waiting statuses are NOT tested here. The loop `continue`s
+        on them before any branch, so a leg for them is unreachable — round-3
+        review proved it by replacing the leg with `raise AssertionError` and
+        watching the suite pass. Terminal-by-status is handled upstream.
         """
-        if row["status"] in resolved_statuses:
-            return True
-        return bool(_TERMINAL_PHASE_RE.match(row["phase"]))
+        return _phase_head(row["phase"]) in _TERMINAL_PHASES
 
     def _exclude(issue_id: str, cause: str, detail: str) -> None:
         """Record one exclusion, with the echoed id capped.
@@ -1318,7 +1352,26 @@ def compute_queues(
                 # for, in the same function, with the same two tools. Caps at
                 # five because that note caps at five; a reader who needs the
                 # sixth blocker reads `issues.md`.
-                shown = [_truncate_value(d) for d in blocking[:5]]
+                # F8 (round-3 review): a blocker whose own Phase cell is an
+                # ANNOTATED terminal one is silent in this report — it reads as
+                # finished — while this row is reported as waiting on it, and
+                # nothing said the annotation was the cause. The advice was
+                # therefore unactionable. Naming it here rather than reporting
+                # the blocker itself keeps the over-fire closed: a finished row
+                # still is not called unrun.
+                annotated = {
+                    r["issue"] for r in sprint_rows
+                    if r["issue"] in set(blocking)
+                    and r["issue"] not in resolved_issues
+                    and _phase_head(r["phase"]) in _TERMINAL_PHASES
+                }
+                shown = [
+                    _truncate_value(d)
+                    + (" — its Phase cell is annotated, so it does not resolve"
+                       " dependencies; remove the annotation"
+                       if d in annotated else "")
+                    for d in blocking[:5]
+                ]
                 if len(blocking) > 5:
                     shown.append(f"and {len(blocking) - 5} more")
                 _exclude(
@@ -1360,7 +1413,8 @@ def compute_queues(
             _exclude(
                 issue_id,
                 "unrecognised-phase",
-                f"Phase {_truncate_value(phase) or '(empty)'} is not one of "
+                f"Phase {_cap_value(phase) or '(empty)'} reads as "
+                f"{_phase_head(phase) or '(nothing)'}, which is not one of "
                 f"{', '.join(PHASES)} — this row was never dispatchable and "
                 "never escalated; fix the Phase cell",
             )

@@ -3252,10 +3252,25 @@ class TestUnrecognisedPhaseIsReported:
         ], f"{cell!r} was wrongly reported as unrecognised"
 
     @pytest.mark.parametrize("cell", [
+        # suffix annotations — the round-2 finding
         "shipped (merged in PR #42)",
         "shipped — squashed as c8d457b",
         "shipped, registry finalised",
         "shipped\t(2026-12-20)",
+        # DECORATION — the round-3 finding. The round-2 fix matched from the
+        # start of the cell, so every one of these was reported as unrun while
+        # main closed the sprint correctly. This module already defines
+        # `_SPRINT_VALUE_DECORATION` "so `**running**` … read as running", and
+        # `agents/team-lead.md` shows the phase vocabulary to the writing agent
+        # in bold — the writer is an LLM, and decoration is what it produces.
+        "**shipped**",
+        "`shipped`",
+        "~~shipped~~",
+        "✅ shipped",
+        "[shipped]",
+        "_shipped_",
+        "  shipped  ",
+        "**shipped** — merged in PR #42",
     ])
     def test_an_ANNOTATED_terminal_phase_is_not_reported(
         self, tmp_path, capsys, cell
@@ -3334,6 +3349,78 @@ class TestUnrecognisedPhaseIsReported:
         assert [e["issue"] for e in out.get("excluded", [])] == ["ISSUE-050"]
         assert "All issues are shipped, waiting, or dropped" not in out["reason"]
 
+    def test_the_detail_cannot_contradict_itself(self, tmp_path, capsys):
+        """Round-3 review, F4: the `detail` echoed the cell through the
+        SANITISER, so `[shipped]` produced "Phase **shipped** is not one of …
+        shipped" — an instruction that argues with itself.
+
+        Round 2 had already established the rule for the `issue` field: a field
+        naming a thing the reader is told to go fix must be CAPPED, not
+        rewritten. The sibling site was missed. The detail now shows both the
+        cell verbatim and the word it reads as, so the two can never disagree.
+        """
+        rows = [
+            ("ISSUE-001", "done", "1", "—", "shipped"),
+            ("ISSUE-002", "active", "0", "—", "[blocked]"),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="backlog"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows, board)
+        detail = out["excluded"][0]["detail"]
+        assert "[blocked]" in detail, "the cell must be shown verbatim"
+        assert "reads as blocked" in detail
+
+    def test_a_dependent_names_the_annotation_as_the_cause(
+        self, tmp_path, capsys
+    ):
+        """Round-3 review, F8: an annotated-terminal blocker is silent here —
+        it reads as finished, correctly — while its dependents are reported as
+        waiting on it, and nothing said the annotation was why.
+
+        The advice was therefore unactionable: the operator sees "waiting on
+        ISSUE-001", looks at ISSUE-001, and finds a row that says shipped.
+        Naming it in the DEPENDENT rather than reporting the blocker keeps the
+        over-fire closed — a finished row still is not called unrun.
+        """
+        rows = [
+            ("ISSUE-001", "done", "1", "—", "shipped (merged in PR #42)"),
+            ("ISSUE-002", "active", "0", "—", "backlog"),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="backlog", depends_on="ISSUE-001"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows, board)
+        entry = out["excluded"][0]
+        assert entry["issue"] == "ISSUE-002"
+        assert entry["cause"] == "unresolved-dependency"
+        assert "annotated" in entry["detail"]
+        assert "remove the annotation" in entry["detail"]
+        assert "ISSUE-001" not in {
+            e["issue"] for e in out["excluded"]
+        }, "the finished blocker must still not be called unrun"
+
+    def test_an_UNannotated_blocker_gets_no_annotation_note(
+        self, tmp_path, capsys
+    ):
+        """The other direction: the note must not appear for an ordinary
+        blocker, or it becomes boilerplate the reader stops reading."""
+        rows = [
+            ("ISSUE-001", "active", "0", "—", "backlog"),
+            ("ISSUE-002", "active", "0", "—", "backlog"),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="backlog", manual="true"),
+            _make_issue(num="002", status="backlog", depends_on="ISSUE-001"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows, board)
+        dep = next(e for e in out["excluded"]
+                   if e["cause"] == "unresolved-dependency")
+        assert "annotated" not in dep["detail"]
+        assert dep["detail"] == "waiting on ISSUE-001"
+
     def test_a_shipped_row_is_not_reported(self, tmp_path, capsys):
         """`shipped` matches no dispatch branch either, and MUST stay silent.
 
@@ -3385,39 +3472,91 @@ class TestUnrecognisedPhaseIsReported:
         for phase in ("backlog", "implemented", "reviewed", "shipped"):
             assert phase in detail
 
-    def test_every_active_row_reaches_a_queue_resolved_or_excluded(self):
-        """The exhaustiveness the skill's absence-means-complete claim rests on.
+    #: The terminal phase heads, written out INDEPENDENTLY of the module.
+    #: Deliberately not `sq._TERMINAL_PHASES`: a test that calls the predicate
+    #: it is checking proves nothing. Written as a literal, the duplication
+    #: fails in the SAFE direction — if the implementation widens terminality
+    #: beyond this list, rows start vanishing from both the queues and
+    #: `excluded`, and the assertion below fails rather than silently accepting
+    #: a new silent-drop class.
+    TERMINAL_HEADS = {"shipped"}
 
-        This is the invariant, asserted directly rather than through the CLI:
-        with the `else` branch in place there is no fall-through, so an ABSENT
-        `excluded` really does mean every rostered row reached a terminal
-        state. Without it the claim is false and the skill text is a false
-        assurance — which is exactly what the review found.
+    @pytest.mark.parametrize("extra", [
+        "shipped — ROLLED BACK, needs re-ship",
+        "**shipped**",
+        "✅ shipped",
+        "shippedfoo",
+        "implementing — annotated",
+        "nonsense",
+        "",
+    ])
+    def test_every_active_row_reaches_a_queue_terminal_or_excluded(self, extra):
+        """The invariant the skill's absence-means-complete reading rests on.
+
+        Stated over THREE outcomes — a queue, a terminal state, or `excluded` —
+        not over `resolved_issues`. Round-3 review found the docstring still
+        claiming the narrower set a full round after the round-2 fix made the
+        two different: `shipped — ROLLED BACK` reached neither a queue, nor
+        `resolved_issues`, nor `excluded`, so round 1's silent-drop shape was
+        re-opened for shipped-prefixed cells and the stated invariant was
+        simply false.
+
+        The previous version of this test could not see that. Its 12-phase
+        fixture contained `implementing — annotated` but no `shipped —
+        annotated`, i.e. it omitted precisely the class the round-2 fix
+        created, and its third union term restated the implementation's own
+        exception (`phase == "shipped"`) instead of judging terminality
+        independently. Both faults are fixed here: the terminal set is a
+        literal, and `extra` is parametrized over the shapes that have actually
+        broken this invariant across three review rounds.
         """
-        phases = PHASES_UNDER_TEST = [
+        phases = [
             "backlog", "implementing", "implemented", "reviewing", "reviewed",
-            "shipping", "shipped", "blocked", "", "nonsense", "REVIEWED",
-            "implementing — annotated",
+            "shipping", "shipped", "blocked", extra,
         ]
         rows = [
             {"issue": f"ISSUE-{n:03d}", "status": "active", "attempts": "0",
              "last_error": "—", "phase": p}
-            for n, p in enumerate(PHASES_UNDER_TEST, start=1)
+            for n, p in enumerate(phases, start=1)
         ]
         meta = sq.parse_issues_metadata("\n".join(
             _make_issue(num=f"{n:03d}", status="backlog")
             for n in range(1, len(phases) + 1)
         ))
         queues, excluded = sq.compute_queues(rows, meta)
-        accounted = (
-            {iid for q in queues.values() for iid in q}
-            | {e["issue"] for e in excluded}
-            | {r["issue"] for r in rows if r["phase"] == "shipped"}
-        )
-        assert accounted == {r["issue"] for r in rows}, (
-            "a row reached neither a queue, nor resolved, nor excluded"
+
+        queued = {iid for q in queues.values() for iid in q}
+        reported = {e["issue"] for e in excluded}
+        def leading_word(cell: str) -> str:
+            """The cell's first alphanumeric run, written out here rather than
+            imported, so this oracle is not the implementation."""
+            word = ""
+            for ch in cell:
+                if ch.isalnum():
+                    word += ch
+                elif word:
+                    break
+            return word
+
+        terminal = {
+            r["issue"] for r in rows
+            if leading_word(r["phase"]) in self.TERMINAL_HEADS
+        }
+        unaccounted = {r["issue"] for r in rows} - queued - reported - terminal
+        assert not unaccounted, (
+            f"row(s) {sorted(unaccounted)} reached neither a queue, nor a "
+            f"terminal state, nor `excluded` — phases: "
+            f"{[rows[int(i.split('-')[1]) - 1]['phase'] for i in sorted(unaccounted)]}"
         )
 
+    def test_a_terminal_row_is_terminal_however_it_is_decorated(self):
+        """`_phase_head` directly, as the unit the invariant leans on."""
+        for cell in ("shipped", "shipped (merged in PR #42)", "**shipped**",
+                     "`shipped`", "~~shipped~~", "✅ shipped", "[shipped]",
+                     "  shipped  — done"):
+            assert sq._phase_head(cell) == "shipped", cell
+        for cell in ("shippedfoo", "not shipped", "blocked", "", "—"):
+            assert sq._phase_head(cell) not in sq._TERMINAL_PHASES, cell
 
 # ── TestTheExclusionEchoIsBounded (PR #173 review, F2) ──────────────
 
@@ -3428,7 +3567,7 @@ class TestTheExclusionEchoIsBounded:
     `_parse_depends_on` and `parse_issues_metadata` use an unbounded
     `ISSUE-\\d+`, and the roster parser admits ids longer than
     `_ROSTER_ID_RE`'s 9-digit bound. Measured before the fix: `reason` reached
-    258,701 B, one `detail` reached 86,189 B, and `excluded` alone reached
+    258,821 B, one `detail` reached 86,229 B, and `excluded` alone reached
     264,900 B. The harm is burial — `reason` is the string an orchestrator
     reads as the verdict.
 
@@ -3460,7 +3599,7 @@ class TestTheExclusionEchoIsBounded:
     def test_a_pathological_id_cannot_inflate_the_verdict_string(
         self, tmp_path, capsys
     ):
-        """60 Manual rows with 4309-char ids. `reason` was 258,701 B."""
+        """60 Manual rows with 4309-char ids. `reason` was 258,821 B."""
         rows, board = [], []
         for n in range(60):
             iid = f"ISSUE-{self.HUGE}{n:02d}"
@@ -3609,7 +3748,7 @@ class TestTheExclusionEchoIsBounded:
     def test_a_long_dependency_list_is_capped_with_the_count_kept_exact(
         self, tmp_path, capsys
     ):
-        """One `detail` reached 86,189 B from 20 huge dep ids."""
+        """One `detail` reached 86,229 B from 20 huge dep ids."""
         deps = ", ".join(f"ISSUE-{self.HUGE}{k:02d}" for k in range(20))
         rows = [
             "| ISSUE-001 | active | 1 | - | shipped |\n",
@@ -3623,8 +3762,18 @@ class TestTheExclusionEchoIsBounded:
         ])
         out = self._run(tmp_path, capsys, rows, board)
         detail = out["excluded"][0]["detail"]
-        assert len(detail) < 1000, len(detail)
         assert "and 15 more" in detail, "the omission must be disclosed"
+        # Count the blockers NAMED, not the byte length. An earlier version
+        # asserted `len(detail) < 1000`, and a mutation removing the `[:5]`
+        # slice SURVIVED it: `_truncate_value` already caps each id at 41
+        # characters, so twenty of them fit inside the loose bound while the
+        # "and 15 more" suffix kept being appended regardless. The slice was
+        # therefore unpinned by the very test written for it — a bound chosen
+        # for comfort instead of for the mutation it has to kill.
+        named = [p for p in detail.removeprefix("waiting on ").split(", ")
+                 if p.startswith("ISSUE-")]
+        assert len(named) == 5, f"the cap names {len(named)} blockers, not 5"
+        assert len(detail) < 400, len(detail)
 
     def test_a_pathological_phase_cell_is_capped(self, tmp_path, capsys):
         """The new `unrecognised-phase` detail echoes the cell, so it is bounded
