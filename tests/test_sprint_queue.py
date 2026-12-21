@@ -2872,8 +2872,7 @@ class TestUndispatchedWorkIsReported:
     #: titles are descriptive stand-ins; nothing asserts them.
     #:
     #: The shape that makes this more than "construct an input matching a known
-    #: answer" is the CHAIN DEPTH. `030` sits FOUR hops from the manual root (`004` -> `019` -> `020` -> `024` -> `030`)
-    #: (`004` → `019` → `020` → `030`), so a fix that reports only the direct
+    #: answer" is the CHAIN DEPTH. `030` sits FOUR hops from the manual root (`004` -> `019` -> `020` -> `024` -> `030`), so a fix that reports only the direct
     #: dependents of an excluded issue yields `019` and stops. The nine-id
     #: assertion fails in that case, which is a genuine, non-circular
     #: discriminator rather than a restatement of the fixture.
@@ -2950,7 +2949,8 @@ class TestUndispatchedWorkIsReported:
         """The non-circular half of AC-3, asserted on its own so a failure says
         WHICH property broke.
 
-        `030` is three hops from the manual root. Reporting only what directly
+        `030` is FOUR hops from the manual root (`004` -> `019` -> `020` ->
+        `024` -> `030`). Reporting only what directly
         depends on an excluded issue passes the "some ids are reported" bar and
         still loses the whole tail of the chain.
         """
@@ -3477,6 +3477,31 @@ class TestUnrecognisedPhaseIsReported:
         _, out = self._run(tmp_path, capsys, rows, board)
         detail = next(e["detail"] for e in out["excluded"]
                       if e["issue"] == "ISSUE-002")
+        # SHAPE, not a blocklist. Round-7 review refuted the previous version:
+        # it listed six forbidden strings and claimed a synonym would still be
+        # caught "because an imperative replaces the warning rather than joining
+        # it" — an assumption nothing enforced. Appending six different
+        # imperatives AFTER the warning, leaving it intact, survived all 578
+        # tests, and appending is exactly where rounds 5 and 6's imperatives
+        # actually sat.
+        #
+        # The message must therefore END with the warning. Anything a future
+        # edit appends — any wording, synonym or not — breaks that and fails
+        # here, which is the only form of this assertion that does not depend on
+        # guessing the next author's vocabulary.
+        assert detail.endswith(
+            "Read the cell before changing it: an annotation often says the "
+            "opposite of its keyword"
+        ), f"the warning must be the LAST thing said, so nothing follows it: {detail}"
+
+        # The consequence clause was unenforced by anything until round 7
+        # measured it: deleting "never dispatched and never escalated" from
+        # either branch passed the whole suite. It is the half of the rule a
+        # reader acts on, so it is asserted here with the rest.
+        assert "never dispatched and never escalated" in detail
+
+        # Kept as a cheap, explicit guard for the exact strings three rounds
+        # removed, on top of the shape assertion above.
         for imperative in ("remove the annotation", "strip the annotation",
                            "delete the annotation", "fix the Phase cell",
                            "correct the Phase cell", "replace the Phase cell"):
@@ -3484,12 +3509,47 @@ class TestUnrecognisedPhaseIsReported:
                 f"{imperative!r} applied to {cell!r} dispatches work marked "
                 "not to be dispatched"
             )
-        # The positive assertion is what makes the blocklist's incompleteness
-        # survivable: a synonym the list does not contain still fails here,
-        # because an imperative replaces the warning rather than joining it.
-        assert "opposite of its keyword" in detail, (
-            "both branches must WARN, not just omit the instruction"
+
+    def test_the_SKILL_does_not_tell_the_agent_to_edit_the_cell_either(self):
+        """The surface the engine's own tests did not read.
+
+        Rounds 4, 5 and 6 each removed an "overwrite the cell" instruction from
+        `scripts/` and each tested the removal in `scripts/`. Round 7 found the
+        same instruction alive in `skills/sprint/SKILL.md` — "so fix the cell
+        before trusting any later verdict about this sprint" — which is
+        STRICTLY more directive than a data field, because it is the consuming
+        agent's instruction set rather than something it reads as evidence.
+        Replayed on a row carrying `reviewed — ROLLED BACK, do not ship`, it
+        turns a correctly-reported `DONE`/`excluded` into `SHIP`.
+
+        The ban was enforced in `scripts/`, tested in `scripts/`, and violated
+        in `skills/`. This is the guard for the other surface. Both the
+        template and the generated file are checked, because an edit to either
+        alone is a defect of its own.
+        """
+        root = Path(__file__).resolve().parents[1]
+        forbidden = (
+            "so fix the cell", "fix the Phase cell", "remove the annotation",
+            "strip the annotation", "delete the annotation",
+            "overwrite the Phase cell", "normalise the Phase value",
         )
+        for name in ("skills/sprint/SKILL.md", "skills/sprint/SKILL.md.tmpl"):
+            path = root / name
+            assert path.is_file(), name
+            text = path.read_text(encoding="utf-8")
+            for phrase in forbidden:
+                assert phrase not in text, (
+                    f"{name} tells the agent to {phrase!r} — an annotation "
+                    "often says the opposite of its keyword, so following it "
+                    "dispatches work that was explicitly held back"
+                )
+            # Positive: the warning must be present, not merely the imperative
+            # absent. An absence alone is indistinguishable from the section
+            # having been deleted.
+            assert "opposite of its keyword" in text, (
+                f"{name} must WARN about annotations, not just omit the "
+                "instruction"
+            )
 
     def test_a_shipped_row_is_not_reported(self, tmp_path, capsys):
         """`shipped` matches no dispatch branch either, and MUST stay silent.

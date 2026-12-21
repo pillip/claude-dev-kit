@@ -21,8 +21,11 @@ release tags are `claude-dev-kit--v<version>`.
   reported its equivalent as `unrostered`/`stranded` since ISSUE-068/069, so
   this restores a symmetry rather than adding a control.
 
-  Four rounds of independent review found further defects, every one of them
-  in the reporting rather than the diagnosis. A `Phase` cell matching none of the handled classes fell
+  Successive rounds of independent review found further defects, every one of
+  them in the reporting rather than the diagnosis — and, from the third round
+  on, in what a fix asserted about ITSELF rather than in what it did. The
+  round count is deliberately not given: it was quoted twice and wrong both
+  times, which is the same class of figure this entry otherwise avoids. A `Phase` cell matching none of the handled classes fell
   through every branch — reproduced on a tracked archive in this repo — and
   also escaped `in_flight -> STUCK -> attempts >= 3`, so nothing surfaced it;
   it is now a third cause, `unrecognised-phase`. Closing that opened the

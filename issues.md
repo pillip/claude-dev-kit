@@ -7930,6 +7930,15 @@ A `DONE` verdict either means every rostered issue reached a terminal state, or 
   imperative. A mutation that survives is the only reliable evidence that a
   test was missing.
 
+- **The exit code is deliberately unchanged, and that decision belongs here.**
+  A `DONE` carrying unrun work exits 1, exactly as a clean `DONE` does, and a
+  `PIPELINE` carrying `excluded` exits 0 like any other `PIPELINE` — so the exit
+  code never signals that work was skipped and the key is the only signal.
+  Changing that is a separate contract change with its own blast radius and was
+  out of scope. This statement was lost when the drifting figures were deleted
+  around it; it is a DECISION, not a measurement, and decisions are what a
+  registry entry is for.
+
 - **Verification claims are deliberately limited to what re-running can
   settle.** No absolute pass count is recorded here: four consecutive rounds
   quoted one and four were wrong, because the number depends on the interpreter
