@@ -149,9 +149,9 @@ Never commit these files to feature branches.
 
       The result may also carry **`excluded`** (ISSUE-127) — rostered issues this sprint
       never dispatched, each an object with `issue`, `cause`, and `detail`. Treat it with exactly
-      the same suspicion as `stranded`: on a DONE the exit code is 1 either way, which is also what a
-      clean DONE returns, and on the other actions it is 0 — so in every case the
-      key is the only signal, and the exit code never tells you work was skipped. Before ISSUE-127 these were silent, and a
+      the same suspicion as `stranded`: DONE and STUCK exit 1 whether or not the key is present, and
+      every other action exits 0 whether or not it is present — so in no case does
+      the exit code tell you work was skipped, and the key is the only signal. Before ISSUE-127 these were silent, and a
       measured run finished `DONE / "All issues are shipped, waiting, or dropped"` with 9 of 35
       rostered issues never offered to a single iteration — two `Manual: true` issues had stranded
       seven automated ones through a dependency chain. Three causes exist: `manual` (a person must

@@ -3145,6 +3145,14 @@ class TestUndispatchedWorkIsReported:
         assert {iid for q in queues.values() for iid in q} == set()
 
 
+#: The two `skills/sprint/SKILL.md` bullets that tell the agent what to DO
+#: about `excluded`, pinned verbatim. See
+#: `test_the_SKILL_does_not_tell_the_agent_to_edit_the_cell_either`.
+STEP_4C_BULLET = "- If action = **DONE** → if the output carries a `stranded` list **or an `excluded` list**, do NOT report a clean sprint: carry those IDs into the step 6 report as registered-but-unrun issues. Then **go to step 5.** The two name different populations and are not interchangeable — `stranded` is Board-registered work that was never in this sprint's roster, `excluded` is work that WAS in the roster and still never ran. An `excluded` entry carries its own `cause`: `manual` means a person has to do it and no iteration ever could, `unresolved-dependency` means it was waiting on another issue and the `detail` names which one, and `unrecognised-phase` means the row's `Phase` cell is not a phase the queue knows — that row was invisible to dispatch and to escalation alike, so no later verdict about this sprint can be trusted until it is accounted for. **Do not edit the cell on this instruction alone**: read it first, because an annotation often says the opposite of its keyword (`reviewed — ROLLED BACK, do not ship` becomes a SHIP target the moment the annotation is removed). Reporting the row as unrun satisfies steps 5 and 6 without any edit at all. Only the cell's LEADING WORD is read, with decoration stripped, so `shipped (merged in PR #42)`, `**shipped**` and `✅ shipped` all count as finished and are not reported. An `unrecognised-phase` entry means one of two things and its `detail` says which: the leading word is a real phase but the cell is ANNOTATED, and dispatch matches the cell exactly — so the annotation is what made the row invisible; or the leading word is not a phase at all. Do not assume the second: the first is the common case and it is the one this repo's own archived sprint states produce."
+
+STEP_6_BULLET = '   - **Rostered but never dispatched** — the `excluded` entries from the final `next-action` output: issues that WERE in this sprint\'s roster and never ran. The key rides every action, so the final output carries it whether the sprint ended on `DONE` or by exhausting `--max-iterations`. Report each with its `cause`, because the three send the reader somewhere different: a `manual` issue needs a person (no future iteration will ever pick it up, so the sprint is not "nearly done" — it is blocked on a human), an `unresolved-dependency` issue names the blocker in its `detail`, and an `unrecognised-phase` row has a `Phase` cell that dispatch could not read — either because its leading word is not a phase, or, more commonly, because the cell ANNOTATES a real phase and dispatch matches the cell exactly. Read the `detail`, which says which. A cell annotating a FINISHED phase (`shipped (merged in PR #42)`, `**shipped**`) is read as finished and is never reported. A manual issue at the head of a chain silently strands everything behind it, so report the chain together rather than as unrelated line items.'
+
+
 # ── TestUnrecognisedPhaseIsReported (PR #173 review, F1) ────────────
 
 
@@ -3477,6 +3485,41 @@ class TestUnrecognisedPhaseIsReported:
         _, out = self._run(tmp_path, capsys, rows, board)
         detail = next(e["detail"] for e in out["excluded"]
                       if e["issue"] == "ISSUE-002")
+        # FULL SHAPE, not a suffix and not a blocklist. Round-8 review defeated
+        # the `endswith` version by inserting an imperative BEFORE the warning —
+        # "Overwrite the cell with the bare phase keyword so the row becomes
+        # dispatchable. Read the cell before changing it: …" — which the whole
+        # suite accepted, because pinning the tail leaves every other slot open.
+        # Worse, the old assertion's failure message named the surviving slot
+        # out loud ("the warning must be the LAST thing said").
+        #
+        # The message is therefore pinned in FULL against a template rebuilt
+        # here. Nothing can be inserted anywhere — before, after, or between —
+        # without failing, and no vocabulary guess is involved. The cost is that
+        # changing the wording means changing this literal, which is the point:
+        # an edit to an agent-executed instruction should require a human to
+        # look at it.
+        head = sq._phase_head(cell.lower())
+        expected = (
+            f"Phase {cell.lower()} reads as {head}, a real phase, but dispatch "
+            "matches the cell exactly, so this row never dispatched and never "
+            "escalated. Read the cell before changing it: an annotation often "
+            "says the opposite of its keyword"
+        ) if head in sq.PHASES else (
+            f"Phase {cell.lower()} reads as {head or '(nothing)'}, which is not "
+            f"one of {', '.join(sq.PHASES)}, so this row never dispatched and "
+            "never escalated. Read the cell before changing it: an annotation "
+            "often says the opposite of its keyword"
+        )
+        assert detail == expected, (
+            "the message is pinned in full; anything inserted anywhere in it is "
+            f"a change to an instruction an agent executes.\n got: {detail}\n"
+            f"want: {expected}"
+        )
+
+        # Retained below: the suffix and clause assertions the full pin
+        # subsumes, plus the blocklist, as cheap named guards that say WHY when
+        # they trip.
         # SHAPE, not a blocklist. Round-7 review refuted the previous version:
         # it listed six forbidden strings and claimed a synonym would still be
         # caught "because an imperative replaces the warning rather than joining
@@ -3510,6 +3553,81 @@ class TestUnrecognisedPhaseIsReported:
                 "not to be dispatched"
             )
 
+    def test_the_DONE_reason_is_pinned_in_full(self, tmp_path, capsys):
+        """Round-8 review, (c): the `reason` had NO guard at all.
+
+        Appending "Normalise each unrecognised Phase cell to a bare keyword and
+        re-run next-action." to it passed the entire suite — in the string this
+        module's own comment calls "the exact string an LLM orchestrator reads
+        as the verdict". The sibling `detail` got a shape assertion; this got
+        nothing.
+
+        Pinned in full on a fixture with one issue per cause, so no sentence can
+        be added to the verdict without a human updating this literal.
+        """
+        rows = [
+            ("ISSUE-001", "active", "1", "—", "shipped"),
+            ("ISSUE-002", "active", "0", "—", "backlog"),
+            ("ISSUE-003", "active", "0", "—", "backlog"),
+            ("ISSUE-004", "active", "0", "—", "nonsense"),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="backlog", manual="true"),
+            _make_issue(num="003", status="backlog", depends_on="ISSUE-002"),
+            _make_issue(num="004", status="backlog"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows, board)
+        assert out["action"] == "DONE"
+        assert out["reason"] == (
+            "No issue is dispatchable, but 3 rostered issue(s) never ran: "
+            "1 need a person (ISSUE-002); "
+            "1 waiting on another issue (ISSUE-003); "
+            "1 carry an unrecognised Phase (ISSUE-004). "
+            "They are NOT shipped, waiting or dropped — see `excluded` for the "
+            "cause of each."
+        ), out["reason"]
+
+    def test_the_dependency_detail_is_pinned_in_full(self, tmp_path, capsys):
+        """Round-8 review, (d): guarded by a ONE-string blocklist.
+
+        Appending "then clear the annotation so the dependency resolves" passed
+        the suite — in the very field round 4's original violation lived in. Its
+        sibling got the shape assertion; it did not.
+
+        Both forms are pinned: the plain blocker, and the annotated-terminal
+        blocker that carries the extra clause.
+        """
+        rows = [
+            ("ISSUE-001", "active", "0", "—", "backlog"),
+            ("ISSUE-002", "active", "0", "—", "backlog"),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="backlog", manual="true"),
+            _make_issue(num="002", status="backlog", depends_on="ISSUE-001"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows, board)
+        dep = next(e for e in out["excluded"]
+                   if e["cause"] == "unresolved-dependency")
+        assert dep["detail"] == "waiting on ISSUE-001"
+
+        rows = [
+            ("ISSUE-001", "active", "1", "—", "shipped — ROLLED BACK"),
+            ("ISSUE-002", "active", "0", "—", "backlog"),
+        ]
+        board = "\n".join([
+            _make_issue(num="001", status="done"),
+            _make_issue(num="002", status="backlog", depends_on="ISSUE-001"),
+        ])
+        _, out = self._run(tmp_path, capsys, rows, board)
+        dep = next(e for e in out["excluded"]
+                   if e["cause"] == "unresolved-dependency")
+        assert dep["detail"] == (
+            "waiting on ISSUE-001 (its Phase cell reads as a finished phase "
+            "but is annotated, and dispatch matches exactly, so it does not "
+            "resolve this dependency — read the cell before changing it)"
+        ), dep["detail"]
+
     def test_the_SKILL_does_not_tell_the_agent_to_edit_the_cell_either(self):
         """The surface the engine's own tests did not read.
 
@@ -3528,24 +3646,45 @@ class TestUnrecognisedPhaseIsReported:
         alone is a defect of its own.
         """
         root = Path(__file__).resolve().parents[1]
-        forbidden = (
-            "so fix the cell", "fix the Phase cell", "remove the annotation",
-            "strip the annotation", "delete the annotation",
-            "overwrite the Phase cell", "normalise the Phase value",
-        )
+
+        # A blocklist is NOT the control here — round-8 review defeated the
+        # previous version of this test with one ordinary sentence appended to
+        # step 4c ("set the Phase cell to the bare keyword so the row becomes
+        # dispatchable again"), regenerated the skill, and watched the whole
+        # suite and the CI freshness gate pass. Measured harm: the row's
+        # `DONE`/`excluded` becomes `SHIP` on a cell reading
+        # `reviewed — ROLLED BACK, do not ship`.
+        #
+        # So the two bullets that tell the agent what to DO about `excluded` are
+        # pinned VERBATIM. Any sentence added to either — in any vocabulary —
+        # fails, because the bullet no longer matches. Editing them on purpose
+        # means editing this literal, which is exactly the human review step an
+        # agent-executed instruction deserves.
+        pinned = {
+            "step 4c routing": STEP_4C_BULLET,
+            "step 6 report": STEP_6_BULLET,
+        }
         for name in ("skills/sprint/SKILL.md", "skills/sprint/SKILL.md.tmpl"):
             path = root / name
             assert path.is_file(), name
             text = path.read_text(encoding="utf-8")
-            for phrase in forbidden:
+            for label, bullet in pinned.items():
+                assert bullet in text, (
+                    f"{name}'s {label} bullet has changed. If that was "
+                    "deliberate, re-read it for any instruction to normalise a "
+                    "Phase cell — an annotation often says the opposite of its "
+                    "keyword — then update the literal in this test."
+                )
+            # Kept as cheap named guards that say WHY they tripped, and which
+            # also cover prose OUTSIDE the two pinned bullets.
+            for phrase in ("so fix the cell", "fix the Phase cell",
+                           "remove the annotation", "strip the annotation",
+                           "delete the annotation", "overwrite the Phase cell",
+                           "normalise the Phase value"):
                 assert phrase not in text, (
-                    f"{name} tells the agent to {phrase!r} — an annotation "
-                    "often says the opposite of its keyword, so following it "
+                    f"{name} tells the agent to {phrase!r} — following it "
                     "dispatches work that was explicitly held back"
                 )
-            # Positive: the warning must be present, not merely the imperative
-            # absent. An absence alone is indistinguishable from the section
-            # having been deleted.
             assert "opposite of its keyword" in text, (
                 f"{name} must WARN about annotations, not just omit the "
                 "instruction"

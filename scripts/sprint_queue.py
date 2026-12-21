@@ -763,8 +763,9 @@ def _cap_value(value: str) -> str:
     to spell — and wrong for a structured field that NAMES a row. Measured in
     the PR #173 round-2 review: a roster cell `[ISSUE-002]` was reported as
     `ISSUE-002`, which names no row in that roster and, had a real `ISSUE-002`
-    row existed, would have pointed the agent at the wrong one. The caller is
-    told to go fix the cell, so the cell's identity is the payload.
+    row existed, would have pointed the agent at the wrong one. The caller is pointed AT the cell — no
+        message tells anyone to rewrite it, for the reasons `_unrecognised_detail`
+        records — so the cell's identity is the payload.
 
     Truncation can still make two over-long ids collide. That is accepted and
     bounded: see `_exclude`, which states why no admissible id reaches this
