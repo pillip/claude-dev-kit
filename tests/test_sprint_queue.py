@@ -3890,14 +3890,71 @@ class TestUnrecognisedPhaseIsReported:
             "once over whichever file the loop happened to leave in `lines`."
         )
         per_file = top_level_loops[0]
-        assert isinstance(per_file.iter, ast.Tuple) and len(per_file.iter.elts) == 2, (
-            "the per-file loop must iterate exactly the two skill files"
+        # The SUBJECTS, by value. Round-13 review showed that asserting a
+        # 2-tuple without reading it is a shape check: re-pointing the tuple at
+        # `("…SKILL.md.tmpl", "…SKILL.md.tmpl")` — the two literals differ only
+        # by a suffix — left a live Phase-normalise instruction in the
+        # agent-read file with the whole suite green. Same for rebinding `path`
+        # to a fixed file inside the body.
+        assert isinstance(per_file.iter, ast.Tuple), (
+            "the per-file loop must iterate a literal tuple of file paths"
         )
-        nested = [n for n in ast.walk(per_file)
-                  if isinstance(n, ast.For) and n is not per_file]
-        assert nested, (
-            "the block pin and the grammar scan must be NESTED in the per-file "
-            "loop, or they validate one file twice and the other never"
+        subjects = [ast.literal_eval(e) for e in per_file.iter.elts]
+        assert subjects == [
+            "skills/sprint/SKILL.md", "skills/sprint/SKILL.md.tmpl"
+        ], (
+            f"the per-file loop reads {subjects!r}. It must read the GENERATED "
+            "file and its template, in that order — the generated file is the "
+            "one the agent loads, and it resolves a `{{PREAMBLE}}` the template "
+            "does not contain, so checking only the template leaves that text "
+            "unread."
+        )
+        # And the body must be the body — not a sibling that runs once over
+        # whichever file the loop happened to leave behind. Satisfied either by
+        # the work being nested here, or by a call that takes the loop variable,
+        # so extracting a per-file helper stays legal: this must not block a
+        # correct refactor, only an un-nested one.
+        nested_work = [n for n in ast.walk(per_file)
+                       if isinstance(n, ast.For) and n is not per_file]
+        delegating = [
+            n for n in ast.walk(per_file)
+            if isinstance(n, ast.Call)
+            and any(isinstance(a, ast.Name) and a.id == per_file.target.id
+                    for a in n.args)
+        ]
+        # And the file it opens must be DERIVED from the loop variable. Round-13
+        # review got past the loop-head checks by rebinding `path` to a fixed
+        # file inside the body — the head still iterated both subjects, and the
+        # body read one of them twice.
+        reads_subject = [
+            n for n in ast.walk(per_file)
+            if isinstance(n, ast.Name) and n.id == per_file.target.id
+            and isinstance(n.ctx, ast.Load)
+        ]
+        assert reads_subject, (
+            f"the per-file loop never READS `{per_file.target.id}`, so whatever "
+            "it opens is not the subject it claims to iterate."
+        )
+        path_assigns = [
+            n for n in ast.walk(per_file)
+            if isinstance(n, ast.Assign)
+            and any(isinstance(tg, ast.Name) and tg.id == "path" for tg in n.targets)
+        ]
+        for assign in path_assigns:
+            assert any(
+                isinstance(sub, ast.Name) and sub.id == per_file.target.id
+                for sub in ast.walk(assign.value)
+            ), (
+                "`path` is assigned inside the per-file loop without using "
+                f"`{per_file.target.id}`, so the loop reads one file repeatedly "
+                "rather than each subject once."
+            )
+
+        assert nested_work or delegating, (
+            "the block pin and the grammar scan must run INSIDE the per-file "
+            "loop — either nested here, or in a helper this loop calls with "
+            f"`{per_file.target.id}` — or they validate one file twice and the "
+            "other never, which is exactly the defect this test exists for."
         )
 
     def test_a_shipped_row_is_not_reported(self, tmp_path, capsys):
