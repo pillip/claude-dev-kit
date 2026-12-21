@@ -3855,6 +3855,51 @@ class TestUnrecognisedPhaseIsReported:
                     "instruction"
                 )
 
+    def test_the_skill_guard_actually_runs_over_BOTH_files(self):
+        """The guard must be INSIDE the per-file loop, asserted structurally.
+
+        Round-12 review found the whole guard body — block pin, grammar scan,
+        blocklist, "must WARN" assert — sitting at one indentation level too far
+        out, making it a SIBLING of the per-file loop rather than its child. It
+        ran once, after the loop, over the leaked `lines` of the last iteration
+        (the template), so the agent-read `SKILL.md` was never scanned at all.
+        `SKILL.md` resolves a `{{PREAMBLE}}` the template does not contain, so
+        an instruction injected through `scripts/preambles.py` reached the
+        agent's instruction set with the full suite and the freshness gate green.
+
+        Nothing caught it: the test still passed, `ruff` has no opinion on
+        indentation inside a function, and the only visible symptom was a
+        docstring claiming both files were checked. So the structure is asserted
+        here directly — one top-level loop, with the work nested inside it —
+        because a guard that silently stops reading one of its two subjects is
+        this repo's "a delegated pass that collects its own subject can review
+        NOTHING" lesson in miniature.
+        """
+        import ast
+
+        source = Path(__file__).read_text(encoding="utf-8")
+        target = "test_the_SKILL_does_not_tell_the_agent_to_edit_the_cell_either"
+        fn = next(
+            node for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.FunctionDef) and node.name == target
+        )
+        top_level_loops = [n for n in fn.body if isinstance(n, ast.For)]
+        assert len(top_level_loops) == 1, (
+            f"{target} has {len(top_level_loops)} top-level loops. There must be "
+            "exactly one — the per-file loop — because anything beside it runs "
+            "once over whichever file the loop happened to leave in `lines`."
+        )
+        per_file = top_level_loops[0]
+        assert isinstance(per_file.iter, ast.Tuple) and len(per_file.iter.elts) == 2, (
+            "the per-file loop must iterate exactly the two skill files"
+        )
+        nested = [n for n in ast.walk(per_file)
+                  if isinstance(n, ast.For) and n is not per_file]
+        assert nested, (
+            "the block pin and the grammar scan must be NESTED in the per-file "
+            "loop, or they validate one file twice and the other never"
+        )
+
     def test_a_shipped_row_is_not_reported(self, tmp_path, capsys):
         """`shipped` matches no dispatch branch either, and MUST stay silent.
 
