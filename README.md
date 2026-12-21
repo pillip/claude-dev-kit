@@ -656,12 +656,31 @@ the test command, and clean up the process group on exit.
 ### Sprint state — the `## Meta` fields
 
 `docs/sprint_state.md` is the live sprint's record. Two of its `## Meta` fields
-are read by `scripts/sprint_queue.py` rather than by humans alone:
+are read by `scripts/sprint_queue.py` rather than by humans alone. The second
+bullet below is not one of them: it documents `next-action`'s `excluded`
+response key, which is produced by the roster rows rather than by a `## Meta`
+field, and is listed here because that is where a reader looks for it:
 
 - `Roster-Watermark: ISSUE-NNN` — the roster boundary, pinned at sprint start so
   it cannot drift upward as the roster grows. Work registered mid-sprint lands
   above it and is reported (`unrostered`, and `stranded` on a `DONE`) but never
   dispatched. See the `KIT_SPRINT_DISPATCH_ABOVE_WATERMARK` entry below.
+- `next-action` also emits **`excluded`** (ISSUE-127) whenever rostered issues
+  never ran — `{issue, cause, detail}` each, where `cause` is `manual`
+  (a person must do it), `unresolved-dependency` (the `detail` names the
+  blocker), or `unrecognised-phase` (the row's `Phase` cell matches no known
+  phase, so it was invisible to dispatch and to escalation alike). This is the
+  roster-side twin of `stranded`: before it existed, two `Manual: true` issues
+  could strand seven automated ones through a dependency chain and the run
+  still reported `DONE / "All issues are shipped, waiting, or dropped"`
+  (measured: 9 of 35 rostered issues never offered to a single iteration).
+  Emitted on **every** action — `PIPELINE`, `SHIP`, `REVIEW`, `FINALIZE`,
+  `STUCK` and `DONE` — so skipped work surfaces at the first iteration that
+  skips something rather than at close, and omitted entirely when there is
+  nothing to report, so a sprint that skipped nothing is byte-identical to
+  before. A cell that merely annotates a finished phase
+  (`shipped (merged in PR #42)`, `**shipped**`) is read as finished and is
+  deliberately NOT reported.
 - `Scope: <one line>` — what this sprint is FOR (ISSUE-128). **Report-only: a
   sprint with no `Scope:` is never refused, and that bound is measured** — four
   of the twelve archived sprints carry no scope and all four completed 100% of

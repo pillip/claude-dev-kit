@@ -1696,9 +1696,47 @@ class TestCarryForwardGapDiagnosis:
         }
         return rows, meta
 
+    @pytest.mark.parametrize("queue_key", [
+        "ship_ready", "review_ready", "implement_ready", "in_flight",
+        "finalize_ready",
+    ])
+    def test_every_queue_suppresses_the_advice_including_caller_set_ones(
+        self, queue_key
+    ):
+        """A row sitting in ANY queue is being handled, so the stall advice
+        must not fire for it — whichever queue that is.
+
+        `finalize_ready` is the one that matters and the reason this is
+        parametrized rather than asserted once. `compute_queues` never returns
+        it; `cmd_next_action` SETS it during crash recovery (ISSUE-052), so it
+        exists in the mapping this function receives but not in the mapping it
+        was written against. An ISSUE-127 revision replaced the `.values()`
+        flatten with a hand-written list of four keys — to dodge a `TypeError`
+        caused by putting the exclusion dicts inside the mapping — and that
+        list omitted `finalize_ready`, silently narrowing this function's input
+        contract so a finalize-queued row started attracting advice it used to
+        be exempt from. Found by independent review of PR #173 (F3).
+
+        The fix that makes this pass is returning the exclusions separately, so
+        the mapping is homogeneous and `.values()` is correct for every queue
+        present — including any queue added after this test was written, which
+        a hand-written key list cannot promise.
+        """
+        rows, meta = self._gap_fixture()
+        queues, _excluded = compute_queues(rows, meta)
+        assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == [
+            ("ISSUE-069", ["ISSUE-068"]),
+        ], "control: the row is diagnosed while it sits in no queue"
+
+        queues = {**queues, queue_key: [*queues.get(queue_key, []), "ISSUE-069"]}
+        assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == [], (
+            f"a row in {queue_key} is already being handled and must not be "
+            "diagnosed as stalled"
+        )
+
     def test_board_resolved_rowless_dep_is_diagnosed(self):
         rows, meta = self._gap_fixture()
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert queues["implement_ready"] == [], "TC-068d: table-only, still filtered"
         assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == [
             ("ISSUE-069", ["ISSUE-068"]),
@@ -1708,7 +1746,7 @@ class TestCarryForwardGapDiagnosis:
     def test_each_board_resolved_status_is_diagnosed(self, board_status):
         rows, meta = self._gap_fixture()
         meta["ISSUE-068"] = _meta(status=board_status)
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         gaps = sq.diagnose_carry_forward_gaps(rows, meta, queues)
         assert gaps == [("ISSUE-069", ["ISSUE-068"])], board_status
 
@@ -1720,7 +1758,7 @@ class TestCarryForwardGapDiagnosis:
         """
         rows, meta = self._gap_fixture()
         meta["ISSUE-068"] = _meta(status="done (security sign-off pending)")
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == []
 
     def test_dep_with_a_row_in_the_table_is_not_diagnosed(self):
@@ -1740,7 +1778,7 @@ class TestCarryForwardGapDiagnosis:
             "ISSUE-068": _meta(status="done"),
             "ISSUE-069": _meta(depends_on=["ISSUE-068"]),
         }
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert "ISSUE-069" not in queues["implement_ready"]
         assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == []
 
@@ -1753,7 +1791,7 @@ class TestCarryForwardGapDiagnosis:
             "ISSUE-068": _meta(status="backlog"),
             "ISSUE-069": _meta(depends_on=["ISSUE-068"]),
         }
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == []
 
     def test_synthesized_rows_are_not_diagnosed(self):
@@ -1768,7 +1806,7 @@ class TestCarryForwardGapDiagnosis:
             rows, meta, pinned_watermark=60
         )
         assert unrostered == ["ISSUE-069"]
-        queues = compute_queues(augmented, meta)
+        queues, _excluded = compute_queues(augmented, meta)
         assert queues["implement_ready"] == ["ISSUE-069"]
         assert sq.diagnose_carry_forward_gaps(augmented, meta, queues) == []
 
@@ -1787,7 +1825,7 @@ class TestCarryForwardGapDiagnosis:
                 "ISSUE-069", phase="backlog", attempts="0",
                 status=mutation["status_cell"],
             )
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == [], mutation
 
     def test_a_queued_row_is_not_diagnosed(self):
@@ -1797,13 +1835,13 @@ class TestCarryForwardGapDiagnosis:
             "ISSUE-068": _meta(status="done"),
             "ISSUE-069": _meta(depends_on=[]),
         }
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert queues["implement_ready"] == ["ISSUE-069"]
         assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == []
 
     def test_diagnosis_mutates_neither_rows_nor_queues(self):
         rows, meta = self._gap_fixture()
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         rows_snapshot = copy.deepcopy(rows)
         meta_snapshot = copy.deepcopy(meta)
         queues_snapshot = copy.deepcopy(queues)
@@ -1819,7 +1857,7 @@ class TestCarryForwardGapDiagnosis:
             "ISSUE-068": _meta(status="dropped"),
             "ISSUE-069": _meta(depends_on=["ISSUE-067", "ISSUE-068"]),
         }
-        queues = compute_queues(rows, meta)
+        queues, _excluded = compute_queues(rows, meta)
         assert sq.diagnose_carry_forward_gaps(rows, meta, queues) == [
             ("ISSUE-069", ["ISSUE-067", "ISSUE-068"]),
         ]

@@ -7,6 +7,41 @@ release tags are `claude-dev-kit--v<version>`.
 
 ### Added
 
+- **A `DONE` names the rostered work it never dispatched** (ISSUE-127, PR #173)
+  — `scripts/sprint_queue.py` emits `excluded`, a list of
+  `{issue, cause, detail}`, on every action whenever a rostered row was
+  skipped.
+
+  **Why it exists, measured.** `compute_queues` had two silent `continue`s —
+  `Manual: true` and an unresolved `Depends-On` — so a rostered issue could sit
+  out every iteration while the run reported `DONE / "All issues are shipped,
+  waiting, or dropped"`. On a 35-issue roster: 10 iterations, 26 shipped,
+  **9 never dispatched**, no key naming any of them. Two manual issues stranded
+  seven automated ones through a dependency chain. The watermark path has
+  reported its equivalent as `unrostered`/`stranded` since ISSUE-068/069, so
+  this restores a symmetry rather than adding a control.
+
+  Successive rounds of independent review found further defects, every one of
+  them in the reporting rather than the diagnosis — and, from the third round
+  on, in what a fix asserted about ITSELF rather than in what it did. The
+  round count is deliberately not given: it was quoted twice and wrong both
+  times, which is the same class of figure this entry otherwise avoids. A `Phase` cell matching none of the handled classes fell
+  through every branch — reproduced on a tracked archive in this repo — and
+  also escaped `in_flight -> STUCK -> attempts >= 3`, so nothing surfaced it;
+  it is now a third cause, `unrecognised-phase`. Closing that opened the
+  opposite defect: an ANNOTATED terminal cell (`shipped (merged in PR #42)`)
+  was reported as never run, which would have stopped a complete sprint being
+  closed, so terminality for REPORTING is now separate from the exact match
+  that gates dependency resolution. And the key was first emitted on DONE only,
+  disclosed with a workaround that does not work — re-running `next-action`
+  cannot change the state — so the boundary was closed instead of disclosed.
+
+  Every echoed value is bounded (`reason` 258,821 -> 389 B, `excluded`
+  264,900 -> 9,120 B, both reproduced by a later reviewer to the byte), with
+  counts kept exact and the full set recoverable from the key. The key is
+  omitted when empty, so a sprint that skipped nothing is byte-identical to
+  before.
+
 - **The sprint's `Scope:` is part of the `## Meta` schema** (ISSUE-128,
   PR #172) — `scripts/sprint_queue.py` parses a one-line `Scope:` field and
   `validate` reports its `state` as `declared`, `absent`, `unusable`, or
@@ -687,8 +722,12 @@ release tags are `claude-dev-kit--v<version>`.
   one in the sprint log. It is read at call time, not import time. The
   annotations report the gate's **outcome**, not its intention: `withheld_ids`
   records what was actually removed and the note is omitted entirely when the
-  knob was not the lever holding anything back. The top-level JSON key set stays
-  frozen at `{action, targets, reason, unrostered, stranded}` — no new key.
+  knob was not the lever holding anything back. The top-level JSON key set was
+  unchanged by ISSUE-069 itself — `{action, targets, reason, unrostered,
+  stranded}` — though it is not frozen in general: ISSUE-128 later added `scope`
+  and ISSUE-127 added `excluded`. What holds across all of them is that every
+  key is omitted when it has nothing to say, which is what keeps a quiet run
+  byte-identical to a legacy one.
   With **no** `Roster-Watermark` line, behaviour is byte-identically the legacy
   `max(rostered_nums)` derivation plus one named fallback note (AC-6; verified at
   ship by differential against post-ISSUE-076 main over 8 no-field fixtures).

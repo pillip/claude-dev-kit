@@ -86,7 +86,36 @@ allowed-tools: Task, Read, Glob, Grep, Write, Edit, Bash(bash scripts/checkpoint
       before, and the exit code is unchanged either way: a stranded DONE still exits 1 and still
       reports `action: "DONE"`, so the `stranded` key is the only signal you get.
 
-      - If action = **DONE** → if the output carries a `stranded` list, do NOT report a clean sprint: carry those IDs into the step 6 report as registered-but-unrun issues. Then **go to step 5.**
+      The result may also carry **`excluded`** (ISSUE-127) — rostered issues this sprint
+      never dispatched, each an object with `issue`, `cause`, and `detail`. Treat it with exactly
+      the same suspicion as `stranded`: DONE and STUCK exit 1 whether or not the key is present, and
+      every other action exits 0 whether or not it is present — so in no case does
+      the exit code tell you work was skipped, and the key is the only signal. Before ISSUE-127 these were silent, and a
+      measured run finished `DONE / "All issues are shipped, waiting, or dropped"` with 9 of 35
+      rostered issues never offered to a single iteration — two `Manual: true` issues had stranded
+      seven automated ones through a dependency chain. Three causes exist: `manual` (a person must
+      do it — no future iteration will pick it up), `unresolved-dependency` (the `detail` names the
+      blocker), and `unrecognised-phase` (the row's `Phase` cell matches no known phase, so the row
+      was never dispatchable AND never escalated).
+
+      **`excluded` rides EVERY action, not just DONE** — it appears on `PIPELINE`, `SHIP`,
+      `REVIEW`, `FINALIZE` and `STUCK` too, whenever a rostered row was skipped. So you see
+      undispatched work from the first iteration that skips something, not only at close. Act on it
+      then: a `manual` issue at the head of a dependency chain strands everything behind it for the
+      whole sprint, and finding that out at iteration 1 is worth far more than finding it at
+      iteration 20.
+
+      **Why the absence of the key may be read as "nothing was skipped" — the basis, not a bare
+      guarantee.** Every active roster row reaches exactly one of a queue, a terminal state, or
+      `excluded`; that exhaustiveness is a property of `compute_queues`, pinned by
+      `test_every_active_row_reaches_a_queue_terminal_or_excluded`, and it is the ONLY reason
+      absence carries any meaning. Two earlier revisions of this paragraph were wrong, both caught
+      by independent review: one asserted completeness flatly while an annotated `Phase` cell in
+      this repo's own archived sprint state made it false, and one disclosed a DONE-only boundary
+      together with a workaround ("run `next-action` once more") that does not work, because
+      re-running does not change the state. Do not restore either form.
+
+      - If action = **DONE** → if the output carries a `stranded` list **or an `excluded` list**, do NOT report a clean sprint: carry those IDs into the step 6 report as registered-but-unrun issues. Then **go to step 5.** The two name different populations and are not interchangeable — `stranded` is Board-registered work that was never in this sprint's roster, `excluded` is work that WAS in the roster and still never ran. An `excluded` entry carries its own `cause`: `manual` means a person has to do it and no iteration ever could, `unresolved-dependency` means it was waiting on another issue and the `detail` names which one, and `unrecognised-phase` means the row's `Phase` cell is not a phase the queue knows — that row was invisible to dispatch and to escalation alike, so no later verdict about this sprint can be trusted until it is accounted for. **Do not edit the cell on this instruction alone**: read it first, because an annotation often says the opposite of its keyword (`reviewed — ROLLED BACK, do not ship` becomes a SHIP target the moment the annotation is removed). Reporting the row as unrun satisfies steps 5 and 6 without any edit at all. Only the cell's LEADING WORD is read, with decoration stripped, so `shipped (merged in PR #42)`, `**shipped**` and `✅ shipped` all count as finished and are not reported. An `unrecognised-phase` entry means one of two things and its `detail` says which: the leading word is a real phase but the cell is ANNOTATED, and dispatch matches the cell exactly — so the annotation is what made the row invisible; or the leading word is not a phase at all. Do not assume the second: the first is the common case and it is the one this repo's own archived sprint states produce.
       - If action = **STUCK** → Log warning with the `reason`. Increment attempt counts for stuck issues in sprint_state.md. If attempts ≥ 3, escalate. Otherwise continue to next iteration.
       - If action = **PIPELINE**, **SHIP**, **REVIEW**, or **FINALIZE** → proceed to step 4d with the action and targets from the script output. A target that also appears in `unrostered` has no Issue Progress row yet — see the unrostered-target note in step 4d.
 
@@ -255,6 +284,7 @@ allowed-tools: Task, Read, Glob, Grep, Write, Edit, Bash(bash scripts/checkpoint
    - Issues waiting (blocked/deferred)
    - New issues discovered during sprint
    - **Registered but never run** — the `stranded` IDs from the final `next-action` output: in `issues.md` backlog, never rostered, and not dispatchable (usually an unresolved `Depends-On`)
+   - **Rostered but never dispatched** — the `excluded` entries from the final `next-action` output: issues that WERE in this sprint's roster and never ran. The key rides every action, so the final output carries it whether the sprint ended on `DONE` or by exhausting `--max-iterations`. Report each with its `cause`, because the three send the reader somewhere different: a `manual` issue needs a person (no future iteration will ever pick it up, so the sprint is not "nearly done" — it is blocked on a human), an `unresolved-dependency` issue names the blocker in its `detail`, and an `unrecognised-phase` row has a `Phase` cell that dispatch could not read — either because its leading word is not a phase, or, more commonly, because the cell ANNOTATES a real phase and dispatch matches the cell exactly. Read the `detail`, which says which. A cell annotating a FINISHED phase (`shipped (merged in PR #42)`, `**shipped**`) is read as finished and is never reported. A manual issue at the head of a chain silently strands everything behind it, so report the chain together rather than as unrelated line items.
 
 ## Agent Selection
 

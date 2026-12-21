@@ -238,6 +238,115 @@ def unparsed_roster_rows(text: str) -> list[str]:
     return _scan_issue_progress(text)[1]
 
 
+
+def _phase_head(cell: str) -> str:
+    """The leading word of a ``Phase`` cell, decoration stripped.
+
+    ``**shipped**`` -> ``shipped``; ``shipped (merged in PR #42)`` ->
+    ``shipped``; ``✅ shipped`` -> ``shipped``; ``shippedfoo`` ->
+    ``shippedfoo``; ``not shipped`` -> ``not``. The parser has already
+    lowercased and stripped the cell.
+
+    **For REPORTING only.** Dependency resolution and dispatch keep their exact
+    match, which ISSUE-068 made exact deliberately: an annotation usually says
+    the opposite of its keyword, so ``done (security sign-off still pending)``
+    must not resolve a dependency. That reasoning is about an ADMISSION FILTER,
+    where failing closed is the safe side. Reporting is the other direction —
+    failing closed there tells an orchestrator that finished work never ran,
+    and the sprint skill turns that into "do NOT report a clean sprint", so a
+    complete sprint can no longer be closed. The two directions cannot share
+    one predicate, which is why this is a second, named one.
+
+    Round-2 review caught the first version of this (an exact match, so
+    ``shipped (merged in PR #42)`` was reported as unrun). Round-3 review caught
+    the second (``match()`` on ``shipped(?![a-z0-9])``, so any decoration BEFORE
+    the word defeated it: ``**shipped**``, ``` `shipped` ```, ``~~shipped~~``,
+    ``✅ shipped``). Both were regressions against main on a complete sprint.
+    This module already conceded the point — `_SPRINT_VALUE_DECORATION` exists
+    "so ``**running**`` … read as running" — and `agents/team-lead.md` presents
+    the phase vocabulary to the writing agent in bold. Take the leading word;
+    do not try to enumerate ornaments.
+    """
+    match = _PHASE_HEAD_RE.match(cell)
+    return match.group(1) if match else ""
+
+
+
+def _unrecognised_detail(phase: str) -> str:
+    """Why this row was skipped — accurate for BOTH shapes it can have.
+
+    Round-3 review asked for a non-self-contradicting message and round-4
+    review found the fix had created a worse contradiction: appending "reads as
+    <head>" made the sentence refute itself for every annotated NON-terminal
+    cell, which is the PR's own motivating case. ``implementing — SPEC-102 …``
+    produced *"reads as implementing, which is not one of backlog,
+    implementing, …"* — and the pin written for the property used ``[blocked]``,
+    the one head word that genuinely is not a phase, so it could not see it.
+
+    There are two distinct reasons a row reaches this branch, and conflating
+    them is what produced the false sentence:
+
+    * the head IS a known phase, but dispatch matches the cell EXACTLY, so an
+      annotation makes the row invisible — the vocabulary is fine, the
+      decoration is the problem;
+    * the head is not a phase at all — the cell is wrong.
+
+    Both messages end at the same place (the row never dispatched and never
+    escalated), because that consequence is what the reader has to act on.
+
+    **The rule both branches follow: state the condition, name the consequence,
+    warn — and prescribe no edit.** It is stated as a rule rather than as a
+    claim about this function because the claim form went stale twice: round 5
+    asserted it of both branches while only the first obeyed, and round 6
+    measured that. If you are adding a third message here, the rule is the thing
+    to satisfy; `test_the_message_does_not_tell_an_agent_to_strip_a_WARNING`
+    enforces it over both branches and is where a new one must be added.
+
+    The two measurements behind the rule. Round-4 review
+    established, by replaying it, that "remove the annotation" destroys
+    information when the annotation is a warning. The fix applied that to the
+    dependency note and then put the identical imperative in the first branch
+    here, in the same commit. Round-5 review replayed that and measured the
+    cost: following it turns ``reviewed — ROLLED BACK, do not ship`` into
+    ``SHIP`` and ``backlog (blocked — do NOT auto-dispatch)`` into
+    ``PIPELINE`` — the second being this module's OWN example, quoted below at
+    the Board-status comparison as the reason dispatch matching is exact. The
+    "keep the note in Last Error" half mitigated nothing: ``Last Error`` is
+    parsed and read by nothing, and team-lead is told to overwrite it.
+
+    Round-6 review then found the fix had generalised itself: the docstring
+    claimed NEITHER branch prescribed while the second still ended "fix the
+    Phase cell", with the legal vocabulary spelled out beside it. Replayed on
+    ``blocked — ROLLED BACK, do not ship`` that yields PIPELINE, REVIEW or SHIP
+    depending on which listed value is chosen, and
+    ``done (security sign-off still pending)`` — the canonical example — routes
+    HERE, not to the first branch. Worse, the test written to forbid the
+    imperative listed "fix the Phase cell" among its forbidden strings while
+    every one of its cells routed to the first branch, so that entry was
+    unreachable in the test and live in the module.
+
+    So, for both branches: state the condition, name the consequence, and warn.
+    The vocabulary list stays — a reader does need to know what is legal — but
+    the engine does not tell anyone to overwrite the cell. It cannot tell
+    bookkeeping from a warning, and the consumer executes what it reads.
+    """
+    head = _phase_head(phase)
+    cell = _cap_value(phase) or "(empty)"
+    if head in PHASES:
+        return (
+            f"Phase {cell} reads as {head}, a real phase, but dispatch matches "
+            "the cell exactly, so this row never dispatched and never "
+            "escalated. Read the cell before changing it: an annotation often "
+            "says the opposite of its keyword"
+        )
+    return (
+        f"Phase {cell} reads as {head or '(nothing)'}, which is not one of "
+        f"{', '.join(PHASES)}, so this row never dispatched and never "
+        "escalated. Read the cell before changing it: an annotation often says "
+        "the opposite of its keyword"
+    )
+
+
 def parse_sprint_table(text: str) -> list[dict[str, str]]:
     """Parse the Issue Progress table from sprint_state.md.
 
@@ -514,6 +623,18 @@ def ship_merge_decision(pr_ref, *, merge_state_fn=None):
 # generator in this repo emits.
 _ROSTER_ID_RE = re.compile(r"ISSUE-([0-9]{1,9})")
 
+#: ISSUE-127: the terminal phases, for REPORTING only. Dependency resolution
+#: keeps the EXACT match ISSUE-068 gave it on purpose — see `_phase_head`.
+_TERMINAL_PHASES = frozenset({"shipped"})
+
+#: The leading word of a `Phase` cell, with decoration removed.
+#: `[^a-z0-9]*` rather than `strip(_SPRINT_VALUE_DECORATION)` because the
+#: round-3 review measured `✅ shipped` defeating the decoration set — the
+#: writer is an LLM and the set cannot enumerate every ornament it reaches for.
+#: Leading non-alphanumerics are never part of a phase name, so skipping them
+#: all is both wider and simpler than a character allowlist.
+_PHASE_HEAD_RE = re.compile(r"[^a-z0-9]*([a-z0-9]+)")
+
 # Board ``Status`` comparisons below are deliberately EXACT, not prefix matches.
 # Real issues.md entries do annotate the field (this repo carries
 # ``drop (superseded by ISSUE-033, 2026-07-16)``), and tolerating the annotation
@@ -632,6 +753,26 @@ def _truncate_value(value: str) -> str:
     """
     cleaned = value.replace("[", "").replace("]", "")
     return cleaned if len(cleaned) <= 40 else cleaned[:40] + "…"
+
+
+def _cap_value(value: str) -> str:
+    """Cap an untrusted value WITHOUT rewriting it. 40 chars + an ellipsis.
+
+    `_truncate_value` also strips square brackets, which is right for `reason`
+    — that channel carries bracketed engine sentinels an echo must not be able
+    to spell — and wrong for a structured field that NAMES a row. Measured in
+    the PR #173 round-2 review: a roster cell `[ISSUE-002]` was reported as
+    `ISSUE-002`, which names no row in that roster and, had a real `ISSUE-002`
+    row existed, would have pointed the agent at the wrong one. The caller
+    is pointed AT the cell — no message tells anyone to rewrite it, for the
+    reasons `_unrecognised_detail` records — so the cell's identity is the
+    payload.
+
+    Truncation can still make two over-long ids collide. That is accepted and
+    bounded: see `_exclude`, which states why no admissible id reaches this
+    path at all.
+    """
+    return value if len(value) <= 40 else value[:40] + "…"
 
 
 # ISSUE-128: the sprint's declared scope. The bullet/emphasis alphabet is the
@@ -1127,10 +1268,42 @@ def augment_roster_from_board(
 def compute_queues(
     sprint_rows: list[dict[str, str]],
     issues_meta: dict[str, dict],
-) -> dict[str, list[str]]:
-    """Compute the four pipeline queues from sprint state and issue metadata.
+) -> tuple[dict[str, list[str]], list[dict[str, str]]]:
+    """Compute the pipeline queues and the rostered work this pass cannot run.
 
-    Returns dict with keys: ship_ready, review_ready, implement_ready, in_flight.
+    Returns ``(queues, excluded)``:
+
+    * ``queues`` — ``ship_ready``, ``review_ready``, ``implement_ready``,
+      ``in_flight``, each a list of issue ids. HOMOGENEOUS: every value is a
+      list of strings, so flattening ``.values()`` is safe.
+    * ``excluded`` (ISSUE-127) — a list of ``{issue, cause, detail}`` dicts
+      naming the rostered issues this pass could not dispatch, and why.
+
+    ``excluded`` is returned SEPARATELY rather than as a fifth key, which the
+    PR #173 review asked for and which the first revision got wrong. Putting a
+    list-of-dicts inside the queues dict is what produced a
+    ``TypeError: unhashable type: 'dict'`` in `diagnose_carry_forward_gaps`,
+    then a defensive docstring telling consumers to enumerate four keys by
+    hand, and then — because that hand-written enumeration omitted one — a
+    silently NARROWED input contract that stopped counting ``finalize_ready``.
+    Three defects from one shape. A heterogeneous value does not belong in a
+    homogeneous mapping; the caller unpacks two things because there are two.
+
+    Every active row reaches exactly one of: a queue, a TERMINAL state, or
+    ``excluded``. That exhaustiveness is the whole basis on which an ABSENT
+    ``excluded`` may be read as "every rostered issue reached a terminal
+    state", so the ``else`` branch below is load-bearing, not defensive.
+
+    "Terminal" here means dropped/waiting by status, or ``_phase_head`` in
+    ``_TERMINAL_PHASES`` — NOT membership in ``resolved_issues``. The round-2
+    fix made those two different sets, and this docstring went on claiming the
+    narrower one for a round: a row reading ``shipped — ROLLED BACK`` reached
+    neither a queue, nor ``resolved_issues``, nor ``excluded``, so the stated
+    invariant was false and round 1's silent-drop shape was re-opened for
+    shipped-prefixed cells (round-3 review, F3). Deliberate consequence of the
+    wider set: such a row is treated as finished HERE while still failing to
+    resolve a dependency, so its dependents name the annotation in their own
+    ``detail`` rather than this row being called unrun.
     """
     # Build a set of resolved issues (shipped or dropped in sprint state)
     resolved_phases = {"shipped"}
@@ -1143,7 +1316,56 @@ def compute_queues(
     ship_ready: list[str] = []
     review_ready: list[str] = []
     implement_ready: list[str] = []
+    # ISSUE-127: rostered issues this pass could not dispatch, with the cause.
+    excluded: list[dict[str, str]] = []
     in_flight: list[str] = []
+
+    def _row_is_terminal(row: dict[str, str]) -> bool:
+        """Is this ROW finished, for REPORTING purposes? See `_phase_head`.
+
+        Keyed on the ROW, not the issue id: the round-1 version asked whether
+        the ID appeared in `resolved_issues`, so one terminal row immunised
+        every other row with the same id and a duplicate fell through silently
+        (round-2 review, F4).
+
+        The dropped/waiting statuses are NOT tested here. The loop `continue`s
+        on them before any branch, so a leg for them is unreachable — round-3
+        review proved it by replacing the leg with `raise AssertionError` and
+        watching the suite pass. Terminal-by-status is handled upstream.
+        """
+        return _phase_head(row["phase"]) in _TERMINAL_PHASES
+
+    def _exclude(issue_id: str, cause: str, detail: str) -> None:
+        """Record one exclusion, with the echoed id capped.
+
+        PR #173 review, F2, second half. The first fix bounded `reason` and
+        `detail` but not the `issue` field, and `excluded` is on stdout too:
+        60 rows carrying 4309-char ids still produced **264,900 bytes** of
+        `excluded` (measured; `reason` was 421 B beside it). That size is
+        entirely attributable to this change — main emits 91 B on the same
+        input, because main silently drops all 60, which is the defect.
+
+        The cap cannot clip a legitimate id: the canonical form is `ISSUE-` plus
+        at most 9 digits (`_ROSTER_ID_RE`), so 15 characters against a cap of
+        40. Note what that argument does NOT rest on — `parse_sprint_table`
+        takes cell 0 VERBATIM and never applies `_ROSTER_ID_RE`, which is
+        exactly why 4309-character ids reached this output in the first place.
+        An earlier version of this docstring claimed only ids "exceeding this
+        module's own admission bound" are touched, which was false about this
+        path; the conclusion survives because no canonical id is long enough to
+        clip, not because anything upstream enforces it.
+
+        `_cap_value`, not `_truncate_value`: the latter also strips square
+        brackets, and rewriting the id a reader is told to go fix is a defect in
+        its own right (round-2 review, F3). Two over-long ids can still collide
+        after capping; both are already non-canonical, and the `detail` sends
+        the reader to the roster cell either way.
+        """
+        excluded.append({
+            "issue": _cap_value(issue_id),
+            "cause": cause,
+            "detail": detail,
+        })
 
     for row in sprint_rows:
         issue_id = row["issue"]
@@ -1162,8 +1384,24 @@ def compute_queues(
             in_flight.append(issue_id)
         elif phase == "backlog":
             meta = issues_meta.get(issue_id, {})
-            # Filter out manual issues
+            # ISSUE-127: both exclusions below used to be SILENT `continue`s, so
+            # a rostered issue could sit out every iteration and the run would
+            # still report `DONE / "All issues are shipped, waiting, or
+            # dropped"`. Measured on a 35-issue product roster: 10 iterations,
+            # 26 shipped, 9 never dispatched, no key naming any of them. The
+            # WATERMARK path has reported its equivalent since ISSUE-068/069 as
+            # `unrostered`/`stranded`; this is the missing symmetry.
+            #
+            # A Manual issue is excluded BY DESIGN — the loop cannot do it — so
+            # the fix is to say so, not to dispatch it. The two causes stay
+            # distinguishable because they send the reader to different places:
+            # "a human must do this" versus "this is waiting on another issue".
             if meta.get("manual", False):
+                _exclude(
+                    issue_id,
+                    "manual",
+                    "Manual: true — a person must do this; the loop cannot",
+                )
                 continue
             # Filter out issues with unresolved dependencies
             deps = meta.get("depends_on", [])
@@ -1179,8 +1417,90 @@ def compute_queues(
                     if m.get("status") in ("done", "drop", "dropped")
                 }
             if deps and not all(d in dep_resolved for d in deps):
+                # The unresolved deps are NAMED, so a reader can act without
+                # re-walking the graph (AC-2). In the measured roster two Manual
+                # issues stranded seven automated ones through exactly this
+                # chain, and the chain was invisible.
+                blocking = [d for d in deps if d not in dep_resolved]
+                # Bounded echo (PR #173 review, F2). `_parse_depends_on` uses an
+                # UNBOUNDED `ISSUE-\d+` over untrusted files, unlike
+                # `_ROSTER_ID_RE`. Unbounded here, 60 rows carrying 20 huge dep
+                # ids each produced 5.1 MB of stdout with an 86 KB `detail` —
+                # the same harm the carry-forward note below was already fixed
+                # for, in the same function, with the same two tools. Caps at
+                # five because that note caps at five; a reader who needs the
+                # sixth blocker reads `issues.md`.
+                # Round-3 review (F8): a blocker whose own Phase cell is an
+                # ANNOTATED terminal one is silent in this report — it reads as
+                # finished — while this row is reported as waiting on it, so
+                # the reader looks up a row that says shipped and learns
+                # nothing. Naming the condition here, rather than reporting the
+                # blocker itself, keeps the over-fire closed.
+                #
+                # Round-4 review then replayed the first version's ADVICE, which
+                # said "remove the annotation", and measured what following it
+                # does: on `shipped — ROLLED BACK, needs re-ship` it erases the
+                # only record of the rollback and dispatches the dependent onto
+                # it. So this states the FACT and prescribes nothing. The engine
+                # cannot know whether an annotation is bookkeeping or a warning,
+                # and a remediation an agent executes must not depend on which.
+                annotated = {
+                    r["issue"] for r in sprint_rows
+                    if r["issue"] in set(blocking)
+                    and _phase_head(r["phase"]) in _TERMINAL_PHASES
+                }
+                shown = [
+                    _truncate_value(d)
+                    + (" (its Phase cell reads as a finished phase but is"
+                       " annotated, and dispatch matches exactly, so it does"
+                       " not resolve this dependency — read the cell before"
+                       " changing it)"
+                       if d in annotated else "")
+                    for d in blocking[:5]
+                ]
+                if len(blocking) > 5:
+                    shown.append(f"and {len(blocking) - 5} more")
+                _exclude(
+                    issue_id,
+                    "unresolved-dependency",
+                    "waiting on " + ", ".join(shown),
+                )
                 continue
             implement_ready.append(issue_id)
+        elif not _row_is_terminal(row):
+            # F1 from the PR #173 review, and the reason this branch is not
+            # defensive padding. The four branches above handle `reviewed`,
+            # `implemented`, the three IN_FLIGHT phases and `backlog`. ANY
+            # other `Phase` cell used to fall through all of them: not queued,
+            # not resolved, not reported. `PHASES` exists in this module and is
+            # referenced nowhere, and no path validates the phase vocabulary,
+            # so nothing upstream catches it either.
+            #
+            # Reproduced on a TRACKED file in this repository, not a fixture:
+            # `docs/sprint_state.archive-2026-10-25-pipeline-gates.md` carries
+            # ANNOTATED phase cells ("implementing — SPEC-102 ... IN FLIGHT at
+            # `5a285c7`"). Both rows vanished and the verdict was `DONE / "All
+            # issues are shipped, waiting, or dropped"` while the same file's
+            # tables recorded both PRs open. Stripping only the annotation
+            # suffixes — nothing else — turns the verdict into `SHIP`.
+            #
+            # This shape is WORSE than the two causes this issue was filed for:
+            # a fallen-through `implementing` row also escapes the
+            # `in_flight -> STUCK -> attempts >= 3` escalation, so its Attempts
+            # counter never moves and no human is ever told.
+            #
+            # Terminal rows are excepted because `shipped` is SUPPOSED to match
+            # nothing here — reporting those would make the key fire on every
+            # completed issue, the "noise a reader learns to skip" failure the
+            # omit-when-empty rule guards against. `_row_is_terminal` is why
+            # that exception survives an ANNOTATED terminal cell, which the
+            # first version of this branch got wrong in the forbidden
+            # direction; read its docstring before narrowing it.
+            _exclude(
+                issue_id,
+                "unrecognised-phase",
+                _unrecognised_detail(phase),
+            )
 
     # Sort implement_ready by priority (P0 first)
     implement_ready.sort(
@@ -1189,12 +1509,16 @@ def compute_queues(
         )
     )
 
+    # `excluded` is collected at the POINT of exclusion rather than re-derived
+    # by the caller: taking the complement from outside would be a second
+    # oracle, which this module has been bitten by before. It is returned
+    # alongside the queues, not inside them — see the docstring.
     return {
         "ship_ready": ship_ready,
         "review_ready": review_ready,
         "implement_ready": implement_ready,
         "in_flight": in_flight,
-    }
+    }, excluded
 
 
 def diagnose_carry_forward_gaps(
@@ -1221,6 +1545,14 @@ def diagnose_carry_forward_gaps(
     "Board-resolved, only the row is missing" would be false advice.
     """
     rostered = {row.get("issue", "") for row in sprint_rows}
+    # EVERY queue, not a hand-written subset. An earlier ISSUE-127 revision put
+    # the `excluded` dicts inside this mapping, which made a blanket flatten
+    # raise `TypeError: unhashable type: 'dict'`; the enumeration written to
+    # dodge that listed four keys and silently omitted `finalize_ready`, which
+    # `cmd_next_action` also sets — so a caller-set queue stopped suppressing
+    # the carry-forward advice it used to suppress. Returning `excluded`
+    # separately makes the mapping homogeneous again and the flatten correct by
+    # construction: a queue added later is covered without editing this line.
     queued = {issue_id for queue in queues.values() for issue_id in queue}
 
     gaps: list[tuple[str, list[str]]] = []
@@ -1251,6 +1583,7 @@ def diagnose_carry_forward_gaps(
 def choose_action(
     queues: dict[str, list[str]],
     max_parallel: int,
+    excluded: list[dict[str, str]] | None = None,
 ) -> dict:
     """Apply strict priority to choose ONE action.
 
@@ -1303,10 +1636,66 @@ def choose_action(
             "reason": f"{len(queues['in_flight'])} issue(s) stuck in progress: {', '.join(queues['in_flight'])}",
         }
 
+    # ISSUE-127: a DONE that covers undispatched rostered work must say so, and
+    # must stop claiming the opposite. The old sentence — "All issues are
+    # shipped, waiting, or dropped" — was measured FALSE on a 35-issue roster
+    # where 9 rostered issues had never been offered to a single iteration.
+    #
+    # The key is OMITTED when there is nothing to report, which is this
+    # command's convention (`unrostered`/`stranded` do the same and the pins in
+    # `test_sprint_queue_watermark.py` assert their absence by full-dict
+    # equality). A genuinely complete sprint is therefore byte-identical to
+    # before — the signal must not fire on it, or it becomes noise a reader
+    # learns to skip.
+    if not excluded:
+        return {
+            "action": "DONE",
+            "targets": [],
+            "reason": "All issues are shipped, waiting, or dropped",
+        }
+
+    # Bounded echo (PR #173 review, F2). Issue ids come from untrusted files
+    # through an unbounded `ISSUE-\d+`; unbounded here, 60 rostered rows with
+    # 4301-digit ids produced a 258 KB `reason` that buried `action` and
+    # `targets` under a quarter megabyte of digits — in the exact string an LLM
+    # orchestrator reads as the verdict. The counts stay exact; only the
+    # enumeration is capped, so "a count is not a set" is not reintroduced: the
+    # full set is in `excluded`, which is machine-read and need not be capped.
+    def _listed(ids: list[str]) -> str:
+        shown = [_truncate_value(i) for i in ids[:5]]
+        if len(ids) > 5:
+            shown.append(f"and {len(ids) - 5} more")
+        return ", ".join(shown)
+
+    # The phrasing table is a CONVENIENCE, not the vocabulary. Grouping walks
+    # the causes actually present, so a cause added to `compute_queues` and not
+    # added here still appears — under its own slug rather than prose. The
+    # round-2 review measured the alternative: with a hand-written tuple as the
+    # only source, renaming or adding a cause produced an exact count beside an
+    # EMPTY enumeration and no error. A count is not a set, so the set must not
+    # be able to silently empty itself.
+    phrasing = {
+        "manual": "need a person",
+        "unresolved-dependency": "waiting on another issue",
+        "unrecognised-phase": "carry an unrecognised Phase",
+    }
+    grouped: dict[str, list[str]] = {}
+    for entry in excluded:
+        grouped.setdefault(entry["cause"], []).append(entry["issue"])
+    parts = []
+    for cause, ids in grouped.items():
+        parts.append(
+            f"{len(ids)} {phrasing.get(cause, f'have cause {cause}')} "
+            f"({_listed(ids)})"
+        )
     return {
         "action": "DONE",
         "targets": [],
-        "reason": "All issues are shipped, waiting, or dropped",
+        "reason": (
+            f"No issue is dispatchable, but {len(excluded)} rostered issue(s) "
+            f"never ran: {'; '.join(parts)}. They are NOT shipped, waiting or "
+            "dropped — see `excluded` for the cause of each."
+        ),
     }
 
 
@@ -1484,7 +1873,7 @@ def cmd_next_action(args: argparse.Namespace) -> int:
         sprint_rows, issues_meta, pinned_watermark=pinned_watermark
     )
 
-    queues = compute_queues(sprint_rows, issues_meta)
+    queues, excluded_rows = compute_queues(sprint_rows, issues_meta)
 
     # ISSUE-052 crash-recovery: for reviewed/ship-ready issues, probe the PR merge
     # state before proposing SHIP. An already-merged PR (a crash between merge and
@@ -1555,7 +1944,46 @@ def cmd_next_action(args: argparse.Namespace) -> int:
         iid for iid in queues["implement_ready"] if iid in set(unrostered_ids)
     ]
 
-    result = choose_action(queues, args.max_parallel)
+    # ISSUE-127: `excluded` and `unrostered`/`stranded` must name DISJOINT
+    # populations. `augment_roster_from_board` above synthesises a row for every
+    # discovered Board issue, so by the time `compute_queues` runs it cannot
+    # tell a synthesised row from a real roster row and will record a
+    # dependency-blocked discovered issue as `excluded` too. That id is already
+    # reported — on DONE, every unrostered id lands in `stranded` AND is named
+    # in `reason` — so keeping it here would report one issue twice under two
+    # keys with two different cause vocabularies, which is what AC-1's "a key
+    # distinct from `stranded`" exists to prevent. Nothing is lost by dropping
+    # it: the ONLY ids removed are ids `stranded`/`unrostered` carry.
+    #
+    # What remains in `excluded` is therefore exactly ISSUE-127's measured
+    # population: issues in the sprint's own roster that never ran.
+    if unrostered_ids:
+        discovered = set(unrostered_ids)
+        excluded_rows = [
+            e for e in excluded_rows if e["issue"] not in discovered
+        ]
+
+    result = choose_action(queues, args.max_parallel, excluded_rows)
+
+    # ISSUE-127 round-2 review, F2. The key used to be emitted on DONE only,
+    # and the skill disclosed that boundary with a remediation — "run
+    # `next-action` once more at close" — which the reviewer measured as FALSE:
+    # re-running does not change the state, so the second run returns the same
+    # non-DONE action and the same absent key. A sprint that ends by exhausting
+    # `--max-iterations`, or that parks on STUCK, therefore reported its
+    # undispatched rostered work NOWHERE.
+    #
+    # Disclosing a boundary whose stated workaround does not work is worse than
+    # having no workaround, so the boundary is CLOSED instead: the key is
+    # attached to every action, still omitted when empty. The `reason` rewrite
+    # stays DONE-only, because "All issues are shipped, waiting, or dropped" is
+    # the only sentence that was actively false.
+    #
+    # This cannot fire on a quiet run: `excluded_rows` is empty whenever no
+    # rostered row was skipped, which is what keeps every `reason` byte-pin and
+    # the complete-sprint byte-identity intact.
+    if excluded_rows:
+        result["excluded"] = excluded_rows
 
     # ISSUE-068: annotate the result whenever unrostered Board issues exist.
     # Without them, the output stays byte-identical to the legacy behavior.
@@ -1577,11 +2005,20 @@ def cmd_next_action(args: argparse.Namespace) -> int:
                 f"sprint roster auto-considered: {', '.join(unrostered_ids)}]"
             )
 
-    # ISSUE-069: every new signal lands in `reason` — the top-level key set stays
-    # {action, targets, reason, unrostered, stranded}, which the sprint skill and
-    # team-lead read. Only the ABSENT-field state stays quiet when there is
-    # nothing above the boundary, which is what keeps the legacy `reason`
-    # byte-pins intact (a legacy sprint_state has no field at all).
+    # ISSUE-069: every watermark signal lands in `reason` rather than in a new
+    # key, which the sprint skill and team-lead read. Only the ABSENT-field
+    # state stays quiet when there is nothing above the boundary, which is what
+    # keeps the legacy `reason` byte-pins intact (a legacy sprint_state has no
+    # field at all).
+    #
+    # This comment used to assert that the top-level key set "stays frozen at
+    # {action, targets, reason, unrostered, stranded}". That stopped being true
+    # the moment ISSUE-128 added `scope` and ISSUE-127 added `excluded` — and it
+    # was still asserting it roughly forty lines after `excluded` was put into
+    # the payload (PR #173 review, F4). The durable rule is not a frozen key
+    # list, it is: **every key is omitted when it has nothing to say**, so a
+    # run with nothing to report is byte-identical to a legacy run and the
+    # `reason` byte-pins hold. Add keys freely; do not emit empty ones.
 
     # Note A — which boundary was in force, and why.
     #
