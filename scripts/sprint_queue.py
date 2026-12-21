@@ -294,21 +294,33 @@ def _unrecognised_detail(phase: str) -> str:
     Both messages end at the same place (the row never dispatched and never
     escalated), because that consequence is what the reader has to act on.
 
-    **Neither message prescribes an edit, and the first one used to.** Round-4
-    review established, by replaying it, that "remove the annotation" destroys
+    **Neither message prescribes an edit, and BOTH used to.** Round-4 review
+    established, by replaying it, that "remove the annotation" destroys
     information when the annotation is a warning. The fix applied that to the
-    dependency note and then put the identical imperative HERE, in the same
-    commit — "remove the annotation, keeping any note in Last Error instead".
-    Round-5 review replayed it too and measured the cost: following it turns
-    ``reviewed — ROLLED BACK, do not ship`` into ``SHIP`` and
-    ``backlog (blocked — do NOT auto-dispatch)`` into ``PIPELINE``. That second
-    cell is this module's OWN example, quoted a few hundred lines up as the
-    reason dispatch matching is exact. The preservation half did not mitigate
-    it either: ``Last Error`` is parsed and read by nothing, and team-lead is
-    told to overwrite it.
+    dependency note and then put the identical imperative in the first branch
+    here, in the same commit. Round-5 review replayed that and measured the
+    cost: following it turns ``reviewed — ROLLED BACK, do not ship`` into
+    ``SHIP`` and ``backlog (blocked — do NOT auto-dispatch)`` into
+    ``PIPELINE`` — the second being this module's OWN example, quoted below at
+    the Board-status comparison as the reason dispatch matching is exact. The
+    "keep the note in Last Error" half mitigated nothing: ``Last Error`` is
+    parsed and read by nothing, and team-lead is told to overwrite it.
 
-    So: state the condition, name the consequence, and warn. The engine cannot
-    tell bookkeeping from a warning, and the consumer executes what it reads.
+    Round-6 review then found the fix had generalised itself: the docstring
+    claimed NEITHER branch prescribed while the second still ended "fix the
+    Phase cell", with the legal vocabulary spelled out beside it. Replayed on
+    ``blocked — ROLLED BACK, do not ship`` that yields PIPELINE, REVIEW or SHIP
+    depending on which listed value is chosen, and
+    ``done (security sign-off still pending)`` — the canonical example — routes
+    HERE, not to the first branch. Worse, the test written to forbid the
+    imperative listed "fix the Phase cell" among its forbidden strings while
+    every one of its cells routed to the first branch, so that entry was
+    unreachable in the test and live in the module.
+
+    So, for both branches: state the condition, name the consequence, and warn.
+    The vocabulary list stays — a reader does need to know what is legal — but
+    the engine does not tell anyone to overwrite the cell. It cannot tell
+    bookkeeping from a warning, and the consumer executes what it reads.
     """
     head = _phase_head(phase)
     cell = _cap_value(phase) or "(empty)"
@@ -321,8 +333,9 @@ def _unrecognised_detail(phase: str) -> str:
         )
     return (
         f"Phase {cell} reads as {head or '(nothing)'}, which is not one of "
-        f"{', '.join(PHASES)} — this row never dispatched and never escalated; "
-        "fix the Phase cell"
+        f"{', '.join(PHASES)}, so this row never dispatched and never "
+        "escalated. Read the cell before changing it: an annotation often says "
+        "the opposite of its keyword"
     )
 
 

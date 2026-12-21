@@ -7860,7 +7860,7 @@ A `DONE` verdict either means every rostered issue reached a terminal state, or 
 #### Acceptance Criteria (DoD)
 - [x] Given a roster in which some issues are excluded by `Manual: true`, when `next-action` returns `DONE`, then the response carries those ids under a key distinct from `stranded`, and the `reason` no longer asserts that all issues are shipped/waiting/dropped.
 - [x] Given a roster in which some issues are excluded by an unresolved `Depends-On`, when `next-action` returns `DONE`, then the response carries those ids **with the unresolved dependency named**, so a reader can act without re-deriving the graph.
-- [x] Given the measured 35-issue roster at the state where 26 are shipped, when `next-action` runs, then the response names exactly `003, 004, 019, 020, 021, 022, 023, 024, 030` — no more and no fewer. This is the regression pin and the number is the measurement, not a guess. **Carried by a RECONSTRUCTION, and that is a real reduction in strength:** the planner-generated roster lived in a session scratchpad that has since been cleared, so `TestUndispatchedWorkIsReported` rebuilds the input from the dependency structure recorded in this issue at measurement time (003/004 Manual; 019←004; 020←019; 021..024←020; 030←024) rather than from the original bytes. What is preserved is which nine never ran and why; what is lost is independence — the input is now authored from a known answer. The property that keeps the pin from being circular is CHAIN DEPTH: `030` is three hops from the manual root, so an implementation that reports only direct dependents yields `019` and fails the nine-id assertion. The fixture is tracked, per the ISSUE-128 lesson that a pin resting on untracked files protects nothing in CI.
+- [x] Given the measured 35-issue roster at the state where 26 are shipped, when `next-action` runs, then the response names exactly `003, 004, 019, 020, 021, 022, 023, 024, 030` — no more and no fewer. This is the regression pin and the number is the measurement, not a guess. **Carried by a RECONSTRUCTION, and that is a real reduction in strength:** the planner-generated roster lived in a session scratchpad that has since been cleared, so `TestUndispatchedWorkIsReported` rebuilds the input from the dependency structure recorded in this issue at measurement time (003/004 Manual; 019←004; 020←019; 021..024←020; 030←024) rather than from the original bytes. What is preserved is which nine never ran and why; what is lost is independence — the input is now authored from a known answer. The property that keeps the pin from being circular is CHAIN DEPTH: `030` is FOUR hops from the manual root (`004` -> `019` -> `020` -> `024` -> `030`; an earlier wording said three, miscounting its own recorded chain — the argument is strengthened by the correction), so an implementation that reports only direct dependents yields `019` and fails the nine-id assertion. The fixture is tracked, per the ISSUE-128 lesson that a pin resting on untracked files protects nothing in CI.
 - [x] Given a roster where every rostered issue really is shipped/waiting/dropped, when `next-action` returns `DONE`, then the new key is **absent or empty** and the output is unchanged from today — the signal must not fire on a genuinely complete sprint, or it becomes noise the reader learns to skip.
 - [x] Given both exclusion causes present at once, when the response is read, then the two are DISTINGUISHABLE: "a human must do this" and "this is waiting on another issue" send the reader to different places.
 - [x] Given the new key, when the sprint skill consumes a `DONE` carrying it, then step 6 reports those issues as unrun rather than reporting a clean sprint — the same obligation `stranded` already carries, stated at the same place.
@@ -7935,15 +7935,24 @@ A `DONE` verdict either means every rostered issue reached a terminal state, or 
   failures in any local run sit in the untouched
   `tests/test_red_gate_scoping.py` (npm/shell spawn), attributed by stashing
   this diff in the SAME tree and watching the identical failures; and the
-  skips are environmental too, not archive guards: `mknod` is not permitted
-  in this sandbox, `vitest` cannot be installed, and one probe is
-  interpreter-dependent. Round-5 review measured 7 where this claim said
-  otherwise — and found the reason: a broad `git add -A docs/` in the
-  round-4 commit had swept the seven previously-untracked
-  `sprint_state.archive-*.md` files into the branch, which is an OWNER
-  decision (it changes what CI collects) and was never made. Those files
-  have been un-tracked again; the branch now carries the same five
-  archives as main. This follows the repo's own
+  skips are DELIBERATE: four are the archive guards
+  (`test_the_real_scope_less_archives_agree_when_present`, parametrized over
+  the four scope-less archives that are untracked by design), plus one or two
+  environmental ones depending on the sandbox. Their bound is not lost —
+  `test_a_scope_less_meta_declares_nothing_and_is_not_refused` carries it
+  unconditionally on a TRACKED fixture, which is the ISSUE-128 lesson about
+  pins resting on untracked files.
+
+  This sentence has now been wrong twice, in opposite directions, and both
+  times for the same reason: measured in a local tree that holds the untracked
+  archives on disk. Round 4's broad `git add -A docs/` had swept those seven
+  files into the branch — an OWNER decision, since it changes what CI collects,
+  and one never made — which made the guards stop skipping; the claim then
+  said they were the only skips. Round 5 un-tracked them, restoring the skips,
+  and the claim was rewritten to deny them. Measured in a clean tracked
+  checkout, which is the only environment that matters: 573 passed / 4 skipped
+  for the two sprint-queue suites, all four skips being archive guards. The
+  branch carries the same five archives as main. This follows the repo's own
   rule — prefer dropping an unguardable hardcoded count over letting it drift —
   which three rounds of chasing the number should have applied the first time.
 - The exit code should stay as it is. A DONE-with-unrun-work already exits 1, same as a clean DONE; changing exit semantics is a separate contract change and is out of scope.

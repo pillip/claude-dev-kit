@@ -656,7 +656,8 @@ the test command, and clean up the process group on exit.
 ### Sprint state — the `## Meta` fields
 
 `docs/sprint_state.md` is the live sprint's record. Two of its `## Meta` fields
-are read by `scripts/sprint_queue.py` rather than by humans alone:
+are read by `scripts/sprint_queue.py` rather than by humans alone — and the
+third bullet below documents a response key those fields produce, not a field:
 
 - `Roster-Watermark: ISSUE-NNN` — the roster boundary, pinned at sprint start so
   it cannot drift upward as the roster grows. Work registered mid-sprint lands

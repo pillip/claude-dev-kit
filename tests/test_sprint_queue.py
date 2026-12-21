@@ -2872,7 +2872,7 @@ class TestUndispatchedWorkIsReported:
     #: titles are descriptive stand-ins; nothing asserts them.
     #:
     #: The shape that makes this more than "construct an input matching a known
-    #: answer" is the CHAIN DEPTH. `030` sits three hops from the manual root
+    #: answer" is the CHAIN DEPTH. `030` sits FOUR hops from the manual root (`004` -> `019` -> `020` -> `024` -> `030`)
     #: (`004` → `019` → `020` → `030`), so a fix that reports only the direct
     #: dependents of an excluded issue yields `019` and stops. The nine-id
     #: assertion fails in that case, which is a genuine, non-circular
@@ -3437,9 +3437,23 @@ class TestUnrecognisedPhaseIsReported:
         assert dep["detail"] == "waiting on ISSUE-001"
 
     @pytest.mark.parametrize("cell", [
+        # branch 1 — the head IS a real phase
         "reviewed — ROLLED BACK, do not ship",
         "backlog (blocked — do NOT auto-dispatch)",
         "implemented — PR reverted, do not review",
+        # branch 2 — the head is NOT a phase. Round-6 review proved this half
+        # was unreachable: the forbidden tuple below has always listed "fix the
+        # Phase cell", but every cell above routes to branch 1, so that entry
+        # was dead in the test and live in the module. Re-parametrised onto
+        # these, the identical assertions failed 5/5. Note that
+        # `done (security sign-off still pending)` — the module's own canonical
+        # example of an annotation meaning the opposite of its keyword — lands
+        # HERE, not above.
+        "blocked — ROLLED BACK, do not ship",
+        "done (security sign-off still pending)",
+        "abandoned — DO NOT RESUME",
+        "reverted — do not re-ship",
+        "on hold — do not dispatch",
     ])
     def test_the_message_does_not_tell_an_agent_to_strip_a_WARNING(
         self, tmp_path, capsys, cell
@@ -3464,12 +3478,18 @@ class TestUnrecognisedPhaseIsReported:
         detail = next(e["detail"] for e in out["excluded"]
                       if e["issue"] == "ISSUE-002")
         for imperative in ("remove the annotation", "strip the annotation",
-                           "delete the annotation", "fix the Phase cell"):
+                           "delete the annotation", "fix the Phase cell",
+                           "correct the Phase cell", "replace the Phase cell"):
             assert imperative not in detail, (
                 f"{imperative!r} applied to {cell!r} dispatches work marked "
                 "not to be dispatched"
             )
-        assert "opposite of its keyword" in detail
+        # The positive assertion is what makes the blocklist's incompleteness
+        # survivable: a synonym the list does not contain still fails here,
+        # because an imperative replaces the warning rather than joining it.
+        assert "opposite of its keyword" in detail, (
+            "both branches must WARN, not just omit the instruction"
+        )
 
     def test_a_shipped_row_is_not_reported(self, tmp_path, capsys):
         """`shipped` matches no dispatch branch either, and MUST stay silent.

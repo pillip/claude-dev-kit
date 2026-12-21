@@ -147,7 +147,7 @@ Never commit these files to feature branches.
       before, and the exit code is unchanged either way: a stranded DONE still exits 1 and still
       reports `action: "DONE"`, so the `stranded` key is the only signal you get.
 
-      On a DONE the result may also carry **`excluded`** (ISSUE-127) — rostered issues this sprint
+      The result may also carry **`excluded`** (ISSUE-127) — rostered issues this sprint
       never dispatched, each an object with `issue`, `cause`, and `detail`. Treat it with exactly
       the same suspicion as `stranded`: the exit code is 1 either way, which is also what a clean
       DONE returns, so the key is the only signal. Before ISSUE-127 these were silent, and a
