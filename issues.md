@@ -8060,7 +8060,7 @@ A sprint's declared scope is a machine-read field, echoed where an operator sees
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-129.md
 - PRD-Ref: none (kit self-development; the theme-closure gap, measured 2026-12-19)
 - Priority: P1
 - Estimate: 1d
