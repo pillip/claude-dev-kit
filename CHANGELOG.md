@@ -5,6 +5,8 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.9.0 — 2026-12-22
+
 ### Added
 
 - **A `DONE` names the rostered work it never dispatched** (ISSUE-127, PR #173)
