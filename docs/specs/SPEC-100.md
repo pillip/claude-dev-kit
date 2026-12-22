@@ -178,18 +178,30 @@ record. Ordered:
 
 ## Rollback
 
-The branch tip is **`6aeaf3d1c31977aedf8a53fd574d395166a37774`**, recorded here
-precisely so deletion is not destruction. To restore:
+The branch tip is **`6aeaf3d1c31977aedf8a53fd574d395166a37774`**, and it is kept
+reachable by an annotated tag pushed to `origin`:
 
 ```
-git push origin 6aeaf3d1c31977aedf8a53fd574d395166a37774:refs/heads/issue/ISSUE-081-gate-evidence
+retired/ISSUE-081-gate-evidence -> 6aeaf3d
 ```
 
-That is one command and the branch returns byte-identical. A local
-`git branch issue/ISSUE-081-gate-evidence 6aeaf3d` does the same for a clone that
-still has the object. Rollback takes under a minute as long as *some* clone
-retains the object — which is why the SHA is in a tracked file rather than only
-in a reflog.
+**The tag, not the recorded SHA, is what makes this reversible**, and the
+distinction was corrected during execution rather than reasoned about: deleting
+the branch on both sides leaves the objects unreachable from any ref, so a
+recorded SHA whose objects have since been garbage-collected is a note, not a
+rollback plan. The tag keeps them permanently fetchable while its name says the
+decision is made rather than pending — which is the actual thing ISSUE-100
+objected to about a living branch.
+
+To restore:
+
+```
+git push origin retired/ISSUE-081-gate-evidence^{}:refs/heads/issue/ISSUE-081-gate-evidence
+```
+
+One command, byte-identical, under a minute. Verified after retirement: the
+1,881-line engine and the 105-line review record are both still fetchable
+through the tag.
 
 **Trigger for rollback**: a measured fail-open instance that the detection half
 would have caught, i.e. a gate added without an attributed battery where

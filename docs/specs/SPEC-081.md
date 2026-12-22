@@ -580,8 +580,9 @@ it, so the tier split is unchanged in both directions, and `("review", "gate-evi
 **Decision: `docs/specs/SPEC-100.md`, Option B — DECLINE.** SPEC-088's amendment
 above declined the disarm-*direction* property and left open whether the
 detection-only half should ship on its own. It does not. `issue/ISSUE-081-gate-evidence`
-is retired at **`6aeaf3d1c31977aedf8a53fd574d395166a37774`**, which SPEC-100
-records so the deletion is reversible by one push.
+is retired at **`6aeaf3d1c31977aedf8a53fd574d395166a37774`**, kept reachable by
+the pushed tag `retired/ISSUE-081-gate-evidence` so the deletion is reversible
+by one push.
 
 What decided it was the branch's own review record, which exists only on the
 retired ref and is therefore summarised in SPEC-100: **24 unresolved findings —
