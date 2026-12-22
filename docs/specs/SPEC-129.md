@@ -1,9 +1,39 @@
 # SPEC-129: Require a verdict on the sprint's declared scope before a close is accepted
 
 > Linked Issue: ISSUE-129
-> Status: `draft`
+> Status: `draft` — **REWORK, not patchable. Do not implement from this file.**
 > Date: 2026-12-22
 > Author: pillip
+
+## REWORK — 2026-12-22 (independent review, PR #174)
+
+**This SPEC's Decision must be remade, not amended.** Findings in
+`docs/review_notes/ISSUE-129.md`; three of them falsify measurements presented
+below as evidence, and two were re-derived independently before being recorded.
+
+- **The gate as specified refuses `achieved` on every sprint it would fire on.**
+  `achieved` is refused when `stranded` is non-empty, but `stranded` is non-empty
+  by design whenever the `Roster-Watermark` withholds newer Board work — and
+  three of the four archives scored `achieved` below say in their own `## Meta`
+  that this restraint is *intended* and must not be overridden. Measured against
+  today's registry: all four refused (`stranded` 27 / 25 / 23 / 28). A control
+  blocking the normal case, which this repo forbids outright.
+- **The Problem statement is refuted.** `gate-evidence` concluded its theme by
+  refusing `completed` and writing a `## Superseded Hold Record`. `paused` plus a
+  hold record is the existing mechanism; this SPEC never weighs it.
+- **The Decision's only stated discriminator does not hold.** AC-5 IS
+  implementable in Option B — its oracle is a pure function of the two files, and
+  the reviewer ran it.
+- **The corpus is mis-counted.** Only 9 of 12 archives carry `Status: completed`;
+  `pipeline-gates` is a two-hunk mid-flight snapshot of the sprint `boundaries`
+  closes, counted here as an independent data point. Of the five sprints the gate
+  would fire on, every one is a 100% roster — so `partial` and `declined` have
+  **zero instances** in the corpus, the opposite of what the table below claims.
+- **The `partial` denominators are not derivable**: 3/9, 1/7, 1/7 below;
+  measured 3/3, 1/3, 1/3.
+
+Everything below this banner is kept unedited as the reasoning of its date.
+
 
 ## Problem
 
