@@ -70,7 +70,7 @@
 - [ ] ISSUE-097: Harden trace_query.py's read path and bound its timestamp coercion — the telemetry READER kept the defences its writer gained _(track: platform, P1, 1d — ISSUE-071 review Mediums without a carrier until now: a planted FIFO at a read target hangs it, `_parse_ts`'s catch is too narrow, and the AC-4 root gap leaves worktree streams unread from main; the write side was hardened by ISSUE-070/058 and the read side was never revisited)_
 - [x] ISSUE-098: Retire the stale silent-no-op docstrings in synthesize_gate_results.py _(track: platform, P2, 0.5d — ISSUE-071 review Medium; the module still documents the emit behaviour ISSUE-067 replaced, so the file argues against its own code)_ **DROPPED 2026-12-11 — premise FALSIFIED, and dropped as already-satisfied rather than as declined.** The goal (the module stops arguing against its own code) is already true in `main`. The only two surviving mentions describe the CURRENT behaviour and explicitly contrast it with the old: `synthesize_gate_results.py:76` reads "...announcement naming the knob — **no longer** a silent no-op" and `:393` reads "...`unattributed` run id **instead of** silently dropping the event". No PR, because no edit is owed.
 - [x] ISSUE-099: Make the containment-oracle test location-independent — it fails in every git worktree outside the main repo directory _(track: platform, P1, 0.5d — shipped to main by ISSUE-070 and reproduced on pure main at a scratch path by the 2026-10-25 ISSUE-081 re-review; worktrees are how every sprint phase runs, so a location-sensitive test in the suite the gates execute is a standing false signal)_ **SHIPPED 2026-12-11 — PR #161, squash on main.** The firing condition was established first, as the issue's own amendment demanded: a worktree OUTSIDE the repo directory (the amendment could not reproduce it because `.worktrees/` siblings are IN-tree and do mirror the oracle). The production narrowing was deliberate and documented, so `kit_telemetry.py` is untouched and the TEST's claim was scoped instead. Reviewed independently: PASS. Location-independence measured on the FULL suite, not asserted — 0 failed from both the main checkout and an out-of-tree worktree.
-- [ ] ISSUE-100: Decide whether the decidable half of gate-evidence ships on its own — and whether the 15341-insertion retained branch keeps living _(track: platform, P1, 1d — SPEC-088 Open Questions 1 and 7, which named only the role "next sprint planner". Detection-only closure measured at 23 symbols / 268 definition lines (vs 1310 for the full engine), but routing it needs a new review/gate-evidence phase plus four fixtures, and the blocking half was re-derived at 0 of 6. Deciding this is NOT deciding the direction property, which ISSUE-088 declined)_
+- [x] ISSUE-100: Decide whether the decidable half of gate-evidence ships on its own — and whether the 15341-insertion retained branch keeps living _(track: platform, P1, 1d — SPEC-088 Open Questions 1 and 7, which named only the role "next sprint planner". Detection-only closure measured at 23 symbols / 268 definition lines (vs 1310 for the full engine), but routing it needs a new review/gate-evidence phase plus four fixtures, and the blocking half was re-derived at 0 of 6. Deciding this is NOT deciding the direction property, which ISSUE-088 declined)_
 - [ ] ISSUE-101: Re-run the arm-only fail-open census on a schedule — the DECLINE's own failure rate currently rests on a prose obligation _(track: platform, P1, 0.5d — SPEC-088 Open Question 6, flagged High in the ISSUE-088 review as the sharpest self-application failure: it assigned falsification of the DECLINE to an unassisted obligation on "the reviewer who next records a fail-open finding", which is structurally the Option A that SPEC-088 itself measured at 0 of 4 and used as its main reason to decline ADOPT)_
 - [x] ISSUE-102: spec_gate.py's SPEC-path resolution makes the sprint-mode auto_spec gate unsatisfiable — it can never return proceed _(track: platform, P1, 0.5d — measured during ISSUE-088 from BOTH locations by the implementer and independently re-reproduced by team-lead: the kit's own two rules guarantee the Spec: field and the SPEC file never co-locate until merge, and implement step 0c says STOP on a non-proceed re-run — **SHIPPED 2026-11-07** as bound-and-declare per docs/specs/SPEC-102.md: validity and proof-of-absence DECLINED in writing, the four accidentally-added refusals removed, and review 2's marker-forging High fixed rather than declared)_
 - [x] ISSUE-103: Scope the implement/red checkpoint to the branch's own tests — any pre-existing failure certifies RED _(track: platform, P1, 0.5d — found during ISSUE-088: verify_implement_red runs the whole suite and treats any non-zero exit as RED, so the inverted-logic gate fails open on an unrelated red test. It did not bite on PR #145 only because RED was separately shown genuine on the new file alone — **SHIPPED 2026-11-07** as bound-and-declare per docs/specs/SPEC-103.md: stdout attribution DECLINED with what a green verdict licenses stated explicitly, and the four over-refusals the attribution attempt introduced REMOVED rather than declared)_
@@ -5059,6 +5059,20 @@ The duplicated-oracle rule is either mechanically enforced or replaced by a conv
 - PR:
 - Depends-On: ISSUE-081
 
+#### Premise voided — 2026-12-22 (SPEC-100)
+
+**Read this before scheduling.** ISSUE-100 DECLINED the gate-evidence mechanism
+(`docs/specs/SPEC-100.md`, Option B) and retired its branch. There is no evidence
+mechanism left to backfill into, so this issue's subject — "every blocking guard
+carries a disarm battery and a composite pin" — has no engine that would check
+it.
+
+Deliberately NOT auto-closed. SPEC-100's Open Question 1 names the two defensible
+outcomes and leaves the choice to a registry pass: close it, or re-scope it to
+"state the ten unevidenced gates somewhere a user reads". Closing it silently on
+the back of another issue's decision is the orphaned-residual pattern ISSUE-129
+exists to replace.
+
 #### Goal
 Every blocking guard the kit already ships carries a disarm battery and a composite pin, so the ten gates that predate ISSUE-081's phase are held to the same standard as the ones that follow it.
 
@@ -6242,16 +6256,37 @@ The suite returns the same verdict from the main checkout and from any worktree,
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-100.md
 - PRD-Ref: none (kit self-development; SPEC-088 Open Questions 1 and 7. Native-memory review lessons: "a deferred finding is only real if it has a durable carrier — a PR body is not one", "work added to satisfy a request for a DECISION ships without acceptance criteria", "a control whose legitimate quiet output is identical to its defeated output must emit counter-evidence")
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
 - GH-Issue:
 - Branch:
 - PR:
 - Depends-On: none
+
+#### Verdict — 2026-12-22: DECLINE
+
+`docs/specs/SPEC-100.md`, **Option B**. The decidable half does NOT ship and
+`issue/ISSUE-081-gate-evidence` is retired at
+`6aeaf3d1c31977aedf8a53fd574d395166a37774`, recorded in the SPEC so deletion is
+not destruction — one `git push origin <sha>:refs/heads/<name>` restores it
+byte-identical.
+
+What decided it, re-derived rather than quoted: the branch's own
+`docs/review_notes/ISSUE-081.md` records **24 unresolved findings — 3 Critical,
+4 High, 7 Medium, 10 Low** — and **two of the three Criticals are in the
+detection closure this lift would have taken**: a `def`-shaped line inside a
+string literal mis-buckets so a real gate-adder reads as gate-free, and a
+blocking gate is silently disarmed by author-writable local refs invisible in
+the diff. The third is a FALSE blocking finding on a remote-less repo with no
+attacker — the direction this repo forbids outright. Against that, the half buys
+a list measured empty on 2 of 5 of its target instances and 0 of 6 historical
+coverage.
+
+**Accepted cost, stated plainly: ten shipped blocking gates remain unevidenced.**
 
 #### Goal
 There is a written verdict on the decidable half: either it ships as a routed phase with its own measured value, or it is declined and `issue/ISSUE-081-gate-evidence` is retired with its measurements preserved in the SPEC record rather than in a branch ref.

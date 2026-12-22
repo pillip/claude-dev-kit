@@ -569,6 +569,38 @@ steps.
 it, so the tier split is unchanged in both directions, and `("review", "gate-evidence")` is still not in
 `ADVISORY_PHASES` — it is in no registry at all.
 
+## Closing amendment — 2026-12-22 (the theme is CONCLUDED; the remaining half is declined)
+
+> Recorded by ISSUE-100 / **SPEC-100**. Nothing above this heading is edited; read
+> it as the reasoning of its date. This amendment exists so a reader arriving at
+> SPEC-081 learns the theme ended rather than inferring it from a dropped issue.
+
+### Decision 12 — the decidable (detection-only) half is DECLINED and the branch is retired
+
+**Decision: `docs/specs/SPEC-100.md`, Option B — DECLINE.** SPEC-088's amendment
+above declined the disarm-*direction* property and left open whether the
+detection-only half should ship on its own. It does not. `issue/ISSUE-081-gate-evidence`
+is retired at **`6aeaf3d1c31977aedf8a53fd574d395166a37774`**, which SPEC-100
+records so the deletion is reversible by one push.
+
+What decided it was the branch's own review record, which exists only on the
+retired ref and is therefore summarised in SPEC-100: **24 unresolved findings —
+3 Critical, 4 High, 7 Medium, 10 Low** — with **two of the three Criticals inside
+the detection closure the lift would have taken** (a `def`-shaped line in a
+string literal mis-buckets, so a real gate-adder reads as gate-free; and a
+blocking gate is silently disarmed by author-writable local refs invisible in the
+diff), and the third a FALSE blocking finding on a remote-less repo with no
+attacker — the direction this repository forbids outright.
+
+**Accepted cost, carried forward from SPEC-100 and stated here where a reader of
+this SPEC will hit it: the ten shipped blocking gates this SPEC was written to
+evidence remain unevidenced.** No mechanism in the kit attributes a disarm
+battery to them, and none is planned. The re-opener is a measured fail-open
+instance that `detect_gates` would have named — the recall figures above
+(1 of 5; the human handed an empty list on 2 of 5) are the prediction that
+trigger tests.
+
+
 ## Trade-offs Accepted
 
 - **The detector is syntactic, and its attribution rides on the vacuity guard.** A composite battery with no input-side vacuity guard is not credited to the gate even if a human would credit it, so the first PRs under this rule will sometimes have to *add* a guard to a test that was already adequate. Accepted deliberately: the alternative is crediting batteries that may be vacuous, which is how the arm-only diffs passed four times. The cost is bounded — one assertion per composite test.
