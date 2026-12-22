@@ -99,7 +99,7 @@
 - [x] ISSUE-126: Resolve the canonical interpreter in `verify_checkpoint.py` and `checkpoint.sh` too — ISSUE-118 fixed `verify_gates.py` and left 12 bare `python3` call sites, three of them blocking gates _(track: platform, P1, 1d — measured 2026-12-11 on main @`ee1623c` during the ISSUE-118 review: `verify_implement_red`, `verify_implement_test` and `verify_ship_smoke` all shell `python3 -m pytest` from PATH, and `checkpoint.sh:21` is `exec python3`. Live drift on this host: `tests/test_spec_gate.py` is 5 failed / 77 passed under `/opt/homebrew/bin/python3` (3.14.7) and 83 passed under the canonical 3.11.13 — which is the episode `docs/sprint_state.md` records as a post-merge smoke failure. ISSUE-118's provenance line does not cover these paths; depends on 118)_ **SHIPPED 2026-12-12 — PR #169.** Reviewed REWORK on three Highs, two of them introduced by the change itself: a failing post-merge smoke printed the PASS line (the mutant survived a 15-test control until an output assertion existed), the wrapper exec'd an unprobed candidate so a stub venv made every blocking checkpoint exit 0 with no output, and three project shapes `main` runs were REFUSED at `implement/red`. A declared environment's failure now DEGRADES to PATH with the reason stated; AC-4 is narrowed to the KIT's interpreter, with the reason recorded.
 - [x] ISSUE-127: Report what the sprint queue could NOT dispatch — `DONE` is currently returned over work that never ran _(track: platform, P1, 0.5d — measured 2026-12-19 on a 35-issue product roster driven through the real queue: 10 iterations, 26 shipped, **9 never dispatched**, and the final verdict is `action: DONE` / `reason: "All issues are shipped, waiting, or dropped"` with no `stranded` and no `blocked` key. Two silent `continue`s in `compute_queues` cause it — `Manual: true` and an unresolved `Depends-On` — while the WATERMARK path already reports its equivalent as `stranded`/`unrostered` (ISSUE-068/069). This is restoring a symmetry, not inventing a control; depends on none)_
 - [x] ISSUE-128: Lift the sprint's `Scope:` into the `## Meta` schema — the practice invented the field and the schema never caught up _(track: platform, P1, 0.5d — measured 2026-12-19: 8 of 12 historical sprints declare a `- Scope:` line, and every one of the last 9 does, while `templates/sprint_state.md` has no such field. It is unvalidated prose, so nothing can tell a drifted scope from a correct one. REPORT ONLY — the 4 sprints with no Scope all completed 100%, so refusing an absent one would block work that succeeded; depends on none)_ **SHIPPED 2026-12-20 — PR #172.** Reviewed REWORK on two Highs. The echoed scope could FORGE a bracketed sentinel into `reason` ahead of the genuine one (reproduced at the real CLI) because the parser was mirrored and `_truncate_value` — which exists for exactly this and names the attack in its own docstring — was not. And the no-refusal evidence rested on UNTRACKED archives, so it was red in CI; measured, every tracked archive declares a Scope, so there was no tracked real input at all. Both fixed, plus the sibling parser's line-separator refusal and a DISCLOSED+pinned fence residual.
-- [ ] ISSUE-129: Require a VERDICT on the sprint's declared scope at close — `Status: completed` currently means the loop ended, not that anything was achieved _(track: platform, P1, 1d — the durable carrier for the theme-level closure gap: ISSUE-081 is `Status: drop` and still left 5 live obligations, ~72% of open issues were spawned by other issues, and 10 issues have >=3 dependents, so `Depends-On` is acting as a de-facto epic with no way to close one. Needs ISSUE-127 first: a verdict on work the sprint cannot see it skipped would be false by construction; depends on ISSUE-127, ISSUE-128)_
+- [x] ISSUE-129: Require a VERDICT on the sprint's declared scope at close — `Status: completed` currently means the loop ended, not that anything was achieved _(track: platform, P1, 1d — the durable carrier for the theme-level closure gap: ISSUE-081 is `Status: drop` and still left 5 live obligations, ~72% of open issues were spawned by other issues, and 10 issues have >=3 dependents, so `Depends-On` is acting as a de-facto epic with no way to close one. Needs ISSUE-127 first: a verdict on work the sprint cannot see it skipped would be false by construction; depends on ISSUE-127, ISSUE-128)_
 
 ### Doing
 
@@ -8064,12 +8064,49 @@ A sprint's declared scope is a machine-read field, echoed where an operator sees
 - PRD-Ref: none (kit self-development; the theme-closure gap, measured 2026-12-19)
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: drop
 - Owner:
 - Branch:
 - GH-Issue:
 - PR:
 - Depends-On: ISSUE-127, ISSUE-128
+
+#### Verdict — 2026-12-22: DROPPED (mechanism DECLINED)
+
+`docs/specs/SPEC-129.md`, Decision. The close-time verdict gate is not adopted.
+Findings: `docs/review_notes/ISSUE-129.md` (independent review, 2 Critical,
+5 High).
+
+**Three of this issue's own premises are refuted by measurement:**
+
+1. *"Nothing in the kit can conclude a theme."* False when written.
+   `sprint_state.archive-2026-10-14-gate-evidence.md` concluded its theme on
+   2026-10-14 by refusing `Status: completed`, writing `paused`, and recording a
+   `## Superseded Hold Record` that says why. `paused` + a concluding section IS
+   the mechanism.
+2. *The mechanism would have closed ISSUE-081's residuals with one `declined`.*
+   It could not. `declined`'s sole exemplar is that same `paused` sprint, and the
+   gate fires only at the close that writes `completed`, so it would never have
+   run there. Those residuals leaked for a different reason, and
+   `docs/specs/SPEC-100.md` has since closed them by deciding the theme.
+3. *The verdict vocabulary is not hypothetical.* Of the five sprints the gate
+   would fire on — scope present AND `completed` — every one is a 100% roster,
+   so `partial` and `declined` have **zero instances** in that corpus. The
+   three-value vocabulary was designed against a distribution that does not
+   exist. The draft also double-counted one sprint: `pipeline-gates` is a
+   two-hunk mid-flight snapshot of the sprint `boundaries` closes.
+
+**And the mechanism blocks the normal case.** `achieved` is refused when
+`stranded` is non-empty, which it is **by design** whenever the watermark
+withholds newer Board work — three of the four sprints scored `achieved` say in
+their own `## Meta` that this restraint is intended and must not be overridden.
+All four are refused against today's registry (`stranded` 27 / 25 / 23 / 28).
+
+**Residual, accepted and disclosed: 2 of the 5 scope-declaring completed sprints
+(`retro`, `emitter`) concluded nothing, and nothing requires them to.** Measured,
+not estimated. No successor is filed — the only mechanism measured against that
+gap blocks the other three. Re-opener: a measured cost traceable to an
+unconcluded sprint.
 
 #### Goal
 Closing a sprint requires stating what became of its declared scope, and what became of every rostered issue that did not ship — so a theme can be finished or declined as a whole instead of leaving orphaned residuals.

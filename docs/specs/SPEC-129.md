@@ -1,38 +1,101 @@
-# SPEC-129: Require a verdict on the sprint's declared scope before a close is accepted
+# SPEC-129: Decline the close-time verdict gate and record the residual, rather than add a verdict vocabulary
 
 > Linked Issue: ISSUE-129
-> Status: `draft` — **REWORK, not patchable. Do not implement from this file.**
+> Status: `accepted` — the DECISION is accepted; the mechanism it decides on is DECLINED.
 > Date: 2026-12-22
 > Author: pillip
 
-## REWORK — 2026-12-22 (independent review, PR #174)
+## Decision — 2026-12-22: DECLINE
 
-**This SPEC's Decision must be remade, not amended.** Findings in
-`docs/review_notes/ISSUE-129.md`; three of them falsify measurements presented
-below as evidence, and two were re-derived independently before being recorded.
+**The close-time verdict gate is not adopted, and ISSUE-129 is retired.** The
+mechanism drafted below — a `Verdict:` field with a closed vocabulary, a per-row
+`Disposition`, and a `close` subcommand that refuses `Status: completed` without
+them — is declined on its own measurements, re-derived after an independent
+review in a separate context returned REWORK with two Criticals and five Highs
+(`docs/review_notes/ISSUE-129.md`).
 
-- **The gate as specified refuses `achieved` on every sprint it would fire on.**
-  `achieved` is refused when `stranded` is non-empty, but `stranded` is non-empty
-  by design whenever the `Roster-Watermark` withholds newer Board work — and
-  three of the four archives scored `achieved` below say in their own `## Meta`
-  that this restraint is *intended* and must not be overridden. Measured against
-  today's registry: all four refused (`stranded` 27 / 25 / 23 / 28). A control
-  blocking the normal case, which this repo forbids outright.
-- **The Problem statement is refuted.** `gate-evidence` concluded its theme by
-  refusing `completed` and writing a `## Superseded Hold Record`. `paused` plus a
-  hold record is the existing mechanism; this SPEC never weighs it.
-- **The Decision's only stated discriminator does not hold.** AC-5 IS
-  implementable in Option B — its oracle is a pure function of the two files, and
-  the reviewer ran it.
-- **The corpus is mis-counted.** Only 9 of 12 archives carry `Status: completed`;
-  `pipeline-gates` is a two-hunk mid-flight snapshot of the sprint `boundaries`
-  closes, counted here as an independent data point. Of the five sprints the gate
-  would fire on, every one is a 100% roster — so `partial` and `declined` have
-  **zero instances** in the corpus, the opposite of what the table below claims.
-- **The `partial` denominators are not derivable**: 3/9, 1/7, 1/7 below;
-  measured 3/3, 1/3, 1/3.
+### Why the mechanism is declined
 
-Everything below this banner is kept unedited as the reasoning of its date.
+**It blocks the normal case on the entire corpus it would run against.**
+`achieved` is refused when `stranded` is non-empty, and `stranded` is non-empty
+**by design** whenever the `Roster-Watermark` withholds newer Board work. Three
+of the four sprints the draft scores `achieved` say so in their own `## Meta` —
+*"That restraint is the intended behaviour here — do not override it with
+`KIT_SPRINT_DISPATCH_ABOVE_WATERMARK`."* Measured against today's registry, all
+four are refused (`stranded` 27 / 25 / 23 / 28). A control that blocks legitimate
+work is the one direction this repository forbids outright, and the draft's own
+disarm battery — the four scope-less archives — structurally could not have seen
+it, because those never reach the verdict branch.
+
+**Its premise was false when written.** `docs/sprint_state.archive-2026-10-14-gate-evidence.md`
+concluded its theme on 2026-10-14 by refusing `Status: completed`, writing
+`Status: paused` instead, and recording a `## Superseded Hold Record` that says
+why. `paused` plus a concluding section **is** the mechanism; the draft's Problem
+statement asserts no such mechanism exists and never weighs it.
+
+**Its motivating case is unreachable.** `declined`'s sole exemplar is that same
+`gate-evidence` sprint, which is `paused`. The gate fires at the close that
+writes `completed`, so it would never have run there — and with retroactive
+verdicts out of scope, the mechanism built to close ISSUE-081's residuals with
+one `declined` could not be applied to them, then or now.
+
+### What the measurement actually shows
+
+Re-derived with the kit's own parser, correcting three figures the draft
+presents as evidence. Of the 12 archived sprint states, only **9** carry
+`Status: completed`; `pipeline-gates` is a two-hunk mid-flight snapshot of the
+sprint `boundaries` closes, so the draft counts one sprint twice. The sprints the
+gate would actually fire on — scope present **and** `completed` — number
+**five**, and the real question is how many of those concluded their scope:
+
+| sprint | roster | concluding section |
+|---|---|---|
+| `retro` | 3/3 | **none** |
+| `failopen` | 5/5 | yes |
+| `integrity` | 4/4 | yes |
+| `emitter` | 4/4 | **none** |
+| `boundaries` | 3/3 | yes |
+
+So the convention exists and is followed on **3 of 5**. The gap is real and it is
+**two sprints**, not the systemic silence the draft describes — and every one of
+the five is a 100% roster, which means `partial` and `declined` have **zero
+instances** in the corpus the gate would see. A three-value vocabulary was
+designed against a distribution that does not exist.
+
+### The residual, accepted and disclosed
+
+**Two of five scope-declaring completed sprints concluded nothing, and nothing in
+the kit requires them to.** That is the accepted cost. It is not fixed by this
+decision and no successor is filed, because the only mechanism measured against
+it blocks the other three.
+
+**Re-opener:** a measured cost traceable to an unconcluded sprint — an obligation
+orphaned, or work redone, because a scope was never concluded. The ISSUE-081
+case that motivated this issue is NOT such an instance: that sprint concluded
+correctly via `paused` + hold record, and its residuals leaked for a different
+reason, which `docs/specs/SPEC-100.md` has since closed by deciding the theme.
+
+### What survives for a future attempt
+
+The observation that `Status: completed` says nothing about the declared scope
+is true and unaddressed. A future attempt starts from: five firing sprints all at
+100% rosters; `paused` + a concluding section as the existing mechanism to
+require rather than replace; the per-row `Reason: <failure-type>` the engine
+**already writes** into `sprint_state.md` at five documented sites, instead of a
+parallel `Disposition` column; and a definition of `achieved` that survives a
+watermark legitimately stranding work.
+
+---
+
+## The draft below, kept as the record of what was proposed
+
+Everything from here down is the original SPEC-129 draft, unedited, as the
+reasoning of its date. It is retained because a declined design is worth more on
+trunk than in a deleted branch — the next attempt should be able to read what was
+tried and which of its measurements were wrong. Do **not** implement from it: its
+Problem statement, three of its Context premises and its Decision's stated
+discriminator are all refuted above and in `docs/review_notes/ISSUE-129.md`.
+
 
 
 ## Problem
