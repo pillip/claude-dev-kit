@@ -271,6 +271,12 @@ announce_divergence() {
 # silently skipped; and the per-file log is capped, because at `node_modules/`
 # scale one line per file floods the caller's stderr.
 #
+# The residual of that last fix, measured rather than left as an unknown: git
+# C-quotes a path containing a CONTROL character no matter what `quotePath`
+# says, so a filename with a newline still arrives quoted. It is refused by
+# name — see the loop — rather than skipped silently, because this loop reads
+# one path per line and cannot represent that name at all.
+#
 # NOT retrofitted onto an existing worktree: `cmd_create` returns early when the
 # directory exists, so adding an entry later does not reach worktrees already
 # created. Stated in ISSUE-130's Scope as out.
@@ -311,6 +317,24 @@ copy_worktree_includes() {
   local rel copied=0 skipped=0
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
+
+    # `core.quotePath=false` stops git quoting NON-ASCII names, but a CONTROL
+    # character — a newline above all — is C-quoted regardless, arriving as the
+    # literal 13 characters `"we\nird.env"`. Measured, not assumed. That name
+    # resolves to nothing on disk, so the `[ -f ]` below would skip it
+    # SILENTLY, which is the exact shape of the defect this rework exists to
+    # remove. Refused by name instead, and the newline case additionally has to
+    # be refused because the bracketing below and `read` both assume one path
+    # per line.
+    case "$rel" in
+      '"'*)
+        echo "worktree.sh: WARNING not copying $rel — git quoted this path, so" \
+             "it contains a character (a newline or other control code) this" \
+             "copier cannot resolve to a file" >&2
+        skipped=$((skipped + 1))
+        continue
+        ;;
+    esac
 
     # Matched AND gitignored in root. `case` rather than a pipe (fix 1).
     case "$ignored_set" in

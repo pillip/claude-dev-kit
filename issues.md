@@ -8405,6 +8405,18 @@ the wrong reason. It now asserts WHICH check fired: the root-side AND is the
 designed exclusion and rejects silently, the destination check is a refusal and
 names itself.
 
+**Two of this PR body's own attack points, answered by measurement rather than
+handed on.** (a) `case` normally globs on its pattern side, which would admit a
+file through another path's line — it does not here, because the expansion is
+quoted inside the pattern, and `?.env` matched-but-not-ignored beside an ignored
+`a.env` now pins it at the seam. (b) F1's determinism claim checked against real
+`ls-files` order: `.env.local` is line 1, `node_modules/pkg0000/index.js` line 2,
+so the SIGPIPE skip was deterministic, not flaky. A third was found while
+measuring (a): `quotePath=false` does not stop git C-quoting a CONTROL character,
+so a newline in a filename still arrives as `"we\nird.env"` and would have been
+dropped by `[ -f ]` SILENTLY. Refused by name instead — this loop reads one path
+per line and cannot represent that name at all. **Mutation now 12 of 12.**
+
 **One fixture premise was wrong and is corrected:** the helper did not commit
 `.gitignore`, which is a legitimate state in which the destination cannot know a
 path is ignored — so those fixtures were testing the refusal rather than the

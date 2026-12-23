@@ -1071,6 +1071,81 @@ class TestWorktreeInclude:
                 f"{name} was skipped:\n{result.stderr}"
             )
 
+    def test_a_newline_in_a_filename_is_refused_by_name_not_skipped_silently(
+        self, git_repo
+    ):
+        """The residual of F6's fix, measured rather than assumed.
+
+        `core.quotePath=false` stops git quoting NON-ASCII names, but a CONTROL
+        character is C-quoted regardless: the path arrives as the literal 13
+        characters `"we\\nird.env"`. That resolves to nothing on disk, so the
+        `[ -f ]` guard would drop it SILENTLY — the exact shape of the defect
+        this rework exists to remove, since F1 was invisible precisely because
+        a non-copy had no channel.
+
+        The direction also matters: this fails CLOSED. The declared file is not
+        copied, and the operator is told which path and why, rather than
+        discovering an unconfigured worktree later.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="*.env\n.worktrees/\n",
+            include="*.env\n",
+            files={"plain.env": "Y=2\n"},
+        )
+        weird = os.path.join(repo, "we\nird.env")
+        with open(weird, "w", encoding="utf-8") as h:
+            h.write("X=1\n")
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0, "creation must still succeed"
+        wt = result.stdout.strip()
+        assert os.path.isfile(os.path.join(wt, "plain.env")), (
+            "the ordinary neighbour must still be copied — one unrepresentable "
+            f"name must not take the whole set down:\n{result.stderr}"
+        )
+        assert not os.path.exists(os.path.join(wt, "we\nird.env"))
+        assert "git quoted this path" in result.stderr, (
+            f"the refusal must name itself:\n{result.stderr}"
+        )
+
+    def test_a_glob_metacharacter_in_a_filename_is_matched_LITERALLY(
+        self, git_repo
+    ):
+        """The membership test is a `case`, whose pattern side normally treats
+        `*`, `?` and `[...]` as wildcards — so the obvious attack is a filename
+        that gets admitted through someone else's entry.
+
+        It does not, because the expansion is QUOTED inside the pattern
+        (`*"$nl$rel$nl"*`), which makes that span literal. Measured directly:
+        with only `a.env` in the ignored set, `rel='?.env'` and `rel='[ab].env'`
+        both fail to match.
+
+        Pinned here at the real seam rather than left as an argument. `?.env` is
+        matched but NOT gitignored, so if `case` were globbing it would be
+        admitted through `a.env`'s line and a non-ignored file would land in the
+        worktree.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="a.env\n.worktrees/\n",
+            include="*.env\n",
+            files={"a.env": "ADMITTED=1\n", "?.env": "NOT_IGNORED=1\n"},
+        )
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        assert os.path.isfile(os.path.join(wt, "a.env")), result.stderr
+        assert not os.path.exists(os.path.join(wt, "?.env")), (
+            "a file git does not ignore was admitted through another path's "
+            f"line — the `case` pattern is globbing:\n{result.stderr}"
+        )
+        # Discriminate WHICH check rejected it: the root-side AND is the
+        # designed exclusion and is silent, so seeing the destination refusal
+        # here would mean the root test matched when it must not.
+        assert "does not gitignore it" not in result.stderr, (
+            f"rejected by the wrong check:\n{result.stderr}"
+        )
+
     def test_an_entry_added_later_does_NOT_reach_an_existing_worktree(
         self, git_repo
     ):
