@@ -92,7 +92,7 @@
 - [ ] ISSUE-119: Decide route (e) — the RED gate's npm leg loses its scope to the project's own `test` script _(track: platform, P1, 1d — SPEC-114 route (e), disclosed by ISSUE-114 and left undecided: measured at npm 9.8.1 / node v18.18.0, four ordinary `scripts.test` shapes (`#`, `;`, `&&`, `|`) delete the forwarded scope entirely because npm appends to the script STRING, and with the npm leg's `no_run_codes = ()` / `attributes_failures = False` the resulting unscoped whole-suite run certifies RED off any standing failure — `"test": "jest #"` is a one-line bypass and `"jest | tee log"` does it by accident; both obvious closures ADD a refusal against ordinary pipelines, so declining with the measurement is a legitimate outcome; depends on 114)_
 - [x] ISSUE-120: Stop the RED gate from refusing every test path that contains WHITESPACE — such a branch can never certify RED _(track: platform, P2, 0.5d — `_PYTEST_SUMMARY_RE`'s `(\S+)` truncates the nodeid at the first space, so a scoped `tests/my dir/test_dashfile.py` is never matched back and `_failed_test_files` returns empty; reproduced at the real consumer on both main @29b52ef and the ISSUE-114 branch, so pre-existing and general to whitespace in ANY scoped path rather than specific to ISSUE-114's dash route. Fails CLOSED but blocks legitimate work, which a declaration may never license; depends on 114)_ **SHIPPED 2026-12-11 — PR #165.** Reviewed **PASS**, including an independent judgement that the two rewritten ISSUE-114 tests are correct and no route-(c) defence was weakened. Its Mediums closed: the tests now discriminate the attributed PASS from the `_summary_section_suppressed` fallback, and a docstring that presented a real-consumer table for unit-seam tests is corrected. Two overclaims of mine were measured FALSE and reworded — `_blamed_test_files` kept the `(\\S+)` grab (printing `pytest blamed: tests/my`), and "can only ever REMOVE a PASS" is untrue under a forged summary line, which is inside SPEC-103's declined property and not introduced here.
 - [ ] ISSUE-121: Validate the TYPE and the ENCODING of the paths `_existing` returns to the RED gate's scope _(track: platform, P3, 0.5d — two measured shapes in one ISSUE-048 function: `.exists()` admits a directory named `tests/test_link.py`, which ISSUE-114's `./` prefix makes pytest RECURSE into (measured scope expansion), contained today only incidentally by `_has_real_tests`' `IsADirectoryError`; and git's default C-quoting makes a non-ASCII test path arrive quoted, so the gate prints a FALSE `no test files found`. The same C-quoting is what makes newline/ESC output-forgery unreachable, so one mechanism carries two opposite consequences; depends on 114)_
-- [ ] ISSUE-122: The RED gate injects a jest-specific `--passWithNoTests` into every npm run — on mocha that flag alone destroys the scope and certifies a RED off a run that tested nothing _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-114's rework: mocha 10.8.2 consumes the unrecognised flag and the positional behind it, falls back to its default `./test/` spec and reports `Error: No test files found`, so a run that executed ZERO tests certifies the TDD RED phase; dash-leading filenames are not required. A scope-ENFORCEMENT route in SPEC-114's sense but not one of SPEC-103's four, and `./`-prefixing does not touch it; depends on 114)_
+- [x] ISSUE-122: The RED gate injects a jest-specific `--passWithNoTests` into every npm run — on mocha that flag alone destroys the scope and certifies a RED off a run that tested nothing _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-114's rework: mocha 10.8.2 consumes the unrecognised flag and the positional behind it, falls back to its default `./test/` spec and reports `Error: No test files found`, so a run that executed ZERO tests certifies the TDD RED phase; dash-leading filenames are not required. A scope-ENFORCEMENT route in SPEC-114's sense but not one of SPEC-103's four, and `./`-prefixing does not touch it; depends on 114)_
 - [ ] ISSUE-123: `uv` builds each checkout's `.venv` from whatever interpreter is newest at creation time, so three checkouts of one commit can test three different Pythons _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-118: main and one worktree at 3.11.13, a second worktree at 3.13.6, a series CI never exercises. ISSUE-118 removed the PATH dependency and ships VISIBILITY (every gate verdict prints its interpreter), which is a mitigation, not a closure. The obvious fix was measured WORSE and withdrawn: `.python-version` made CI's 3.12 job rebuild at 3.11 without the dev extra, so the coverage step died at exit 4 and the matrix collapsed to one series; depends on 118)_
 - [x] ISSUE-124: Generate the plugin manifests' version from `VERSION` — `marketplace.json` has advertised 0.6.0 since the 0.7.0 release _(track: platform, P2, 0.5d — measured 2026-12-10: `VERSION` and `.claude-plugin/plugin.json` say 0.7.0 while `.claude-plugin/marketplace.json` says 0.6.0. Every release 0.3.0 through 0.6.0 bumped all three; the 0.7.0 bump `16151da` touched two and nothing checks they agree. Fix by GENERATING the derived fields from `VERSION`, not by linting them — a test that re-checks a recorded number is an issue generator; depends on none)_ **SHIPPED 2026-12-11 — PR #159.** TWO review rounds. Round 1 found a High: the regex span search matched a NESTED `version`, left both real fields stale and let `--check` certify the drift. Round 2 confirmed the closure and found three Mediums of the same shape (duplicate/aliasing key, unparseable marketplace, a write failure borrowing the DRIFT exit code) — all fixed, and the read-back is now verified through `json` rather than through the scanner that wrote the bytes.
 - [ ] ISSUE-125: Detect a Board / Issue-Detail disagreement — the queue dispatches from the Detail sections, so a Board-only entry is invisible to it and a Detail-only entry is invisible to every human _(track: platform, P2, 0.5d — measured 2026-12-11 in both directions on scratchpad copies: `validate_issues.py` exits 0 and names the issue in NEITHER direction. Detail without a Board line still dispatches (ISSUE-122/123 shipped in that shape for weeks and the queue saw them); a Board line without a Detail section is omitted from the queue's roster entirely. Found by falsifying this session's own unmeasured claim that the Board drives dispatch; depends on none)_
@@ -7605,9 +7605,9 @@ A branch whose genuinely failing test lives at a path containing whitespace cert
 - PRD-Ref: none (kit self-development; measured during ISSUE-114's rework, carried per SPEC-114's Open Questions)
 - Priority: P2
 - Estimate: 1d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-122-passwithnotests
 - GH-Issue:
 - PR:
 - Depends-On: ISSUE-114
@@ -7625,10 +7625,63 @@ The npm RED leg does not inject a runner-specific flag into a runner that does n
   - Route (c) (dash-leading filenames), closed by ISSUE-114's `./` prefix on both argvs.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a mocha project whose own new test PASSES and a `main` carrying one standing unrelated failure, when the RED checkpoint runs, then it does not report PASS — asserted at the real consumer with real mocha, not against a parser model.
-- [ ] Given the same project with an ordinary (non-dash) scoped path, when the checkpoint runs, then the scope reaches the runner — the disarm direction, so the fix is not a blanket refusal of mocha projects.
-- [ ] Given a jest project, when the checkpoint runs, then its behaviour is byte-identical to today's — `--passWithNoTests` exists for jest and nothing about this change may cost it.
-- [ ] Given the per-runner matrix, when it is recorded, then each row is either measured at a real runner or labelled unmeasured; no row is inferred from another runner's behaviour.
+- [x] Given a mocha project whose own new test PASSES and a `main` carrying one standing unrelated failure, when the RED checkpoint runs, then it does not report PASS — asserted at the real consumer with real mocha, not against a parser model.
+- [x] Given the same project with an ordinary (non-dash) scoped path, when the checkpoint runs, then the scope reaches the runner — the disarm direction, so the fix is not a blanket refusal of mocha projects.
+- [x] Given a jest project, when the checkpoint runs, then its behaviour is byte-identical to today's — `--passWithNoTests` exists for jest and nothing about this change may cost it.
+- [x] Given the per-runner matrix, when it is recorded, then each row is either measured at a real runner or labelled unmeasured; no row is inferred from another runner's behaviour.
+
+#### Decision and measurement — 2026-12-23
+
+**Per-runner injection.** Of the three options the Scope named — probe the
+runner, drop the flag, keep it behind detection — only probing survives, because
+each of the other two regresses a case that was measured.
+
+Measured at REAL runners (node v22.18.0, npm 11.5.2), the scope pointing at a
+real file the runner will not execute. For a RED gate exit 0 means "tests
+passed" so the phase correctly FAILS, and non-zero means "tests failed" so the
+phase PASSES; a no-run that exits non-zero is therefore a FALSE RED:
+
+| runner | without the flag | with the flag |
+|---|---|---|
+| jest 29.7.0 | no match, exit 1 — **FALSE RED** | no match, exit 0 — not red |
+| vitest 3.2.7 | no match, exit 1 — **FALSE RED** | no match, exit 0 — not red |
+| mocha 10.8.2 | 1 test ran, exit 0 — not red | no match, exit 1 — **FALSE RED** |
+
+Nothing else is measured, and the code records that rather than inferring it.
+
+The flag is therefore **load-bearing for jest and vitest and harmful for
+mocha** — "always inject" is today's defect and "never inject" would be a new
+one. Why mocha never needs it: mocha runs whatever explicit paths it is handed
+instead of filtering them through a `testMatch`/`include`, so the no-match case
+the flag suppresses does not arise there.
+
+**Detector**: `scripts.test` first, then declared dependencies, because an
+indirect script (`npm run test:unit`, `node ./r.js`) names no runner while the
+dependency list still does. A project declaring both resolves to WITHHOLD —
+mocha's breakage is unconditional, while the good runners' exposure additionally
+requires a no-match scope. **Default when unidentified: withhold**, stated as a
+bound rather than hidden: it exposes an unknown jest-like runner only when the
+scope also matches nothing, where injecting exposed an unknown mocha-like runner
+unconditionally.
+
+**Mutation: 8 of 8 killed**, including both "always inject" and "never inject".
+"never inject" SURVIVED the first pass — the detector test asserted the verdict
+and the end-to-end jest test called `npm test` with its own argv, so nothing
+checked that the GATE puts the flag in the argv it builds.
+`test_the_GATE_sends_the_flag_when_the_detector_says_to` closes it.
+
+**One existing pin was updated, not deleted.**
+`test_npm_forwards_exactly_the_separator_the_gate_sends` expected
+`["--passWithNoTests", "./tests/feature.test.ts"]`. Its fixture's `scripts.test`
+is a stub shell script naming no runner, so the flag is now withheld there — the
+"unidentified" case. Its subject (the separator npm forwards, and the
+`./`-prefixed scope) is unchanged.
+
+**Environment note for anyone re-running this.** This sandbox exported
+`NODE_OPTIONS=--require=<deleted temp file>`, which breaks node itself — the real
+cause of the `tests/test_red_gate_scoping.py` failures this repo has been calling
+"environmental npm/shell spawn". Cleared: 3127 passed / 1 skipped. Set: 12 failed
+/ 3110 passed / 6 skipped.
 
 #### Implementation Notes
 - The armed direction is the mocha row. A probe that exercises only jest will confirm the flag is harmless, which is the error SPEC-114 made twice on this same leg — once via `util.parseArgs` as a stand-in oracle, once by generalising a vitest measurement to "JS runners".

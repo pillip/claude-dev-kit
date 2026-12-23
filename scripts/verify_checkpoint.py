@@ -1447,15 +1447,23 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         #       time, because it is what the pytest leg in this same change
         #       already does.
         #
-        # Still NOT closed on this leg, and not closed by the prefix: the gate
-        # injects `--passWithNoTests`, which is jest-specific. Measured on mocha
-        # 10.8.2 with a bare `mocha` script, that flag alone destroys the scope
-        # — `./-dash.test.js` runs 1 test without it and errors with
-        # "No test files found" with it — so a mocha project's RED leg can be
-        # certified off a run that executed nothing, dash-leading or not. That
-        # is a different route from (c), it predates this change, and it has its
-        # own carrier.
-        cmd = ["npm", "test", "--", "--passWithNoTests", *(f"./{path}" for path in scoped)]
+        # CLOSED by ISSUE-122, which was that carrier: the gate used to inject
+        # `--passWithNoTests` unconditionally, and on mocha 10.8.2 that flag
+        # alone destroyed the scope, so a mocha project's RED leg could be
+        # certified off a run that executed nothing — dash-leading or not, and
+        # unrelated to route (c). The flag is now sent per runner, because
+        # measurement showed it is LOAD-BEARING for jest and vitest and HARMFUL
+        # for mocha; see `_npm_accepts_pass_with_no_tests`.
+        # ISSUE-122: per-runner, not unconditional. See
+        # `_npm_accepts_pass_with_no_tests` for the measurement that makes both
+        # "always" and "never" wrong.
+        accepts_flag, flag_reason = _npm_accepts_pass_with_no_tests(wt)
+        flag_args = ["--passWithNoTests"] if accepts_flag else []
+        print(
+            f"  --passWithNoTests: {'sent' if accepts_flag else 'withheld'}"
+            f" — {flag_reason}"
+        )
+        cmd = ["npm", "test", "--", *flag_args, *(f"./{path}" for path in scoped)]
         no_run_codes: tuple[int, ...] = ()
         attributes_failures = False
     else:
@@ -1836,6 +1844,87 @@ def _run_js_tests_in_worktree(cwd: str | None) -> bool:
             print(result.stdout[-500:])
         return False
     return True
+
+
+
+# ISSUE-122: `--passWithNoTests` is JEST'S flag, and handing it to a runner that
+# does not recognise it is not harmless — it is the difference between a correct
+# refusal and a false RED, in whichever direction that runner happens to break.
+#
+# Measured at real runners (node v22.18.0, npm 11.5.2), with the scope pointing
+# at a REAL file the runner will not execute — the shape a changed `.ts` file
+# takes in a project whose transform does not cover it. For a RED gate, exit 0
+# means "tests passed" so the phase correctly FAILS, and a non-zero exit means
+# "tests failed" so the phase PASSES; a no-run that exits non-zero is therefore a
+# FALSE RED:
+#
+#   runner          without the flag              with the flag
+#   ------------    --------------------------    --------------------------
+#   jest 29.7.0     no match, exit 1 -> FALSE RED  no match, exit 0 -> not red
+#   vitest 3.2.7    no match, exit 1 -> FALSE RED  no match, exit 0 -> not red
+#   mocha 10.8.2    1 test ran, exit 0 -> not red  no match, exit 1 -> FALSE RED
+#
+# So the flag is LOAD-BEARING for jest and vitest and HARMFUL for mocha, and
+# neither "always inject" (today) nor "never inject" is correct: each regresses a
+# measured case. Hence per-runner injection.
+#
+# Why mocha never needs it: mocha runs whatever explicit paths it is handed
+# rather than filtering them through a `testMatch`/`include`, so the no-match
+# case the flag suppresses does not arise. jest and vitest do filter, which is
+# exactly why it does.
+#
+# Default when the runner cannot be identified: DO NOT inject. Stated as a bound
+# rather than hidden, because both defaults have a hole and this is the narrower
+# one. Not injecting exposes an unknown jest-like runner to a false RED only when
+# the scope ALSO matches nothing; injecting exposes an unknown mocha-like runner
+# unconditionally, which is today's defect with a different name.
+_PASS_WITH_NO_TESTS_OK = ("jest", "vitest")
+_PASS_WITH_NO_TESTS_BAD = ("mocha",)
+
+
+def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
+    """Does this project's JS runner recognise ``--passWithNoTests``?
+
+    Returns ``(accepts, reason)``; the reason is echoed into the gate's output so
+    a reader can see WHY the flag was or was not sent rather than inferring it.
+
+    Looks at ``scripts.test`` first, then at declared dependencies, because an
+    indirect script (``npm run test:unit``, ``node ./run-tests.js``) names no
+    runner while the dependency list still does. A project declaring both a bad
+    and a good runner resolves to BAD: mocha's breakage is unconditional, while
+    the good runners' exposure additionally requires a no-match scope.
+    """
+    pkg = wt / "package.json"
+    try:
+        data = json.loads(pkg.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return False, "package.json unreadable — flag withheld"
+    if not isinstance(data, dict):
+        return False, "package.json is not an object — flag withheld"
+
+    scripts = data.get("scripts")
+    script = scripts.get("test", "") if isinstance(scripts, dict) else ""
+    script = script if isinstance(script, str) else ""
+    low = script.lower()
+    for bad in _PASS_WITH_NO_TESTS_BAD:
+        if re.search(rf"\b{bad}\b", low):
+            return False, f"scripts.test names {bad}, which does not recognise the flag"
+    for good in _PASS_WITH_NO_TESTS_OK:
+        if re.search(rf"\b{good}\b", low):
+            return True, f"scripts.test names {good}"
+
+    declared: set[str] = set()
+    for key in ("devDependencies", "dependencies", "peerDependencies"):
+        section = data.get(key)
+        if isinstance(section, dict):
+            declared.update(str(name).lower() for name in section)
+    for bad in _PASS_WITH_NO_TESTS_BAD:
+        if bad in declared:
+            return False, f"{bad} is a declared dependency and does not recognise the flag"
+    for good in _PASS_WITH_NO_TESTS_OK:
+        if good in declared:
+            return True, f"{good} is a declared dependency"
+    return False, "runner not identified from scripts.test or dependencies — flag withheld"
 
 
 def _detect_test_runners(wt: Path) -> tuple[bool, bool]:
