@@ -100,6 +100,11 @@
 - [x] ISSUE-127: Report what the sprint queue could NOT dispatch — `DONE` is currently returned over work that never ran _(track: platform, P1, 0.5d — measured 2026-12-19 on a 35-issue product roster driven through the real queue: 10 iterations, 26 shipped, **9 never dispatched**, and the final verdict is `action: DONE` / `reason: "All issues are shipped, waiting, or dropped"` with no `stranded` and no `blocked` key. Two silent `continue`s in `compute_queues` cause it — `Manual: true` and an unresolved `Depends-On` — while the WATERMARK path already reports its equivalent as `stranded`/`unrostered` (ISSUE-068/069). This is restoring a symmetry, not inventing a control; depends on none)_
 - [x] ISSUE-128: Lift the sprint's `Scope:` into the `## Meta` schema — the practice invented the field and the schema never caught up _(track: platform, P1, 0.5d — measured 2026-12-19: 8 of 12 historical sprints declare a `- Scope:` line, and every one of the last 9 does, while `templates/sprint_state.md` has no such field. It is unvalidated prose, so nothing can tell a drifted scope from a correct one. REPORT ONLY — the 4 sprints with no Scope all completed 100%, so refusing an absent one would block work that succeeded; depends on none)_ **SHIPPED 2026-12-20 — PR #172.** Reviewed REWORK on two Highs. The echoed scope could FORGE a bracketed sentinel into `reason` ahead of the genuine one (reproduced at the real CLI) because the parser was mirrored and `_truncate_value` — which exists for exactly this and names the attack in its own docstring — was not. And the no-refusal evidence rested on UNTRACKED archives, so it was red in CI; measured, every tracked archive declares a Scope, so there was no tracked real input at all. Both fixed, plus the sibling parser's line-separator refusal and a DISCLOSED+pinned fence residual.
 - [x] ISSUE-129: Require a VERDICT on the sprint's declared scope at close — `Status: completed` currently means the loop ended, not that anything was achieved _(track: platform, P1, 1d — the durable carrier for the theme-level closure gap: ISSUE-081 is `Status: drop` and still left 5 live obligations, ~72% of open issues were spawned by other issues, and 10 issues have >=3 dependents, so `Depends-On` is acting as a de-facto epic with no way to close one. Needs ISSUE-127 first: a verdict on work the sprint cannot see it skipped would be false by construction; depends on ISSUE-127, ISSUE-128)_
+- [ ] ISSUE-130: Copy `.worktreeinclude` files into worktrees the kit creates _(track: platform, P1, 0.5d — `cmd_create` runs `git worktree add` and nothing else, so gitignored run-time files (`.env`, `.env.local`) are absent from `.worktrees/<branch>/`; checkpoints already install `node_modules` there (verify_checkpoint.py:1988), so the gap is env files specifically. Follows Claude Code's `.worktreeinclude` convention — 0 mentions in this repo today — instead of inventing a kit-specific one; depends on none)_
+- [ ] ISSUE-131: Fail fast when `npm test` is a watch-mode command _(track: platform, P1, 0.5d — the npm leg runs `npm test -- --passWithNoTests` (verify_checkpoint.py:1458); a watch-mode `scripts.test` may never exit, and the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`s with a timeout that does not name the cause. EXTENDS ISSUE-122's preflight rather than adding a second one; depends on ISSUE-122)_
+- [ ] ISSUE-132: Resolve section-style `PRD-Ref`s and pass the cited PRD sections verbatim to /implement and /review _(track: platform, P1, 1d — `/implement` step 2b reads the derived docs and never the PRD, and `PRD-Ref` is only warned about when empty (validate_issues.py:140). Measured blast radius: of 128 `PRD-Ref` fields, 7 are already section-style and 0 are empty, so promoting ONLY section-style refs to error touches 7 fields; depends on none)_
+- [ ] ISSUE-133: `References:` issue field — local design reference files for /implement and /review _(track: platform, P2, 1d — UI context for implement/review is limited to kit-generated docs, prototypes or Figma URLs; a project whose design exists as local PNGs or static HTML has no first-class way to make the developer and `ui-reviewer` consult them. ISSUE-011 made references image-grounded for `/uiux` only; depends on ISSUE-132)_
+- [ ] ISSUE-134: `/kickoff --issues-only` — plan from a detailed PRD without regenerating the derived docs _(track: platform, P2, 1.5d — `/kickoff` always runs six subagents and re-running overwrites every output, so a PRD that is already a full spec gets paraphrased into four derived docs that can drift from it. Mode-aware checkpoints are the risk: the mode marker lives in author-writable `STATUS.md`; depends on ISSUE-132)_
 
 ### Doing
 
@@ -8235,5 +8240,431 @@ Closing a sprint requires stating what became of its declared scope, and what be
 
 #### Rollback
 `git revert`, and revert ISSUE-128 with it only if nothing else came to depend on the parse. Reverting restores a `completed` that means "the loop ended", so prefer narrowing the verdict vocabulary over reverting the mechanism.
+
+---
+
+### ISSUE-130: Copy `.worktreeinclude` files into worktrees the kit creates
+
+> **Measured before filing.** `scripts/worktree.sh`'s `cmd_create` runs
+> `git worktree add` and nothing else — no copy, no setup, no hook. Gitignored
+> files a project needs at run time (`.env`, `.env.local`) are therefore absent
+> from `.worktrees/<branch>/`. Checkpoints already install `node_modules` there
+> (`scripts/verify_checkpoint.py:1988`), so the remaining gap is specifically
+> env files: API routes, scripts and tests that read them fail or run
+> unconfigured.
+>
+> Claude Code has a convention for exactly this — a `.worktreeinclude` file at
+> the repo root, `.gitignore` syntax, where only files that match a pattern
+> **and** are gitignored are copied, so tracked files are never duplicated. It
+> applies only to worktrees Claude Code creates itself, not to ours.
+> `git grep -ic worktreeinclude` returns **0** in this repo.
+>
+> **The implementation hint was executed, not reasoned about.** In a scratch
+> repo with `.gitignore` listing `.env.local` and `config/secrets.json`, a
+> `.worktreeinclude` listing those two plus a tracked file and an
+> untracked-but-not-ignored file:
+>
+> ```
+> ls-files -o -i --exclude-from=.worktreeinclude -> .env.local, config/secrets.json, untracked.txt
+> ls-files -o -i --exclude-standard              -> .env.local, config/secrets.json
+> intersection                                   -> .env.local, config/secrets.json
+> ```
+>
+> The intersection satisfies all three admission cases on its own: ignored+matched
+> in, tracked out, matched-but-not-ignored out.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project, where `EXPO_PUBLIC_*` vars live in gitignored `.env` files)
+- Priority: P1
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+A worktree the kit creates contains the gitignored run-time files the project
+declares it needs, so a worktree run is configured the same way the main
+checkout is.
+
+#### Scope (In/Out)
+- In: a copy step after a successful `git worktree add` in `cmd_create`; reading
+  `<main root>/.worktreeinclude` when it exists; copying each file that matches a
+  pattern **and** is ignored by git in the main checkout, to the same relative
+  path; never overwriting a file already in the worktree; the stderr log line;
+  README "Concurrency" and `docs/troubleshooting.md`.
+- Out: symlink strategies; running install/setup commands; post-create hooks.
+- Out: the special rule for `**/` patterns inside wholly ignored directories —
+  document the difference from Claude Code's behaviour rather than implement it.
+- **Out, and stated because it is the first support question:** `cmd_create`
+  returns early when `$wt_path` already exists, so **re-running create on an
+  existing worktree does not copy anything**. Adding an entry to
+  `.worktreeinclude` later does not retrofit existing worktrees; the user
+  removes and recreates, or copies by hand. Changing that early return is a
+  different issue with a different risk profile.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given `.gitignore` lists `.env.local`, the file exists in the main checkout, and `.worktreeinclude` lists it, when `worktree.sh create issue/X` runs, then the new worktree contains a byte-identical `.env.local` and stdout is exactly the worktree path with nothing else on it.
+- [ ] Given `.worktreeinclude` lists a nested entry such as `config/secrets.json`, when create runs, then the file is copied with its directory created.
+- [ ] Given `.worktreeinclude` matches a tracked file, or a file that is untracked but not gitignored, when create runs, then neither is copied and no error is raised.
+- [ ] Given the matched file already exists in the worktree, when create runs, then it is left untouched.
+- [ ] Given a copy fails (unreadable source, unwritable target), when create runs, then a warning goes to stderr and worktree creation still succeeds.
+- [ ] Given no `.worktreeinclude` exists, when create runs, then behaviour is identical to today and every existing test in `tests/test_worktree.py` passes unchanged.
+
+#### Implementation Notes
+- Intersect `git ls-files -o -i --exclude-from=<root>/.worktreeinclude` with
+  `git ls-files -o -i --exclude-standard`, both run in the main checkout. This
+  was executed against a scratch repo (see the quote block above) and produces
+  exactly the admission set the acceptance criteria describe — `-o` already
+  excludes tracked files, and the intersection is what excludes
+  matched-but-not-ignored ones.
+- **The stdout contract is load-bearing.** Callers do
+  `WT="$(bash scripts/wt_setup.sh …)"`, so stdout must stay the worktree path
+  only. Every copy log line goes to **stderr** as
+  `worktree.sh: copied <path>`.
+- A failed copy must warn and continue. Failing creation because one optional
+  file could not be copied would block legitimate work, which this repo's rule
+  forbids outright.
+
+#### Tests
+- [ ] The five admission cases above, each as its own test in
+  `tests/test_worktree.py`.
+- [ ] stdout is exactly the worktree path when copies occur (assert the full
+  stdout, not a substring — a log line leaking to stdout breaks every caller).
+- [ ] No-`.worktreeinclude` regression: the existing suite passes unchanged.
+- [ ] Mutation: removing the ignored-intersection makes the
+  matched-but-not-ignored case fail; removing the exists-check makes the
+  don't-overwrite case fail.
+
+#### Rollback
+`git revert`. `cmd_create` returns to `git worktree add` and nothing else;
+`.worktreeinclude` becomes an inert file the kit ignores, exactly as today.
+
+---
+
+### ISSUE-131: Fail fast when `npm test` is a watch-mode command
+
+> **Measured before filing.** The npm leg runs
+> `["npm", "test", "--", "--passWithNoTests", …]`
+> (`scripts/verify_checkpoint.py:1458`), used by the `red` and `test` phases and
+> by the `unit` gate (`scripts/verify_gates.py`). When `package.json`
+> `scripts.test` is a watch command (for example `jest --watchAll`), the run may
+> never exit; the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`
+> seconds (`verify_checkpoint.py:177`, overridable via
+> `KIT_CHECKPOINT_TEST_TIMEOUT`) with a timeout that does not name the cause.
+>
+> **This EXTENDS ISSUE-122's preflight; it does not add a second one.** ISSUE-122
+> already owns this leg — its Scope In is *"Measure, per runner, what
+> `--passWithNoTests` does when the runner does not recognise it … Decide whether
+> the gate probes for the runner before injecting a runner-specific flag"*. Same
+> npm leg, same `scripts.test` read, same subprocess harness, same two test
+> files. If ISSUE-122 lands a runner probe, this check belongs inside it. Filed
+> separately only because the failure modes differ — a hang versus a silent
+> no-tests pass — and ISSUE-122 is a decision issue.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project, where a `jest-expo` setup is a plausible source of a watch-mode `test` script)
+- Priority: P1
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-122
+
+#### Goal
+A watch-mode `scripts.test` is refused immediately with a message naming the
+cause and the remedy, instead of consuming the full test timeout and reporting
+something that does not say why.
+
+#### Scope (In/Out)
+- In: one shared, deterministic preflight used by every code path that runs
+  `npm test` — the `red` and `test` phases and the `unit` gate; reading
+  `scripts.test`; detecting the watch-mode shapes **measured** to hang; a failure
+  message naming `package.json` `scripts.test`, the offending token, and the
+  remedy (make `npm test` a single-run command such as `jest --ci`; keep
+  watching under another script name such as `test:watch`).
+- In: the measurement itself, with the same subprocess setup the checkpoint uses
+  (no TTY), over `--watch`, `--watchAll`, bare `vitest`, `--watchAll=false` and
+  `CI=1` on jest 29.x and vitest 3.x, recorded next to the tests as the existing
+  runner measurements are.
+- Out: changing timeouts; pytest behaviour; rewriting `package.json`; appending
+  runner-specific flags; auto-fixing the project.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given `scripts.test` is a shape the measurement showed to hang, when the `red` or `test` phase or the `unit` gate runs, then the phase fails with the message above and `npm test` is **never spawned** — asserted by the absence of the subprocess call, not by elapsed time.
+- [ ] Given `scripts.test` is `jest --ci`, or carries an explicitly disabled watch flag such as `--watchAll=false`, when any of those paths run, then behaviour is unchanged from today.
+- [ ] Given a shape the measurement showed does **not** hang, when the phase runs, then it is not refused — the refusal set is exactly the measured set and no wider.
+- [ ] Given no `package.json`, or a `package.json` with no `scripts.test`, when any of those paths run, then behaviour is unchanged from today.
+- [ ] Given the preflight, when the suite runs, then it has unit tests in both `tests/test_verify_checkpoint.py` and `tests/test_verify_gates.py` and `python3 -m pytest` is green.
+
+#### Implementation Notes
+- **Refuse only what was measured to hang.** A shape that exits cleanly must not
+  be refused: this is a new blocking refusal, and over-refusal is the direction
+  this repo forbids outright. Record the measurement table next to the tests,
+  including the shapes measured as safe.
+- **No elapsed-time assertion.** An earlier draft of this issue asked for "fails
+  in under 5 seconds". The preflight is a `package.json` read — microseconds —
+  so a five-second bound is five orders of magnitude loose and cannot
+  discriminate. This repo has already measured that failure once: a cap test
+  whose bound was chosen for comfort survived removing the cap. Assert that the
+  subprocess was never started.
+- Build on whatever preflight ISSUE-122 introduces. If ISSUE-122 decides to
+  probe the runner before injecting a flag, that probe already reads
+  `scripts.test` and this detection belongs in the same place.
+
+#### Tests
+- [ ] One test per measured hanging shape: refused, `npm test` not spawned.
+- [ ] One test per measured safe shape: not refused.
+- [ ] Absent `package.json` and absent `scripts.test`: unchanged.
+- [ ] The same coverage in `tests/test_verify_gates.py` for the `unit` gate, so
+  the shared preflight is pinned on both consumers rather than one.
+- [ ] Mutation: removing the detection lets a hanging shape through; widening it
+  to an unmeasured shape fails the exactly-the-measured-set test.
+
+#### Rollback
+`git revert`. The preflight disappears and a watch-mode `scripts.test` goes back
+to consuming the full timeout. Nothing else depends on it.
+
+---
+
+### ISSUE-132: Resolve section-style `PRD-Ref`s and pass the cited PRD sections verbatim to /implement and /review
+
+> **Measured before filing.** `/implement` step 2b reads `docs/prd_digest.md`,
+> `docs/requirements.md` and the other derived docs (`skills/implement/SKILL.md`
+> lines 168-171) and **never the PRD itself**. `PRD-Ref` is checked only for
+> being non-empty, and even that is a **warning**, not an error
+> (`scripts/validate_issues.py:140`). When the PRD is itself a detailed spec —
+> exact copy tables, token values, state tables — those details reach the
+> developer and the reviewer only through LLM paraphrases of the derived docs,
+> and no gate detects the drift.
+>
+> **Blast radius of the error promotion, measured:** of **128** `PRD-Ref` fields
+> in `issues.md`, **7** are already section-style (`path#ref`) and **0** are
+> empty. Promoting only section-style refs to error therefore touches 7 fields
+> and leaves 121 on today's warning behaviour.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project whose PRD is itself the detailed spec)
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+An issue can cite a PRD section, that citation is checked to resolve, and the
+cited text reaches the developer and the reviewer **verbatim** rather than as a
+paraphrase.
+
+#### Scope (In/Out)
+- In: extending the `PRD-Ref` grammar to allow `<path>#<heading-ref>` (for
+  example `PRD.md#5-4`), comma-separated, alongside `FR-NNN` / `Story-NNN`;
+  deterministic heading resolution with a missing or ambiguous ref as an error;
+  `scripts/prd_section.py`; the `validate_issues.py` change; the cross-document
+  checks in `/kickoff` 6.5 and `/issue` step 9; `/implement` step 2b and
+  `/review`'s context step; one blocking checkpoint
+  (`--skill implement --phase prd-refs`).
+- Out: changing which documents `/kickoff` generates (ISSUE-134); anchors into
+  non-Markdown files; altering FR/Story behaviour.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a PRD with nested headings, when `prd_section.py PRD.md#5-4` runs, then it prints that section verbatim from its heading to the line before the next heading of the same or a higher level, and exits 0.
+- [ ] Given a ref naming a duplicated heading, or a heading that does not exist, when the script runs, then it exits non-zero and names the ref.
+- [ ] Given an issue whose `PRD-Ref` is section-style and does not resolve, when `validate_issues.py` runs, then it reports an **error** naming both the issue and the ref — and given the 121 existing fields that are not section-style, their behaviour is unchanged.
+- [ ] Given an issue with a resolving section-style ref, when `/implement` step 2b runs, then the section text is passed to the developer verbatim and labelled authoritative, and when a derived doc contradicts it, the contradiction is reported as a finding rather than resolved silently.
+- [ ] Given an issue with only FR/Story refs, when any of these paths run, then behaviour is exactly as today.
+- [ ] Given the change, when `python3 scripts/gen_skills.py --dry-run` and `python3 -m pytest` run, then both are clean.
+
+#### Implementation Notes
+- The SPEC's real work is the **grammar and the resolution rule**, not the
+  plumbing: what `#5-4` means when headings repeat, when they are non-ASCII, and
+  when a section is the file's last.
+- Keep new prompt text to the single precedence rule (cited section wins,
+  contradiction is a finding). Everything else is script and validator.
+
+#### Tests
+- [ ] `prd_section.py`: nested headings; the last section of a file; a
+  duplicated heading (non-zero); a missing heading (non-zero); non-ASCII heading
+  text.
+- [ ] `validate_issues.py`: a non-resolving section ref errors and names issue
+  and ref; the existing fixtures still pass.
+- [ ] An FR/Story-only issue is byte-identical in behaviour.
+- [ ] The `prd-refs` checkpoint fails on a non-resolving ref and passes
+  otherwise.
+
+#### Rollback
+`git revert`. Section-style refs become unrecognised text again, the checkpoint
+disappears, and `PRD-Ref` returns to a non-empty warning. No issue file becomes
+unreadable, because the grammar only ever added an accepted form.
+
+---
+
+### ISSUE-133: `References:` issue field — local design reference files for /implement and /review
+
+> UI context for `/implement` and `/review` is limited to kit-generated docs and
+> prototypes, or Figma URLs. A project whose design already exists as local files
+> — reference PNGs, static HTML boards — has no first-class way to make the
+> developer and `ui-reviewer` consult them. ISSUE-011 ("Kill WebFetch reference
+> fabrication — image-grounded references only") made references image-grounded
+> for `/uiux` only.
+>
+> Depends on ISSUE-132 because both edit the same `/implement` step 2b template
+> lines; doing them in either order without the dependency means one rewrites the
+> other's block.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project whose design exists as local reference files)
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-132
+
+#### Goal
+An issue can name local design reference files, those names are checked to
+resolve, and the developer and `ui-reviewer` consult them — images as images,
+HTML/CSS as text for exact values.
+
+#### Scope (In/Out)
+- In: an optional `References:` field in `templates/issues.md` (repo-relative
+  paths or globs, comma-separated, default `none`); validator rules; the
+  `--phase references` blocking checkpoint; `/implement`'s developer handoff;
+  the PR-body "References" heading with an advisory check in the `pr` phase;
+  `/review` step 3.11 and `ui-reviewer`'s "Reference conformance" subsection.
+- Out: capturing screenshots of the implementation; pixel diffs; Maestro and
+  mobile-fidelity checks (a later issue). Figma stays the source of truth where
+  Figma data exists; References are additional.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given an issue with a `References:` entry that does not resolve to at least one existing file inside the repo, when `validate_issues.py` and the `references` checkpoint run, then both fail and name the path.
+- [ ] Given a `References:` entry that is an absolute path, contains `..`, or is a URL, when the validator runs, then it is rejected — and given a Figma URL, its current handling is unchanged.
+- [ ] Given an issue with `References: none`, or with no `References:` field at all, when any path runs, then behaviour is exactly as today.
+- [ ] Given a UI issue with resolving References, when `/review` step 3.11 runs, then the UI review notes contain a "Reference conformance" subsection with one entry per reference, each naming deviations establishable from code versus the reference, and stating that no screenshot of the implementation was taken.
+- [ ] Given the change, when `gen_skills.py --dry-run` and `python3 -m pytest` run, then both are clean.
+
+#### Implementation Notes
+- The containment check (inside the repo, no `..`, no absolute paths, no URLs)
+  is the security-relevant part: `References:` is author-written text that
+  becomes a path a sub-agent reads.
+- State in the review notes that the check is code-versus-reference. Claiming
+  more than that is the over-claiming failure this repo keeps re-learning.
+
+#### Tests
+- [ ] Validator: non-resolving entry, absolute path, `..`, URL, glob matching
+  zero files, glob matching several.
+- [ ] Template: the field is optional and its absence is byte-identical.
+- [ ] Both skills: the list reaches the developer and `ui-reviewer`.
+- [ ] The `references` checkpoint fails on a non-resolving entry.
+
+#### Rollback
+`git revert`. `References:` becomes inert text the validator ignores, the
+checkpoint disappears, and both skills return to Figma-or-nothing. Existing
+issues are unaffected because the field was optional.
+
+---
+
+### ISSUE-134: `/kickoff --issues-only` — plan from a detailed PRD without regenerating the derived docs
+
+> `/kickoff` always runs six subagents — `requirement-analyst`, `ux-designer`,
+> `architect`, `data-modeler`, `planner`, `qa-designer`, all six present in
+> `skills/kickoff/SKILL.md` — and re-running it overwrites every output. For a
+> PRD that is already a full spec, the regenerated `docs/requirements.md`,
+> `docs/ux_spec.md`, `docs/architecture.md` and `docs/data_model.md` are
+> paraphrases that can drift from it. To enter `/implement` or `/sprint` the user
+> needs only `docs/prd_digest.md`, `issues.md`, `docs/test_plan.md` and
+> `STATUS.md`.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project whose PRD is already the detailed spec)
+- Priority: P2
+- Estimate: 1.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-132
+
+#### Goal
+A detailed PRD can be planned into issues and a test plan without the four
+derived documents being created or overwritten, and every checkpoint downstream
+knows they are absent by design rather than missing by accident.
+
+#### Scope (In/Out)
+- In: an explicit flag (name settled in the SPEC; working name `--issues-only`)
+  that runs Phase 1, Phase 1.5, then `planner` and `qa-designer` in parallel with
+  the full PRD and the digest, skipping the other four subagents; never creating
+  or overwriting the four derived docs; passing them as context when they already
+  exist; section-style `PRD-Ref`s from the planner; mode-aware checkpoints and
+  Phase 4; the mode recorded in `STATUS.md`.
+- Out: auto-detecting a "detailed" PRD; changes to `/uiux` and `/mobile-uiux`.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a fixture PRD and the flag, when `/kickoff` runs, then only the digest, `issues.md`, `docs/test_plan.md`, `STATUS.md` and `docs/README.md` are written, and any pre-existing derived doc is byte-identical afterwards.
+- [ ] Given the flag, when the planner emits issues, then every `PRD-Ref` is section-style, resolves, and `validate_issues.py` passes.
+- [ ] Given an issue produced in this mode, when `/implement` runs with the four derived docs absent, then its `test-plan` checkpoint passes and the phase completes.
+- [ ] Given the mode marker in `STATUS.md` is **absent or unreadable**, when a mode-aware checkpoint runs, then it requires the full default set and says which marker it could not read — it must not silently relax, because `STATUS.md` is author-writable state and a gate that relaxes on unreadable input is defeated by editing it.
+- [ ] Given no flag, when `/kickoff` runs, then default-mode fixtures are unchanged, `gen_skills.py --dry-run` is clean and `python3 -m pytest` is green.
+
+#### Implementation Notes
+- **The mode-aware gate is the risk, and it is the shape this repo has been bitten
+  by.** The recorded lesson is that a gate whose subject is COMPUTED must
+  distinguish "computed and empty" from "could not compute", and that the
+  identity it computes against must not be author-writable local state.
+  `STATUS.md` is exactly that. The SPEC must decide the direction for a missing
+  or garbled marker and the AC above pins it as fail-closed; a candidate that
+  relaxes instead needs its disarm direction measured before it ships.
+- Keep the flag explicit. Auto-detection is out of scope precisely because it
+  would make the relaxation implicit.
+
+#### Tests
+- [ ] Fixture PRD + flag: exactly the five artifacts written, derived docs
+  byte-identical.
+- [ ] Generated issues carry resolving section-style refs.
+- [ ] `/implement` regression with the four derived docs absent.
+- [ ] Absent and garbled mode markers: the full default set is required and the
+  marker is named.
+- [ ] Default-mode fixtures unchanged.
+
+#### Rollback
+`git revert`. The flag disappears, `/kickoff` returns to always running six
+subagents, and `STATUS.md`'s mode line becomes inert text. A project planned in
+this mode keeps its issues and test plan; only re-running `/kickoff` behaves
+differently.
 
 ---
