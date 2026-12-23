@@ -902,6 +902,40 @@ bash scripts/worktree.sh remove issue/ISSUE-001-login   # cleanup
 bash scripts/worktree.sh root                            # main repo root
 ```
 
+### Run-time files in a worktree — `.worktreeinclude`
+
+`git worktree add` gives a worktree **tracked content only**, so gitignored
+run-time files (`.env`, `.env.local`) are absent from it. Checkpoints already
+install `node_modules` there, which left env files as the remaining gap: API
+routes, scripts and tests that read them run unconfigured.
+
+Put a `.worktreeinclude` at the repo root, `.gitignore` syntax, and
+`worktree.sh create` copies each matching file into the new worktree:
+
+```
+# .worktreeinclude
+.env.local
+config/secrets.json
+```
+
+A file is copied only when it **matches a pattern AND is gitignored** — that AND
+is what keeps tracked files from ever being duplicated. This follows Claude Code's own
+`.worktreeinclude` convention rather than inventing a kit-specific one; the kit
+applies it to the worktrees **it** creates, which Claude Code's own
+implementation does not cover.
+
+Two bounds worth knowing:
+
+- **Existing worktrees are not retrofitted.** `create` returns early when the
+  directory exists, so adding an entry later does not reach worktrees already
+  made — remove and recreate, or copy by hand.
+- **`**/` patterns inside wholly ignored directories** follow plain
+  `.gitignore` semantics here, not Claude Code's special-casing of that shape.
+
+A copy that fails warns on stderr and does not fail worktree creation. stdout
+stays the worktree path alone, because callers do
+`WT="$(bash scripts/wt_setup.sh …)"`.
+
 Shared files (`issues.md`, `STATUS.md`) live in the main repo root and are
 protected by an exclusive file lock during read-modify-write:
 

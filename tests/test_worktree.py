@@ -604,3 +604,271 @@ class TestUsage:
     def test_create_no_branch(self, git_repo):
         result = _run(["create"], git_repo)
         assert result.returncode == 1
+
+
+# ── TestWorktreeInclude (ISSUE-130) ─────────────────────────────────
+
+
+class TestWorktreeInclude:
+    """`.worktreeinclude` copies gitignored run-time files into the worktree.
+
+    `git worktree add` gives you tracked content only, so `.env`, `.env.local`
+    and friends are absent from `.worktrees/<branch>/`. Checkpoints already
+    install `node_modules` there, which left env files as the remaining gap:
+    API routes, scripts and tests that read them run unconfigured.
+
+    The admission rule is an AND — a file is copied only when `.worktreeinclude`
+    matches it **and** git ignores it — so tracked files are never duplicated.
+    Each half is pinned separately below, because a version that checks only the
+    match would copy tracked content and a version that checks only the ignore
+    would copy everything ignored.
+    """
+
+    def _repo(self, git_repo, *, gitignore, include, files):
+        """Lay out a repo: write `files`, commit whichever are not ignored."""
+        for rel, body in files.items():
+            path = os.path.join(git_repo, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True) if os.path.dirname(rel) else None
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(body)
+        with open(os.path.join(git_repo, ".gitignore"), "w", encoding="utf-8") as handle:
+            handle.write(gitignore)
+        if include is not None:
+            with open(os.path.join(git_repo, ".worktreeinclude"), "w",
+                      encoding="utf-8") as handle:
+                handle.write(include)
+        return git_repo
+
+    def _commit_tracked(self, repo, rels):
+        subprocess.run(["git", "-C", repo, "add", ".gitignore", *rels],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "commit", "-m", "tracked"],
+                       check=True, capture_output=True)
+
+    # ── the five admission cases ────────────────────────────────────
+
+    def test_an_ignored_matched_file_is_copied_and_stdout_stays_the_path(
+        self, git_repo
+    ):
+        """AC-1. The stdout assertion is not decoration: callers do
+        `WT="$(bash scripts/wt_setup.sh …)"`, so one log line leaking to stdout
+        breaks every one of them. Asserted as full equality, not a substring."""
+        repo = self._repo(
+            git_repo,
+            gitignore=".env.local\n.worktrees/\n",
+            include=".env.local\n",
+            files={".env.local": "TOKEN=abc\n"},
+        )
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        assert result.stdout == wt + "\n", (
+            f"stdout must be the worktree path alone; got {result.stdout!r}"
+        )
+        copied = os.path.join(wt, ".env.local")
+        assert os.path.isfile(copied)
+        with open(copied, encoding="utf-8") as handle:
+            assert handle.read() == "TOKEN=abc\n"
+        assert "copied .env.local" in result.stderr
+
+    def test_a_nested_entry_is_copied_with_its_directory(self, git_repo):
+        """AC-2. The directory does not exist in the worktree yet, so a copy
+        that does not create it fails silently on the mkdir."""
+        repo = self._repo(
+            git_repo,
+            gitignore="config/secrets.json\n.worktrees/\n",
+            include="config/secrets.json\n",
+            files={"config/secrets.json": '{"k": 1}\n'},
+        )
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        assert os.path.isfile(os.path.join(wt, "config", "secrets.json"))
+
+    def test_a_tracked_file_is_not_copied(self, git_repo):
+        """AC-3, first half. A tracked file arrives via `git worktree add`; the
+        copy step must not touch it. Pinned by the stderr log, because the file
+        IS present either way — only its provenance differs."""
+        repo = self._repo(
+            git_repo,
+            gitignore=".worktrees/\n",
+            include="tracked.txt\n",
+            files={"tracked.txt": "committed\n"},
+        )
+        self._commit_tracked(repo, ["tracked.txt"])
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        assert "copied tracked.txt" not in result.stderr
+        assert "WARNING" not in result.stderr
+
+    def test_an_untracked_but_not_ignored_file_is_not_copied(self, git_repo):
+        """AC-3, second half — and the one the AND exists for.
+
+        `.worktreeinclude` matches it, `.gitignore` does not, so it must stay
+        out. A version that dropped the ignore-intersection would copy it, and
+        nothing else in this class would notice.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore=".worktrees/\n",
+            include="plain.txt\n",
+            files={"plain.txt": "not ignored\n"},
+        )
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        assert not os.path.exists(os.path.join(wt, "plain.txt"))
+        assert "copied plain.txt" not in result.stderr
+
+    def test_a_prefix_overlapping_path_is_not_admitted_by_accident(
+        self, git_repo
+    ):
+        """The admission compares WHOLE LINES, and this is why.
+
+        `env` is matched by `.worktreeinclude` but NOT gitignored; `env.local`
+        is gitignored. A substring comparison would find `env` inside the line
+        `env.local` and admit a file git does not ignore. Found by mutation:
+        `grep -qxF` -> `grep -qF` survived every other test in this class.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="env.local\n.worktrees/\n",
+            include="env\nenv.local\n",
+            files={"env": "not ignored\n", "env.local": "ignored\n"},
+        )
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        assert os.path.isfile(os.path.join(wt, "env.local")), "control"
+        assert not os.path.exists(os.path.join(wt, "env")), (
+            "`env` is matched but not gitignored; a substring comparison "
+            "admits it via the `env.local` line"
+        )
+
+    def test_an_admitted_path_cannot_already_exist_so_no_guard_is_needed(
+        self, git_repo
+    ):
+        """AC-4, answered by measurement instead of by a guard.
+
+        AC-4 asked what happens when an admitted file already exists in the
+        worktree. It cannot: an admitted path is matched AND gitignored, hence
+        untracked; `git worktree add` materialises tracked content only; and
+        `cmd_create` returns early when the directory exists. A guard was
+        written for it, mutation showed removing it changed no test, and
+        checking why showed the state is unreachable — so the guard was removed
+        rather than left as dead code with a vacuous test over it.
+
+        This pins the premise, not the guard: the admitted set and the
+        worktree's pre-existing content are disjoint.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="cfg/\n.worktrees/\n",
+            include="cfg/\nkeep.txt\n",
+            files={"cfg/a.txt": "ignored\n", "keep.txt": "tracked\n"},
+        )
+        self._commit_tracked(repo, ["keep.txt"])
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        # Admitted: the ignored file, which the fresh worktree did not have.
+        assert os.path.isfile(os.path.join(wt, "cfg", "a.txt"))
+        assert "copied cfg/a.txt" in result.stderr
+        # Pre-existing: the tracked file, which was never admitted.
+        assert os.path.isfile(os.path.join(wt, "keep.txt"))
+        assert "copied keep.txt" not in result.stderr
+
+    def test_the_second_create_returns_early_without_copying(self, git_repo):
+        """What AC-4's scenario actually exercises: the early return.
+
+        Create twice. The second call never reaches the copy step at all, which
+        is why the original AC-4 test passed for the wrong reason — it was
+        pinning `cmd_create`'s idempotence, not an overwrite guard.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore=".env.local\n.worktrees/\n",
+            include=".env.local\n",
+            files={".env.local": "FIRST=1\n"},
+        )
+        first = _run(["create", "issue/X"], repo)
+        wt = first.stdout.strip()
+        with open(os.path.join(wt, ".env.local"), "w", encoding="utf-8") as handle:
+            handle.write("EDITED_IN_WORKTREE=1\n")
+        with open(os.path.join(repo, ".env.local"), "w", encoding="utf-8") as handle:
+            handle.write("SECOND=2\n")
+        second = _run(["create", "issue/X"], repo)
+        assert second.returncode == 0
+        with open(os.path.join(wt, ".env.local"), encoding="utf-8") as handle:
+            assert handle.read() == "EDITED_IN_WORKTREE=1\n"
+
+    def test_no_worktreeinclude_is_byte_identical_to_today(self, git_repo):
+        """AC-6. The absent-file path must not change behaviour at all — this is
+        the disarm direction for a feature that otherwise touches every create."""
+        repo = self._repo(
+            git_repo,
+            gitignore=".env.local\n.worktrees/\n",
+            include=None,
+            files={".env.local": "TOKEN=abc\n"},
+        )
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        assert result.stdout == wt + "\n"
+        assert not os.path.exists(os.path.join(wt, ".env.local"))
+        assert "copied" not in result.stderr
+
+    # ── failure must not fail creation ──────────────────────────────
+
+    def test_a_failed_copy_warns_and_creation_still_succeeds(self, git_repo):
+        """AC-5. Refusing to create a worktree because one optional file could
+        not be copied would block legitimate work, which this repo's rule
+        forbids outright. The unreadable source is made with mode 000."""
+        repo = self._repo(
+            git_repo,
+            gitignore=".env.local\n.worktrees/\n",
+            include=".env.local\n",
+            files={".env.local": "TOKEN=abc\n"},
+        )
+        os.chmod(os.path.join(repo, ".env.local"), 0o000)
+        try:
+            result = _run(["create", "issue/X"], repo)
+            assert result.returncode == 0, "creation must still succeed"
+            wt = result.stdout.strip()
+            assert os.path.isdir(wt)
+            assert result.stdout == wt + "\n"
+        finally:
+            os.chmod(os.path.join(repo, ".env.local"), 0o644)
+
+    # ── the documented non-behaviour ────────────────────────────────
+
+    def test_an_entry_added_later_does_NOT_reach_an_existing_worktree(
+        self, git_repo
+    ):
+        """ISSUE-130 Scope, stated as OUT and pinned so it stays deliberate.
+
+        `cmd_create` returns early when the directory exists, so adding an
+        entry to `.worktreeinclude` afterwards does not retrofit worktrees
+        already created. Documented rather than fixed, because changing that
+        early return is a different change with a different risk profile — and
+        pinned here so the next reader learns it from a test instead of from a
+        support question.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore=".env.local\n.worktrees/\n",
+            include="",
+            files={".env.local": "TOKEN=abc\n"},
+        )
+        first = _run(["create", "issue/X"], repo)
+        wt = first.stdout.strip()
+        assert not os.path.exists(os.path.join(wt, ".env.local"))
+        with open(os.path.join(repo, ".worktreeinclude"), "w",
+                  encoding="utf-8") as handle:
+            handle.write(".env.local\n")
+        second = _run(["create", "issue/X"], repo)
+        assert second.returncode == 0
+        assert not os.path.exists(os.path.join(wt, ".env.local")), (
+            "if this now passes the early return changed — update ISSUE-130's "
+            "Scope before celebrating"
+        )

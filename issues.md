@@ -8282,9 +8282,9 @@ Closing a sprint requires stating what became of its declared scope, and what be
 - PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project, where `EXPO_PUBLIC_*` vars live in gitignored `.env` files)
 - Priority: P1
 - Estimate: 0.5d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-130-worktreeinclude
 - GH-Issue:
 - PR:
 - Depends-On: none
@@ -8311,12 +8311,12 @@ checkout is.
   different issue with a different risk profile.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given `.gitignore` lists `.env.local`, the file exists in the main checkout, and `.worktreeinclude` lists it, when `worktree.sh create issue/X` runs, then the new worktree contains a byte-identical `.env.local` and stdout is exactly the worktree path with nothing else on it.
-- [ ] Given `.worktreeinclude` lists a nested entry such as `config/secrets.json`, when create runs, then the file is copied with its directory created.
-- [ ] Given `.worktreeinclude` matches a tracked file, or a file that is untracked but not gitignored, when create runs, then neither is copied and no error is raised.
-- [ ] Given the matched file already exists in the worktree, when create runs, then it is left untouched.
-- [ ] Given a copy fails (unreadable source, unwritable target), when create runs, then a warning goes to stderr and worktree creation still succeeds.
-- [ ] Given no `.worktreeinclude` exists, when create runs, then behaviour is identical to today and every existing test in `tests/test_worktree.py` passes unchanged.
+- [x] Given `.gitignore` lists `.env.local`, the file exists in the main checkout, and `.worktreeinclude` lists it, when `worktree.sh create issue/X` runs, then the new worktree contains a byte-identical `.env.local` and stdout is exactly the worktree path with nothing else on it.
+- [x] Given `.worktreeinclude` lists a nested entry such as `config/secrets.json`, when create runs, then the file is copied with its directory created.
+- [x] Given `.worktreeinclude` matches a tracked file, or a file that is untracked but not gitignored, when create runs, then neither is copied and no error is raised.
+- [x] Given the matched file already exists in the worktree, when create runs, then it is left untouched. **ANSWERED BY MEASUREMENT, NOT BY A GUARD — the state is unreachable.** An admitted path is matched AND gitignored, hence untracked; `git worktree add` materialises tracked content only; and `cmd_create` returns early when the directory exists. Measured: `ls-files -o -i` returns FILES even for a directory pattern (`cfg/` -> `cfg/a.txt`), so a pre-existing tracked directory cannot collide either. A guard WAS written; mutation showed removing it changed no test; checking why showed the state cannot occur, so it was removed rather than kept as dead code under a vacuous test. `test_an_admitted_path_cannot_already_exist_so_no_guard_is_needed` pins the premise, and `test_the_second_create_returns_early_without_copying` pins what this scenario actually exercises.
+- [x] Given a copy fails (unreadable source, unwritable target), when create runs, then a warning goes to stderr and worktree creation still succeeds.
+- [x] Given no `.worktreeinclude` exists, when create runs, then behaviour is identical to today and every existing test in `tests/test_worktree.py` passes unchanged.
 
 #### Implementation Notes
 - Intersect `git ls-files -o -i --exclude-from=<root>/.worktreeinclude` with
@@ -8332,6 +8332,26 @@ checkout is.
 - A failed copy must warn and continue. Failing creation because one optional
   file could not be copied would block legitimate work, which this repo's rule
   forbids outright.
+
+#### Implementation record — 2026-12-23
+
+- **Mutation: 6 of 6 killed.** Dropping the ignored-intersection; admitting a
+  matched-but-not-ignored path; logging to stdout instead of stderr; failing
+  creation on a failed copy; skipping the copy entirely; and substring instead
+  of whole-line comparison.
+- **Two of those came from survivors, not from foresight.** The first pass had
+  two survivors. One was the overwrite guard (see AC-4 above — unreachable, now
+  removed). The other was `grep -qxF` -> `grep -qF`: no test had a path that is
+  a PREFIX of another, so a substring comparison could admit a file git does not
+  ignore via a longer ignored line. `test_a_prefix_overlapping_path_is_not_admitted_by_accident`
+  closes it with `env` matched-but-not-ignored beside an ignored `env.local`.
+- **The stdout assertion is full equality, not a substring.** One log line
+  leaking to stdout breaks every caller that does
+  `WT="$(bash scripts/wt_setup.sh …)"`, and a substring assertion would not see
+  it. The stdout-leak mutant fails 5 tests.
+- **A fabricated documentation URL was caught before commit.** The README draft
+  linked Claude Code's `.worktreeinclude` convention to a URL that was invented;
+  the link is gone and the convention is named without one.
 
 #### Tests
 - [ ] The five admission cases above, each as its own test in

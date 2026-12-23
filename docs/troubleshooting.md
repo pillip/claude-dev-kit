@@ -36,6 +36,12 @@ Common issues and solutions when using the claude-dev-kit pipeline.
   - a `/files`- or `/commits`-suffixed PR URL pasted from the browser address bar, or a `www.github.com` host — `gh` itself resolves both, so these refuse a ref that would otherwise have worked. The whitelist is deliberately narrower than `gh`; widening it for an unattested shape is the fail-open direction.
 - **Solution**: normalize the `PR:` field to a single accepted form — `123`, `#123`, or the full `https://github.com/<owner>/<repo>/pull/123` URL. The refusal is fail-safe, not a blocker: the ship path still runs and the real `gh pr merge` surfaces the true state. Normalizing also removes a reader divergence — `scripts/verify_checkpoint.py` reads the same field with a trailing-digits `re.search`, so it accepts compound values that `sprint_queue.py` refuses.
 
+### Problem: a worktree is missing `.env` / other gitignored run-time files
+- **Symptom**: code in a worktree under `.worktrees/<branch>/` fails or runs unconfigured because `.env`, `.env.local` or another gitignored run-time file is missing, while the same code works in the main checkout
+- **Cause**: `git worktree add` materialises **tracked content only**. Checkpoints install `node_modules` into the worktree, but nothing copied the gitignored files the project needs at run time
+- **Fix**: create a `.worktreeinclude` at the repo root using `.gitignore` syntax and list those files (`.env.local`, `config/secrets.json`, …). `worktree.sh create` copies each file that **matches a pattern AND is gitignored**; the AND is deliberate, so tracked files are never duplicated. Log lines go to stderr as `worktree.sh: copied <path>`
+- **Note**: an existing worktree is **not** retrofitted — `create` returns early when the directory exists, so adding an entry afterwards does not reach worktrees already made. Remove and recreate it, or copy the file by hand. A copy that fails warns and does not fail creation
+
 ### Problem: `worktree.sh create` / `wt_setup.sh` refuses with a `reason=` on stderr
 - **Symptom**: non-zero exit, nothing on stdout (so `WT="$(bash scripts/wt_setup.sh <branch>)"` fails), and a stderr line of the form `worktree.sh: ERROR: refusing to create worktree for '<branch>': reason=<code> — …`
 - **Cause**: the branch exists only on the remote (its local ref was deleted — `worktree.sh remove` deletes it unconditionally on every review-phase cleanup) but the remote tip cannot be established. Rather than re-root the branch onto your current HEAD and lose the reviewed commits, `create` refuses. The codes:

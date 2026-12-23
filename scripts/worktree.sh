@@ -218,6 +218,80 @@ announce_divergence() {
   echo "worktree.sh: the origin side above is the CACHED remote-tracking ref — no fetch runs when a local ref exists, so it may be stale." >&2
 }
 
+
+# ISSUE-130: copy the gitignored run-time files a project declares it needs.
+#
+# `git worktree add` gives you tracked content only, so `.env`, `.env.local` and
+# friends are absent from `.worktrees/<branch>/`. Checkpoints already install
+# `node_modules` there (verify_checkpoint.py), which left env files as the one
+# remaining gap: API routes, scripts and tests that read them run unconfigured.
+#
+# Follows Claude Code's own convention rather than inventing a kit-specific one:
+# a `.worktreeinclude` at the repo root, `.gitignore` syntax, where a file is
+# copied only when it matches a pattern AND is gitignored. The AND is what keeps
+# tracked files from ever being duplicated.
+#
+# The admission set is an intersection of two `git ls-files` runs, which was
+# executed against a scratch repo before being written here rather than reasoned
+# about:
+#
+#   -o -i --exclude-from=.worktreeinclude  -> matched, untracked   (incl. non-ignored)
+#   -o -i --exclude-standard               -> gitignored, untracked
+#   intersection                           -> matched AND gitignored
+#
+# `-o` already excludes tracked files; the intersection is what excludes a file
+# that `.worktreeinclude` matches but `.gitignore` does not.
+#
+# NOT retrofitted onto an existing worktree: `cmd_create` returns early when the
+# directory exists, so adding an entry later does not reach worktrees already
+# created. Stated in ISSUE-130's Scope as out, because it is the first question
+# a user asks.
+#
+# stdout is the worktree path and nothing else — callers do
+# `WT="$(bash scripts/wt_setup.sh …)"` — so every line here goes to stderr. A
+# copy that fails warns and does not fail creation: refusing to create a
+# worktree because one optional file could not be copied would block legitimate
+# work.
+copy_worktree_includes() {
+  local root="$1" wt_path="$2"
+  local include="$root/.worktreeinclude"
+  [ -f "$include" ] || return 0
+
+  local matched ignored
+  matched="$(cd "$root" && git ls-files -o -i --exclude-from="$include" 2>/dev/null)" || return 0
+  [ -n "$matched" ] || return 0
+  ignored="$(cd "$root" && git ls-files -o -i --exclude-standard 2>/dev/null)" || return 0
+  [ -n "$ignored" ] || return 0
+
+  local rel
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    # Matched AND gitignored. Compared as whole lines so a path that is a
+    # prefix of another cannot be admitted by accident.
+    printf '%s\n' "$ignored" | grep -qxF -- "$rel" || continue
+    [ -f "$root/$rel" ] || continue
+    # No overwrite guard, and that is a measurement rather than an oversight.
+    # An admitted path is matched AND gitignored, so it is untracked by
+    # construction; `git worktree add` materialises tracked content only; and
+    # `cmd_create` returns early when the directory already exists. So a path
+    # this loop admits cannot already be present in the worktree it is copying
+    # into. Measured: `ls-files -o -i` returns FILES even for a directory
+    # pattern (`cfg/` -> `cfg/a.txt`), so a pre-existing tracked directory
+    # cannot collide either. A guard here was written, found unreachable by
+    # mutation (removing it changed no test), and removed — this repo has
+    # already shipped a dead guard in the very commit that removed one.
+    # If the early return in `cmd_create` ever changes, the guard comes back.
+    if mkdir -p "$wt_path/$(dirname "$rel")" 2>/dev/null &&
+       cp -p "$root/$rel" "$wt_path/$rel" 2>/dev/null; then
+      echo "worktree.sh: copied $rel" >&2
+    else
+      echo "worktree.sh: WARNING could not copy $rel into the worktree" >&2
+    fi
+  done <<EOF
+$matched
+EOF
+}
+
 cmd_create() {
   local branch="$1"
   local s
@@ -262,6 +336,7 @@ cmd_create() {
   mkdir -p "$root/$WORKTREE_DIR"
 
   git worktree add "$wt_path" "$branch" --quiet
+  copy_worktree_includes "$root" "$wt_path"
   echo "$wt_path"
 }
 
