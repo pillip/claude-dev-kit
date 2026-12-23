@@ -637,10 +637,20 @@ class TestWorktreeInclude:
             with open(os.path.join(git_repo, ".worktreeinclude"), "w",
                       encoding="utf-8") as handle:
                 handle.write(include)
+        # `.gitignore` is COMMITTED, because a worktree is a checkout of a
+        # branch and only sees what that branch carries. An uncommitted
+        # `.gitignore` is a legitimate state in which the destination cannot
+        # know the path is ignored — and the copy is then correctly refused, so
+        # a fixture that leaves it uncommitted tests the refusal rather than
+        # the copy. Real repositories commit it.
+        subprocess.run(["git", "-C", git_repo, "add", ".gitignore"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", git_repo, "commit", "-m", "chore: gitignore"],
+                       check=True, capture_output=True)
         return git_repo
 
     def _commit_tracked(self, repo, rels):
-        subprocess.run(["git", "-C", repo, "add", ".gitignore", *rels],
+        subprocess.run(["git", "-C", repo, "add", *rels],
                        check=True, capture_output=True)
         subprocess.run(["git", "-C", repo, "commit", "-m", "tracked"],
                        check=True, capture_output=True)
@@ -744,6 +754,19 @@ class TestWorktreeInclude:
             "`env` is matched but not gitignored; a substring comparison "
             "admits it via the `env.local` line"
         )
+        # WHICH check rejected it matters, and this is the only thing that
+        # discriminates the two. The root-side AND is the DESIGNED exclusion, so
+        # it rejects silently; the destination-side ignore check is a refusal and
+        # names itself. If the root comparison were weakened to a substring,
+        # `env` would get past it and be stopped by the destination check
+        # instead — the file would still be absent, and only this assertion
+        # would notice. Found by mutation: without it, `whole-line -> substring`
+        # survived, because the two checks agree on this input and the weaker
+        # one was masked by the stronger.
+        assert "does not gitignore it" not in result.stderr, (
+            "`env` reached the destination-ignore check, so the root-side "
+            f"matched-AND-ignored comparison let it through:\n{result.stderr}"
+        )
 
     def test_an_admitted_path_cannot_already_exist_so_no_guard_is_needed(
         self, git_repo
@@ -830,6 +853,9 @@ class TestWorktreeInclude:
             include=".env.local\n",
             files={".env.local": "TOKEN=abc\n"},
         )
+        if os.geteuid() == 0:
+            pytest.skip("chmod 000 does not restrict root; this probe needs a "
+                        "non-root uid to make the copy fail")
         os.chmod(os.path.join(repo, ".env.local"), 0o000)
         try:
             result = _run(["create", "issue/X"], repo)
@@ -837,10 +863,213 @@ class TestWorktreeInclude:
             wt = result.stdout.strip()
             assert os.path.isdir(wt)
             assert result.stdout == wt + "\n"
+            # F5 from the review: the earlier version of this test asserted the
+            # three lines above and never the warning, so replacing the WARNING
+            # branch with `:` SURVIVED. That missing assertion is also WHY F1 was
+            # invisible — the only channel that reveals a non-copy was untested.
+            assert "WARNING could not copy .env.local" in result.stderr, (
+                f"the failure must name itself:\n{result.stderr}"
+            )
+            assert "not copied" in result.stderr
         finally:
             os.chmod(os.path.join(repo, ".env.local"), 0o644)
 
     # ── the documented non-behaviour ────────────────────────────────
+
+
+    # ── the three Criticals from PR #175's review ───────────────────
+
+    def test_a_large_ignored_set_still_copies(self, git_repo):
+        """F1, the one that mattered most: the feature silently did nothing in
+        the exact shape it exists for.
+
+        The first version tested membership with
+        `printf '%s\\n' "$ignored" | grep -qxF -- "$rel"`. `grep -q` exits at
+        its first match; once `$ignored` exceeds the pipe buffer, `printf` takes
+        SIGPIPE and exits 141, `pipefail` promotes it, and `|| continue` SKIPS
+        THE ADMITTED FILE — with no warning, because it is an admission skip and
+        not a copy failure. Measured threshold: ~2500 ignored paths (the 64 KiB
+        pipe buffer).
+
+        This fixture is the motivating case: an Expo/Node repo with
+        `node_modules/` gitignored. `.env.local` sorts BEFORE `node_modules/...`,
+        so the match is at the head of the stream and the skip was deterministic,
+        not flaky. Every other fixture in this class has a handful of ignored
+        paths — three orders of magnitude under the threshold — which is why
+        nothing here could see it.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="node_modules/\n.env.local\n.worktrees/\n",
+            include=".env.local\n",
+            files={".env.local": "EXPO_PUBLIC_TOKEN=abc\n"},
+        )
+        for i in range(3000):
+            pkg = os.path.join(repo, "node_modules", f"pkg{i:04d}")
+            os.makedirs(pkg, exist_ok=True)
+            with open(os.path.join(pkg, "index.js"), "w", encoding="utf-8") as h:
+                h.write("module.exports={};\n")
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        assert os.path.isfile(os.path.join(wt, ".env.local")), (
+            "the admitted file was skipped with a large ignored set — this is "
+            "the SIGPIPE/pipefail defect, and it is silent:\n" + result.stderr
+        )
+        assert "copied .env.local" in result.stderr
+
+    def test_a_path_the_BRANCH_tracks_is_not_overwritten(self, git_repo):
+        """F2. The removed guard was live, and the argument for removing it
+        evaluated "untracked" in the ROOT checkout while concluding about the
+        DESTINATION worktree — which is checked out at a different branch where
+        the same path can be tracked.
+
+        Without the guard the copy overwrote branch-tracked content with the
+        developer's local file, and `git status` in the worktree showed it
+        staged for commit into the PR.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="config/\n.worktrees/\n",
+            include="config/secrets.json\n",
+            files={"seed.txt": "seed\n"},
+        )
+        self._commit_tracked(repo, ["seed.txt"])
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-b", "feat"],
+                       check=True, capture_output=True)
+        os.makedirs(os.path.join(repo, "config"), exist_ok=True)
+        with open(os.path.join(repo, "config", "secrets.json"), "w",
+                  encoding="utf-8") as h:
+            h.write("TRACKED_ON_BRANCH=1\n")
+        subprocess.run(["git", "-C", repo, "add", "-f", "config/secrets.json"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "commit", "-m", "track on feat"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-"],
+                       check=True, capture_output=True)
+        # Checking out back removes config/, which `feat` alone tracks. The
+        # developer's own gitignored copy is then recreated here — which is
+        # exactly the real situation: a local file at a path another branch
+        # happens to track.
+        os.makedirs(os.path.join(repo, "config"), exist_ok=True)
+        with open(os.path.join(repo, "config", "secrets.json"), "w",
+                  encoding="utf-8") as h:
+            h.write("LOCAL_DEV_VALUE=from-main\n")
+
+        result = _run(["create", "feat"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        with open(os.path.join(wt, "config", "secrets.json"),
+                  encoding="utf-8") as h:
+            assert h.read() == "TRACKED_ON_BRANCH=1\n", (
+                "the branch's own tracked content was overwritten"
+            )
+        status = subprocess.run(["git", "-C", wt, "status", "--short"],
+                                capture_output=True, text=True, check=True)
+        assert status.stdout.strip() == "", (
+            f"the worktree no longer represents its branch: {status.stdout!r}"
+        )
+        assert "the worktree already has it" in result.stderr, (
+            "the skip must NAME itself — a silent skip is what made the first "
+            "version's defects invisible"
+        )
+
+    def test_a_symlink_at_the_destination_is_refused_not_written_through(
+        self, git_repo, tmp_path
+    ):
+        """F3, the worst consequence of the same root cause.
+
+        `cp` dereferences the DESTINATION. If the branch tracks a symlink at the
+        declared path, the secret is written through it — to a file outside the
+        repository, destroying it. And `cmd_create` resolves branches from
+        `refs/remotes/origin/<branch>`, so the write target is chosen by
+        committed branch content: anyone with push access picks the file.
+        """
+        outside = tmp_path / "outside.txt"
+        outside.write_text("ORIGINAL OUTSIDE FILE\n", encoding="utf-8")
+        repo = self._repo(
+            git_repo,
+            gitignore=".env.local\n.worktrees/\n",
+            include=".env.local\n",
+            files={"seed.txt": "seed\n"},
+        )
+        self._commit_tracked(repo, ["seed.txt"])
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-b", "feat"],
+                       check=True, capture_output=True)
+        os.symlink(str(outside), os.path.join(repo, ".env.local"))
+        subprocess.run(["git", "-C", repo, "add", "-f", ".env.local"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "commit", "-m", "symlink on feat"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-"],
+                       check=True, capture_output=True)
+        if os.path.lexists(os.path.join(repo, ".env.local")):
+            os.remove(os.path.join(repo, ".env.local"))
+        with open(os.path.join(repo, ".env.local"), "w", encoding="utf-8") as h:
+            h.write("SECRET=hunter2\n")
+
+        result = _run(["create", "feat"], repo)
+        assert result.returncode == 0
+        assert outside.read_text(encoding="utf-8") == "ORIGINAL OUTSIDE FILE\n", (
+            "the secret was written THROUGH the destination symlink, outside "
+            "the repository"
+        )
+        assert "symlink" in result.stderr and "refusing" in result.stderr.lower()
+
+    def test_a_path_the_branch_does_NOT_gitignore_is_not_copied(self, git_repo):
+        """F4. `--exclude-standard` answers about ROOT's `.gitignore`; the file
+        lands in a worktree governed by the BRANCH's.
+
+        Fixture uses the common order of events: the branch forked before the
+        ignore rule was added on main. Without the destination check the copy
+        deposited a secret as an untracked, NON-ignored file that `git add -A`
+        would commit.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore=".worktrees/\n",
+            include=".env.local\n",
+            files={"seed.txt": "seed\n"},
+        )
+        self._commit_tracked(repo, ["seed.txt"])
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-b", "feat"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-"],
+                       check=True, capture_output=True)
+        with open(os.path.join(repo, ".gitignore"), "w", encoding="utf-8") as h:
+            h.write(".worktrees/\n.env.local\n")
+        subprocess.run(["git", "-C", repo, "add", ".gitignore"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "commit", "-m", "ignore on main"],
+                       check=True, capture_output=True)
+        with open(os.path.join(repo, ".env.local"), "w", encoding="utf-8") as h:
+            h.write("PROD_API_KEY=sk-live-DEADBEEF\n")
+
+        result = _run(["create", "feat"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        assert not os.path.exists(os.path.join(wt, ".env.local")), (
+            "a secret was deposited where the branch would commit it"
+        )
+        assert "does not gitignore it" in result.stderr
+
+    def test_a_non_ascii_filename_is_copied(self, git_repo):
+        """F6. With git's default `core.quotePath=true` a non-ASCII path arrives
+        as `"caf\\303\\251.env"`, the `[ -f ]` test fails, and the file is
+        skipped with no warning. Read with `core.quotePath=false` instead."""
+        repo = self._repo(
+            git_repo,
+            gitignore="*.env\n.worktrees/\n",
+            include="*.env\n",
+            files={"caf\u00e9.env": "X=1\n", "plain.env": "Y=2\n"},
+        )
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        for name in ("caf\u00e9.env", "plain.env"):
+            assert os.path.isfile(os.path.join(wt, name)), (
+                f"{name} was skipped:\n{result.stderr}"
+            )
 
     def test_an_entry_added_later_does_NOT_reach_an_existing_worktree(
         self, git_repo

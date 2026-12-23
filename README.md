@@ -924,17 +924,33 @@ is what keeps tracked files from ever being duplicated. This follows Claude Code
 applies it to the worktrees **it** creates, which Claude Code's own
 implementation does not cover.
 
+**A copy is refused, by name, when the destination says no.** A worktree is a
+checkout of a *branch*, and the branch may disagree with your working copy, so
+three cases are declined rather than forced:
+
+| the worktree already has the path | not copied — the branch tracks it |
+| the worktree has a **symlink** there | refused — copying would write *through* it, outside the repo |
+| the branch does not gitignore the path | not copied — the copy would be committable |
+
+Each prints a `WARNING` naming the file and the reason, and none of them fails
+worktree creation.
+
 Two bounds worth knowing:
 
 - **Existing worktrees are not retrofitted.** `create` returns early when the
   directory exists, so adding an entry later does not reach worktrees already
   made — remove and recreate, or copy by hand.
+- **Your `.gitignore` must be committed** for the branch to inherit it. An
+  uncommitted `.gitignore` is a state in which the destination genuinely cannot
+  know the path is ignored, so the copy is declined with the third warning
+  above.
 - **`**/` patterns inside wholly ignored directories** follow plain
   `.gitignore` semantics here, not Claude Code's special-casing of that shape.
 
-A copy that fails warns on stderr and does not fail worktree creation. stdout
-stays the worktree path alone, because callers do
-`WT="$(bash scripts/wt_setup.sh …)"`.
+A copy that fails warns on stderr and does not fail worktree creation. Per-file
+log lines are capped at 20 with a total afterwards, because at `node_modules/`
+scale one line per file floods the caller. stdout stays the worktree path alone,
+because callers do `WT="$(bash scripts/wt_setup.sh …)"`.
 
 Shared files (`issues.md`, `STATUS.md`) live in the main repo root and are
 protected by an exclusive file lock during read-modify-write:

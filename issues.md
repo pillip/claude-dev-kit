@@ -8353,6 +8353,64 @@ checkout is.
   linked Claude Code's `.worktreeinclude` convention to a URL that was invented;
   the link is gone and the convention is named without one.
 
+#### Rework — 2026-12-23, after independent review of PR #175
+
+Three Criticals, all reproduced by the reviewer and all re-reproduced here
+before fixing. Two of them were defended by a comment I wrote arguing the
+opposite.
+
+**F1 — the feature silently did nothing in the exact shape it exists for.**
+Membership was tested with
+`printf '%s\n' "$ignored" | grep -qxF -- "$rel"` per file. `grep -q` exits at
+its first match; once `$ignored` exceeds the pipe buffer `printf` takes SIGPIPE
+and exits 141, `set -o pipefail` promotes that to the pipeline status, and
+`|| continue` SKIPS THE ADMITTED FILE — with no warning, because it is an
+admission skip rather than a copy failure. Threshold: ~2500 ignored paths
+(64 KiB pipe buffer). Re-reproduced in the motivating case — an Expo/Node repo
+with `node_modules/` gitignored, 3001 ignored paths, 90,011 bytes:
+`.env.local` ABSENT, stderr carrying zero copy or warning lines. Now a bash
+`case` over a newline-bracketed string: no pipe, no per-file subprocess.
+
+**F2 — the "unreachable state" argument was false, and a live guard had been
+deleted.** It evaluated "an admitted path is untracked" in the ROOT checkout and
+concluded about the DESTINATION worktree, which is checked out at a different
+branch where the same path can be tracked. Reproduced: the copy overwrote
+branch-tracked content with the local file and `git status` in the worktree
+showed it staged for commit.
+
+**F3 — `cp` dereferences the DESTINATION.** With a tracked symlink at the path,
+the secret was written through it to a file outside the repository, destroying
+it — and because `cmd_create` resolves branches from `refs/remotes/origin/`, the
+write target was chosen by committed branch content.
+
+**F4 (High) — the ignore oracle was evaluated in the wrong tree.**
+`--exclude-standard` answers about root's `.gitignore`; the file lands in a
+worktree governed by the branch's. A branch predating the ignore rule received
+the secret as an untracked, NON-ignored file that `git add -A` would commit. The
+destination is now asked directly, once, via `check-ignore --stdin -z`.
+
+**F5 (High) — the "warns" test never asserted the warning**, so silencing the
+WARNING branch survived mutation. That missing assertion is also WHY F1 was
+invisible: the only channel that reveals a non-copy was untested. It now asserts
+the text, and skips under root where `chmod 000` does not restrict.
+
+**F6/F7 (Medium)** — paths git quotes (`"caf\303\251.env"`) were silently
+skipped; now read with `core.quotePath=false`. Per-file logging is capped at 20
+with a total afterwards.
+
+**Mutation: 10 of 10 killed**, one per finding plus the originals. One survivor
+on the first pass — weakening the root comparison to a substring — was masked
+because the destination check rejects the same input, so the test was passing for
+the wrong reason. It now asserts WHICH check fired: the root-side AND is the
+designed exclusion and rejects silently, the destination check is a refusal and
+names itself.
+
+**One fixture premise was wrong and is corrected:** the helper did not commit
+`.gitignore`, which is a legitimate state in which the destination cannot know a
+path is ignored — so those fixtures were testing the refusal rather than the
+copy. Real repositories commit it, and the helper now does too. Documented in
+the README and troubleshooting as a bound.
+
 #### Tests
 - [ ] The five admission cases above, each as its own test in
   `tests/test_worktree.py`.

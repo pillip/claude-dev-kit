@@ -228,68 +228,146 @@ announce_divergence() {
 #
 # Follows Claude Code's own convention rather than inventing a kit-specific one:
 # a `.worktreeinclude` at the repo root, `.gitignore` syntax, where a file is
-# copied only when it matches a pattern AND is gitignored. The AND is what keeps
-# tracked files from ever being duplicated.
+# copied only when it matches a pattern AND is gitignored.
 #
-# The admission set is an intersection of two `git ls-files` runs, which was
-# executed against a scratch repo before being written here rather than reasoned
-# about:
+# ─── Reworked after independent review of PR #175, which found three Criticals
+# in the first version. Each fix is a behaviour, and each is named here because
+# the first version's comment argued the opposite in two of the three cases.
 #
-#   -o -i --exclude-from=.worktreeinclude  -> matched, untracked   (incl. non-ignored)
-#   -o -i --exclude-standard               -> gitignored, untracked
-#   intersection                           -> matched AND gitignored
+# (1) THE MEMBERSHIP TEST MUST NOT USE A PIPE. The first version ran
+#     `printf '%s\n' "$ignored" | grep -qxF -- "$rel"` per file. `grep -q` exits
+#     at its first match; if `$ignored` exceeds the pipe buffer, `printf` takes
+#     SIGPIPE and exits 141, `set -o pipefail` promotes that to the pipeline
+#     status, and `|| continue` SKIPS THE ADMITTED FILE — with no warning, because
+#     it is an admission skip rather than a copy failure. Measured threshold: the
+#     64 KiB pipe buffer, i.e. ~2500 ignored paths. In the exact shape this
+#     feature exists for — an Expo/Node repo with `node_modules/` gitignored,
+#     3001 ignored paths, 90,011 bytes — `.env.local` was NOT copied and stderr
+#     carried zero copy or warning lines. Membership is now a bash `case` over a
+#     newline-bracketed string: no pipe, no subprocess, and whole-line matching
+#     preserved by the surrounding newlines.
 #
-# `-o` already excludes tracked files; the intersection is what excludes a file
-# that `.worktreeinclude` matches but `.gitignore` does not.
+# (2) THE DESTINATION MUST BE CHECKED, NOT ASSUMED. The first version removed an
+#     overwrite guard on the argument that an admitted path is untracked, so it
+#     cannot already exist in the worktree. That reasoning evaluates "untracked"
+#     in the ROOT checkout and concludes about the DESTINATION worktree, which is
+#     checked out at a different branch where the same path can be tracked.
+#     Reproduced: the copy overwrote branch-tracked content with the developer's
+#     local file, and `git status` in the worktree showed it staged for commit.
+#     Worse with `cp` and a tracked SYMLINK at the path: `cp` dereferences the
+#     destination, so the secret was written THROUGH the link to a file outside
+#     the repository, destroying it — and because `cmd_create` resolves branches
+#     from `refs/remotes/origin/<branch>`, the write target was chosen by
+#     committed branch content. Both are now refused by name.
+#
+# (3) THE IGNORE ORACLE MUST HOLD AT THE DESTINATION. `--exclude-standard` is
+#     evaluated against ROOT's `.gitignore`; the file lands in a worktree governed
+#     by the BRANCH's. When a branch predates the ignore rule, the copy deposited
+#     a secret as an untracked, NON-ignored file that `git add -A` would commit.
+#     The destination is now asked directly, once, via `check-ignore --stdin -z`.
+#
+# Also from that review: paths are read with `core.quotePath=false` so a
+# non-ASCII name arrives raw instead of as `"caf\303\251.env"` and being
+# silently skipped; and the per-file log is capped, because at `node_modules/`
+# scale one line per file floods the caller's stderr.
 #
 # NOT retrofitted onto an existing worktree: `cmd_create` returns early when the
 # directory exists, so adding an entry later does not reach worktrees already
-# created. Stated in ISSUE-130's Scope as out, because it is the first question
-# a user asks.
+# created. Stated in ISSUE-130's Scope as out.
 #
 # stdout is the worktree path and nothing else — callers do
 # `WT="$(bash scripts/wt_setup.sh …)"` — so every line here goes to stderr. A
-# copy that fails warns and does not fail creation: refusing to create a
-# worktree because one optional file could not be copied would block legitimate
-# work.
+# copy that fails warns and does not fail creation: refusing to create a worktree
+# because one optional file could not be copied would block legitimate work.
+_WTI_LOG_CAP=20
+
 copy_worktree_includes() {
   local root="$1" wt_path="$2"
   local include="$root/.worktreeinclude"
   [ -f "$include" ] || return 0
 
+  local nl='
+'
   local matched ignored
-  matched="$(cd "$root" && git ls-files -o -i --exclude-from="$include" 2>/dev/null)" || return 0
+  matched="$(cd "$root" && git -c core.quotePath=false ls-files -o -i \
+      --exclude-from="$include" 2>/dev/null)" || return 0
   [ -n "$matched" ] || return 0
-  ignored="$(cd "$root" && git ls-files -o -i --exclude-standard 2>/dev/null)" || return 0
+  ignored="$(cd "$root" && git -c core.quotePath=false ls-files -o -i \
+      --exclude-standard 2>/dev/null)" || return 0
   [ -n "$ignored" ] || return 0
+  # Bracketed so a `case` match is a WHOLE line: a path that is a prefix of
+  # another must not be admitted through the longer one's entry.
+  local ignored_set="$nl$ignored$nl"
 
-  local rel
+  # Which of these does the DESTINATION ignore? Asked once, of the worktree,
+  # because root's answer is about root's `.gitignore` (fix 3). One subprocess
+  # for the whole set rather than one per file.
+  local dest_ignored
+  dest_ignored="$(printf '%s' "$matched" | tr '\n' '\0' \
+      | (cd "$wt_path" && git check-ignore -z --stdin 2>/dev/null) \
+      | tr '\0' '\n')" || dest_ignored=""
+  local dest_set="$nl$dest_ignored$nl"
+
+  local rel copied=0 skipped=0
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
-    # Matched AND gitignored. Compared as whole lines so a path that is a
-    # prefix of another cannot be admitted by accident.
-    printf '%s\n' "$ignored" | grep -qxF -- "$rel" || continue
+
+    # Matched AND gitignored in root. `case` rather than a pipe (fix 1).
+    case "$ignored_set" in
+      *"$nl$rel$nl"*) ;;
+      *) continue ;;
+    esac
     [ -f "$root/$rel" ] || continue
-    # No overwrite guard, and that is a measurement rather than an oversight.
-    # An admitted path is matched AND gitignored, so it is untracked by
-    # construction; `git worktree add` materialises tracked content only; and
-    # `cmd_create` returns early when the directory already exists. So a path
-    # this loop admits cannot already be present in the worktree it is copying
-    # into. Measured: `ls-files -o -i` returns FILES even for a directory
-    # pattern (`cfg/` -> `cfg/a.txt`), so a pre-existing tracked directory
-    # cannot collide either. A guard here was written, found unreachable by
-    # mutation (removing it changed no test), and removed — this repo has
-    # already shipped a dead guard in the very commit that removed one.
-    # If the early return in `cmd_create` ever changes, the guard comes back.
+
+    # The destination decides whether it already owns this path (fix 2). A
+    # symlink is refused rather than written through, and both are NAMED: a
+    # silent skip here is what made the first version's defects invisible.
+    if [ -L "$wt_path/$rel" ]; then
+      echo "worktree.sh: WARNING refusing to copy $rel — the worktree has a" \
+           "symlink there and copying would write through it" >&2
+      skipped=$((skipped + 1))
+      continue
+    fi
+    if [ -e "$wt_path/$rel" ]; then
+      echo "worktree.sh: WARNING not copying $rel — the worktree already has" \
+           "it (the branch tracks this path)" >&2
+      skipped=$((skipped + 1))
+      continue
+    fi
+
+    # And the destination must ignore it too, or the copy deposits a secret as
+    # a committable file (fix 3).
+    case "$dest_set" in
+      *"$nl$rel$nl"*) ;;
+      *)
+        echo "worktree.sh: WARNING not copying $rel — the worktree's branch" \
+             "does not gitignore it, so the copy would be committable" >&2
+        skipped=$((skipped + 1))
+        continue
+        ;;
+    esac
+
     if mkdir -p "$wt_path/$(dirname "$rel")" 2>/dev/null &&
-       cp -p "$root/$rel" "$wt_path/$rel" 2>/dev/null; then
-      echo "worktree.sh: copied $rel" >&2
+       cp "$root/$rel" "$wt_path/$rel" 2>/dev/null; then
+      copied=$((copied + 1))
+      if [ "$copied" -le "$_WTI_LOG_CAP" ]; then
+        echo "worktree.sh: copied $rel" >&2
+      fi
     else
       echo "worktree.sh: WARNING could not copy $rel into the worktree" >&2
+      skipped=$((skipped + 1))
     fi
   done <<EOF
 $matched
 EOF
+
+  if [ "$copied" -gt "$_WTI_LOG_CAP" ]; then
+    echo "worktree.sh: copied $copied file(s) total" \
+         "($(($copied - _WTI_LOG_CAP)) more not listed)" >&2
+  fi
+  if [ "$skipped" -gt 0 ]; then
+    echo "worktree.sh: $skipped file(s) not copied — see the WARNING lines above" >&2
+  fi
 }
 
 cmd_create() {
