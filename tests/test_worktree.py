@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import pytest
 
 _HERE = os.path.dirname(__file__)
@@ -1014,7 +1015,16 @@ class TestWorktreeInclude:
             "the secret was written THROUGH the destination symlink, outside "
             "the repository"
         )
-        assert "symlink" in result.stderr and "refusing" in result.stderr.lower()
+        # Which refusal fired matters: a symlink AT the path and a symlink
+        # ABOVE it are separate checks with separate messages, and a loose
+        # `"symlink" in stderr` is satisfied by either — which is why widening
+        # the leading-path walk to include the final component survived
+        # mutation.
+        assert "the worktree has a symlink there" in result.stderr, result.stderr
+        assert "symlink in the path above it" not in result.stderr, (
+            "this symlink is AT the declared path, not above it — the "
+            f"leading-path walk must not claim it:\n{result.stderr}"
+        )
 
     def test_a_path_the_branch_does_NOT_gitignore_is_not_copied(self, git_repo):
         """F4. `--exclude-standard` answers about ROOT's `.gitignore`; the file
@@ -1116,19 +1126,17 @@ class TestWorktreeInclude:
     def test_a_glob_metacharacter_in_a_filename_is_matched_LITERALLY(
         self, git_repo
     ):
-        """The membership test is a `case`, whose pattern side normally treats
-        `*`, `?` and `[...]` as wildcards — so the obvious attack is a filename
-        that gets admitted through someone else's entry.
+        """A filename that is itself a glob pattern must not be admitted
+        through another path's entry.
 
-        It does not, because the expansion is QUOTED inside the pattern
-        (`*"$nl$rel$nl"*`), which makes that span literal. Measured directly:
-        with only `a.env` in the ignored set, `rel='?.env'` and `rel='[ab].env'`
-        both fail to match.
-
-        Pinned here at the real seam rather than left as an argument. `?.env` is
-        matched but NOT gitignored, so if `case` were globbing it would be
-        admitted through `a.env`'s line and a non-ignored file would land in the
-        worktree.
+        This began as a defence of a bash `case` over a newline-bracketed
+        string, which is the mechanism the second rework REPLACED — the
+        intersection is now `git check-ignore -z --stdin` and there is no
+        pattern matching in the shell at all. The property it pins outlived the
+        mechanism, so the test stays and the reasoning is restated: `?.env` is
+        matched by `.worktreeinclude` but NOT gitignored, so if anything in the
+        admission path treated it as a pattern rather than a literal name, a
+        non-ignored file would land in the worktree.
         """
         repo = self._repo(
             git_repo,
@@ -1153,6 +1161,15 @@ class TestWorktreeInclude:
 
     # ── the second review's findings ───────────────────────────────
 
+    @pytest.mark.skip(
+        reason="withdrawn by the re-review of PR #175: measured 5.1-6.2x on an "
+               "idle machine against a 7.0 threshold (not the ~25% margin its "
+               "docstring claimed), and 6.8-10.5x on CORRECT code under CPU "
+               "contention — 5 of 6 runs red. A loaded linear run also exceeds "
+               "an unloaded quadratic one, so a pass established nothing "
+               "either. Kept, skipped, as the record of what was measured; the "
+               "complexity class is pinned structurally instead."
+    )
     def test_the_set_work_does_not_grow_QUADRATICALLY(self, git_repo, tmp_path):
         """Finding 1, the one that made the feature unusable at its own
         documented scale.
@@ -1261,22 +1278,56 @@ class TestWorktreeInclude:
         """
         with open(SCRIPT, encoding="utf-8") as handle:
             src = handle.read()
-        start = src.index("copy_worktree_includes() {")
+        # Every function that runs per candidate, not just the loop. The first
+        # version of this test sliced from `copy_worktree_includes` to
+        # `cmd_create`, which EXCLUDED `_wti_verdict` — called once per admitted
+        # path — so a quadratic scan placed there was invisible to it.
+        start = src.index("_wti_verdict() {")
         end = src.index("\ncmd_create() {", start)
         body = src[start:end]
-        assert "--exclude-standard" not in body, (
+        assert ("_wti_leading_symlink() {" in body
+                and "copy_worktree_includes() {" in body), (
+            "the slice must cover every function that runs per candidate; a "
+            "helper outside it can be quadratic unobserved"
+        )
+        # Comments are stripped before any content assertion, because the prose
+        # in this function names every mechanism it rejected and would satisfy
+        # or trip each check below on its own.
+        code = "\n".join(line for line in body.split("\n")
+                         if not line.lstrip().startswith("#"))
+        assert "--exclude-standard" not in code, (
             "the whole ignored set is being listed again — that is the list "
             "whose per-candidate rescan was quadratic; ask `check-ignore` "
             "about the candidates instead"
         )
-        assert body.count("check-ignore -z --stdin") == 2, (
+        # The real bound is a CONSTANT number of git subprocesses, whatever the
+        # project's size. Counting only the batched `--stdin` spelling left the
+        # door open to ADDING a per-file `git check-ignore "$rel"` beside them,
+        # which is the precise regression this test names.
+        # Double-quoted spans are blanked too: the WARNING messages QUOTE the
+        # commands they report on ("git ls-files exited $rc"), and a mention
+        # inside a message is not an invocation.
+        unquoted = re.sub(r'"[^"]*"', '""', code)
+        git_calls = re.findall(r"\bgit [a-z-]+", unquoted)
+        assert git_calls == [
+            "git ls-files", "git check-ignore", "git check-ignore",
+        ], (
+            f"the whole copier may run exactly three git commands — one listing "
+            f"and two batched intersections — regardless of how many files the "
+            f"project has; found {git_calls}"
+        )
+        assert unquoted.count("check-ignore -z --stdin") == 2, (
             "both intersections — this checkout's ignore rules and the "
             "destination branch's — must be answered by one `check-ignore` "
             "each, not by a membership test per file"
         )
-        assert "grep -q" not in body, (
-            "a `grep -q` in a pipe is how the first version silently dropped "
-            "admitted files past the pipe buffer (SIGPIPE + pipefail)"
+        # `grep -q` was the first version's SIGPIPE skip, but spelling it
+        # exactly is evaded by `grep -Fxq`; forbid the whole family inside the
+        # region instead.
+        assert "grep" not in unquoted, (
+            "a `grep` in a pipe is how the first version silently dropped "
+            "admitted files past the pipe buffer (SIGPIPE + pipefail), and any "
+            "per-candidate grep is also a subprocess per file"
         )
 
     def test_a_declared_file_that_is_not_a_regular_file_SAYS_SO(self, git_repo):
@@ -1304,7 +1355,7 @@ class TestWorktreeInclude:
         wt = result.stdout.strip()
         assert os.path.isfile(os.path.join(wt, "plain.env")), result.stderr
         assert not os.path.exists(os.path.join(wt, "dangling.env"))
-        assert "dangling.env is not a regular file" in result.stderr, (
+        assert "`test -f` does not see a regular file" in result.stderr, (
             "a declared file that did not arrive must name itself — silence is "
             f"what made the first version's defects invisible:\n{result.stderr}"
         )
@@ -1445,6 +1496,380 @@ class TestWorktreeInclude:
         assert not os.path.exists(os.path.join(wt, ".env.local")), (
             "and it must still fail closed — an unknown ignore status is not a "
             "licence to deposit a secret"
+        )
+
+    # ── the re-review's findings ───────────────────────────────────
+
+    @pytest.mark.parametrize("label,breakage", [
+        ("TMPDIR does not exist", "tmpdir-missing"),
+        ("TMPDIR is read-only", "tmpdir-readonly"),
+        ("the include file is unreadable", "include-unreadable"),
+    ])
+    def test_the_FIRST_oracle_failing_is_not_read_as_an_empty_set(
+        self, git_repo, tmp_path, label, breakage
+    ):
+        """Finding 2: the guard was on the second and third oracles, never the
+        first.
+
+        `git ls-files --exclude-from` was captured with `|| rc=$?` and the
+        handler then returned on `rc -ne 0` **silently**, identically to "the
+        project declares nothing". The re-review reached it three ways, all
+        producing `rc=0` with `.env.local` absent and the only stderr line being
+        the ordinary branch banner. That falsifies this function's own stated
+        property — "if `.worktreeinclude` names it and it does not arrive, a
+        line says which file and why" — and the README's "**Every** non-arrival
+        prints a WARNING".
+
+        `mktemp` failing is the same class and is covered by the same
+        parametrisation: it is a non-arrival of everything.
+        """
+        if os.geteuid() == 0 and breakage == "tmpdir-readonly":
+            pytest.skip("a read-only directory does not restrict root")
+        repo = self._repo(
+            git_repo,
+            gitignore=".env.local\n.worktrees/\n",
+            include=".env.local\n",
+            files={".env.local": "SECRET=1\n"},
+        )
+        envvars = {}
+        if breakage == "tmpdir-missing":
+            envvars["TMPDIR"] = str(tmp_path / "no-such-dir")
+        elif breakage == "tmpdir-readonly":
+            ro = tmp_path / "ro"
+            ro.mkdir()
+            ro.chmod(0o500)
+            envvars["TMPDIR"] = str(ro)
+        else:
+            os.chmod(os.path.join(repo, ".worktreeinclude"), 0o000)
+            if os.geteuid() == 0:
+                pytest.skip("chmod 000 does not restrict root")
+        try:
+            result = _run(["create", "issue/X"], repo, **envvars)
+        finally:
+            if breakage == "include-unreadable":
+                os.chmod(os.path.join(repo, ".worktreeinclude"), 0o644)
+            elif breakage == "tmpdir-readonly":
+                (tmp_path / "ro").chmod(0o700)
+
+        assert result.returncode == 0, "creation must still succeed"
+        wt = result.stdout.strip()
+        assert not os.path.exists(os.path.join(wt, ".env.local")), (
+            "and it must fail closed"
+        )
+        assert "WARNING no declared file was copied" in result.stderr, (
+            f"{label}: a non-arrival of EVERYTHING must say so — this is the "
+            f"silence the whole rework exists to remove:\n{result.stderr}"
+        )
+
+    def test_a_symlink_ABOVE_the_path_refuses_only_THAT_path(
+        self, git_repo, tmp_path
+    ):
+        """Finding 3: one monorepo-shaped path was refusing the entire set and
+        naming no file.
+
+        `git check-ignore` applies `PATHSPEC_SYMLINK_LEADING_PATH` and dies with
+        `fatal: pathspec '…' is beyond a symbolic link`. With the candidates
+        batched over `--stdin`, that fatal aborts the WHOLE stream, so the
+        handler's whole-set failure branch fired: `.env.local` — the feature's
+        own headline case — did not arrive, no file was named, and the message
+        blamed the worktree's ability to answer rather than the one path.
+
+        The shape is ordinary: a branch that tracks `config` as a symlink into a
+        shared directory. The leading components are now checked per path, so
+        the offending one is refused BY NAME and its neighbours still arrive.
+        """
+        outside = tmp_path / "shared"
+        outside.mkdir()
+        (outside / "secrets.json").write_text("SHARED\n", encoding="utf-8")
+        repo = self._repo(
+            git_repo,
+            gitignore=".env.local\nconfig/\n.worktrees/\n",
+            include=".env.local\nconfig/secrets.json\n",
+            files={"seed.txt": "seed\n"},
+        )
+        self._commit_tracked(repo, ["seed.txt"])
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-b", "feat"],
+                       check=True, capture_output=True)
+        os.symlink(str(outside), os.path.join(repo, "config"))
+        subprocess.run(["git", "-C", repo, "add", "-f", "config"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "commit", "-m", "symlinked config"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-"],
+                       check=True, capture_output=True)
+        # `config` is tracked only on `feat`, so checking out `-` removes it
+        # here; the local (gitignored) directory is what root carries.
+        if os.path.lexists(os.path.join(repo, "config")):
+            os.remove(os.path.join(repo, "config"))
+        os.makedirs(os.path.join(repo, "config"), exist_ok=True)
+        with open(os.path.join(repo, "config", "secrets.json"), "w",
+                  encoding="utf-8") as h:
+            h.write("LOCAL\n")
+        with open(os.path.join(repo, ".env.local"), "w", encoding="utf-8") as h:
+            h.write("SECRET=1\n")
+
+        result = _run(["create", "feat"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        assert os.path.isfile(os.path.join(wt, ".env.local")), (
+            "the ordinary declared file must still arrive — one path git will "
+            f"not answer about must not refuse the whole set:\n{result.stderr}"
+        )
+        assert "symlink in the path above it" in result.stderr, (
+            f"the offending path must be refused BY NAME:\n{result.stderr}"
+        )
+        assert "config/secrets.json" in result.stderr
+        assert "could not be asked" not in result.stderr, (
+            "a per-path refusal must not be reported as a whole-set oracle "
+            f"failure:\n{result.stderr}"
+        )
+        assert outside.joinpath("secrets.json").read_text(
+            encoding="utf-8") == "SHARED\n", (
+            "and nothing may be written through the leading symlink"
+        )
+
+    def test_the_destination_answering_only_SOME_paths_is_handled(
+        self, git_repo
+    ):
+        """Finding 4: every fixture in this class had the destination ignoring
+        either ALL of the admitted set or NONE of it, so the lockstep comparison
+        that the whole rework rests on was untested — deleting it entirely left
+        all tests green.
+
+        The ordinary shape: the branch forked before one of the two declared
+        files was added to `.gitignore`, so root admits both and the branch
+        ignores only one. Each must get its own answer, and the wrong pairing
+        both deposits a committable file and refuses the legitimate one.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore=".worktrees/\nz.env\n",
+            include="*.env\n",
+            files={"seed.txt": "seed\n"},
+        )
+        self._commit_tracked(repo, ["seed.txt"])
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-b", "feat"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-"],
+                       check=True, capture_output=True)
+        with open(os.path.join(repo, ".gitignore"), "w", encoding="utf-8") as h:
+            h.write(".worktrees/\nz.env\na.env\n")
+        subprocess.run(["git", "-C", repo, "add", ".gitignore"], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", repo, "commit", "-m", "ignore a.env too"],
+                       check=True, capture_output=True)
+        for name in ("a.env", "z.env"):
+            with open(os.path.join(repo, name), "w", encoding="utf-8") as h:
+                h.write(f"K={name}\n")
+
+        result = _run(["create", "feat"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        # `a.env` is ignored HERE but not on the branch -> refused.
+        assert not os.path.exists(os.path.join(wt, "a.env")), (
+            "a.env is not gitignored on the branch, so copying it would leave a "
+            f"committable file:\n{result.stderr}"
+        )
+        # `z.env` is ignored on both -> copied.
+        assert os.path.isfile(os.path.join(wt, "z.env")), (
+            f"z.env is gitignored on the branch and must arrive:\n{result.stderr}"
+        )
+        assert "not copying a.env" in result.stderr, result.stderr
+        assert "copied z.env" in result.stderr, result.stderr
+        assert "did not line up" not in result.stderr, result.stderr
+
+    @pytest.mark.parametrize("mode", ["reorder", "extraneous", "dropped"])
+    def test_a_DESYNC_between_the_two_streams_is_reported(
+        self, git_repo, tmp_path, mode
+    ):
+        """Finding 5: the desync reporter was itself untested, and it only
+        caught HALF the problem.
+
+        The comment promised that a desync "is reported rather than left
+        silent", and nothing exercised it.
+
+        Measuring what the check can actually see also corrected the claim. A
+        leftover answer catches an answer that arrives out of order or names a
+        path the loop never asked about. It CANNOT catch an answer that never
+        arrived — because `pending` empty already implies every answer was
+        matched in order, and because a missing answer is indistinguishable from
+        "the branch does not ignore this path", which is the correct reading of
+        silence from `check-ignore`. The third case below pins that bound and
+        its direction instead of claiming coverage.
+
+        Driven through a `git` shim that corrupts `check-ignore`'s output in the
+        worktree only — the one way to produce a desync without a real bug.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="*.env\n.worktrees/\n",
+            include="*.env\n",
+            files={"a.env": "A=1\n", "b.env": "B=2\n", "c.env": "C=3\n"},
+        )
+        real_git = shutil.which("git")
+        assert real_git, "git must be on PATH for this probe"
+        corrupt = {
+            "reorder": "tr '\\0' '\\n' | tail -r | tr '\\n' '\\0'",
+            "extraneous": "cat; printf 'zzz.env\\0'",
+            "dropped": "tr '\\0' '\\n' | tail -n +2 | tr '\\n' '\\0'",
+        }[mode]
+        shim_dir = tmp_path / f"shim_{mode}"
+        shim_dir.mkdir()
+        shim = shim_dir / "git"
+        shim.write_text(
+            "#!/usr/bin/env bash\n"
+            'for a in "$@"; do\n'
+            '  if [ "$a" = "check-ignore" ]; then\n'
+            '    case "$PWD" in\n'
+            f'      *"/.worktrees/"*) exec {real_git} "$@" | {corrupt} ;;\n'
+            f'      *) exec {real_git} "$@" ;;\n'
+            "    esac\n"
+            "  fi\n"
+            "done\n"
+            f'exec {real_git} "$@"\n',
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
+        result = _run(["create", "issue/X"], repo,
+                      PATH=f"{shim_dir}:{os.environ.get('PATH', '')}")
+        assert result.returncode == 0, "creation must still succeed"
+        wt = result.stdout.strip()
+        if mode == "dropped":
+            # The bound, pinned rather than argued. An answer the oracle never
+            # gave is INDISTINGUISHABLE from "the branch does not ignore this
+            # path", which is the correct reading of silence from
+            # `check-ignore`. So no desync is claimed — and the direction is
+            # closed: the path whose answer vanished is refused, with a sentence
+            # that states exactly what the oracle reported, and its neighbours
+            # are unaffected.
+            assert "never reached in that order" not in result.stderr, (
+                "a dropped answer must not be reported as a desync, because it "
+                f"cannot be told apart from a legitimate one:\n{result.stderr}"
+            )
+            assert not os.path.exists(os.path.join(wt, "a.env")), (
+                f"and it must fail closed:\n{result.stderr}"
+            )
+            assert "not copying a.env" in result.stderr
+            for name in ("b.env", "c.env"):
+                assert os.path.isfile(os.path.join(wt, name)), (
+                    f"{name} must be unaffected:\n{result.stderr}"
+                )
+            return
+        assert "never reached in that order" in result.stderr, (
+            f"a {mode} desync must be REPORTED, not inferred away:\n"
+            f"{result.stderr}"
+        )
+
+    def test_a_declared_DIRECTORY_is_skipped_not_copied(self, git_repo):
+        """Finding 7's other half: the `[ -f ]` test was pinned only by a
+        dangling symlink, so widening it to `[ -e ]` — which accepts a directory
+        — survived mutation.
+
+        `ls-files` emits a bare directory entry at a nested-repository boundary,
+        and `cp` without `-r` would fail on it with a raw error rather than a
+        named skip.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="vendor/\n.worktrees/\n",
+            include="vendor/\n",
+            files={"vendor/top.env": "T=1\n"},
+        )
+        nested = os.path.join(repo, "vendor", "sub")
+        os.makedirs(nested, exist_ok=True)
+        subprocess.run(["git", "init", "-q", nested], check=True,
+                       capture_output=True)
+        with open(os.path.join(nested, "inner.env"), "w", encoding="utf-8") as h:
+            h.write("I=1\n")
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        assert os.path.isfile(os.path.join(wt, "vendor", "top.env")), (
+            f"the ordinary file beside it must still arrive:\n{result.stderr}"
+        )
+        assert "vendor/sub" in result.stderr, (
+            "the directory entry `ls-files` emits whole must name itself rather "
+            f"than being dropped or passed to `cp`:\n{result.stderr}"
+        )
+        assert "`test -f` does not see a regular file" in result.stderr
+
+    def test_a_declared_SYMLINK_arrives_as_a_content_snapshot(self, git_repo,
+                                                              tmp_path):
+        """Finding 8, pinned as a stated property rather than changed.
+
+        `.env -> ~/shared/.env` is an ordinary shape, and `cp` (not `cp -P`)
+        gives the worktree a COPY of the target's bytes rather than the link.
+        That is deliberate: preserving the link would make an edit inside the
+        worktree write through to the shared file, which is the hazard the
+        destination-symlink refusal exists to prevent, pointed the other way.
+
+        Untested until now, so `cp` -> `cp -P` survived mutation. Documented in
+        the README as a bound.
+        """
+        shared = tmp_path / "shared.env"
+        shared.write_text("SHARED=1\n", encoding="utf-8")
+        repo = self._repo(
+            git_repo,
+            gitignore="*.env\n.worktrees/\n",
+            include="*.env\n",
+            files={},
+        )
+        os.symlink(str(shared), os.path.join(repo, "link.env"))
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        landed = os.path.join(wt, "link.env")
+        assert os.path.isfile(landed), result.stderr
+        assert not os.path.islink(landed), (
+            "the worktree must hold a snapshot, not a link that an edit would "
+            "write through to the shared file"
+        )
+        with open(landed, encoding="utf-8") as handle:
+            assert handle.read() == "SHARED=1\n"
+        with open(landed, "a", encoding="utf-8") as handle:
+            handle.write("LOCAL=2\n")
+        assert shared.read_text(encoding="utf-8") == "SHARED=1\n", (
+            "and an edit in the worktree must not reach the shared file"
+        )
+
+    def test_a_signal_during_the_copy_does_not_leak_the_temp_directory(
+        self, git_repo, tmp_path
+    ):
+        """Finding 9: there was no `trap`, so a signal mid-copy left
+        `$TMPDIR/wti.XXXXXX` behind — reproduced by the re-review.
+
+        A private TMPDIR makes the assertion exact rather than a search through
+        the machine's real one.
+        """
+        private = tmp_path / "tmp"
+        private.mkdir()
+        repo = self._repo(
+            git_repo,
+            gitignore="envs/\n.worktrees/\n",
+            include="envs/\n",
+            files={f"envs/e{i:04d}.env": f"K={i}\n" for i in range(400)},
+        )
+        env = _env()
+        env["TMPDIR"] = str(private)
+        proc = subprocess.Popen(
+            ["bash", SCRIPT, "create", "issue/X"],
+            cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, env=env,
+        )
+        leaked = []
+        for _ in range(400):
+            leaked = [p for p in os.listdir(private) if p.startswith("wti.")]
+            if leaked:
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.01)
+        proc.terminate()
+        proc.wait(timeout=30)
+        remaining = [p for p in os.listdir(private) if p.startswith("wti.")]
+        assert remaining == [], (
+            f"a signal left the temp directory behind: {remaining} "
+            f"(it was observed mid-run as {leaked})"
         )
 
     def test_an_entry_added_later_does_NOT_reach_an_existing_worktree(

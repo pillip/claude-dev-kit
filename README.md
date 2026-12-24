@@ -930,18 +930,20 @@ three cases are declined rather than forced:
 
 | what the destination says | what happens |
 |---|---|
-| it has a **symlink** at the path | refused — copying would write *through* it, outside the repo |
+| it has a **symlink** in the path above the file | refused — copying would write *through* it, outside the repo |
+| it has a **symlink** at the path itself | refused, for the same reason |
 | it already has the path | not copied — the branch tracks it |
 | its branch does not gitignore the path | not copied — the copy would be committable |
 
-Those are the destination's three answers, checked in that order so the warning
-names the real cause. A declared file can also be skipped before the destination
-is consulted — when it is not a regular file here (a dangling symlink, a
-directory, a nested repository). **Every** non-arrival prints a `WARNING` naming
-the file and the reason, and none of them fails worktree creation: silence means
-the file arrived.
+Checked in that order so the warning names the real cause. A declared file is
+also skipped when `test -f` does not see a regular file at it here — a dangling
+symlink, a directory, a nested repository — and the whole set is skipped, with a
+reason, when either ignore oracle cannot be consulted at all.
 
-Three bounds worth knowing:
+**Every** non-arrival prints a `WARNING` naming the file and the reason, and none
+of them fails worktree creation: **silence means the file arrived.**
+
+Four bounds worth knowing:
 
 - **Existing worktrees are not retrofitted.** `create` returns early when the
   directory exists, so adding an entry later does not reach worktrees already
@@ -952,6 +954,11 @@ Three bounds worth knowing:
   above.
 - **`**/` patterns inside wholly ignored directories** follow plain
   `.gitignore` semantics here, not Claude Code's special-casing of that shape.
+- **A declared symlink arrives as a content snapshot, not as a link.** If
+  `.env` points at a shared file outside the repo, the worktree gets a copy of
+  the bytes. That is deliberate: keeping the link would make an edit inside the
+  worktree write through to the shared file — the same hazard the destination
+  symlink refusals exist to prevent, pointed the other way.
 
 A copy that fails warns on stderr and does not fail worktree creation. Per-file
 log lines are capped at 20, followed by a total that states how many were not

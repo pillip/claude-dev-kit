@@ -316,8 +316,12 @@ _WTI_LOG_CAP=20
 _wti_verdict() {
   local root="$1" wt_path="$2" rel="$3" dest_ignores="$4"
   if [ ! -f "$root/$rel" ]; then
-    echo "skip|$rel is not a regular file in this checkout (a dangling symlink," \
-         "a directory, or a nested repository), so there is nothing to copy"
+    # Deliberately does NOT enumerate causes. The earlier wording named "a
+    # dangling symlink, a directory, or a nested repository" and a symlink to a
+    # device node is none of those, so the message asserted something false —
+    # the same defect class as the quoted-path message this rework removed.
+    echo "skip|$rel is declared and gitignored, but \`test -f\` does not see a" \
+         "regular file at it in this checkout, so there is nothing to copy"
     return 0
   fi
   if [ -L "$wt_path/$rel" ]; then
@@ -338,23 +342,71 @@ _wti_verdict() {
   echo "copy|"
 }
 
+# Is any directory ABOVE `$rel` a symlink in the worktree?
+#
+# `cp` writes through those exactly as it writes through a symlink at the path
+# itself, and `git check-ignore` refuses such a path outright
+# (`fatal: pathspec '…' is beyond a symbolic link`), which with a batched
+# `--stdin` call aborts the WHOLE stream — so one monorepo-shaped path was
+# refusing every declared file and naming none of them. Checked here, per path,
+# so the refusal names the file and the rest of the set still arrives.
+_wti_leading_symlink() {
+  local wt_path="$1" rel="$2" prefix=""
+  local IFS=/
+  set -f
+  # shellcheck disable=SC2086
+  set -- $rel
+  set +f
+  unset IFS
+  while [ "$#" -gt 1 ]; do
+    prefix="$prefix$1"
+    [ ! -L "$wt_path/$prefix" ] || return 0
+    prefix="$prefix/"
+    shift
+  done
+  return 1
+}
+
 copy_worktree_includes() {
   local root="$1" wt_path="$2"
   local include="$root/.worktreeinclude"
   [ -f "$include" ] || return 0
 
   local tmp
-  tmp="$(mktemp -d "${TMPDIR:-/tmp}/wti.XXXXXX" 2>/dev/null)" || return 0
+  if ! tmp="$(mktemp -d "${TMPDIR:-/tmp}/wti.XXXXXX" 2>/dev/null)"; then
+    echo "worktree.sh: WARNING no declared file was copied — could not create a" \
+         "temporary directory under ${TMPDIR:-/tmp}" >&2
+    return 0
+  fi
+  # Without this a signal during the copy leaves the directory behind. RETURN is
+  # not trapped: every return path below removes it, and trapping RETURN in a
+  # sourced function would fire for the caller's returns too.
+  trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 
   # 1. Declared AND untracked. `-z` so git never quotes a path: with
   #    `core.quotePath=false` a non-ASCII name still arrives raw, but `"`, `\`
   #    and any control character are C-quoted regardless, and a quoted name
   #    resolves to nothing on disk (fix 4).
+  #
+  #    A FAILURE here is not an empty set. `.worktreeinclude` unreadable,
+  #    `$TMPDIR` unwritable, or any other non-zero exit used to return silently,
+  #    which is the same "failure read as emptiness" the two `check-ignore`
+  #    calls below are guarded against — found by the re-review, which reached
+  #    it three ways.
   local rc=0
   (cd "$root" && git ls-files -z -o -i --exclude-from="$include") \
       > "$tmp/matched" 2>/dev/null || rc=$?
-  if [ "$rc" -ne 0 ] || [ ! -s "$tmp/matched" ]; then
+  if [ "$rc" -ne 0 ]; then
+    echo "worktree.sh: WARNING no declared file was copied — this checkout" \
+         "could not be asked which declared paths it has (git ls-files exited" \
+         "$rc; is .worktreeinclude readable?)" >&2
     rm -rf "$tmp"
+    trap - EXIT HUP INT TERM
+    return 0
+  fi
+  if [ ! -s "$tmp/matched" ]; then
+    rm -rf "$tmp"
+    trap - EXIT HUP INT TERM
     return 0
   fi
 
@@ -369,10 +421,44 @@ copy_worktree_includes() {
          "could not be asked which paths it gitignores (git check-ignore" \
          "exited $rc)" >&2
     rm -rf "$tmp"
+    trap - EXIT HUP INT TERM
     return 0
   fi
   if [ ! -s "$tmp/admitted" ]; then
     rm -rf "$tmp"
+    trap - EXIT HUP INT TERM
+    return 0
+  fi
+
+  # 2b. Drop the paths the destination cannot even be ASKED about, before
+  #     asking. `git check-ignore` applies PATHSPEC_SYMLINK_LEADING_PATH and
+  #     dies with `fatal: pathspec '…' is beyond a symbolic link`, and because
+  #     the candidates are batched over `--stdin` that fatal aborts the WHOLE
+  #     stream — so one monorepo-shaped path (a branch tracking `config` as a
+  #     symlink into a shared directory) was refusing every declared file and
+  #     naming none of them. Refused by name here instead, which is also the
+  #     right verdict on its own terms: `cp` writes through a leading symlink
+  #     exactly as it writes through one at the path itself.
+  local rel skipped=0
+  : > "$tmp/candidates"
+  while IFS= read -r -d '' rel <&3; do
+    [ -n "$rel" ] || continue
+    if _wti_leading_symlink "$wt_path" "$rel"; then
+      echo "worktree.sh: WARNING refusing to copy $rel — the worktree has a" \
+           "symlink in the path above it and copying would write through" \
+           "that" >&2
+      skipped=$((skipped + 1))
+      continue
+    fi
+    printf '%s\0' "$rel" >> "$tmp/candidates"
+  done 3< "$tmp/admitted"
+  if [ ! -s "$tmp/candidates" ]; then
+    if [ "$skipped" -gt 0 ]; then
+      echo "worktree.sh: $skipped declared file(s) not copied — see the" \
+           "WARNING lines above" >&2
+    fi
+    rm -rf "$tmp"
+    trap - EXIT HUP INT TERM
     return 0
   fi
 
@@ -380,13 +466,14 @@ copy_worktree_includes() {
   #    different `.gitignore` (fix 2). Same distinction between "none" and
   #    "could not tell".
   rc=0
-  (cd "$wt_path" && git check-ignore -z --stdin) < "$tmp/admitted" \
+  (cd "$wt_path" && git check-ignore -z --stdin) < "$tmp/candidates" \
       > "$tmp/dest" 2>/dev/null || rc=$?
   if [ "$rc" -ge 2 ]; then
     echo "worktree.sh: WARNING no declared file was copied — the new worktree" \
          "could not be asked which paths its branch gitignores (git" \
          "check-ignore exited $rc)" >&2
     rm -rf "$tmp"
+    trap - EXIT HUP INT TERM
     return 0
   fi
 
@@ -397,12 +484,12 @@ copy_worktree_includes() {
   # dest-ignored path would be read as not-ignored and REFUSED, so the failure
   # direction is to copy nothing; the leftover check after the loop reports it
   # rather than leaving it silent.
-  exec 3< "$tmp/admitted"
+  exec 3< "$tmp/candidates"
   exec 4< "$tmp/dest"
   local pending=""
   IFS= read -r -d '' pending <&4 || pending=""
 
-  local rel copied=0 skipped=0 verdict reason dest_ignores
+  local copied=0 verdict reason dest_ignores
   while IFS= read -r -d '' rel <&3; do
     [ -n "$rel" ] || continue
     dest_ignores=0
@@ -435,10 +522,22 @@ copy_worktree_includes() {
   exec 3<&-
   exec 4<&-
 
+  # A LEFTOVER answer means the destination reported a path the loop never
+  # reached in that order, which is the only desync this can detect — and it is
+  # enough, because `pending` can be empty only when every answer was matched in
+  # order. The re-review asked for a count as well; a count cannot add anything,
+  # since `pending` empty already implies `consumed == total`, and a guard that
+  # cannot fire is the dead code this repo forbids.
+  #
+  # What it deliberately does NOT claim to catch is an answer the oracle never
+  # gave. That is indistinguishable from "the branch does not ignore this path",
+  # which is the correct reading of silence from `check-ignore` — so the refusal
+  # printed in that case states exactly what the oracle reported, and the
+  # direction is closed (nothing is copied).
   if [ -n "$pending" ]; then
-    echo "worktree.sh: WARNING the ignore answers did not line up with the" \
-         "files they were asked about, so some declared files were not" \
-         "copied — this is a bug in worktree.sh, not in your project" >&2
+    echo "worktree.sh: WARNING the destination reported an ignore answer for a" \
+         "path this loop never reached in that order, so some declared files" \
+         "were not copied — this is a bug in worktree.sh, not in your project" >&2
     skipped=$((skipped + 1))
   fi
   if [ "$copied" -gt "$_WTI_LOG_CAP" ]; then
@@ -450,6 +549,7 @@ copy_worktree_includes() {
          "lines above" >&2
   fi
   rm -rf "$tmp"
+  trap - EXIT HUP INT TERM
 }
 
 cmd_create() {

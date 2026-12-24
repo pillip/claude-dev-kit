@@ -8286,7 +8286,7 @@ Closing a sprint requires stating what became of its declared scope, and what be
 - Owner:
 - Branch: issue/ISSUE-130-worktreeinclude
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/175
 - Depends-On: none
 
 #### Goal
@@ -8408,6 +8408,84 @@ the wrong reason. It now asserts WHICH check fired: the root-side AND is the
 designed exclusion and rejects silently, the destination check is a refusal and
 names itself.
 
+#### Third rework — 2026-12-24, after the second re-review of PR #175
+
+The re-review confirmed every previous fix still holds — it killed a mutant for
+each — and found nine more. Two were High, and both were mine.
+
+**Finding 2 (High) — the guard was on the second and third ignore oracles,
+never the FIRST.** `git ls-files --exclude-from` was captured with `|| rc=$?`
+and the handler then returned on a non-zero exit **silently**, identically to
+"the project declares nothing". Reached three ways — `TMPDIR` missing, `TMPDIR`
+read-only, `.worktreeinclude` mode `000` — each producing exit 0 with
+`.env.local` absent and no stderr line but the ordinary branch banner. That
+falsified this function's own stated property and the README's "**Every**
+non-arrival prints a WARNING". `mktemp -d` failing was the same class and is
+covered by the same parametrisation.
+
+**Finding 3 (High) — one path refused the ENTIRE set and named no file.**
+`git check-ignore` applies `PATHSPEC_SYMLINK_LEADING_PATH` and dies with
+`fatal: pathspec '…' is beyond a symbolic link`; because the candidates are
+batched over `--stdin`, that fatal aborts the whole stream and the whole-set
+failure branch fired. The shape is an ordinary monorepo — a branch tracking
+`config` as a symlink into a shared directory — and the consequence was that
+`.env.local`, this feature's headline case, did not arrive while the message
+blamed the worktree's ability to answer. Leading components are now checked per
+path, BEFORE the batch, so the offending path is refused by name and its
+neighbours still arrive. That is also the right verdict on its own terms: `cp`
+writes through a leading symlink exactly as through one at the path itself.
+
+**Finding 1 (High) — the quadratic guard failed CORRECT code under load, and
+its two bands overlapped.** Its docstring claimed a scale-free ratio "roughly a
+quarter clear of both sides"; measured, linear is 5.1–6.2x against a 7.0
+threshold on an idle machine, and 6.8–10.5x on unmodified code under CPU
+contention — 5 of 6 runs red. A loaded linear run also exceeds an unloaded
+quadratic one, so a pass established nothing either. **Withdrawn** (kept, skipped,
+as the record of what was measured). The complexity class is pinned structurally
+instead, and that pin is now the real bound: a CONSTANT three `git` subprocesses
+for the whole copier, whatever the project's size.
+
+**Finding 6 (Low, and it made finding 1's replacement necessary)** — the
+structural pin sliced from `copy_worktree_includes`, which EXCLUDED
+`_wti_verdict`, the function that runs once per candidate. A quadratic scan
+placed there was invisible to it, `grep -q` did not match `grep -Fxq`, and
+counting only the batched spelling permitted ADDING a per-file call beside it.
+All three closed.
+
+**Finding 5 (Medium) — the desync reporter was untested, and its claim was
+wrong.** Measuring it corrected the claim rather than the code: a leftover
+answer catches reordering and an answer naming a path the loop never asked
+about; it CANNOT catch an answer that never arrived, because `pending` empty
+already implies every answer was matched in order. A count was added for that
+case and then **removed as dead** — it cannot fire independently, and this repo
+forbids guards that cannot fire. A missing answer is in any case
+indistinguishable from "the branch does not ignore this path", which is the
+correct reading of silence from `check-ignore`; that bound and its direction
+(closed, neighbours unaffected) are now a test rather than a sentence.
+
+**Finding 4 (Medium)** — every fixture had the destination ignoring either ALL
+of the admitted set or NONE, so deleting the lockstep comparison entirely left
+the suite green. The proper-subset case is the ordinary one (a branch that
+forked before one of two declared files was gitignored) and is now pinned.
+
+**Findings 7, 8, 9** — the "not a regular file" message enumerated three causes
+and a symlink to a device node is none of them, so it asserted something false;
+it now states the observation (`test -f` does not see a regular file) rather
+than guessing the cause, and a declared DIRECTORY pins the `-f` boundary that a
+dangling symlink alone could not. A declared symlink arrives as a content
+snapshot rather than a link — deliberate, since keeping the link would make an
+edit in the worktree write through to the shared file — now pinned and
+documented instead of untested. And a signal mid-copy leaked the temp
+directory; there is a `trap` now.
+
+**Finding 10** — records that no longer matched the code: a test docstring still
+explained the `case`-over-a-bracketed-string mechanism the second rework
+removed, and the previous entry claimed "Mutation: 15 of 15 killed" and that a
+desync "is reported", both refuted above.
+
+**Mutation: 20 of 20 killed**, including all eight the re-review reported as
+survivors.
+
 #### Second rework — 2026-12-24, after the re-review of PR #175
 
 The re-review confirmed all three Criticals were genuinely closed — it killed a
@@ -8476,8 +8554,9 @@ lines above the test that builds the collision; the README's three-refusal table
 had no header or delimiter row so it rendered as literal pipes, and "Two bounds"
 sat above three bullets.
 
-**Mutation: 15 of 15 killed.** One survivor was removed from the harness as
-EQUIVALENT rather than chased: weakening the lockstep comparison to a prefix
+**Mutation at the time: 15 of 15 killed** — refuted by the next review, which
+found eight more survivors; see the third rework above. One survivor was removed
+from the harness as EQUIVALENT rather than chased: weakening the lockstep comparison to a prefix
 match cannot change any outcome, because `check-ignore` preserves input order,
 so `pending` is never positioned before `rel` — and a prefix of `rel` sorts
 strictly before it. Nothing can reach the difference.
