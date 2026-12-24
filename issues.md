@@ -92,7 +92,7 @@
 - [ ] ISSUE-119: Decide route (e) — the RED gate's npm leg loses its scope to the project's own `test` script _(track: platform, P1, 1d — SPEC-114 route (e), disclosed by ISSUE-114 and left undecided: measured at npm 9.8.1 / node v18.18.0, four ordinary `scripts.test` shapes (`#`, `;`, `&&`, `|`) delete the forwarded scope entirely because npm appends to the script STRING, and with the npm leg's `no_run_codes = ()` / `attributes_failures = False` the resulting unscoped whole-suite run certifies RED off any standing failure — `"test": "jest #"` is a one-line bypass and `"jest | tee log"` does it by accident; both obvious closures ADD a refusal against ordinary pipelines, so declining with the measurement is a legitimate outcome; depends on 114)_
 - [x] ISSUE-120: Stop the RED gate from refusing every test path that contains WHITESPACE — such a branch can never certify RED _(track: platform, P2, 0.5d — `_PYTEST_SUMMARY_RE`'s `(\S+)` truncates the nodeid at the first space, so a scoped `tests/my dir/test_dashfile.py` is never matched back and `_failed_test_files` returns empty; reproduced at the real consumer on both main @29b52ef and the ISSUE-114 branch, so pre-existing and general to whitespace in ANY scoped path rather than specific to ISSUE-114's dash route. Fails CLOSED but blocks legitimate work, which a declaration may never license; depends on 114)_ **SHIPPED 2026-12-11 — PR #165.** Reviewed **PASS**, including an independent judgement that the two rewritten ISSUE-114 tests are correct and no route-(c) defence was weakened. Its Mediums closed: the tests now discriminate the attributed PASS from the `_summary_section_suppressed` fallback, and a docstring that presented a real-consumer table for unit-seam tests is corrected. Two overclaims of mine were measured FALSE and reworded — `_blamed_test_files` kept the `(\\S+)` grab (printing `pytest blamed: tests/my`), and "can only ever REMOVE a PASS" is untrue under a forged summary line, which is inside SPEC-103's declined property and not introduced here.
 - [ ] ISSUE-121: Validate the TYPE and the ENCODING of the paths `_existing` returns to the RED gate's scope _(track: platform, P3, 0.5d — two measured shapes in one ISSUE-048 function: `.exists()` admits a directory named `tests/test_link.py`, which ISSUE-114's `./` prefix makes pytest RECURSE into (measured scope expansion), contained today only incidentally by `_has_real_tests`' `IsADirectoryError`; and git's default C-quoting makes a non-ASCII test path arrive quoted, so the gate prints a FALSE `no test files found`. The same C-quoting is what makes newline/ESC output-forgery unreachable, so one mechanism carries two opposite consequences; depends on 114)_
-- [x] ISSUE-122: The RED gate injects a jest-specific `--passWithNoTests` into every npm run — on mocha that flag alone destroys the scope and certifies a RED off a run that tested nothing _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-114's rework: mocha 10.8.2 consumes the unrecognised flag and the positional behind it, falls back to its default `./test/` spec and reports `Error: No test files found`, so a run that executed ZERO tests certifies the TDD RED phase; dash-leading filenames are not required. A scope-ENFORCEMENT route in SPEC-114's sense but not one of SPEC-103's four, and `./`-prefixing does not touch it; depends on 114)_
+- [ ] ISSUE-122: The RED gate injects a jest-specific `--passWithNoTests` into every npm run — on mocha that flag alone destroys the scope and certifies a RED off a run that tested nothing _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-114's rework: mocha 10.8.2 consumes the unrecognised flag and the positional behind it, falls back to its default `./test/` spec and reports `Error: No test files found`, so a run that executed ZERO tests certifies the TDD RED phase; dash-leading filenames are not required. A scope-ENFORCEMENT route in SPEC-114's sense but not one of SPEC-103's four, and `./`-prefixing does not touch it; depends on 114)_
 - [ ] ISSUE-123: `uv` builds each checkout's `.venv` from whatever interpreter is newest at creation time, so three checkouts of one commit can test three different Pythons _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-118: main and one worktree at 3.11.13, a second worktree at 3.13.6, a series CI never exercises. ISSUE-118 removed the PATH dependency and ships VISIBILITY (every gate verdict prints its interpreter), which is a mitigation, not a closure. The obvious fix was measured WORSE and withdrawn: `.python-version` made CI's 3.12 job rebuild at 3.11 without the dev extra, so the coverage step died at exit 4 and the matrix collapsed to one series; depends on 118)_
 - [x] ISSUE-124: Generate the plugin manifests' version from `VERSION` — `marketplace.json` has advertised 0.6.0 since the 0.7.0 release _(track: platform, P2, 0.5d — measured 2026-12-10: `VERSION` and `.claude-plugin/plugin.json` say 0.7.0 while `.claude-plugin/marketplace.json` says 0.6.0. Every release 0.3.0 through 0.6.0 bumped all three; the 0.7.0 bump `16151da` touched two and nothing checks they agree. Fix by GENERATING the derived fields from `VERSION`, not by linting them — a test that re-checks a recorded number is an issue generator; depends on none)_ **SHIPPED 2026-12-11 — PR #159.** TWO review rounds. Round 1 found a High: the regex span search matched a NESTED `version`, left both real fields stale and let `--check` certify the drift. Round 2 confirmed the closure and found three Mediums of the same shape (duplicate/aliasing key, unparseable marketplace, a write failure borrowing the DRIFT exit code) — all fixed, and the read-back is now verified through `json` rather than through the scanner that wrote the bytes.
 - [ ] ISSUE-125: Detect a Board / Issue-Detail disagreement — the queue dispatches from the Detail sections, so a Board-only entry is invisible to it and a Detail-only entry is invisible to every human _(track: platform, P2, 0.5d — measured 2026-12-11 in both directions on scratchpad copies: `validate_issues.py` exits 0 and names the issue in NEITHER direction. Detail without a Board line still dispatches (ISSUE-122/123 shipped in that shape for weeks and the queue saw them); a Board line without a Detail section is omitted from the queue's roster entirely. Found by falsifying this session's own unmeasured claim that the Board drives dispatch; depends on none)_
@@ -101,12 +101,12 @@
 - [x] ISSUE-128: Lift the sprint's `Scope:` into the `## Meta` schema — the practice invented the field and the schema never caught up _(track: platform, P1, 0.5d — measured 2026-12-19: 8 of 12 historical sprints declare a `- Scope:` line, and every one of the last 9 does, while `templates/sprint_state.md` has no such field. It is unvalidated prose, so nothing can tell a drifted scope from a correct one. REPORT ONLY — the 4 sprints with no Scope all completed 100%, so refusing an absent one would block work that succeeded; depends on none)_ **SHIPPED 2026-12-20 — PR #172.** Reviewed REWORK on two Highs. The echoed scope could FORGE a bracketed sentinel into `reason` ahead of the genuine one (reproduced at the real CLI) because the parser was mirrored and `_truncate_value` — which exists for exactly this and names the attack in its own docstring — was not. And the no-refusal evidence rested on UNTRACKED archives, so it was red in CI; measured, every tracked archive declares a Scope, so there was no tracked real input at all. Both fixed, plus the sibling parser's line-separator refusal and a DISCLOSED+pinned fence residual.
 - [x] ISSUE-129: Require a VERDICT on the sprint's declared scope at close — `Status: completed` currently means the loop ended, not that anything was achieved _(track: platform, P1, 1d — the durable carrier for the theme-level closure gap: ISSUE-081 is `Status: drop` and still left 5 live obligations, ~72% of open issues were spawned by other issues, and 10 issues have >=3 dependents, so `Depends-On` is acting as a de-facto epic with no way to close one. Needs ISSUE-127 first: a verdict on work the sprint cannot see it skipped would be false by construction; depends on ISSUE-127, ISSUE-128)_
 - [ ] ISSUE-130: Copy `.worktreeinclude` files into worktrees the kit creates _(track: platform, P1, 0.5d — `cmd_create` runs `git worktree add` and nothing else, so gitignored run-time files (`.env`, `.env.local`) are absent from `.worktrees/<branch>/`; checkpoints already install `node_modules` there (verify_checkpoint.py:1988), so the gap is env files specifically. Follows Claude Code's `.worktreeinclude` convention — 0 mentions in this repo today — instead of inventing a kit-specific one; depends on none)_
-- [ ] ISSUE-131: Fail fast when `npm test` is a watch-mode command _(track: platform, P1, 0.5d — the npm leg runs `npm test -- [--passWithNoTests] <scope>` (verify_checkpoint.py:1461, the flag per-runner since ISSUE-122); a watch-mode `scripts.test` may never exit, and the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`s with a timeout that does not name the cause. EXTENDS ISSUE-122's preflight rather than adding a second one; depends on ISSUE-122)_
+- [ ] ISSUE-131: Fail fast when `npm test` is a watch-mode command _(track: platform, P1, 0.5d — the npm leg runs `npm test -- [--passWithNoTests] <scope>` (verify_checkpoint.py:1470, the flag per-runner since ISSUE-122); a watch-mode `scripts.test` may never exit, and the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`s with a timeout that does not name the cause. EXTENDS ISSUE-122's preflight rather than adding a second one; depends on ISSUE-122)_
 - [ ] ISSUE-132: Resolve section-style `PRD-Ref`s and pass the cited PRD sections verbatim to /implement and /review _(track: platform, P1, 1d — `/implement` step 2b reads the derived docs and never the PRD, and `PRD-Ref` is only warned about when empty (validate_issues.py:140). Measured blast radius: of 128 `PRD-Ref` fields, 7 are already section-style and 0 are empty, so promoting ONLY section-style refs to error touches 7 fields; depends on none)_
 - [ ] ISSUE-133: `References:` issue field — local design reference files for /implement and /review _(track: platform, P2, 1d — UI context for implement/review is limited to kit-generated docs, prototypes or Figma URLs; a project whose design exists as local PNGs or static HTML has no first-class way to make the developer and `ui-reviewer` consult them. ISSUE-011 made references image-grounded for `/uiux` only; depends on ISSUE-132)_
 - [ ] ISSUE-134: `/kickoff --issues-only` — plan from a detailed PRD without regenerating the derived docs _(track: platform, P2, 1.5d — `/kickoff` always runs six subagents and re-running overwrites every output, so a PRD that is already a full spec gets paraphrased into four derived docs that can drift from it. Mode-aware checkpoints are the risk: the mode marker lives in author-writable `STATUS.md`; depends on ISSUE-132)_
-- [ ] ISSUE-135: The npm RED leg cannot tell "no test ran" from "a test ran and failed", so a no-run certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
-- [ ] ISSUE-136: The GREEN leg and the post-merge ship smoke still inject `--passWithNoTests` unconditionally, and a `node -e` test script exits 9 on it _(track: platform, P1, 0.5d — ISSUE-122 made only the RED leg per-runner; `_run_js_tests_in_worktree` (verify_checkpoint.py:1840) and the ship smoke (:2896) are unchanged. Measured: `"test": "node -e \"process.exit(0)\""` exits 0 bare and **9** with the flag — `node: bad option`. This is the BLOCKING direction, which the governing rule never licenses, unlike the RED leg's false-pass direction; depends on ISSUE-122)_
+- [ ] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
+- [ ] ISSUE-136: The GREEN leg and the post-merge ship smoke still inject `--passWithNoTests` unconditionally, and a `node -e` test script exits 9 on it _(track: platform, P1, 0.5d — ISSUE-122 made only the RED leg per-runner; `_run_js_tests_in_worktree` (the call at verify_checkpoint.py:1844) and the ship smoke (the call at :3026) are unchanged. Measured: `"test": "node -e \"process.exit(0)\""` exits 0 bare and **9** with the flag — `node: bad option`. This is the BLOCKING direction, which the governing rule never licenses, unlike the RED leg's false-pass direction; depends on ISSUE-122)_
 
 ### Doing
 
@@ -7611,7 +7611,7 @@ A branch whose genuinely failing test lives at a path containing whitespace cert
 - Owner:
 - Branch: issue/ISSUE-122-passwithnotests
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/176
 - Depends-On: ISSUE-114
 
 #### Goal
@@ -7656,6 +7656,80 @@ Nothing else is measured, and the code records that rather than inferring it.
 The flag is therefore **load-bearing for jest and vitest and harmful for
 mocha** — "always inject" is this issue's defect and "never inject" would be a
 new one.
+
+#### Second rework — 2026-12-24, after the re-review of PR #176
+
+The re-review confirmed the first rework's seven mutations all genuinely kill,
+and then found that its dependency matching was a regression of its own.
+
+**Critical 1 — one package whose name merely CONTAINS "mocha" forced WITHHOLD,
+even with `scripts.test` set to `jest`.** The first rework matched dependency
+names as substrings AND checked every bad source before any good one, so no
+amount of positive jest evidence could outweigh it — and withholding is the
+false-RED direction for jest, i.e. the exact regression that rework existed to
+undo. Reproduced end-to-end at real jest 29.7.0: `{"test": "jest"}` plus
+`@types/mocha` certified RED off zero executed tests where `main` refused. The
+population is not marginal — `@types/mocha` is ~7.7M weekly downloads, and
+`mocha-junit-reporter`, `eslint-plugin-mocha`, `@wdio/mocha-framework` and
+`cypress-mochawesome-reporter` are ordinary for a Cypress or WebdriverIO project
+that unit-tests with jest.
+
+`scripts.test` now decides on its own, because it is the command npm runs; the
+dependency list is consulted only when the script names nothing. A dependency is
+matched by its EXACT name, because every project that runs mocha declares
+`mocha` itself — reporters, plugins and type stubs accompany it rather than
+replace it.
+
+**Finding 3 (High) — only the LAST command of a chained script matters.**
+Measured: npm appends the forwarded argv to the end of the `scripts.test` string
+before handing it to a shell, so in `./a.sh && ./b.sh` only `b.sh` receives it.
+The first rework scanned the whole string, so `mocha test/legacy.js && jest` — a
+routine mid-migration shape — withheld on mocha's account while JEST got the
+scope, certifying RED off zero tests. Each separator now has a row in the
+direction where failing to split on it gives the wrong answer; `jest; mocha`
+alone could not see a splitter that had lost `;`, which mutation found.
+
+**Finding 6 (Medium) — the good list was verdict-dead.** Every good branch
+returned the same verdict as the default, so `_PASS_WITH_NO_TESTS_OK = ()`
+survived mutation: the list could not affect any outcome. It now decides the
+script branch outright.
+
+**Finding 5 (Medium) — AC-1 claimed a test that did not exist.** It was ticked
+saying "asserted at the real consumer with real mocha, not against a parser
+model", while the implementing test built a bare directory with no git repo and
+no checkpoint and asserted the detector's return value. Its other stated
+condition — "a `main` carrying one standing unrelated failure" — was absent from
+the fixture too. `test_a_mocha_project_is_not_certified_RED_AT_THE_REAL_CONSUMER`
+is that test: real mocha 10.8.2, a standing failure in the default spec, the
+branch's own scoped test PASSING, driven through `checkpoint.sh`.
+
+**Finding 4 (Medium) — two comments in the same function contradicted each
+other** about whether this route is CLOSED or merely NARROWED, and the boundary
+the second one stated was mis-described. Reconciled, and ISSUE-135 is WIDENED to
+match the measurement: its subject is that this leg cannot establish WHICH tests
+ran, not only whether any did. The first framing could not see the case the
+review reproduced — an unidentified mocha project receives the flag, the scope is
+replaced by the default spec, and tests DO run.
+
+**Finding 12 (Low) — a BOM'd `package.json` was called unreadable.** npm accepts
+one; this repo already reads `utf-8-sig` elsewhere for exactly this reason. The
+default being SEND meant a BOM'd mocha project silently got the flag.
+
+**Findings 9, 10, 11** — the line citations the first rework "refreshed" were
+wrong (`:1461` landed on a comment; the npm argv is built at `:1470`, and
+ISSUE-136's sites are the calls at `:1844` and `:3026`); a leftover comment stub
+duplicated the paragraph above it; and the Board had been ticked `[x]` while the
+Detail still read `Status: doing` with no PR recorded — the ISSUE-125 class, which
+this repo has already had to correct twice.
+
+**Mutation: 16 of 16 killed**, including all five the re-review reported as
+survivors (the good list emptied, `dependencies`/`peerDependencies` dropped, the
+word boundary lost, `.lower()` dropped) and both regressions restored as mutants.
+
+**One residual, stated rather than claimed closed:** a mocha project that names
+mocha NOWHERE in `package.json` still receives the flag. It is the mirror of the
+jest-behind-a-wrapper case, it breaks in BOTH directions, and it is carried by
+the widened ISSUE-135.
 
 #### Rework — 2026-12-23, after the independent review of PR #176
 
@@ -8788,7 +8862,7 @@ differently.
 
 ---
 
-### ISSUE-135: The npm RED leg cannot tell "no test ran" from "a test ran and failed", so a no-run certifies the TDD RED phase
+### ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase
 
 > Found by the independent review of PR #176 (ISSUE-122), and it is the reason
 > that issue could not close its own subject. ISSUE-122 asked which runners
@@ -8840,9 +8914,19 @@ differently.
 - Depends-On: ISSUE-122
 
 #### Goal
-The npm RED leg never certifies a RED off a run that executed zero tests, for
-any runner — and when it cannot determine how many tests ran, it says so instead
-of guessing in either direction.
+The npm RED leg never certifies a RED off a run that did not execute the SCOPE
+it asked for — whether because nothing ran at all, or because a different set
+ran — and when it cannot establish which tests ran, it says so instead of
+guessing in either direction.
+
+**Widened 2026-12-24**, after the re-review of PR #176. The first framing was
+"never certifies off a run that executed ZERO tests", which leaves out the case
+that review actually reproduced: a mocha project the gate cannot identify still
+receives `--passWithNoTests`, the flag consumes the positional behind it, and
+mocha runs its DEFAULT spec. Tests do run, so a zero-test check cannot see it —
+and it breaks in both directions, certifying a RED off an unrelated standing
+failure and refusing a genuinely failing scoped test. The subject is therefore
+scope enforcement in SPEC-114's sense, not no-run detection.
 
 Related reading: `docs/specs/SPEC-114.md` (the route list this extends) and
 ISSUE-122's Decision section (the per-runner table, and the finding that both
@@ -8871,6 +8955,8 @@ injection defaults license a false pass).
 - [ ] Given a jest project and a scope matching nothing, when the RED checkpoint runs, then it does not report PASS — asserted at a real jest, with the flag sent, since that is the shipped behaviour.
 - [ ] Given a mocha project and a scope it cannot load, when the RED checkpoint runs, then it does not report PASS — asserted at a real mocha, which is the row ISSUE-122 left open.
 - [ ] Given a project whose runner emits no readable test count, when the RED checkpoint runs, then the gate states which direction it chose and why, in its output, rather than resolving silently.
+- [ ] Given a mocha project that names mocha NOWHERE in `package.json` (behind a wrapper script) and whose default spec carries a standing failure, when the RED checkpoint runs with the branch's own scoped test PASSING, then it does not report PASS — the case the first framing of this issue could not see, because tests DID run.
+- [ ] Given that same project with the branch's own scoped test genuinely FAILING, when the checkpoint runs, then it reports PASS — the blocking direction, measured to be refused today, which the governing rule never licenses.
 - [ ] Given a scope that DOES match a genuinely failing test, when the checkpoint runs, then it still reports PASS — the disarm direction, so the control is not a blanket refusal.
 - [ ] Given the per-runner no-run matrix, when it is recorded, then every row is measured at a real runner or labelled unmeasured; no row is inferred from another runner.
 
@@ -8893,8 +8979,9 @@ injection defaults license a false pass).
 
 > Found by the independent review of PR #176. ISSUE-122 made the flag
 > per-runner on the RED leg only. Two of the three injection sites are
-> unchanged: `_run_js_tests_in_worktree` (`verify_checkpoint.py:1840`) and the
-> post-merge ship smoke (`:2896`).
+> unchanged: `_run_js_tests_in_worktree` (the `npm test` call at
+> `verify_checkpoint.py:1844`) and the
+> post-merge ship smoke (the `npm test` call at `:3026`).
 >
 > These are the opposite direction from the RED leg's, and the more serious one
 > under this repo's governing rule. On the RED leg an unrecognised flag yields a

@@ -4323,21 +4323,34 @@ class TestPassWithNoTestsIsPerRunner:
     "tests failed" so the phase PASSES — a no-run that exits non-zero is
     therefore a FALSE RED:
 
-    ===========  ============================  ============================
-    runner       without the flag              with the flag
-    ===========  ============================  ============================
-    jest 29.7.0  no match, exit 1 -> FALSE RED  no match, exit 0 -> not red
-    vitest 3.2.7 no match, exit 1 -> FALSE RED  no match, exit 0 -> not red
-    mocha 10.8.2 1 test ran, exit 0 -> not red  no match, exit 1 -> FALSE RED
-    ===========  ============================  ============================
+    ============  =========================  ======================  =================
+    runner        scope                      without the flag        with the flag
+    ============  =========================  ======================  =================
+    jest 29.7.0   real file, no testMatch    exit 1 -> FALSE RED     exit 0 -> refuse
+    vitest 3.2.7  real file, no include      exit 1 -> FALSE RED     exit 0 -> refuse
+    mocha 10.8.2  .js file it CAN run        exit 0 -> refuse        scope destroyed
+    mocha 10.8.2  content it cannot load     exit 1 -> FALSE RED     scope destroyed
+    mocha 10.8.2  path that does not exist   exit 1 -> FALSE RED     scope destroyed
+    ============  =========================  ======================  =================
 
     So neither "always inject" (what shipped) nor "never inject" is correct:
-    each regresses a measured case. The flag is load-bearing for jest and
-    vitest and harmful for mocha, which is why the decision is per-runner.
+    each regresses a measured case.
 
-    Why mocha never needs it: mocha runs whatever explicit paths it is handed
-    rather than filtering them through a `testMatch`/`include`, so the no-match
-    case the flag suppresses does not arise there.
+    The claim "mocha never needs it, because it runs whatever explicit paths it
+    is handed rather than filtering them through a `testMatch`" was in this
+    docstring and is FALSE — rows 4 and 5 are the refutation, found by the
+    review of PR #176. Withholding from mocha is an improvement, not a cure, and
+    the residual is ISSUE-135: this leg cannot establish WHICH tests ran, or
+    whether any did.
+
+    Which way an ambiguous case resolves is not a preference either. Withholding
+    can only turn a would-be exit 0 into exit 1 — toward certifying, never
+    toward refusing. Sending to mocha replaces the scope with the project's
+    default spec, which can REFUSE a genuinely failing scoped test. The
+    governing rule never licenses blocking legitimate work, so ambiguity
+    resolves to withhold; the one case that resolves to SEND instead is "no
+    runner named anywhere", where the measured population is jest behind a
+    wrapper and withholding would false-RED all of it.
     """
 
     # ── the detector, on package.json shapes ────────────────────────
@@ -4371,17 +4384,62 @@ class TestPassWithNoTestsIsPerRunner:
          {"scripts": {"test": "npm run test --workspaces"}}, True),
         ("unknown runner", {"scripts": {"test": "ava"}}, True),
         ("no scripts at all", {"name": "x"}, True),
-        # A mocha project is identified from EITHER source, including through
-        # the packages that only ever accompany mocha. That direction is the
-        # one worth being generous in: it is the only population this issue set
-        # out to fix.
-        ("karma-mocha dep",
+        # Critical 1 from the re-review: the first rework matched dependency
+        # names as SUBSTRINGS and consulted every bad source before any good
+        # one, so ONE package whose name merely contains "mocha" forced
+        # WITHHOLD even with `scripts.test` set to `jest` — the false-RED
+        # direction, i.e. the regression that rework existed to undo. These are
+        # ordinary things for a Cypress or WebdriverIO project that unit-tests
+        # with jest to declare; `@types/mocha` alone is ~7.7M weekly downloads.
+        ("jest + @types/mocha",
+         {"scripts": {"test": "jest"},
+          "devDependencies": {"jest": "^29", "@types/mocha": "^10"}}, True),
+        ("jest + mocha-junit-reporter",
+         {"scripts": {"test": "jest"},
+          "devDependencies": {"mocha-junit-reporter": "^2"}}, True),
+        ("jest + @wdio/mocha-framework",
+         {"scripts": {"test": "jest --ci"},
+          "devDependencies": {"@wdio/mocha-framework": "^8"}}, True),
+        # ... and with no runner in the script, an accompaniment is not the
+        # runner either: every project that RUNS mocha declares `mocha` itself.
+        ("indirect + @types/mocha only",
          {"scripts": {"test": "npm run t"},
-          "devDependencies": {"karma-mocha": "^2"}}, False),
-        ("mochawesome dep",
+          "devDependencies": {"@types/mocha": "^10"}}, True),
+        ("indirect + karma-mocha only",
          {"scripts": {"test": "npm run t"},
-          "devDependencies": {"mochawesome": "^7"}}, False),
+          "devDependencies": {"karma-mocha": "^2"}}, True),
+        ("indirect + karma-mocha AND mocha",
+         {"scripts": {"test": "npm run t"},
+          "devDependencies": {"karma-mocha": "^2", "mocha": "^10"}}, False),
+        # Finding 3: npm appends the forwarded argv to the END of the script
+        # string, so only the LAST command receives the scope. The first rework
+        # scanned the whole string.
+        ("mocha legacy && jest",
+         {"scripts": {"test": "mocha test/legacy.js && jest"}}, True),
+        ("jest && mocha", {"scripts": {"test": "jest && mocha"}}, False),
+        ("jest; mocha", {"scripts": {"test": "jest; mocha"}}, False),
+        # Each separator needs a row in the direction where NOT splitting on it
+        # gives the wrong answer: with the bad runner FIRST, an unsplit scan
+        # still finds it and withholds, so a `jest; mocha` row alone cannot see
+        # a splitter that has lost `;`. Found by mutation.
+        ("mocha; jest", {"scripts": {"test": "mocha; jest"}}, True),
+        ("mocha || jest", {"scripts": {"test": "mocha || jest"}}, True),
+        # The dependency fallback reads all three sections, and lower-cases.
+        ("indirect + mocha in dependencies",
+         {"scripts": {"test": "npm run t"},
+          "dependencies": {"mocha": "^10"}}, False),
+        ("indirect + mocha in peerDependencies",
+         {"scripts": {"test": "npm run t"},
+          "peerDependencies": {"mocha": "^10"}}, False),
+        ("indirect + MOCHA uppercase dep",
+         {"scripts": {"test": "npm run t"},
+          "devDependencies": {"MOCHA": "^10"}}, False),
+        ("MOCHA uppercase in the script", {"scripts": {"test": "MOCHA"}}, False),
+        # `\bmocha\b` is a word boundary, so a command that merely embeds the
+        # letters is not mocha. `_mocha` is mocha's own alternate binary and IS
+        # matched; `mochaify` is not a runner.
         ("nyc mocha", {"scripts": {"test": "nyc mocha"}}, False),
+        ("mochaify in the script", {"scripts": {"test": "mochaify"}}, True),
         # Expo's default template names jest directly; `jest-expo` alone with an
         # indirect script is the shape that needs the substring match.
         ("expo default", {"scripts": {"test": "jest --watchAll"}}, True),
@@ -4403,39 +4461,70 @@ class TestPassWithNoTestsIsPerRunner:
         assert accepts is expected, f"{label}: {reason}"
         assert reason, "the reason is echoed into the gate output — never empty"
 
-    @pytest.mark.parametrize("label,pkg", [
-        # The shape the first version DID resolve correctly, and the only one
-        # its test covered.
-        ("indirect script",
+    @pytest.mark.parametrize("label,pkg,expected", [
+        # An INDIRECT script declaring both is genuinely ambiguous: nothing says
+        # which runner receives the scope. It resolves to withhold, because
+        # withholding can only turn a would-be exit 0 into exit 1 — toward
+        # certifying — while sending to mocha replaces the scope with the
+        # project's default spec and can REFUSE a genuinely failing scoped test.
+        # Blocking correct work is the one thing this repo's rule never
+        # licenses, so the ambiguous case takes the non-blocking direction.
+        ("indirect script, both declared",
          {"scripts": {"test": "node ./r.js"},
-          "devDependencies": {"jest": "^29", "mocha": "^10"}}),
-        # F5 from the review: the first version's docstring stated this rule
-        # while the code short-circuited on `scripts.test` and returned SEND.
-        # One fixture shape cannot see that — this is the counterexample.
-        ("scripts.test names the GOOD one",
+          "devDependencies": {"jest": "^29", "mocha": "^10"}}, False),
+        ("indirect script, both declared, reversed order",
+         {"scripts": {"test": "node ./r.js"},
+          "devDependencies": {"mocha": "^10", "jest": "^29"}}, False),
+        # But a script that NAMES a runner is not ambiguous at all, and this is
+        # the row the re-review's Critical 1 turned on: the first rework
+        # returned WITHHOLD here, false-REDing a jest project because of an
+        # entry in its dependency list. `scripts.test` is the command npm runs;
+        # the dependency list is only consulted when it names nothing.
+        ("scripts.test runs the GOOD one",
          {"scripts": {"test": "jest"},
-          "devDependencies": {"jest": "^29", "mocha": "^10"}}),
-        ("scripts.test names the BAD one",
+          "devDependencies": {"jest": "^29", "mocha": "^10"}}, True),
+        ("scripts.test runs the BAD one",
          {"scripts": {"test": "mocha"},
-          "devDependencies": {"jest": "^29", "mocha": "^10"}}),
-        ("chained in one script", {"scripts": {"test": "jest && mocha"}}),
+          "devDependencies": {"jest": "^29", "mocha": "^10"}}, False),
     ])
-    def test_a_project_declaring_both_resolves_to_WITHHELD(self, tmp_path,
-                                                           label, pkg):
-        """Ambiguity resolves toward withholding, and that direction is a
-        measurement rather than a preference: mocha's breakage is
-        unconditional, while jest's and vitest's exposure additionally
-        requires the scope to match nothing.
+    def test_a_project_declaring_both_resolves_by_WHERE_the_runner_is_named(
+        self, tmp_path, label, pkg, expected
+    ):
+        """Two sources, and they are not peers.
 
-        Every BAD source is consulted before any good one, so the verdict does
-        not depend on WHICH source names which — that independence is the fix,
-        and parametrising over the four combinations is what pins it."""
+        The first rework treated them as peers and checked every bad source
+        first, which let the dependency list overrule the command line. The
+        re-review reproduced the consequence end-to-end: a jest project with
+        `@types/mocha` declared certified RED off zero executed tests, where
+        `main` refused.
+        """
         (tmp_path / "package.json").write_text(json.dumps(pkg),
                                                encoding="utf-8")
         accepts, reason = vc._npm_accepts_pass_with_no_tests(tmp_path)
-        assert accepts is False, f"{label}: {reason}"
-        assert "mocha" in reason, f"{label}: the reason must name the runner "\
-                                  f"that forced the verdict, got {reason!r}"
+        assert accepts is expected, f"{label}: {reason}"
+        assert "mocha" in reason or "jest" in reason, (
+            f"{label}: the reason must name the runner that decided it, got "
+            f"{reason!r}"
+        )
+
+    def test_a_package_json_with_a_BOM_is_READ_not_called_unreadable(
+        self, tmp_path
+    ):
+        """Finding 12: npm accepts a byte-order mark and `json.loads` of a
+        `utf-8`-decoded BOM raises, so the detector called such a project
+        unreadable and took the default.
+
+        The default happens to be SEND, so a BOM'd mocha project silently got
+        the flag — the original defect. This repo has already shipped one bug
+        from exactly this (`_defines_test_functions` reads `utf-8-sig` for the
+        same reason), which is why it is a regression test and not a nicety.
+        """
+        (tmp_path / "package.json").write_bytes(
+            b"\xef\xbb\xbf" + json.dumps({"scripts": {"test": "mocha"}}).encode()
+        )
+        accepts, reason = vc._npm_accepts_pass_with_no_tests(tmp_path)
+        assert accepts is False, f"a BOM must not hide the runner: {reason}"
+        assert "unreadable" not in reason, reason
 
     @pytest.mark.parametrize("label,content", [
         ("malformed", "{not json"),
@@ -4614,6 +4703,99 @@ class TestPassWithNoTestsIsPerRunner:
         assert "mocha" in out, (
             f"the reason must name the runner that forced the verdict:\n{out}"
         )
+
+    def test_a_mocha_project_is_not_certified_RED_AT_THE_REAL_CONSUMER(
+        self, tmp_path
+    ):
+        """AC-1, finally where AC-1 says it is.
+
+        The re-review found that AC-1 was ticked claiming "asserted at the real
+        consumer with real mocha, not against a parser model", and that no such
+        test existed: the implementing test built a bare directory with no git
+        repo and no checkpoint, called `npm test` with its own argv, and
+        asserted the detector's return value. Its other stated condition — "a
+        `main` carrying one standing unrelated failure" — was absent from the
+        fixture too.
+
+        This is the whole defect, end to end. The project runs real mocha. Its
+        default spec directory carries one standing failure that has nothing to
+        do with the branch. The branch's own new test PASSES, so the RED phase
+        must be REFUSED. With the flag injected, mocha consumes it along with
+        the positional behind it, falls back to `./test/`, hits the standing
+        failure, exits non-zero — and this leg reads non-zero as "the branch's
+        own tests fail as expected".
+        """
+        if shutil.which("npm") is None:
+            pytest.skip("npm is not installed; this probe needs the real runner")
+        repo = tmp_path / "repo-mocha-ac1"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.email", "probe@example.com")
+        _git(repo, "config", "user.name", "Probe")
+        _git(repo, "config", "commit.gpgsign", "false")
+        (repo / "package.json").write_text(
+            json.dumps({"name": "p", "version": "1.0.0", "private": True,
+                        "scripts": {"test": "mocha"}}),
+            encoding="utf-8")
+        # mocha's DEFAULT spec, carrying a failure unrelated to the branch.
+        (repo / "test").mkdir()
+        (repo / "test" / "standing.test.js").write_text(
+            'const assert = require("assert");\n'
+            'it("standing unrelated failure", function () {\n'
+            '  assert.strictEqual("STANDING", "FIXED");\n'
+            "});\n", encoding="utf-8")
+        (repo / "src").mkdir()
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+
+        timeout = _js_probe_timeout()
+        env = {**os.environ, "NODE_OPTIONS": "", "CI": "1", "NO_COLOR": "1"}
+        install = subprocess.run(
+            ["npm", "install", "--prefer-offline", "--no-audit", "--no-fund",
+             "--silent", "mocha@10.8.2"],
+            cwd=repo, capture_output=True, text=True, timeout=timeout, env=env)
+        if install.returncode != 0:
+            pytest.skip("mocha could not be installed:\n"
+                        + (install.stderr or install.stdout)[-300:])
+
+        wt = tmp_path / "issue-946-mochaac1"
+        _git(repo, "worktree", "add", "-q", "-b", "issue/ISSUE-946-mochaac1",
+             str(wt), "HEAD")
+        # The branch's own new test, and it PASSES — so the RED phase is not
+        # satisfied and the checkpoint must refuse.
+        (wt / "src").mkdir(exist_ok=True)
+        (wt / "src" / "feature.test.js").write_text(
+            'const assert = require("assert");\n'
+            'it("branch feature", function () {\n'
+            "  assert.strictEqual(1 + 1, 2);\n"
+            "});\n", encoding="utf-8")
+        # node_modules is gitignored in the worktree but the runner needs it;
+        # the real gate installs it, so symlink rather than re-download.
+        os.symlink(repo / "node_modules", wt / "node_modules")
+
+        r = _run_red_checkpoint(wt, "ISSUE-946")
+        out = (r.stdout or "") + (r.stderr or "")
+
+        # Fixture pins: this really is a mocha project, the flag really is
+        # withheld, and the standing failure really is reachable by the default
+        # spec — without all three the probe proves nothing.
+        accepts, reason = vc._npm_accepts_pass_with_no_tests(wt)
+        assert accepts is False, f"the fixture must be identified as mocha: {reason}"
+        assert "--passWithNoTests: withheld" in out, out
+        bare = subprocess.run(["npm", "test"], cwd=wt, capture_output=True,
+                              text=True, timeout=timeout, env=env)
+        assert bare.returncode != 0, (
+            "the fixture's default spec must carry a standing failure, or the "
+            "defect this test exists for cannot occur:\n"
+            + (bare.stdout + bare.stderr)[-400:]
+        )
+
+        assert r.returncode != 0, (
+            "the branch's own new test PASSES, so the RED phase must be "
+            f"refused — reporting PASS here is a RED certified off mocha's "
+            f"default spec, not off the branch:\n{out[-1200:]}"
+        )
+        assert "PASS: RED phase" not in out, out[-1200:]
 
     def test_a_jest_project_BEHIND_A_WRAPPER_still_gets_the_flag(self, tmp_path):
         """F1 from the review, at a real jest — the regression this rework
