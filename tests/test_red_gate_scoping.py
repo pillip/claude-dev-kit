@@ -3490,18 +3490,21 @@ class TestSeparatorIsANoOpOnOrdinaryInput:
         assert r.returncode == 0, f"the npm probe did not reach the runner:\n{out}"
         assert dump.exists(), out
         forwarded = [line for line in dump.read_text().split("\n") if line]
-        # ISSUE-122: `--passWithNoTests` is no longer unconditional. This
-        # fixture's `scripts.test` is a stub shell script that dumps its own
-        # argv, so it names no runner, and the dependency list names none
-        # either — the "runner not identified" case, where the flag is now
-        # WITHHELD. That is the narrower default of two imperfect ones:
-        # withholding exposes an unknown jest-like runner to a false RED only
-        # when the scope also matches nothing, while injecting exposed an
-        # unknown mocha-like runner unconditionally, which was the defect.
+        # ISSUE-122: `--passWithNoTests` is no longer unconditional, but this
+        # fixture still receives it. Its `scripts.test` is a stub shell script
+        # that dumps its own argv, so it names no runner and neither does the
+        # dependency list — the "runner not identified" case, which SENDS. The
+        # first version of ISSUE-122 withheld here and this expectation was
+        # edited to match; the review then measured that withholding false-REDs
+        # every jest project behind a wrapper, so the original expectation was
+        # right and is restored rather than defended.
         #
-        # The subject of this test is unchanged — it still pins the separator
-        # npm forwards and the `./`-prefixed scope that reaches the runner.
-        assert forwarded == ["./tests/feature.test.ts"], dump.read_text()
+        # The subject of this test is unchanged either way — it pins the
+        # separator npm forwards and the `./`-prefixed scope that reaches the
+        # runner.
+        assert forwarded == [
+            "--passWithNoTests", "./tests/feature.test.ts",
+        ], dump.read_text()
         # Stated separately from the equality above so that a reintroduced
         # second separator names itself in the failure message rather than
         # showing up as an opaque list mismatch.
@@ -4349,41 +4352,115 @@ class TestPassWithNoTestsIsPerRunner:
         ("indirect script, mocha devDep",
          {"scripts": {"test": "node ./r.js"},
           "devDependencies": {"mocha": "^10"}}, False),
-        ("unknown runner", {"scripts": {"test": "ava"}}, False),
-        ("no scripts at all", {"name": "x"}, False),
+        # F1 from the review of PR #176: every one of these is a REAL,
+        # common jest deployment in which neither `scripts.test` nor the
+        # project's own dependency list names jest. The first version withheld
+        # here, and withholding is the false-RED direction for jest — measured
+        # end-to-end below. The default is therefore SEND.
+        ("CRA wrapper",
+         {"scripts": {"test": "react-scripts test"},
+          "dependencies": {"react-scripts": "^5"}}, True),
+        ("craco wrapper",
+         {"scripts": {"test": "craco test"},
+          "devDependencies": {"@craco/craco": "^7"}}, True),
+        ("vue-cli wrapper",
+         {"scripts": {"test": "vue-cli-service test:unit"}}, True),
+        ("nx monorepo", {"scripts": {"test": "nx run-many -t test"}}, True),
+        ("turbo monorepo", {"scripts": {"test": "turbo run test"}}, True),
+        ("npm workspaces",
+         {"scripts": {"test": "npm run test --workspaces"}}, True),
+        ("unknown runner", {"scripts": {"test": "ava"}}, True),
+        ("no scripts at all", {"name": "x"}, True),
+        # A mocha project is identified from EITHER source, including through
+        # the packages that only ever accompany mocha. That direction is the
+        # one worth being generous in: it is the only population this issue set
+        # out to fix.
+        ("karma-mocha dep",
+         {"scripts": {"test": "npm run t"},
+          "devDependencies": {"karma-mocha": "^2"}}, False),
+        ("mochawesome dep",
+         {"scripts": {"test": "npm run t"},
+          "devDependencies": {"mochawesome": "^7"}}, False),
+        ("nyc mocha", {"scripts": {"test": "nyc mocha"}}, False),
+        # Expo's default template names jest directly; `jest-expo` alone with an
+        # indirect script is the shape that needs the substring match.
+        ("expo default", {"scripts": {"test": "jest --watchAll"}}, True),
+        ("jest-expo only",
+         {"scripts": {"test": "npm run t"},
+          "devDependencies": {"jest-expo": "^51"}}, True),
     ])
     def test_the_detector_resolves_each_shape(self, tmp_path, label, pkg,
                                               expected):
         """An indirect script names no runner while the dependency list still
         does, which is why the detector falls through to dependencies rather
-        than giving up on `scripts.test`."""
+        than giving up on `scripts.test`.
+
+        The False rows are the whole point of the feature; the True rows are
+        mostly the DEFAULT, and the default is where the review found the
+        regression."""
         (tmp_path / "package.json").write_text(json.dumps(pkg), encoding="utf-8")
         accepts, reason = vc._npm_accepts_pass_with_no_tests(tmp_path)
         assert accepts is expected, f"{label}: {reason}"
         assert reason, "the reason is echoed into the gate output — never empty"
 
-    def test_a_project_declaring_both_resolves_to_WITHHELD(self, tmp_path):
+    @pytest.mark.parametrize("label,pkg", [
+        # The shape the first version DID resolve correctly, and the only one
+        # its test covered.
+        ("indirect script",
+         {"scripts": {"test": "node ./r.js"},
+          "devDependencies": {"jest": "^29", "mocha": "^10"}}),
+        # F5 from the review: the first version's docstring stated this rule
+        # while the code short-circuited on `scripts.test` and returned SEND.
+        # One fixture shape cannot see that — this is the counterexample.
+        ("scripts.test names the GOOD one",
+         {"scripts": {"test": "jest"},
+          "devDependencies": {"jest": "^29", "mocha": "^10"}}),
+        ("scripts.test names the BAD one",
+         {"scripts": {"test": "mocha"},
+          "devDependencies": {"jest": "^29", "mocha": "^10"}}),
+        ("chained in one script", {"scripts": {"test": "jest && mocha"}}),
+    ])
+    def test_a_project_declaring_both_resolves_to_WITHHELD(self, tmp_path,
+                                                           label, pkg):
         """Ambiguity resolves toward withholding, and that direction is a
         measurement rather than a preference: mocha's breakage is
         unconditional, while jest's and vitest's exposure additionally
-        requires the scope to match nothing."""
-        (tmp_path / "package.json").write_text(
-            json.dumps({"scripts": {"test": "node ./r.js"},
-                        "devDependencies": {"jest": "^29", "mocha": "^10"}}),
-            encoding="utf-8")
-        accepts, reason = vc._npm_accepts_pass_with_no_tests(tmp_path)
-        assert accepts is False
-        assert "mocha" in reason
+        requires the scope to match nothing.
 
-    def test_an_unreadable_package_json_withholds_rather_than_raising(
-        self, tmp_path
+        Every BAD source is consulted before any good one, so the verdict does
+        not depend on WHICH source names which — that independence is the fix,
+        and parametrising over the four combinations is what pins it."""
+        (tmp_path / "package.json").write_text(json.dumps(pkg),
+                                               encoding="utf-8")
+        accepts, reason = vc._npm_accepts_pass_with_no_tests(tmp_path)
+        assert accepts is False, f"{label}: {reason}"
+        assert "mocha" in reason, f"{label}: the reason must name the runner "\
+                                  f"that forced the verdict, got {reason!r}"
+
+    @pytest.mark.parametrize("label,content", [
+        ("malformed", "{not json"),
+        ("not an object", "[1, 2, 3]"),
+        ("null", "null"),
+    ])
+    def test_an_unusable_package_json_takes_the_DEFAULT_not_a_traceback(
+        self, tmp_path, label, content
     ):
         """The detector runs inside a blocking gate, so a malformed
-        `package.json` must not take the phase down with a traceback."""
-        (tmp_path / "package.json").write_text("{not json", encoding="utf-8")
+        `package.json` must not take the phase down with a traceback.
+
+        It resolves to the same default as "no runner named", for the same
+        reason: an unreadable file is a project the detector knows nothing
+        about, and the measured risk of knowing nothing is jest behind a
+        wrapper. The reason still says which case it was, so the two are
+        distinguishable in the gate output even though the verdict matches."""
+        (tmp_path / "package.json").write_text(content, encoding="utf-8")
         accepts, reason = vc._npm_accepts_pass_with_no_tests(tmp_path)
-        assert accepts is False
-        assert "unreadable" in reason
+        assert accepts is True, f"{label}: {reason}"
+        assert "flag sent" in reason, f"{label}: {reason}"
+        assert "not identified from scripts.test" not in reason, (
+            f"{label}: an unusable package.json must not be reported as if the "
+            f"detector had read it and found nothing, got {reason!r}"
+        )
 
     # ── the real consumer, with a real runner ───────────────────────
 
@@ -4492,6 +4569,136 @@ class TestPassWithNoTestsIsPerRunner:
         assert "no test files found" in combined.lower(), (
             "the old argv must be shown to execute nothing, or this test is "
             "not measuring the defect:\n" + combined[-400:]
+        )
+
+    def test_the_GATE_sends_NO_flag_when_the_detector_says_to(self, tmp_path):
+        """F2 from the review: the WITHHOLD half of the wiring was unpinned.
+
+        Mutation found it — restoring `flag_args = ["--passWithNoTests"]`, i.e.
+        the whole original defect, left every test in this class green. The
+        detector tests assert the verdict, the real-runner tests call `npm test`
+        with their own argv, and the only pin on the gate's argv was the SEND
+        direction next door. So the one thing ISSUE-122 exists to prevent — a
+        mocha project receiving the flag from the GATE — was asserted nowhere.
+
+        Same mechanism as its SEND twin: the project's `test` script dumps its
+        own `"$@"` and the dump is read back. The only difference between the
+        two fixtures is that this one declares mocha.
+        """
+        if shutil.which("npm") is None:
+            pytest.skip("npm is not installed; this probe needs the real runner")
+        dump = tmp_path / "argv.txt"
+        wt = _npm_probe_worktree(tmp_path, "945", "npmnoflag", "PLACEHOLDER")
+        script = _runner_script(wt, f'printf "%s\\n" "$@" > {dump}\nexit 1\n')
+        (wt / "package.json").write_text(
+            '{"name": "p", "version": "1.0.0", "scripts": {"test": "%s"},'
+            ' "devDependencies": {"mocha": "^10"}}' % script
+        )
+        _git(wt, "add", "-A")
+        _git(wt, "commit", "-q", "-m", "chore: declare mocha")
+        r = _run_red_checkpoint(wt, "ISSUE-945")
+        out = (r.stdout or "") + (r.stderr or "")
+        assert dump.exists(), out
+        forwarded = [line for line in dump.read_text().split("\n") if line]
+        assert forwarded == ["./tests/feature.test.ts"], (
+            "a mocha project must receive the scope and nothing else — the "
+            f"flag destroys the scope on mocha:\n{dump.read_text()}"
+        )
+        assert "--passWithNoTests" not in forwarded, dump.read_text()
+        # The withheld half of the decision line was also unpinned; only
+        # "sent" was asserted anywhere.
+        assert "--passWithNoTests: withheld" in out, (
+            "the gate must say WHY it withheld the flag, so a reader can see "
+            f"the decision rather than infer it:\n{out}"
+        )
+        assert "mocha" in out, (
+            f"the reason must name the runner that forced the verdict:\n{out}"
+        )
+
+    def test_a_jest_project_BEHIND_A_WRAPPER_still_gets_the_flag(self, tmp_path):
+        """F1 from the review, at a real jest — the regression this rework
+        exists to undo.
+
+        The detector reads `package.json`, so it cannot see jest when the test
+        script runs it indirectly. That is not an exotic shape: it is
+        `react-scripts test`, `craco test`, `vue-cli-service test:unit`,
+        `nx run-many -t test`, `turbo run test` and `npm run test --workspaces`
+        — every one of them a jest project whose `scripts.test` and own
+        dependency list name no runner at all.
+
+        The first version of ISSUE-122 withheld the flag there. Measured
+        consequence, which is the opposite of the intent: jest exits 1 on a
+        scope that matches nothing, this leg has `no_run_codes = ()`, so the
+        gate CERTIFIES RED off a run that executed zero tests — where `main`,
+        injecting unconditionally, correctly refused. The fix is the default,
+        and this pins it at the runner rather than at the detector.
+
+        The wrapper here is a shell script that `exec`s the real jest binary,
+        with nothing in `package.json` naming it — the minimum faithful model of
+        that whole family.
+        """
+        if shutil.which("npm") is None:
+            pytest.skip("npm is not installed; this probe needs the real runner")
+        project = tmp_path / "proj"
+        (project / "src").mkdir(parents=True)
+        (project / "package.json").write_text(
+            json.dumps({"name": "p", "private": True, "version": "0.0.0",
+                        "scripts": {"test": "./wrapper.sh"},
+                        "jest": {"testMatch": ["**/__tests__/**/*.js"]}}),
+            encoding="utf-8")
+        wrapper = project / "wrapper.sh"
+        wrapper.write_text(
+            '#!/usr/bin/env bash\nexec ./node_modules/.bin/jest "$@"\n',
+            encoding="utf-8")
+        wrapper.chmod(0o755)
+        (project / "src" / "notcollected.js").write_text(
+            "it('x', function () {});\n", encoding="utf-8")
+        timeout = _js_probe_timeout()
+        env = {**os.environ, "NODE_OPTIONS": "", "CI": "1", "NO_COLOR": "1"}
+        install = subprocess.run(
+            ["npm", "install", "--prefer-offline", "--no-audit", "--no-fund",
+             "--silent", "--no-save", "jest@29.7.0"],
+            cwd=project, capture_output=True, text=True, timeout=timeout,
+            env=env)
+        if install.returncode != 0:
+            pytest.skip("jest could not be installed:\n"
+                        + (install.stderr or install.stdout)[-300:])
+
+        # Fixture pin: this really is the unidentified case, and it really is
+        # jest doing the work. Without both, the test proves nothing.
+        pkg = json.loads((project / "package.json").read_text(encoding="utf-8"))
+        assert "jest" not in json.dumps(pkg.get("devDependencies", {})), (
+            "npm must not have recorded jest as a dependency, or the fixture "
+            "stops modelling the wrapper case"
+        )
+        assert pkg["scripts"]["test"] == "./wrapper.sh"
+        assert (project / "node_modules" / ".bin" / "jest").exists()
+
+        accepts, reason = vc._npm_accepts_pass_with_no_tests(project)
+        assert accepts is True, (
+            "a jest project behind a wrapper must still be sent the flag — "
+            f"withholding here is the false-RED direction: {reason}"
+        )
+        assert "not identified" in reason, (
+            f"this fixture must reach the DEFAULT branch, not a named one: "
+            f"{reason}"
+        )
+
+        def run(argv):
+            return subprocess.run(["npm", "test", "--", *argv], cwd=project,
+                                  capture_output=True, text=True,
+                                  timeout=timeout, env=env)
+
+        scoped = "./src/notcollected.js"
+        without_flag = run([scoped])
+        assert without_flag.returncode != 0, (
+            "the premise of F1: withheld, a jest no-match exits non-zero, which "
+            "this leg reads as a genuine RED off zero executed tests"
+        )
+        with_flag = run(["--passWithNoTests", scoped])
+        assert with_flag.returncode == 0, (
+            "sent, the same no-match must exit 0 so the RED phase refuses:\n"
+            + (with_flag.stdout + with_flag.stderr)[-400:]
         )
 
     def test_a_jest_project_still_gets_the_flag_it_needs(self, tmp_path):
