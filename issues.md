@@ -8314,17 +8314,20 @@ checkout is.
 - [x] Given `.gitignore` lists `.env.local`, the file exists in the main checkout, and `.worktreeinclude` lists it, when `worktree.sh create issue/X` runs, then the new worktree contains a byte-identical `.env.local` and stdout is exactly the worktree path with nothing else on it.
 - [x] Given `.worktreeinclude` lists a nested entry such as `config/secrets.json`, when create runs, then the file is copied with its directory created.
 - [x] Given `.worktreeinclude` matches a tracked file, or a file that is untracked but not gitignored, when create runs, then neither is copied and no error is raised.
-- [x] Given the matched file already exists in the worktree, when create runs, then it is left untouched. **ANSWERED BY MEASUREMENT, NOT BY A GUARD — the state is unreachable.** An admitted path is matched AND gitignored, hence untracked; `git worktree add` materialises tracked content only; and `cmd_create` returns early when the directory exists. Measured: `ls-files -o -i` returns FILES even for a directory pattern (`cfg/` -> `cfg/a.txt`), so a pre-existing tracked directory cannot collide either. A guard WAS written; mutation showed removing it changed no test; checking why showed the state cannot occur, so it was removed rather than kept as dead code under a vacuous test. `test_an_admitted_path_cannot_already_exist_so_no_guard_is_needed` pins the premise, and `test_the_second_create_returns_early_without_copying` pins what this scenario actually exercises.
+- [x] Given the matched file already exists in the worktree, when create runs, then it is left untouched. **GUARDED, destination-side.** The first version answered this with an argument instead — that an admitted path is matched AND gitignored, hence untracked, so it cannot already be in the worktree — and deleted the guard. The argument evaluates "untracked" in the ROOT checkout and concludes about the DESTINATION worktree, which is checked out at a different branch where the same path CAN be tracked; the review built the collision and the copy overwrote branch-tracked content with the developer's local file, staged for commit. Pinned by `test_a_path_the_BRANCH_tracks_is_not_overwritten` (the collision) and `test_the_admitted_set_and_the_worktrees_own_content_are_disjoint` (the ordinary case, where no refusal fires). The superseded measurement — `ls-files -o -i` returns files rather than directories for a directory pattern — is also not universally true: at a nested-repository boundary it emits `vendor/sub/` with a trailing slash, which is now reported as "not a regular file" rather than dropped silently.
 - [x] Given a copy fails (unreadable source, unwritable target), when create runs, then a warning goes to stderr and worktree creation still succeeds.
 - [x] Given no `.worktreeinclude` exists, when create runs, then behaviour is identical to today and every existing test in `tests/test_worktree.py` passes unchanged.
 
 #### Implementation Notes
-- Intersect `git ls-files -o -i --exclude-from=<root>/.worktreeinclude` with
-  `git ls-files -o -i --exclude-standard`, both run in the main checkout. This
-  was executed against a scratch repo (see the quote block above) and produces
-  exactly the admission set the acceptance criteria describe — `-o` already
-  excludes tracked files, and the intersection is what excludes
-  matched-but-not-ignored ones.
+- Intersect `git ls-files -o -i --exclude-from=<root>/.worktreeinclude` with the
+  project's ignore rules. `-o` already excludes tracked files, and the
+  intersection is what excludes matched-but-not-ignored ones. **The second
+  listing is NOT how the intersection is taken.** Materialising the whole
+  ignored set and testing membership per candidate is quadratic — measured at 4x
+  per doubling, ~2.5 hours at `node_modules` scale — whichever way the
+  membership test is written. `git check-ignore -z --stdin` answers the same
+  question about the candidate set in one subprocess, and the destination's
+  rules need a second call there anyway.
 - **The stdout contract is load-bearing.** Callers do
   `WT="$(bash scripts/wt_setup.sh …)"`, so stdout must stay the worktree path
   only. Every copy log line goes to **stderr** as
@@ -8405,7 +8408,84 @@ the wrong reason. It now asserts WHICH check fired: the root-side AND is the
 designed exclusion and rejects silently, the destination check is a refusal and
 names itself.
 
-**Two of this PR body's own attack points, answered by measurement rather than
+#### Second rework — 2026-12-24, after the re-review of PR #175
+
+The re-review confirmed all three Criticals were genuinely closed — it killed a
+mutant for each — and then rejected the fix for the first one.
+
+**Finding 1 (High) — the F1 fix traded a silent skip for an unusable runtime.**
+The bash `case` over a newline-bracketed string is correct and QUADRATIC: bash
+rebuilds and rescans that string once per candidate. Measured end-to-end, 4x per
+doubling — 1000 paths 8.9s, 2000 22.7s, 4000 71.0s — extrapolating to ~6 min at
+20k files and ~2.5 hours at 100k. `wt_setup.sh` is on `/implement`'s critical
+path via `WT="$(...)"`, so the caller blocks, and the README justified the log
+cap by saying the feature runs "at `node_modules/` scale" — a scale at which the
+code could not finish. Same defect as the first version, different mechanism.
+
+Both intersections are now `git check-ignore -z --stdin`, which answers about
+the candidate set in ONE subprocess regardless of how many files the project
+ignores. Re-measured end to end on the same shape: 1000 → 6.43s, 2000 → 12.82s,
+4000 → 25.82s, 20000 → 135.43s. Linear, and at 4000 files 2.75x faster in
+absolute terms. The remaining cost is `cp` itself, which is stated in the README
+rather than left to be discovered.
+
+The destination answer is matched to each file by walking the two NUL streams in
+**lockstep** — `check-ignore` emits matches in input order (measured), so its
+output is a subsequence of its input. No membership test, and no pattern file,
+which a path containing a newline could not appear in anyway. If the ordering
+assumption ever broke, a dest-ignored path would read as not-ignored and be
+REFUSED, so the failure direction is to copy nothing; a leftover check after the
+loop reports a desynchronisation rather than leaving it silent.
+
+**Finding 2 (Medium) — the silent non-action was still live** on
+`[ -f "$root/$rel" ] || continue`: a dangling source symlink, or a directory
+entry `ls-files` emits whole at a nested-repository boundary, was dropped with
+no warning, no skip count and no line of any kind. That also refuted the
+measurement recorded in AC-4 ("`ls-files -o -i` returns FILES even for a
+directory pattern"). Now reported by name, and the rule has no exceptions: if
+`.worktreeinclude` names it and it does not arrive, a line says which file and
+why. Silence means the file arrived.
+
+**Finding 3 (Medium) — the quoted-path refusal blocked resolvable files and
+blamed the wrong cause.** git C-quotes on `"` and `\` as well as control codes,
+so `back\slash.env` and `qu"ote.env` — both perfectly resolvable — were refused
+and told they "contain a character this copier cannot resolve". That is this
+repo's own lesson about one sentence covering two causes, violated in the commit
+that applied it. Reading with `-z` removes the class instead of diagnosing it:
+paths arrive raw, so all three are now copied, including the newline one (a glob
+or a directory pattern CAN gitignore such a path, measured).
+
+**Finding 4 (Medium) — the log cap had no assertion anywhere**, so deleting it
+and setting it to 1 both survived mutation. Pinned on both sides of its
+boundary now: exactly `_WTI_LOG_CAP` per-file lines plus a total stating how
+many were not listed, and at exactly the cap, no total at all.
+
+**Finding 8 (Low, reported as latent) — `|| dest_ignored=""` made a FAILED
+oracle indistinguishable from "nothing is ignored"**, and the latter refuses
+every declared file with a sentence the code never verified. Closed by exit
+code rather than by an argument about reachability: 1 means "none matched" and
+is not an error, >=2 is. The first attempt at this test failed `check-ignore`
+everywhere, so the root guard returned before the destination guard was reached
+and deleting the destination guard SURVIVED; the shim now keys on its own
+working directory so each call site fails alone.
+
+**Findings 5, 6, 7** — `dirname -- "$rel"` (a leading-dash path leaked
+`dirname: illegal option` to the caller and lost nested files); AC-4 and a test
+name still claimed the overwrite guard had been removed as unreachable, 150
+lines above the test that builds the collision; the README's three-refusal table
+had no header or delimiter row so it rendered as literal pipes, and "Two bounds"
+sat above three bullets.
+
+**Mutation: 15 of 15 killed.** One survivor was removed from the harness as
+EQUIVALENT rather than chased: weakening the lockstep comparison to a prefix
+match cannot change any outcome, because `check-ignore` preserves input order,
+so `pending` is never positioned before `rel` — and a prefix of `rel` sorts
+strictly before it. Nothing can reach the difference.
+
+**Superseded by the above:** the first rework's note that a newline in a
+filename is "refused by name" (it is now copied), and its count of 12 of 12.
+
+**Two of PR #175's own attack points, answered by measurement rather than
 handed on.** (a) `case` normally globs on its pattern side, which would admit a
 file through another path's line — it does not here, because the expansion is
 quoted inside the pattern, and `?.env` matched-but-not-ignored beside an ignored
@@ -8415,7 +8495,8 @@ so the SIGPIPE skip was deterministic, not flaky. A third was found while
 measuring (a): `quotePath=false` does not stop git C-quoting a CONTROL character,
 so a newline in a filename still arrives as `"we\nird.env"` and would have been
 dropped by `[ -f ]` SILENTLY. Refused by name instead — this loop reads one path
-per line and cannot represent that name at all. **Mutation now 12 of 12.**
+per line and cannot represent that name at all. (Both of those last two
+sentences were themselves wrong, and the second rework above corrects them.)
 
 **One fixture premise was wrong and is corrected:** the helper did not commit
 `.gitignore`, which is a legitimate state in which the destination cannot know a

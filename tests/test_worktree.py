@@ -768,21 +768,21 @@ class TestWorktreeInclude:
             f"matched-AND-ignored comparison let it through:\n{result.stderr}"
         )
 
-    def test_an_admitted_path_cannot_already_exist_so_no_guard_is_needed(
+    def test_the_admitted_set_and_the_worktrees_own_content_are_disjoint(
         self, git_repo
     ):
-        """AC-4, answered by measurement instead of by a guard.
+        """The ordinary case behind AC-4: nothing admitted collides with what
+        the fresh worktree already has, so no refusal fires and both files are
+        present for the usual reasons.
 
-        AC-4 asked what happens when an admitted file already exists in the
-        worktree. It cannot: an admitted path is matched AND gitignored, hence
-        untracked; `git worktree add` materialises tracked content only; and
-        `cmd_create` returns early when the directory exists. A guard was
-        written for it, mutation showed removing it changed no test, and
-        checking why showed the state is unreachable — so the guard was removed
-        rather than left as dead code with a vacuous test over it.
-
-        This pins the premise, not the guard: the admitted set and the
-        worktree's pre-existing content are disjoint.
+        This test used to be called
+        `test_an_admitted_path_cannot_already_exist_so_no_guard_is_needed` and
+        its docstring said the guard had been removed as unreachable. That was
+        wrong — the second review built the collision from a branch that TRACKS
+        the admitted path (see
+        `test_a_path_the_BRANCH_tracks_is_not_overwritten` below), and the guard
+        is present. The name and the claim are corrected here rather than left
+        contradicting the code 150 lines away.
         """
         repo = self._repo(
             git_repo,
@@ -1071,27 +1071,30 @@ class TestWorktreeInclude:
                 f"{name} was skipped:\n{result.stderr}"
             )
 
-    def test_a_newline_in_a_filename_is_refused_by_name_not_skipped_silently(
-        self, git_repo
-    ):
-        """The residual of F6's fix, measured rather than assumed.
+    def test_a_filename_git_would_QUOTE_is_copied_not_refused(self, git_repo):
+        """The second review's finding, and a correction of this file's own
+        previous test.
 
-        `core.quotePath=false` stops git quoting NON-ASCII names, but a CONTROL
-        character is C-quoted regardless: the path arrives as the literal 13
-        characters `"we\\nird.env"`. That resolves to nothing on disk, so the
-        `[ -f ]` guard would drop it SILENTLY — the exact shape of the defect
-        this rework exists to remove, since F1 was invisible precisely because
-        a non-copy had no channel.
+        An earlier version read the listings line by line, so git's C-quoting
+        mattered: `core.quotePath=false` stops git quoting NON-ASCII names, but
+        `"`, `\\` and any control character are quoted regardless. That version
+        refused every quoted path with a message blaming a control character —
+        so `back\\slash.env` and `qu"ote.env`, which resolve perfectly on disk,
+        were refused AND told the opposite of the truth.
 
-        The direction also matters: this fails CLOSED. The declared file is not
-        copied, and the operator is told which path and why, rather than
-        discovering an unconfigured worktree later.
+        Reading with `-z` removes the class rather than diagnosing it: paths
+        arrive raw, so there is nothing to unquote and no name this copier
+        cannot handle. A newline is included deliberately — measured, a glob or
+        a directory pattern CAN gitignore such a path, so it does reach the
+        loop, and `.gitignore`'s own line format is the only thing that cannot
+        name it exactly.
         """
         repo = self._repo(
             git_repo,
             gitignore="*.env\n.worktrees/\n",
             include="*.env\n",
-            files={"plain.env": "Y=2\n"},
+            files={"plain.env": "Y=2\n", 'qu"ote.env': "Q=1\n",
+                   "back\\slash.env": "B=1\n"},
         )
         weird = os.path.join(repo, "we\nird.env")
         with open(weird, "w", encoding="utf-8") as h:
@@ -1099,13 +1102,15 @@ class TestWorktreeInclude:
         result = _run(["create", "issue/X"], repo)
         assert result.returncode == 0, "creation must still succeed"
         wt = result.stdout.strip()
-        assert os.path.isfile(os.path.join(wt, "plain.env")), (
-            "the ordinary neighbour must still be copied — one unrepresentable "
-            f"name must not take the whole set down:\n{result.stderr}"
-        )
-        assert not os.path.exists(os.path.join(wt, "we\nird.env"))
-        assert "git quoted this path" in result.stderr, (
-            f"the refusal must name itself:\n{result.stderr}"
+        for name in ("plain.env", 'qu"ote.env', "back\\slash.env",
+                     "we\nird.env"):
+            assert os.path.isfile(os.path.join(wt, name)), (
+                f"{name!r} is declared, gitignored and resolvable — it must be "
+                f"copied:\n{result.stderr}"
+            )
+        assert "cannot resolve" not in result.stderr, (
+            "no path here is unresolvable; a message saying so would be the "
+            f"wrong diagnosis:\n{result.stderr}"
         )
 
     def test_a_glob_metacharacter_in_a_filename_is_matched_LITERALLY(
@@ -1144,6 +1149,302 @@ class TestWorktreeInclude:
         # here would mean the root test matched when it must not.
         assert "does not gitignore it" not in result.stderr, (
             f"rejected by the wrong check:\n{result.stderr}"
+        )
+
+    # ── the second review's findings ───────────────────────────────
+
+    def test_the_set_work_does_not_grow_QUADRATICALLY(self, git_repo, tmp_path):
+        """Finding 1, the one that made the feature unusable at its own
+        documented scale.
+
+        The first version's membership test was a pipe that silently dropped
+        files; the fix replaced it with a bash `case` over a newline-bracketed
+        string, which is correct and QUADRATIC — bash rebuilds and rescans that
+        string once per candidate. Measured end-to-end, 4x per doubling:
+        1000 paths 8.9s, 2000 22.7s, 4000 71.0s, extrapolating to ~2.5 hours at
+        `node_modules` scale. `wt_setup.sh` is on `/implement`'s critical path
+        via `WT="$(...)"`, so the caller blocks on it, and the README documents
+        the feature AT that scale.
+
+        The discriminator is a RATIO rather than a ceiling, so it does not
+        depend on how fast the machine is. The fixture makes every admitted
+        path already exist at the destination, so no `cp` or `mkdir` runs and
+        the wall clock is almost entirely set work; 8x the input then separates
+        the two implementations cleanly. Measured three times each on the
+        development machine:
+
+            quadratic  9.1x  8.9x  9.1x
+            linear     5.2x  5.4x  5.5x
+
+        The linear figure is under 8x because `git worktree add` is a fixed cost
+        that dominates at N=200. The threshold sits at 7.0, roughly a quarter
+        clear of both sides.
+        """
+        import time
+
+        def build(name, n):
+            repo = str(tmp_path / name)
+            os.makedirs(repo)
+            subprocess.run(["git", "init", repo], check=True,
+                           capture_output=True)
+            for k, v in (("user.email", "t@t.com"), ("user.name", "T")):
+                subprocess.run(["git", "-C", repo, "config", k, v], check=True,
+                               capture_output=True)
+            with open(os.path.join(repo, ".gitignore"), "w",
+                      encoding="utf-8") as h:
+                h.write("envs/\n.worktrees/\n")
+            with open(os.path.join(repo, "seed.txt"), "w",
+                      encoding="utf-8") as h:
+                h.write("seed\n")
+            subprocess.run(["git", "-C", repo, "add", ".gitignore", "seed.txt"],
+                           check=True, capture_output=True)
+            subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "init"],
+                           check=True, capture_output=True)
+            subprocess.run(["git", "-C", repo, "checkout", "-q", "-b", "feat"],
+                           check=True, capture_output=True)
+            envs = os.path.join(repo, "envs")
+            os.makedirs(envs, exist_ok=True)
+            for i in range(n):
+                with open(os.path.join(envs, f"e{i:06d}.env"), "w",
+                          encoding="utf-8") as h:
+                    h.write("TRACKED\n")
+            subprocess.run(["git", "-C", repo, "add", "-f", "envs"], check=True,
+                           capture_output=True)
+            subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "track"],
+                           check=True, capture_output=True)
+            subprocess.run(["git", "-C", repo, "checkout", "-q", "-"],
+                           check=True, capture_output=True)
+            os.makedirs(envs, exist_ok=True)
+            for i in range(n):
+                with open(os.path.join(envs, f"e{i:06d}.env"), "w",
+                          encoding="utf-8") as h:
+                    h.write("LOCAL\n")
+            with open(os.path.join(repo, ".worktreeinclude"), "w",
+                      encoding="utf-8") as h:
+                h.write("envs/\n")
+            return repo
+
+        def elapsed(repo):
+            start = time.monotonic()
+            result = _run(["create", "feat"], repo)
+            taken = time.monotonic() - start
+            assert result.returncode == 0, result.stderr
+            # Fixture pin: this must be the no-copy shape, or the measurement
+            # is of `cp` rather than of the set work.
+            assert "worktree.sh: copied " not in result.stderr, (
+                "the fixture is supposed to make every admitted path already "
+                f"present at the destination:\n{result.stderr[:400]}"
+            )
+            assert "the worktree already has it" in result.stderr
+            return taken
+
+        small = elapsed(build("perf_small", 200))
+        large = elapsed(build("perf_large", 1600))
+        ratio = large / max(small, 0.01)
+        assert ratio < 7.0, (
+            f"8x the input cost {ratio:.1f}x the time ({small:.2f}s -> "
+            f"{large:.2f}s). Quadratic membership measures ~9x here and linear "
+            f"~5.4x, so this is the growth curve that made `create` take "
+            f"minutes to hours at node_modules scale"
+        )
+
+    def test_the_ignored_set_is_never_materialised_in_the_shell(self):
+        """Finding 1, structurally — the ratio test above separates the two
+        implementations but has only a ~25% margin, so the mechanism is pinned
+        as well as the timing.
+
+        What made the previous version quadratic was holding the project's
+        entire ignored-file list in a shell variable and rescanning it per
+        candidate. Both intersections are now `git check-ignore -z --stdin`,
+        which takes the candidate set on stdin and answers in one subprocess
+        regardless of size.
+        """
+        with open(SCRIPT, encoding="utf-8") as handle:
+            src = handle.read()
+        start = src.index("copy_worktree_includes() {")
+        end = src.index("\ncmd_create() {", start)
+        body = src[start:end]
+        assert "--exclude-standard" not in body, (
+            "the whole ignored set is being listed again — that is the list "
+            "whose per-candidate rescan was quadratic; ask `check-ignore` "
+            "about the candidates instead"
+        )
+        assert body.count("check-ignore -z --stdin") == 2, (
+            "both intersections — this checkout's ignore rules and the "
+            "destination branch's — must be answered by one `check-ignore` "
+            "each, not by a membership test per file"
+        )
+        assert "grep -q" not in body, (
+            "a `grep -q` in a pipe is how the first version silently dropped "
+            "admitted files past the pipe buffer (SIGPIPE + pipefail)"
+        )
+
+    def test_a_declared_file_that_is_not_a_regular_file_SAYS_SO(self, git_repo):
+        """Finding 2: the silent non-action this whole rework exists to remove
+        was still live on one path.
+
+        `[ -f "$root/$rel" ] || continue` dropped a declared, matched,
+        gitignored entry with no warning, no skip count and no line of any
+        kind. Two ordinary shapes reach it — a dangling symlink (an `.env.local`
+        pointing at a shared secrets file that is not currently exported) and a
+        directory entry that `ls-files` emits whole at a nested-repository
+        boundary. The rule now has no exceptions: if `.worktreeinclude` names it
+        and it does not arrive, a line says which file and why.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="*.env\n.worktrees/\n",
+            include="*.env\n",
+            files={"plain.env": "Y=2\n"},
+        )
+        os.symlink(os.path.join(repo, "nonexistent-target"),
+                   os.path.join(repo, "dangling.env"))
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0, "creation must still succeed"
+        wt = result.stdout.strip()
+        assert os.path.isfile(os.path.join(wt, "plain.env")), result.stderr
+        assert not os.path.exists(os.path.join(wt, "dangling.env"))
+        assert "dangling.env is not a regular file" in result.stderr, (
+            "a declared file that did not arrive must name itself — silence is "
+            f"what made the first version's defects invisible:\n{result.stderr}"
+        )
+        assert "1 declared file(s) not copied" in result.stderr
+
+    def test_the_per_file_log_is_capped_and_the_total_is_reported(
+        self, git_repo
+    ):
+        """Finding 4: the cap the README and the PR body both advertise had no
+        assertion anywhere, so deleting it and setting it to 1 BOTH survived
+        mutation.
+
+        The cap exists because at `node_modules` scale one line per file floods
+        the caller's stderr. What has to hold is both halves: at most
+        `_WTI_LOG_CAP` per-file lines, and a total afterwards that accounts for
+        the ones not listed — a cap that silently drops the remainder would be
+        the same silence this rework removes.
+        """
+        cap = 20
+        n = cap + 7
+        repo = self._repo(
+            git_repo,
+            gitignore="envs/\n.worktrees/\n",
+            include="envs/\n",
+            files={f"envs/e{i:02d}.env": f"K={i}\n" for i in range(n)},
+        )
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        for i in range(n):
+            assert os.path.isfile(os.path.join(wt, "envs", f"e{i:02d}.env")), (
+                f"e{i:02d}.env was not copied:\n{result.stderr}"
+            )
+        listed = [ln for ln in result.stderr.splitlines()
+                  if ln.startswith("worktree.sh: copied envs/")]
+        assert len(listed) == cap, (
+            f"expected exactly {cap} per-file lines for {n} copies, got "
+            f"{len(listed)}"
+        )
+        assert f"copied {n} file(s) total" in result.stderr, (
+            f"the total must account for all {n}:\n{result.stderr}"
+        )
+        assert f"({n - cap} more not listed)" in result.stderr, (
+            "the count NOT listed must be stated, or the cap is a silent drop:"
+            f"\n{result.stderr}"
+        )
+
+    def test_at_the_cap_exactly_no_total_line_is_added(self, git_repo):
+        """The other side of the cap's boundary: with exactly `_WTI_LOG_CAP`
+        copies every file is already named, so a "N more not listed" line would
+        be false. Pinned because an off-by-one here is invisible in the test
+        above — `>=` and `>` both pass it.
+        """
+        cap = 20
+        repo = self._repo(
+            git_repo,
+            gitignore="envs/\n.worktrees/\n",
+            include="envs/\n",
+            files={f"envs/e{i:02d}.env": f"K={i}\n" for i in range(cap)},
+        )
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        listed = [ln for ln in result.stderr.splitlines()
+                  if ln.startswith("worktree.sh: copied envs/")]
+        assert len(listed) == cap
+        assert "not listed" not in result.stderr, (
+            f"every file was named; nothing is unlisted:\n{result.stderr}"
+        )
+        assert "file(s) total" not in result.stderr
+
+    @pytest.mark.parametrize("where,marker", [
+        ("root", "this checkout could not be asked"),
+        ("worktree", "the new worktree could not be asked"),
+    ])
+    def test_an_ignore_oracle_that_FAILS_is_not_read_as_an_empty_set(
+        self, git_repo, tmp_path, where, marker
+    ):
+        """Finding 8: `|| dest_ignored=""` collapsed "the call failed" into
+        "nothing is ignored", and the consequence of the latter is to refuse
+        every declared file with a sentence the code never verified — "the
+        worktree's branch does not gitignore it".
+
+        The reviewer could not reach the fatal from real `ls-files` output and
+        labelled it latent. It is closed by distinguishing the exit codes rather
+        than by arguing about reachability: `check-ignore` exits 1 when nothing
+        matched, which is not an error, and >=2 on a fatal, which is. The branch
+        is driven through a `git` shim on PATH — the one way to produce a fatal
+        without depending on an input nobody could construct.
+
+        Parametrised over WHICH of the two oracles fails, because the first
+        version of this test failed both: the root guard then returns before the
+        destination guard is reached, so deleting the destination guard
+        SURVIVED. The shim keys on its own working directory so each call site
+        can be failed alone.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore=".env.local\n.worktrees/\n",
+            include=".env.local\n",
+            files={".env.local": "SECRET=1\n"},
+        )
+        real_git = shutil.which("git")
+        assert real_git, "git must be on PATH for this probe"
+        # The root oracle runs in the repo; the destination oracle runs inside
+        # `.worktrees/`. Nothing else in `worktree.sh` calls `check-ignore`.
+        test = ('case "$PWD" in *"/.worktrees/"*) :;; *) exec REAL "$@";; esac'
+                if where == "worktree" else
+                'case "$PWD" in *"/.worktrees/"*) exec REAL "$@";; esac')
+        shim_dir = tmp_path / f"shim_{where}"
+        shim_dir.mkdir()
+        shim = shim_dir / "git"
+        shim.write_text(
+            "#!/usr/bin/env bash\n"
+            'for a in "$@"; do\n'
+            '  if [ "$a" = "check-ignore" ]; then\n'
+            f"    {test.replace('REAL', real_git)}\n"
+            "    echo 'fatal: simulated check-ignore failure' >&2\n"
+            "    exit 128\n"
+            "  fi\n"
+            "done\n"
+            f'exec {real_git} "$@"\n',
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
+        result = _run(["create", "issue/X"], repo,
+                      PATH=f"{shim_dir}:{os.environ.get('PATH', '')}")
+        assert result.returncode == 0, "creation must still succeed"
+        assert marker in result.stderr, (
+            f"the {where} oracle failed, and a failed oracle must say so rather "
+            "than report the refusal a successful EMPTY answer would produce:"
+            f"\n{result.stderr}"
+        )
+        assert "does not gitignore it" not in result.stderr, (
+            "this sentence is a claim about the branch's `.gitignore`, and the "
+            f"code never got an answer to make it:\n{result.stderr}"
+        )
+        wt = result.stdout.strip()
+        assert not os.path.exists(os.path.join(wt, ".env.local")), (
+            "and it must still fail closed — an unknown ignore status is not a "
+            "licence to deposit a secret"
         )
 
     def test_an_entry_added_later_does_NOT_reach_an_existing_worktree(
