@@ -104,6 +104,13 @@ def _worktree_source() -> str:
         return handle.read()
 
 
+def _wti_helper() -> str:
+    """The destination-symlink helper, extracted for direct probing."""
+    src = _worktree_source()
+    body = src[src.index("_wti_dest_symlink() {"):]
+    return body[:body.index("\n}\n") + 3]
+
+
 @pytest.fixture()
 def git_repo(tmp_path):
     """Create a minimal git repo with an initial commit."""
@@ -737,6 +744,20 @@ class TestWorktreeInclude:
         wt = result.stdout.strip()
         assert not os.path.exists(os.path.join(wt, "plain.txt"))
         assert "copied plain.txt" not in result.stderr
+        # And it must be SILENT. `git check-ignore` exits 1 here, because none
+        # of the declared paths are gitignored — that is the AND doing its job,
+        # not a failure. Widening the root oracle's guard from `-ge 2` to
+        # `-ne 0` turns this ordinary project into "this checkout could not be
+        # asked which paths it gitignores", telling the operator their repo is
+        # broken when it is fine. Found by mutation.
+        assert "could not be asked" not in result.stderr, (
+            "exit 1 means NOTHING MATCHED, which is the designed exclusion:\n"
+            f"{result.stderr}"
+        )
+        assert "WARNING" not in result.stderr, (
+            "a file the AND excludes is not a non-arrival to report — it was "
+            f"never admitted:\n{result.stderr}"
+        )
 
     def test_a_prefix_overlapping_path_is_not_admitted_by_accident(
         self, git_repo
@@ -1029,8 +1050,8 @@ class TestWorktreeInclude:
         # mutation.
         assert "the worktree has a symlink there" in result.stderr, result.stderr
         assert "symlink in the path above it" not in result.stderr, (
-            "this symlink is AT the declared path, not above it — the "
-            f"leading-path walk must not claim it:\n{result.stderr}"
+            "this symlink is AT the declared path, not above it — the two cases "
+            f"have different messages and must not be confused:\n{result.stderr}"
         )
 
     def test_a_path_the_branch_does_NOT_gitignore_is_not_copied(self, git_repo):
@@ -1288,14 +1309,21 @@ class TestWorktreeInclude:
         # version of this test sliced from `copy_worktree_includes` to
         # `cmd_create`, which EXCLUDED `_wti_verdict` — called once per admitted
         # path — so a quadratic scan placed there was invisible to it.
-        start = src.index("_wti_verdict() {")
+        # The slice is DERIVED, not hard-coded. Two rounds of this test named a
+        # specific function as the start and both were wrong the moment a helper
+        # moved or was renamed — the second time it excluded the very function
+        # the first fix had been written to include.
+        names = re.findall(r"^(_wti_\w+)\(\) \{", src, re.M)
+        assert names, "no `_wti_*` helper found; has the copier been renamed?"
+        start = min(src.index(f"{name}() {{") for name in names)
         end = src.index("\ncmd_create() {", start)
         body = src[start:end]
-        assert ("_wti_leading_symlink() {" in body
-                and "copy_worktree_includes() {" in body), (
-            "the slice must cover every function that runs per candidate; a "
-            "helper outside it can be quadratic unobserved"
-        )
+        for name in names:
+            assert f"{name}() {{" in body, (
+                f"{name} is defined outside the slice this test examines, so a "
+                "quadratic scan placed there would be invisible"
+            )
+        assert "copy_worktree_includes() {" in body
         # Comments are stripped before any content assertion, because the prose
         # in this function names every mechanism it rejected and would satisfy
         # or trip each check below on its own.
@@ -1568,52 +1596,76 @@ class TestWorktreeInclude:
         )
 
     @pytest.mark.parametrize("rel,expected", [
-        ("link/x.env", True),
-        ("link//x.env", True),
-        ("./link/x.env", True),
-        ("plain/../link/x.env", True),
-        ("deep/link/x.env", True),
-        ("plain/sub/x.env", False),
-        ("x.env", False),
-        ("link", False),
-        ("", False),
+        # above the file
+        ("link/x.env", "above"),
+        # A glob character in a COMPONENT. Without `set -f` the `set -- $rel`
+        # split also globs, and the expansion happens against the cwd — which
+        # for the real function is the repo root, where repo-relative paths
+        # resolve. The bracket form is deliberate: `glob*` and `a?` both MATCH
+        # THEMSELVES and sort first, so globbing still finds the symlink and the
+        # mutant survives. `[a]z` matches only `az`, so with the guard removed
+        # the symlink named `[a]z` is replaced by the plain directory `az` and
+        # the verdict flips to "no symlink". Two earlier attempts at this row
+        # were satisfied either way.
+        ("[a]z/x.env", "above"),
+        ("link//x.env", "above"),
+        ("./link/x.env", "above"),
+        ("plain/../link/x.env", "above"),
+        ("deep/link/x.env", "above"),
+        # AT the file — the fourth review's Critical lives in these three rows.
+        # `link/` was the blind spot: `[ -L "$wt/link/" ]` is false because the
+        # trailing slash dereferences, and splitting `link/` on `/` yields ONE
+        # component, so a walk that stops one short never ran. git emits
+        # exactly that form for a nested repository, and `check-ignore` still
+        # fatals on it.
+        ("link", "at"),
+        ("link/", "at"),
+        ("deep/link/", "at"),
+        # clean
+        ("plain/sub/x.env", ""),
+        ("plain/sub/", ""),
+        ("x.env", ""),
+        ("", ""),
     ])
-    def test_the_leading_symlink_walk_stops_one_component_short(
+    def test_the_destination_symlink_probe_reports_WHICH_case(
         self, tmp_path, rel, expected
     ):
-        """The walk examines every component ABOVE the file and not the file
-        itself, because a symlink AT the path is a different refusal with a
-        different message.
+        """Every symlink the destination has on the path, at the file or above
+        it, reported as which — because the two have different messages and both
+        have to be caught BEFORE the batched `check-ignore` call, which fatals
+        on a path beyond a symlink and loses the whole stream.
 
         Driven against the helper directly, because the end-to-end test next
-        door can only build one shape per run and the interesting inputs are
-        the malformed ones: a doubled slash, a leading `./`, a `..` that
-        traverses back through the link, and a single-component path where the
-        loop must not run at all. `link` as the whole path is False — it is the
-        final component, so the `[ -L ]` check inside `_wti_verdict` owns it.
+        door can only build one shape per run and the interesting inputs are the
+        malformed ones: a trailing slash, a doubled slash, a leading `./`, a
+        `..` that traverses back through the link, and a single-component path.
         """
         (tmp_path / "real").mkdir()
         (tmp_path / "plain" / "sub").mkdir(parents=True)
         (tmp_path / "deep").mkdir()
+        (tmp_path / "az").mkdir()
         os.symlink(tmp_path / "real", tmp_path / "link")
         os.symlink(tmp_path / "real", tmp_path / "deep" / "link")
-        src = _worktree_source()
-        helper = src[src.index("_wti_leading_symlink() {"):]
-        helper = helper[:helper.index("\n}\n") + 3]
+        os.symlink(tmp_path / "real", tmp_path / "[a]z")
+        # `cwd=tmp_path` is load-bearing, not tidiness. Pathname expansion in
+        # `set -- $rel` happens against the CURRENT directory, and the real
+        # function runs with the repo root as cwd while `$rel` is a
+        # repo-relative path — so a glob component expands against exactly the
+        # names that are there. A probe run from somewhere else cannot see it,
+        # which is why the `set -f` guard survived mutation on the first try.
         probe = subprocess.run(
             ["bash", "-c",
-             f'{helper}\n_wti_leading_symlink "$1" "$2" && echo YES || echo NO',
+             f'{_wti_helper()}\n_wti_dest_symlink "$1" "$2" || true',
              "_", str(tmp_path), rel],
-            capture_output=True, text=True, env=_env(),
+            capture_output=True, text=True, env=_env(), cwd=str(tmp_path),
         )
         assert probe.returncode == 0, probe.stderr
-        got = probe.stdout.strip() == "YES"
-        assert got is expected, (
-            f"{rel!r}: expected {'a leading symlink' if expected else 'clean'}, "
-            f"got {probe.stdout.strip()}\n{probe.stderr}"
+        assert probe.stdout.strip() == expected, (
+            f"{rel!r}: expected {expected or 'no symlink'!r}, got "
+            f"{probe.stdout.strip()!r}\n{probe.stderr}"
         )
 
-    def test_the_leading_symlink_walk_restores_the_callers_shell_state(
+    def test_the_destination_symlink_probe_restores_the_callers_shell_state(
         self, tmp_path
     ):
         """`IFS` is function-local via `local`, but `set -f` is GLOBAL, so
@@ -1625,14 +1677,11 @@ class TestWorktreeInclude:
         `set --` to split the path, and that must not reach the caller.
         """
         (tmp_path / "plain" / "sub").mkdir(parents=True)
-        src = _worktree_source()
-        helper = src[src.index("_wti_leading_symlink() {"):]
-        helper = helper[:helper.index("\n}\n") + 3]
         script = (
-            f"{helper}\n"
+            f"{_wti_helper()}\n"
             'set -f\n'
             'set -- alpha beta gamma\n'
-            '_wti_leading_symlink "$1" plain/sub/x.env || true\n'
+            '_wti_dest_symlink "$1" plain/sub/x.env || true\n'
             'case "$-" in *f*) echo "noglob=on" ;; *) echo "noglob=OFF" ;; esac\n'
             'echo "argv=$*"\n'
         )
@@ -1764,7 +1813,11 @@ class TestWorktreeInclude:
         )
         assert "not copying a.env" in result.stderr, result.stderr
         assert "copied z.env" in result.stderr, result.stderr
-        assert "did not line up" not in result.stderr, result.stderr
+        # The real sentence, verified against the script rather than invented:
+        # `"did not line up"` appears nowhere in `scripts/`, so the earlier
+        # spelling asserted nothing and a desync warning on every run left this
+        # test passing.
+        assert "never reached in that order" not in result.stderr, result.stderr
 
     @pytest.mark.parametrize("mode", ["reorder", "extraneous", "dropped"])
     def test_a_DESYNC_between_the_two_streams_is_reported(
@@ -1903,7 +1956,17 @@ class TestWorktreeInclude:
             "the directory entry `ls-files` emits whole must name itself rather "
             f"than being dropped or passed to `cp`:\n{result.stderr}"
         )
-        assert "`test -f` does not see a regular file" in result.stderr
+        # Refused in the PRE-PASS now, by the directory-entry rule, because the
+        # trailing-slash form is also what defeated both symlink tests — see
+        # `test_a_DIRECTORY_entry_beyond_a_symlink_refuses_only_ITSELF`. It
+        # reached `[ -f ]` before, which was a correct refusal arriving too late
+        # to stop `check-ignore` fatalling on the same path.
+        assert "it is a directory entry" in result.stderr, result.stderr
+        # The pre-pass keeps its own `skipped` counter, and dropping the
+        # increment survived mutation — the summary is the only place it shows.
+        assert "1 declared file(s) not copied" in result.stderr, (
+            f"the refusal must be counted in the summary:\n{result.stderr}"
+        )
 
     def test_a_declared_SYMLINK_arrives_as_a_content_snapshot(self, git_repo,
                                                               tmp_path):
@@ -1944,24 +2007,101 @@ class TestWorktreeInclude:
             "and an edit in the worktree must not reach the shared file"
         )
 
-    def test_a_signal_during_the_copy_does_not_leak_the_temp_directory(
+    # ── the fourth review ──────────────────────────────────────────
+
+    def test_a_DIRECTORY_entry_beyond_a_symlink_refuses_only_ITSELF(
         self, git_repo, tmp_path
     ):
-        """Finding 9: there was no `trap`, so a signal mid-copy left
-        `$TMPDIR/wti.XXXXXX` behind — reproduced by the re-review.
+        """The fourth review's Critical, end to end.
 
-        The signal has to arrive while the function is actually running, and
-        racing a 400-file copy to achieve that is a test that passes VACUOUSLY
-        whenever the machine wins: nothing observed mid-run, nothing left
-        behind, green. So the pause is deterministic — a `git` shim sleeps
-        inside the destination `check-ignore` call, which is guaranteed to come
-        after `mktemp` and before any cleanup — and the fixture ASSERTS it
-        observed the directory before signalling. Without that assertion this
-        test cannot distinguish "cleaned up" from "never started".
+        `git ls-files -o -i` emits a bare directory entry WITH a trailing slash
+        at a nested-repository boundary. Under that form both symlink controls
+        were blind — `[ -L "$wt/vendor/" ]` is false because the slash
+        dereferences, and splitting `vendor/` on `/` yields one component so a
+        walk that stops one short never ran — while `git check-ignore` still
+        fatals on it. Batched over `--stdin`, that fatal aborted the whole
+        stream, so the round-3 Critical was live again: `.env.local` did not
+        arrive, NO file was named, and the message blamed the worktree's ability
+        to answer.
 
-        bash defers a trap until the running foreground command returns, so the
-        cleanup lands after the shim's sleep rather than instantly; the wait
-        below allows for it.
+        Measured before the fix, this exact fixture:
+
+            WARNING no declared file was copied — the new worktree could not be
+            asked which paths its branch gitignores (git check-ignore exited 128)
+            rc=0, .env.local absent
+        """
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        (shared / "f.txt").write_text("S=1\n", encoding="utf-8")
+        repo = self._repo(
+            git_repo,
+            gitignore="vendor/\n.env.local\n.worktrees/\n",
+            include=".env.local\nvendor/\n",
+            files={"seed.txt": "seed\n"},
+        )
+        self._commit_tracked(repo, ["seed.txt"])
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-b", "feat"],
+                       check=True, capture_output=True)
+        os.symlink(str(shared), os.path.join(repo, "vendor"))
+        subprocess.run(["git", "-C", repo, "add", "-f", "vendor"], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", repo, "commit", "-m", "symlink vendor"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-"], check=True,
+                       capture_output=True)
+        if os.path.lexists(os.path.join(repo, "vendor")):
+            os.remove(os.path.join(repo, "vendor"))
+        nested = os.path.join(repo, "vendor")
+        os.makedirs(nested, exist_ok=True)
+        subprocess.run(["git", "init", "-q", nested], check=True,
+                       capture_output=True)
+        with open(os.path.join(nested, "inner.txt"), "w", encoding="utf-8") as h:
+            h.write("x\n")
+        with open(os.path.join(repo, ".env.local"), "w", encoding="utf-8") as h:
+            h.write("SECRET=1\n")
+
+        # Fixture pin: git really does emit the trailing-slash form here.
+        listed = subprocess.run(
+            ["git", "-C", repo, "ls-files", "-z", "-o", "-i",
+             "--exclude-from=.worktreeinclude"],
+            capture_output=True, text=True, check=True).stdout
+        assert "vendor/\x00" in listed, (
+            f"the fixture must produce a bare directory entry, got {listed!r}"
+        )
+
+        result = _run(["create", "feat"], repo)
+        assert result.returncode == 0
+        wt = result.stdout.strip()
+        assert os.path.isfile(os.path.join(wt, ".env.local")), (
+            "the headline case must arrive — one path git will not answer about "
+            f"must not refuse the whole set:\n{result.stderr}"
+        )
+        assert "not copying vendor/" in result.stderr, (
+            f"the directory entry must name itself:\n{result.stderr}"
+        )
+        assert "could not be asked" not in result.stderr, (
+            "a per-path refusal must not be reported as a whole-set oracle "
+            f"failure:\n{result.stderr}"
+        )
+        assert shared.joinpath("f.txt").read_text(encoding="utf-8") == "S=1\n"
+
+    def test_a_signal_mid_copy_is_HONOURED_not_swallowed(
+        self, git_repo, tmp_path
+    ):
+        """The fourth review's second High, and the more dangerous of the two.
+
+        A trap handler without an `exit` RESUMES the interrupted command, so
+        `trap 'rm -rf "$tmp"' EXIT HUP INT TERM` swallowed the signal: bash ran
+        the cleanup and then carried on through a function whose working files
+        had just been deleted underneath it, where every emptiness guard reads
+        the deletion as "the project declares nothing". Measured on this exact
+        shape — SIGTERM mid-run gave rc 0, the worktree path on stdout, and NOT
+        ONE declared file copied, silently.
+
+        The previous version of this test asserted only that no temp directory
+        was left behind, which was true in that state too, so it passed WHILE
+        the defect was happening in the same run. Replacing the trap body with
+        `:` also passed. What has to hold is that the signal is honoured at all.
         """
         private = tmp_path / "tmp"
         private.mkdir()
@@ -2008,18 +2148,179 @@ class TestWorktreeInclude:
                 time.sleep(0.02)
             assert observed, (
                 "the temp directory was never observed, so this run cannot say "
-                "anything about cleanup — the fixture's pause did not take hold"
+                "anything about the signal — the fixture's pause did not hold"
             )
             proc.terminate()
-            proc.wait(timeout=60)
+            out, _err = proc.communicate(timeout=60)
         finally:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=30)
+
+        assert proc.returncode != 0, (
+            "SIGTERM was SWALLOWED: the trap handler ran and the function "
+            "resumed, reporting success for a run that was interrupted"
+        )
+        assert out.strip() == "", (
+            "a swallowed signal also leaves a worktree path on stdout, which "
+            f"every caller doing `WT=$(...)` accepts as a completed setup: {out!r}"
+        )
         remaining = [q for q in os.listdir(private) if q.startswith("wti.")]
         assert remaining == [], (
-            f"a signal left the temp directory behind: {remaining} "
-            f"(observed mid-run as {observed})"
+            f"the temp directory was left behind: {remaining} (observed "
+            f"mid-run as {observed})"
+        )
+
+    def test_a_SUCCESSFUL_create_leaves_no_temp_directory(self, git_repo,
+                                                          tmp_path):
+        """Finding 6: deleting the ordinary `rm -rf "$tmp"` at the end of the
+        function survived mutation — every successful create leaked a directory
+        and nothing noticed. The signal test next door cannot see it, because
+        its run never reaches that line.
+        """
+        private = tmp_path / "tmp"
+        private.mkdir()
+        repo = self._repo(
+            git_repo,
+            gitignore="*.env\n.worktrees/\n",
+            include="*.env\n",
+            files={"a.env": "A=1\n"},
+        )
+        result = _run(["create", "issue/X"], repo, TMPDIR=str(private))
+        assert result.returncode == 0, result.stderr
+        assert os.path.isfile(os.path.join(result.stdout.strip(), "a.env"))
+        leaked = [q for q in os.listdir(private) if q.startswith("wti.")]
+        assert leaked == [], f"a successful create leaked {leaked}"
+
+    @pytest.mark.parametrize("code,expect_warning", [
+        (1, False),
+        (128, True),
+    ])
+    def test_the_oracles_distinguish_NO_MATCH_from_a_failure(
+        self, git_repo, tmp_path, code, expect_warning
+    ):
+        """Finding 6: the `>= 2` boundary was never exercised at 1.
+
+        `check-ignore` exits 1 when nothing matched, which is NOT an error — on
+        this path it means the destination ignores none of the candidates, and
+        every one is correctly refused as committable. Exit 128 is a real
+        failure and must be reported instead. The previous shims only ever
+        exited 128, so `-ge 2` could have been `-ne 0` with no test noticing,
+        and `-ne 0` turns a legitimate "nothing matched" into "the worktree
+        could not be asked".
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore=".env.local\n.worktrees/\n",
+            include=".env.local\n",
+            files={".env.local": "SECRET=1\n"},
+        )
+        real_git = shutil.which("git")
+        assert real_git, "git must be on PATH for this probe"
+        shim_dir = tmp_path / f"shim_{code}"
+        shim_dir.mkdir()
+        shim = shim_dir / "git"
+        shim.write_text(
+            "#!/usr/bin/env bash\n"
+            'for a in "$@"; do\n'
+            '  if [ "$a" = "check-ignore" ]; then\n'
+            '    case "$PWD" in\n'
+            f'      *"/.worktrees/"*) exit {code} ;;\n'
+            "    esac\n"
+            "  fi\n"
+            "done\n"
+            f'exec {real_git} "$@"\n',
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
+        result = _run(["create", "issue/X"], repo,
+                      PATH=f"{shim_dir}:{os.environ.get('PATH', '')}")
+        assert result.returncode == 0, "creation must still succeed"
+        wt = result.stdout.strip()
+        assert not os.path.exists(os.path.join(wt, ".env.local")), (
+            f"both directions must fail closed:\n{result.stderr}"
+        )
+        if expect_warning:
+            assert "could not be asked" in result.stderr, (
+                f"exit {code} is a real failure and must say so:\n"
+                f"{result.stderr}"
+            )
+        else:
+            assert "could not be asked" not in result.stderr, (
+                "exit 1 means NOTHING MATCHED, which is not a failure — "
+                "reporting it as one tells the operator their worktree is "
+                f"broken when it is fine:\n{result.stderr}"
+            )
+            assert "does not gitignore it" in result.stderr, (
+                "it must be reported as what it is: the branch ignores none of "
+                f"the declared paths:\n{result.stderr}"
+            )
+
+    def test_the_number_of_git_SUBPROCESSES_does_not_grow_with_the_input(
+        self, git_repo, tmp_path
+    ):
+        """Finding 4: the structural source-text pin was the only defence left
+        after the timing test was withdrawn, and it is evadable — a helper
+        defined above the slice, two spaces in `git  check-ignore`, the command
+        held in a variable, all slip past a regex over the text.
+
+        So the bound is measured at RUNTIME instead: a `git` shim on PATH logs
+        every invocation, and the count must not change when the declared set
+        grows by 40x. That is immune to spelling, and it is the property the
+        complexity claim actually rests on.
+
+        It does NOT catch a quadratic rescan written in pure shell with no `git`
+        at all — stated rather than implied, because the timing test that would
+        have caught that was withdrawn for failing correct code under load.
+        """
+        real_git = shutil.which("git")
+        assert real_git, "git must be on PATH for this probe"
+        shim_dir = tmp_path / "shim_count"
+        shim_dir.mkdir()
+        log = tmp_path / "git-calls.log"
+        shim = shim_dir / "git"
+        shim.write_text(
+            "#!/usr/bin/env bash\n"
+            f'printf "%s\\n" "$1" >> {log}\n'
+            f'exec {real_git} "$@"\n',
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
+
+        def count(name, n):
+            log.write_text("", encoding="utf-8")
+            repo = self._repo(
+                git_repo if n == 10 else str(tmp_path / name),
+                gitignore="envs/\n.worktrees/\n",
+                include="envs/\n",
+                files={f"envs/e{i:04d}.env": f"K={i}\n" for i in range(n)},
+            )
+            result = _run(["create", "issue/X"], repo,
+                          PATH=f"{shim_dir}:{os.environ.get('PATH', '')}")
+            assert result.returncode == 0, result.stderr
+            calls = [ln for ln in log.read_text(encoding="utf-8").split("\n")
+                     if ln.strip()]
+            return collections.Counter(calls)
+
+        os.makedirs(tmp_path / "big", exist_ok=True)
+        subprocess.run(["git", "init", str(tmp_path / "big")], check=True,
+                       capture_output=True)
+        for key, value in (("user.email", "t@t.com"), ("user.name", "T")):
+            subprocess.run(["git", "-C", str(tmp_path / "big"), "config", key,
+                            value], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(tmp_path / "big"), "commit",
+                        "--allow-empty", "-m", "init"], check=True,
+                       capture_output=True)
+
+        small = count("small", 10)
+        large = count("big", 400)
+        assert small == large, (
+            "the number of git subprocesses changed when the declared set grew "
+            f"40x, so the cost is not constant in it:\n  10 files: {dict(small)}"
+            f"\n 400 files: {dict(large)}"
+        )
+        assert small["check-ignore"] == 2, (
+            f"expected exactly two batched check-ignore calls, got {dict(small)}"
         )
 
     def test_an_entry_added_later_does_NOT_reach_an_existing_worktree(

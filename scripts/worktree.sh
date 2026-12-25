@@ -306,11 +306,15 @@ announce_divergence() {
 # work.
 _WTI_LOG_CAP=20
 
-# Everything a declared file has to survive at the destination, in the order
-# whose diagnosis is correct: a symlink is reported as a symlink rather than as
-# "already there", and a path the branch TRACKS is reported as tracked rather
-# than as "not gitignored" (check-ignore reports nothing for a tracked path, so
-# the ignore answer alone would misname it).
+# What is left to check once the pre-pass has screened the destination's
+# symlinks, in the order whose diagnosis is correct: a path the branch TRACKS is
+# reported as tracked rather than as "not gitignored", because `check-ignore`
+# reports nothing for a tracked path and the ignore answer alone would misname
+# it.
+#
+# The symlink cases are NOT here. They have to run before the batched
+# `check-ignore` call, which fatals on a path beyond a symlink and loses the
+# whole stream — see `_wti_dest_symlink`.
 #
 # Echoes the verdict rather than copying, so the caller owns the counters.
 _wti_verdict() {
@@ -322,11 +326,6 @@ _wti_verdict() {
     # the same defect class as the quoted-path message this rework removed.
     echo "skip|$rel is declared and gitignored, but \`test -f\` does not see a" \
          "regular file at it in this checkout, so there is nothing to copy"
-    return 0
-  fi
-  if [ -L "$wt_path/$rel" ]; then
-    echo "skip|refusing to copy $rel — the worktree has a symlink there and" \
-         "copying would write through it"
     return 0
   fi
   if [ -e "$wt_path/$rel" ]; then
@@ -342,16 +341,34 @@ _wti_verdict() {
   echo "copy|"
 }
 
-# Is any directory ABOVE `$rel` a symlink in the worktree?
+# Does the worktree have a symlink AT `$rel`, or anywhere above it?
 #
-# `cp` writes through those exactly as it writes through a symlink at the path
-# itself, and `git check-ignore` refuses such a path outright
+# `cp` writes through either, and `git check-ignore` refuses such a path outright
 # (`fatal: pathspec '…' is beyond a symbolic link`), which with a batched
 # `--stdin` call aborts the WHOLE stream — so one monorepo-shaped path was
 # refusing every declared file and naming none of them. Checked here, per path,
-# so the refusal names the file and the rest of the set still arrives.
-_wti_leading_symlink() {
-  local wt_path="$1" rel="$2" prefix=""
+# before the batch, so the refusal names the file and the rest of the set still
+# arrives.
+#
+# Echoes which case it found, because the two have different messages: a symlink
+# at the path is the file the project declared, a symlink above it is a
+# directory the project did not mention.
+#
+# The trailing slash is stripped FIRST, and that is the whole of the fourth
+# review's Critical. `git ls-files -o -i` emits a bare directory entry WITH a
+# trailing slash at a nested-repository boundary (`vendor/`), and under that
+# form both controls were blind: `[ -L "$wt/vendor/" ]` is FALSE because the
+# slash dereferences, and splitting `vendor/` on `/` yields one component, so a
+# walk that stops one short never ran. `check-ignore` still fatals on it, so the
+# whole-set abort this function exists to prevent was reachable exactly as
+# before — measured end to end, with `.env.local` absent and no file named.
+_wti_dest_symlink() {
+  local wt_path="$1" rel="${2%/}" prefix=""
+  [ -n "$rel" ] || return 1
+  if [ -L "$wt_path/$rel" ]; then
+    echo "at"
+    return 0
+  fi
   # `set -f` is GLOBAL shell state, not function-local like `IFS` above, so it
   # is restored to what the caller had rather than switched off. Nothing in this
   # kit enables it today — measured — which is exactly why an unconditional
@@ -364,13 +381,18 @@ _wti_leading_symlink() {
   # shellcheck disable=SC2086
   set -- $rel
   set +f
-  unset IFS
-  ${restore_noglob:+$restore_noglob}
-  # Stops one short: the LAST component is the file itself, and a symlink there
-  # is a different refusal with a different message.
+  # An explicit `if`, not `${restore_noglob:+$restore_noglob}`: `local IFS=/` is
+  # still in scope here, so that expansion does NOT word-split and bash looked
+  # for a command literally named `set -f`. Measured — the probe reported
+  # `set -f: command not found` and the caller's noglob stayed off.
+  [ -z "$restore_noglob" ] || set -f
+  # Stops one short: the final component was tested above, as `at`.
   while [ "$#" -gt 1 ]; do
     prefix="$prefix$1"
-    [ ! -L "$wt_path/$prefix" ] || return 0
+    if [ -L "$wt_path/$prefix" ]; then
+      echo "above"
+      return 0
+    fi
     prefix="$prefix/"
     shift
   done
@@ -388,10 +410,19 @@ copy_worktree_includes() {
          "temporary directory under ${TMPDIR:-/tmp}" >&2
     return 0
   fi
-  # Without this a signal during the copy leaves the directory behind. RETURN is
-  # not trapped: every return path below removes it, and trapping RETURN in a
-  # sourced function would fire for the caller's returns too.
-  trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+  # EXIT ONLY, and the signal list is the fourth review's High. A trap handler
+  # without an `exit` RESUMES the interrupted command, so trapping HUP/INT/TERM
+  # here SWALLOWED the signal: bash ran `rm -rf "$tmp"` and then carried on
+  # through a function whose working files had just been deleted underneath it,
+  # where every emptiness guard reads the deletion as "the project declares
+  # nothing". Measured on this exact shape — SIGTERM mid-run gave rc 0, the
+  # worktree path on stdout, and NOT ONE declared file copied, silently.
+  #
+  # EXIT alone is both sufficient and correct: bash runs an EXIT trap when it
+  # dies from a fatal signal, so the directory is still removed, and the abort is
+  # honoured. Measured, same harness: `EXIT HUP INT TERM` -> rc 0, resumed;
+  # `EXIT` -> rc 143, not resumed, nothing leaked.
+  trap 'rm -rf "$tmp"' EXIT
 
   # 1. Declared AND untracked. `-z` so git never quotes a path: with
   #    `core.quotePath=false` a non-ASCII name still arrives raw, but `"`, `\`
@@ -411,12 +442,12 @@ copy_worktree_includes() {
          "could not be asked which declared paths it has (git ls-files exited" \
          "$rc; is .worktreeinclude readable?)" >&2
     rm -rf "$tmp"
-    trap - EXIT HUP INT TERM
+    trap - EXIT
     return 0
   fi
   if [ ! -s "$tmp/matched" ]; then
     rm -rf "$tmp"
-    trap - EXIT HUP INT TERM
+    trap - EXIT
     return 0
   fi
 
@@ -431,12 +462,12 @@ copy_worktree_includes() {
          "could not be asked which paths it gitignores (git check-ignore" \
          "exited $rc)" >&2
     rm -rf "$tmp"
-    trap - EXIT HUP INT TERM
+    trap - EXIT
     return 0
   fi
   if [ ! -s "$tmp/admitted" ]; then
     rm -rf "$tmp"
-    trap - EXIT HUP INT TERM
+    trap - EXIT
     return 0
   fi
 
@@ -449,17 +480,40 @@ copy_worktree_includes() {
   #     naming none of them. Refused by name here instead, which is also the
   #     right verdict on its own terms: `cp` writes through a leading symlink
   #     exactly as it writes through one at the path itself.
-  local rel skipped=0
+  local rel skipped=0 where
   : > "$tmp/candidates"
   while IFS= read -r -d '' rel <&3; do
     [ -n "$rel" ] || continue
-    if _wti_leading_symlink "$wt_path" "$rel"; then
-      echo "worktree.sh: WARNING refusing to copy $rel — the worktree has a" \
-           "symlink in the path above it and copying would write through" \
-           "that" >&2
-      skipped=$((skipped + 1))
-      continue
-    fi
+
+    # A directory entry can never be copied — `cp` has no `-r` here — and it is
+    # also the form that defeated both symlink tests, so it leaves before the
+    # batch rather than being refused by `[ -f ]` after it.
+    case "$rel" in
+      */)
+        echo "worktree.sh: WARNING not copying $rel — it is a directory entry" \
+             "(git reports one at a nested repository), and this copier copies" \
+             "files" >&2
+        skipped=$((skipped + 1))
+        continue
+        ;;
+    esac
+
+    where="$(_wti_dest_symlink "$wt_path" "$rel")" || where=""
+    case "$where" in
+      at)
+        echo "worktree.sh: WARNING refusing to copy $rel — the worktree has a" \
+             "symlink there and copying would write through it" >&2
+        skipped=$((skipped + 1))
+        continue
+        ;;
+      above)
+        echo "worktree.sh: WARNING refusing to copy $rel — the worktree has a" \
+             "symlink in the path above it and copying would write through" \
+             "that" >&2
+        skipped=$((skipped + 1))
+        continue
+        ;;
+    esac
     printf '%s\0' "$rel" >> "$tmp/candidates"
   done 3< "$tmp/admitted"
   if [ ! -s "$tmp/candidates" ]; then
@@ -468,7 +522,7 @@ copy_worktree_includes() {
            "WARNING lines above" >&2
     fi
     rm -rf "$tmp"
-    trap - EXIT HUP INT TERM
+    trap - EXIT
     return 0
   fi
 
@@ -483,7 +537,7 @@ copy_worktree_includes() {
          "could not be asked which paths its branch gitignores (git" \
          "check-ignore exited $rc)" >&2
     rm -rf "$tmp"
-    trap - EXIT HUP INT TERM
+    trap - EXIT
     return 0
   fi
 
@@ -559,7 +613,7 @@ copy_worktree_includes() {
          "lines above" >&2
   fi
   rm -rf "$tmp"
-  trap - EXIT HUP INT TERM
+  trap - EXIT
 }
 
 cmd_create() {

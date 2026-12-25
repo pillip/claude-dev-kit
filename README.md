@@ -926,7 +926,7 @@ implementation does not cover.
 
 **A copy is refused, by name, when the destination says no.** A worktree is a
 checkout of a *branch*, and the branch may disagree with your working copy, so
-three cases are declined rather than forced:
+these cases are declined rather than forced:
 
 | what the destination says | what happens |
 |---|---|
@@ -966,12 +966,14 @@ listed, because at `node_modules/` scale one line per file floods the caller.
 stdout stays the worktree path alone, because callers do
 `WT="$(bash scripts/wt_setup.sh …)"`.
 
-Copying is linear in the number of declared files: both set intersections are a
-single `git check-ignore` call each, so 100,000 ignored paths are resolved in
-under a second and the remaining cost is the copying itself. Declaring a
-directory with tens of thousands of files is still expensive for that reason —
-measured on an M-series laptop, 20,000 files take about two minutes, almost all
-of it `cp`.
+Copying is linear in the number of declared files: the whole copier runs a
+constant three `git` subprocesses — one listing and two batched intersections —
+so 100,000 ignored paths are resolved in under a second. Declaring a directory
+with tens of thousands of files is still expensive, because the remaining cost
+is **per file**: measured on an M-series laptop at ~8 ms each, so 20,000 files
+take roughly two and a half minutes. Of that, about 38% is two shell forks per
+file (`dirname` and the verdict subshell) and the rest is `mkdir -p` plus `cp` —
+measured by removing each in turn, not attributed by guess.
 
 Shared files (`issues.md`, `STATUS.md`) live in the main repo root and are
 protected by an exclusive file lock during read-modify-write:

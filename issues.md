@@ -8408,6 +8408,83 @@ the wrong reason. It now asserts WHICH check fired: the root-side AND is the
 designed exclusion and rejects silently, the destination check is a refusal and
 names itself.
 
+#### Fourth rework — 2026-12-25, after the third re-review of PR #175
+
+One Critical and two Highs, all reproduced here before fixing, and the Critical
+is the round-3 Critical back again through a form neither control could see.
+
+**Critical — the whole-set abort was STILL LIVE, via the directory-entry form.**
+`git ls-files -o -i` emits a bare directory entry WITH a trailing slash at a
+nested-repository boundary (`vendor/`). Under that form both symlink controls
+were blind: `[ -L "$wt/vendor/" ]` is FALSE because the trailing slash
+dereferences, and splitting `vendor/` on `/` yields ONE component, so a walk
+that stops one short never ran. `git check-ignore` still fatals on it, and
+batched over `--stdin` that fatal aborts the whole stream. Reproduced end to
+end in the ordinary monorepo shape — a branch tracking `vendor` as a symlink
+into a shared directory — with `.env.local` absent, **no file named**, and the
+message blaming the worktree's ability to answer. Fixed three ways: the trailing
+slash is stripped before the walk, the path ITSELF is tested (not only the
+components above it), and a directory entry is refused by name in the pre-pass,
+before the batch, since `cp` could never copy one anyway.
+
+**High — the `trap` SWALLOWED the signal.** A trap handler without an `exit`
+RESUMES the interrupted command, so `trap 'rm -rf "$tmp"' EXIT HUP INT TERM`
+ran the cleanup and then carried on through a function whose working files had
+just been deleted underneath it — where every emptiness guard reads the deletion
+as "the project declares nothing". Measured on this exact shape: SIGTERM mid-run
+gave **rc 0, the worktree path on stdout, and not one declared file copied,
+silently** — which `wt_setup.sh` accepts as a completed setup. Measured
+alongside it, `trap … EXIT` alone is both sufficient and correct: bash runs an
+EXIT trap when it dies from a fatal signal, so the directory is still removed
+and the abort is honoured (rc 143, nothing on stdout, nothing leaked). The
+signal list is now EXIT only.
+
+**High — the signal test was hollow and passed while that was happening.** It
+asserted only that no temp directory was left behind, which was true in the
+swallowed state too; replacing the trap body with `:` also passed, because the
+function then reached its ordinary cleanup. It now asserts the signal was
+HONOURED — non-zero exit, empty stdout — and the old test is deleted rather than
+kept beside it, since the new one asserts strictly more.
+
+**Finding 4 (Medium) — the structural pin was evadable four ways**, and after
+the timing test was withdrawn it was the only defence left. A helper defined
+above the slice, `git  check-ignore` with two spaces, the command held in a
+variable, and a pure-shell rescan all slipped past a regex over the text. The
+slice is now DERIVED from every `_wti_*` definition rather than hard-coded — two
+rounds named a specific function and both were wrong once a helper moved — and
+the real bound is measured at RUNTIME: a `git` shim on PATH logs every
+invocation, and the count must not change when the declared set grows 40x. That
+is immune to spelling. It still does not catch a pure-shell quadratic with no
+`git` at all, which is stated in the test rather than implied.
+
+**Finding 5 (Medium) — one assertion asserted nothing.** `"did not line up"`
+appears nowhere in `scripts/`; the script says "never reached in that order". So
+the guard proving the legitimate proper-subset case does not spuriously report a
+desync was vacuous — forcing the desync warning on every run left it passing.
+
+**Finding 6 — four mutation survivors**, against a claim of 20 of 20: the final
+`rm -rf "$tmp"` (every successful create leaked a directory), the pre-pass skip
+count, the noglob restore, and the `>= 2` oracle boundary, which no shim ever
+exercised at 1 — and widening it to `-ne 0` turns the ordinary
+"nothing matched" into "this checkout could not be asked", telling an operator
+their repo is broken when it is fine. All four closed, and the glob row needed
+three attempts: `glob*` and `a?` both MATCH THEMSELVES and sort first, so
+globbing still finds the symlink and the mutant survives; `[a]z` matches only
+`az`, which is what makes the guard observable. The probe also has to run with
+the repo as its cwd, because pathname expansion resolves there.
+
+**Findings 7, 8, 9** — the noglob leak was already fixed in this branch before
+the review landed; the README said "three cases" above a four-row table and
+`docs/troubleshooting.md` omitted the leading-symlink refusal entirely, both now
+corrected along with the claim that **every** non-arrival is named; and the
+README's performance attribution was wrong — measured, ~38% of the per-file cost
+is two shell forks, not `cp`.
+
+**Mutation: 24 of 24 killed**, including every survivor the review reported. One
+mutant was removed as EQUIVALENT: widening the component walk to include the
+last component cannot change any outcome now, because the path itself is tested
+first and returns before the loop.
+
 #### Third rework — 2026-12-24, after the second re-review of PR #175
 
 The re-review confirmed every previous fix still holds — it killed a mutant for
@@ -8483,8 +8560,8 @@ explained the `case`-over-a-bracketed-string mechanism the second rework
 removed, and the previous entry claimed "Mutation: 15 of 15 killed" and that a
 desync "is reported", both refuted above.
 
-**Mutation: 20 of 20 killed**, including all eight the re-review reported as
-survivors.
+**Mutation at the time: 20 of 20 killed** — refuted by the next review, which
+found four more survivors; see the fourth rework above.
 
 **Self-attacked while the re-review ran, two things measured and one fixed.**
 
