@@ -8486,6 +8486,20 @@ desync "is reported", both refuted above.
 **Mutation: 20 of 20 killed**, including all eight the re-review reported as
 survivors.
 
+**Two of the new tests were themselves defective, and CI found one of them.**
+The desync fixture reversed the oracle's records with `tail -r`, which is
+BSD-only: on the Linux runners the pipeline produced nothing, every path was
+refused as "the branch does not gitignore it", and the test failed claiming the
+desync went unreported — a broken fixture accusing correct code. The record
+surgery is now a python helper, where NUL records are a first-class thing rather
+than a `tr` round trip. And the signal test raced a 400-file copy to get a
+signal in mid-flight, so it passed VACUOUSLY whenever the machine won: nothing
+observed, nothing left behind, green. The pause is deterministic now (a `git`
+shim sleeps inside the destination `check-ignore`, after `mktemp` and before any
+cleanup) and the fixture ASSERTS it observed the temp directory before
+signalling — without that assertion the test cannot tell "cleaned up" from
+"never started". Verified by re-running the no-trap mutant against it.
+
 #### Second rework — 2026-12-24, after the re-review of PR #175
 
 The re-review confirmed all three Criticals were genuinely closed — it killed a

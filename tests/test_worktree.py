@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import pytest
 
@@ -1708,20 +1709,44 @@ class TestWorktreeInclude:
         )
         real_git = shutil.which("git")
         assert real_git, "git must be on PATH for this probe"
-        corrupt = {
-            "reorder": "tr '\\0' '\\n' | tail -r | tr '\\n' '\\0'",
-            "extraneous": "cat; printf 'zzz.env\\0'",
-            "dropped": "tr '\\0' '\\n' | tail -n +2 | tr '\\n' '\\0'",
-        }[mode]
         shim_dir = tmp_path / f"shim_{mode}"
         shim_dir.mkdir()
+        # The corruption is a python helper, not a shell pipeline. The first
+        # version reversed the records with `tail -r`, which is BSD-only: on the
+        # Linux CI runners the pipeline produced nothing, every path was refused
+        # as "the branch does not gitignore it", and the test failed claiming
+        # the desync went unreported. The fixture was broken, not the code — so
+        # the record-level surgery happens where NUL records are a first-class
+        # thing instead of a `tr` round trip.
+        corrupt = shim_dir / "corrupt.py"
+        corrupt.write_text(
+            "import sys\n"
+            "data = sys.stdin.buffer.read()\n"
+            "recs = [r for r in data.split(b'\\0') if r]\n"
+            "mode = sys.argv[1]\n"
+            "if mode == 'reorder':\n"
+            "    recs.reverse()\n"
+            "elif mode == 'extraneous':\n"
+            "    recs.append(b'zzz.env')\n"
+            "elif mode == 'dropped':\n"
+            "    recs = recs[1:]\n"
+            "else:\n"
+            "    raise SystemExit(f'unknown mode {mode!r}')\n"
+            "out = sys.stdout.buffer\n"
+            "for r in recs:\n"
+            "    out.write(r + b'\\0')\n"
+            "out.flush()\n",
+            encoding="utf-8",
+        )
         shim = shim_dir / "git"
         shim.write_text(
             "#!/usr/bin/env bash\n"
             'for a in "$@"; do\n'
             '  if [ "$a" = "check-ignore" ]; then\n'
             '    case "$PWD" in\n'
-            f'      *"/.worktrees/"*) exec {real_git} "$@" | {corrupt} ;;\n'
+            f'      *"/.worktrees/"*)\n'
+            f'        exec {real_git} "$@" | '
+            f'{sys.executable} {corrupt} {mode} ;;\n'
             f'      *) exec {real_git} "$@" ;;\n'
             "    esac\n"
             "  fi\n"
@@ -1838,8 +1863,18 @@ class TestWorktreeInclude:
         """Finding 9: there was no `trap`, so a signal mid-copy left
         `$TMPDIR/wti.XXXXXX` behind — reproduced by the re-review.
 
-        A private TMPDIR makes the assertion exact rather than a search through
-        the machine's real one.
+        The signal has to arrive while the function is actually running, and
+        racing a 400-file copy to achieve that is a test that passes VACUOUSLY
+        whenever the machine wins: nothing observed mid-run, nothing left
+        behind, green. So the pause is deterministic — a `git` shim sleeps
+        inside the destination `check-ignore` call, which is guaranteed to come
+        after `mktemp` and before any cleanup — and the fixture ASSERTS it
+        observed the directory before signalling. Without that assertion this
+        test cannot distinguish "cleaned up" from "never started".
+
+        bash defers a trap until the running foreground command returns, so the
+        cleanup lands after the shim's sleep rather than instantly; the wait
+        below allows for it.
         """
         private = tmp_path / "tmp"
         private.mkdir()
@@ -1847,29 +1882,57 @@ class TestWorktreeInclude:
             git_repo,
             gitignore="envs/\n.worktrees/\n",
             include="envs/\n",
-            files={f"envs/e{i:04d}.env": f"K={i}\n" for i in range(400)},
+            files={"envs/e0001.env": "K=1\n"},
         )
+        real_git = shutil.which("git")
+        assert real_git, "git must be on PATH for this probe"
+        shim_dir = tmp_path / "shim_signal"
+        shim_dir.mkdir()
+        shim = shim_dir / "git"
+        shim.write_text(
+            "#!/usr/bin/env bash\n"
+            'for a in "$@"; do\n'
+            '  if [ "$a" = "check-ignore" ]; then\n'
+            '    case "$PWD" in\n'
+            '      *"/.worktrees/"*) sleep 10 ;;\n'
+            "    esac\n"
+            "  fi\n"
+            "done\n"
+            f'exec {real_git} "$@"\n',
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
+
         env = _env()
         env["TMPDIR"] = str(private)
+        env["PATH"] = f"{shim_dir}:{os.environ.get('PATH', '')}"
         proc = subprocess.Popen(
             ["bash", SCRIPT, "create", "issue/X"],
             cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, env=env,
         )
-        leaked = []
-        for _ in range(400):
-            leaked = [p for p in os.listdir(private) if p.startswith("wti.")]
-            if leaked:
-                break
-            if proc.poll() is not None:
-                break
-            time.sleep(0.01)
-        proc.terminate()
-        proc.wait(timeout=30)
-        remaining = [p for p in os.listdir(private) if p.startswith("wti.")]
+        try:
+            observed = []
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                observed = [q for q in os.listdir(private) if q.startswith("wti.")]
+                if observed or proc.poll() is not None:
+                    break
+                time.sleep(0.02)
+            assert observed, (
+                "the temp directory was never observed, so this run cannot say "
+                "anything about cleanup — the fixture's pause did not take hold"
+            )
+            proc.terminate()
+            proc.wait(timeout=60)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=30)
+        remaining = [q for q in os.listdir(private) if q.startswith("wti.")]
         assert remaining == [], (
             f"a signal left the temp directory behind: {remaining} "
-            f"(it was observed mid-run as {leaked})"
+            f"(observed mid-run as {observed})"
         )
 
     def test_an_entry_added_later_does_NOT_reach_an_existing_worktree(
