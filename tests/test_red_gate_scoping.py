@@ -4470,10 +4470,51 @@ class TestPassWithNoTestsIsPerRunner:
          {"scripts": {"test": "mocha > out.txt"}}, False),
         # Finding 5: bad-before-good WITHIN the last command was unpinned, and
         # these are the shapes where one command names both runners.
-        ("concurrently naming both",
+        # When one command names two runners, the one npm's argv reaches is the
+        # one that appears LAST — that is where npm appends it. Decided by
+        # POSITION now rather than by bad-before-good, so both orders are rows.
+        ("concurrently, mocha last",
          {"scripts": {"test": 'concurrently "jest" "mocha"'}}, False),
+        ("concurrently, jest last",
+         {"scripts": {"test": 'concurrently "mocha" "jest"'}}, True),
+        # This row's expectation CHANGED, and the new answer is the right one:
+        # `npx --package=mocha jest` installs mocha and runs the `jest` binary,
+        # so jest is what receives the scope. The previous rework pinned
+        # WITHHOLD here as "the safe direction", which was a preference standing
+        # in for a measurement.
         ("npx --package=mocha jest",
-         {"scripts": {"test": "npx --package=mocha jest"}}, False),
+         {"scripts": {"test": "npx --package=mocha jest"}}, True),
+        # The fourth review's CRITICAL: a separator inside a QUOTED argument.
+        # A regex split reduced the first of these to `/dist/"`, which names no
+        # runner, so a jest project fell through to the dependency list, found a
+        # legacy mocha and WITHHELD — the false-RED direction, and the same
+        # "dependency list overruled the command line" defect the previous
+        # rework existed to close. Reproduced end to end at real jest 29.7.0.
+        ("quoted | inside an argument",
+         {"scripts": {"test":
+                      'jest --testPathIgnorePatterns="/node_modules/|/dist/"'},
+          "devDependencies": {"mocha": "^10"}}, True),
+        ("quoted ; inside an argument",
+         {"scripts": {"test": "mocha --grep 'a;b'"}}, False),
+        ("quoted & inside an argument",
+         {"scripts": {"test": 'mocha --grep "a&b"'}}, False),
+        ("quoted separator before a real one",
+         {"scripts": {"test": 'jest --testPathPattern="a|b" && mocha'}}, False),
+        ("quoted separator after a real one",
+         {"scripts": {"test":
+                      'mocha --grep "x" && jest --testPathPattern="y|z"'}}, True),
+        # And the module's own measured table says a redirect and a line
+        # continuation are NOT separators. The widened regex split the `&` in
+        # `2>&1` and `>&2` and the newline of a continuation, contradicting it.
+        ("stderr redirect", {"scripts": {"test": "mocha 2>&1"}}, False),
+        ("stdout dup", {"scripts": {"test": "mocha >&2"}}, False),
+        ("line continuation",
+         {"scripts": {"test": "mocha \\\n  --reporter spec"}}, False),
+        # Unbalanced quotes cannot be tokenised. Reported as that, and sent,
+        # because an unparseable script is a project the detector knows nothing
+        # about and the measured risk of knowing nothing is jest.
+        ("unbalanced quotes",
+         {"scripts": {"test": 'jest --grep "unterminated'}}, True),
         # Finding 5: the GOOD side's boundary has to change a VERDICT somewhere,
         # or widening it to a substring is unobservable — every good branch and
         # the default both return SEND. Here a substring match on `jestify`
@@ -4532,6 +4573,19 @@ class TestPassWithNoTestsIsPerRunner:
          {"scripts": {"test": "node ./r.js"},
           "devDependencies": {"jest": "^29"}},
          True, "jest is a declared dependency"),
+        # The good side of the dependency fallback matches by SUBSTRING, and
+        # `jest-expo` is the whole reason — an Expo project with an indirect
+        # script names no runner anywhere else. Narrowing it to an exact match
+        # leaves the verdict alone (both SEND) and changes only the REASON, so
+        # the reason is what this row pins. Found by mutation.
+        ("indirect script, jest-expo only",
+         {"scripts": {"test": "node ./r.js"},
+          "devDependencies": {"jest-expo": "^51"}},
+         True, "jest-expo is a declared dependency"),
+        ("indirect script, two good deps",
+         {"scripts": {"test": "node ./r.js"},
+          "devDependencies": {"vitest": "^3", "jest-expo": "^51"}},
+         True, "jest-expo is a declared dependency"),
         # But a script that NAMES a runner is not ambiguous at all, and this is
         # the row the re-review's Critical 1 turned on: the first rework
         # returned WITHHOLD here, false-REDing a jest project because of an
@@ -4564,6 +4618,47 @@ class TestPassWithNoTestsIsPerRunner:
         assert expected_reason in reason, (
             f"{label}: expected a reason containing {expected_reason!r}, got "
             f"{reason!r}"
+        )
+
+    def test_the_reported_dependency_is_DETERMINISTIC_across_processes(
+        self, tmp_path
+    ):
+        """`declared` is a SET, so without `sorted()` the dependency the gate
+        NAMES depends on string hash order — and Python randomises that per
+        process. The same project would then print a different sentence from one
+        run to the next, which is the kind of output an agent reads and acts on.
+
+        A single-process parametrised row cannot see this: within one process a
+        two-element set has a stable order, so dropping `sorted()` survived
+        mutation. This runs the detector in several processes with different
+        `PYTHONHASHSEED` values and asserts the reason is identical in all of
+        them, which is the property `sorted()` actually provides.
+        """
+        pkg = {"scripts": {"test": "node ./r.js"},
+               "devDependencies": {"vitest": "^3", "jest-expo": "^51",
+                                   "ts-jest": "^29"}}
+        (tmp_path / "package.json").write_text(json.dumps(pkg),
+                                               encoding="utf-8")
+        probe = (
+            "import importlib.util, sys\n"
+            f"spec = importlib.util.spec_from_file_location('vc', {str(KIT_ROOT / 'scripts' / 'verify_checkpoint.py')!r})\n"
+            "m = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(m)\n"
+            f"print(m._npm_accepts_pass_with_no_tests(__import__('pathlib').Path({str(tmp_path)!r}))[1])\n"
+        )
+        reasons = set()
+        for seed in ("0", "1", "2", "3", "4", "5"):
+            env = {**os.environ, "PYTHONHASHSEED": seed}
+            env.pop("NODE_OPTIONS", None)
+            out = subprocess.run([sys.executable, "-c", probe], env=env,
+                                 capture_output=True, text=True, check=True)
+            reasons.add(out.stdout.strip())
+        assert len(reasons) == 1, (
+            "the gate names a different dependency depending on the process's "
+            f"hash seed, so its printed reason is not reproducible: {reasons}"
+        )
+        assert "jest-expo" in reasons.pop(), (
+            "and it must be the first in sorted order, so a reader can predict it"
         )
 
     def test_a_package_json_with_a_BOM_is_READ_not_called_unreadable(

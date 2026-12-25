@@ -107,6 +107,7 @@
 - [ ] ISSUE-134: `/kickoff --issues-only` — plan from a detailed PRD without regenerating the derived docs _(track: platform, P2, 1.5d — `/kickoff` always runs six subagents and re-running overwrites every output, so a PRD that is already a full spec gets paraphrased into four derived docs that can drift from it. Mode-aware checkpoints are the risk: the mode marker lives in author-writable `STATUS.md`; depends on ISSUE-132)_
 - [ ] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
 - [ ] ISSUE-136: The GREEN leg and the post-merge ship smoke still inject `--passWithNoTests` unconditionally, and a `node -e` test script exits 9 on it _(track: platform, P1, 0.5d — ISSUE-122 made only the RED leg per-runner; the `npm test` calls inside `_run_js_tests_in_worktree` and `verify_ship_smoke` are unchanged (named, not line-cited: three rounds re-derived these numbers and all three were stale when read). Measured: `"test": "node -e \"process.exit(0)\""` exits 0 bare and **9** with the flag — `node: bad option`. This is the BLOCKING direction, which the governing rule never licenses, unlike the RED leg's false-pass direction; depends on ISSUE-122)_
+- [ ] ISSUE-137: A compound `scripts.test` misdelivers the gate's scope, and a pipeline replaces the runner's exit status _(track: platform, P1, 1d — measured at npm 11.5.2 during ISSUE-122's reviews: npm appends the forwarded argv to the END of the script string, so for `./runner.sh | ./formatter.sh` the formatter receives the scope and **the runner receives nothing**, running its full default suite; and `npm test` exits with the pipeline's last status, so a runner exiting 1 reads as exit 0 and every genuine RED in such a project is REFUSED — the blocking direction. A trailing `&` or `;` exits 127 and a subshell exits 2, both because the appended argv becomes its own command. ISSUE-122 parses the last command to decide one FLAG; nothing acts on the scope being misdelivered. Pre-existing and flag-independent; depends on none)_
 
 ### Doing
 
@@ -7657,6 +7658,72 @@ The flag is therefore **load-bearing for jest and vitest and harmful for
 mocha** — "always inject" is this issue's defect and "never inject" would be a
 new one.
 
+#### Fourth rework — 2026-12-26, after the fourth review of PR #176
+
+One Critical, and two process failures of mine that the review surfaced before
+any code finding.
+
+**Critical — a separator inside a QUOTED argument.** The regex split
+`jest --testPathIgnorePatterns="/node_modules/|/dist/"` into `/dist/"`, which
+names no runner, so a jest project fell through to the dependency list, found a
+legacy `mocha` and WITHHELD. That is the false-RED direction and the same
+"dependency list overruled the command line" defect the third rework existed to
+close — reproduced end to end at real jest 29.7.0, certifying the RED phase off
+zero executed tests. Also hits `mocha --grep 'a;b'` and `mocha --grep "a&b"`.
+
+**Four successive parses have now been broken by review**, so the fix is to stop
+parsing. npm appends the argv to the END of the `scripts.test` string, so the
+runner that receives it is the one named LAST — and searching for that is a
+different problem from splitting the script into commands. Measured 30 of 30,
+including every case the four parses got wrong, and the reason it holds is
+structural rather than lucky: a command EARLIER in the string cannot contain a
+name LATER in the string, so which command a name belongs to never changes which
+name is last.
+
+Mutation then proved the splitting machinery was dead — removing any single
+operator from the set changed no verdict — so `_SCRIPT_OPERATORS`,
+`_last_script_command` and the `shlex` import were DELETED rather than left as
+configuration that cannot fire. `_names_runner` went with them: after the
+rewrite it had zero call sites, which is exactly why mutating it survived.
+
+It also settles a case the previous rework decided by preference.
+`npx --package=mocha jest` runs the `jest` binary, so SEND is correct; it had
+been pinned as WITHHOLD, called "the safe direction".
+
+**Finding 2 (High) — ISSUE-137 did not exist.** The third rework's record said
+it was filed. The script that was to create it returned on an earlier failed
+anchor and never reached the insertion, and its progress output was believed
+instead of the tree — the repo's own lesson, violated in the commit applying it.
+**Four of eight intended registry edits were missing**, including the struck-out
+Detector paragraph that finding 4 of the previous round was about, and both
+ISSUE-136 tie-break edits. All now applied and verified by re-reading the file,
+which is the only output worth believing.
+
+**Findings 1 and 7 (Low) — a `\b` in a docstring compiled to a literal
+backspace**, so the sentence naming the wrong boundary rendered as an invisible
+control character. Fixed with an `r` prefix, and the three SIBLING docstrings in
+the same module with the same corruption were fixed in the same commit.
+
+**Finding 5 (Medium) — six mutation survivors against a claim of 5 of 5.** Three
+were the splitting machinery being dead (now deleted). The other three were
+reason-only distinctions in the dependency fallback: `jest-expo` found by
+substring, and `sorted(declared)` making the reported dependency deterministic.
+The second needed a test that runs the detector in several processes with
+different `PYTHONHASHSEED` values — `declared` is a SET and Python randomises
+string hashes per process, so a single-process row cannot see it.
+
+**Finding 3 (Medium)** — the splitter contradicted this module's own measured
+table on `2>&1`, `>&2` and a line continuation. Moot now: nothing splits.
+
+**A second process failure, found while fixing the first.** The bash loop used
+for the previous mutation pass had no trap; the 10-minute tool timeout killed it
+mid-iteration and left `flag_args = ["--passWithNoTests"]` — the original defect
+— applied in the tree. Two tests then failed and the cause was first attributed
+to an unrelated dead-code deletion. The harness is Python again, with `atexit`
+and signal handlers and a baseline-green check before the first mutant.
+
+**Mutation: 15 of 15 killed.**
+
 #### Third rework — 2026-12-25, after the third review of PR #176
 
 No Critical and no High. The second rework's own Critical and High are
@@ -7859,12 +7926,14 @@ and the post-merge ship smoke still inject unconditionally, and a
 `"test": "node -e …"` script exits **9** on `node: bad option`. Pre-existing, out
 of this issue's scope, carried by **ISSUE-136**.
 
-**Detector**: both sources are consulted before any verdict. `scripts.test`
-names the runner when the script is direct; the dependency list still names it
-when the script is indirect. Dependency names match as substrings, deliberately
-asymmetric in effect — `karma-mocha` and `mochawesome` resolve to WITHHOLD,
-which is the right direction for a mocha project, while `ts-jest`, `jest-expo`
-and `@types/jest` resolve to SEND, which is where the default already sits.
+**Detector**: ~~both sources are consulted before any verdict; dependency
+names match as substrings, so `karma-mocha` and `mochawesome` resolve to
+WITHHOLD.~~ **Superseded — both halves were reversed by the rework below:
+`scripts.test` decides alone and dependency names match EXACTLY, so
+`karma-mocha` and `mochawesome` now resolve to SEND**, which the shipped test
+table pins. Struck rather than deleted because two separate reviews found this
+paragraph still asserting the reversed mechanism in the present tense, sixty
+lines above the section that reverses it.
 
 **Mutation: 7 of 7 killed** — including the original defect ("always inject"),
 "never inject", the review's regression ("unidentified → withhold"),
@@ -9105,6 +9174,14 @@ measurement says one of these legs must not.
 **In**
 - Route both remaining call sites through the same detector ISSUE-122 added, or
   establish by measurement that one of them must not use it.
+- **Re-derive the ambiguous-case tie-break for THIS leg before reusing it.**
+  ISSUE-122 resolves "both runners declared behind an indirect script" to
+  WITHHOLD, and that verdict is sound only because the RED leg reads a non-zero
+  exit as PASS, which makes withholding its non-blocking direction. Here the
+  reading is inverted, so withholding is the BLOCKING direction — measured at
+  jest 29.7.0 with no matching tests, the shape the flag exists for: bare
+  `npm test` exits 1 and this leg refuses, with the flag it exits 0. The
+  detector's docstring carries the same warning.
 - A test per call site that fails if the flag is reintroduced unconditionally —
   the RED leg's own gap was exactly this, and it survived mutation until the
   argv the GATE builds was read back.
@@ -9118,10 +9195,114 @@ measurement says one of these legs must not.
 - [ ] Given the same project, when the post-merge ship smoke runs, then it does not fail for the same reason.
 - [ ] Given a mocha project, when the GREEN leg runs, then the argv the gate builds carries no flag — read back from the runner's own `"$@"`, not inferred from the detector's return value.
 - [ ] Given a jest project, when the GREEN leg runs, then its behaviour is unchanged — the disarm direction.
+- [ ] Given a jest workspace package with NO matching tests, when the GREEN leg runs, then it does not fail — the direction ISSUE-122's tie-break gets backwards here, since bare `npm test` exits 1 in that shape and only the flag makes it 0.
 
 #### Implementation Notes
 - Both sites are on the blocking path, so a wrong move here stops legitimate
   work rather than licensing a bad merge. Prefer the measured-harmless default
   on each leg separately rather than copying the RED leg's answer across.
+
+---
+
+### ISSUE-137: A compound `scripts.test` misdelivers the gate's scope, and a pipeline replaces the runner's exit status
+
+> Measured at npm 11.5.2 / node v22.18.0 across ISSUE-122's third and fourth
+> independent reviews, with a `scripts.test` that dumps its own `"$@"`.
+>
+> The RED and GREEN legs both hand the scope to npm as `npm test -- <paths>`,
+> and npm appends that argv to the END of the `scripts.test` **string** before
+> giving the result to a shell. ISSUE-122 uses this to decide which runner
+> receives a FLAG. The larger consequence was left unexamined: when
+> `scripts.test` is compound, **the scope is delivered to the wrong process, or
+> to no runner at all, and the exit status may not be the runner's**:
+>
+> | `scripts.test` | what receives the scope | what npm returns |
+> |---|---|---|
+> | `./a.sh && ./b.sh` | `b.sh` only | `b.sh`'s status |
+> | `./a.sh \| ./b.sh` | `b.sh` only — **the runner gets nothing** | the PIPELINE's status |
+> | `(cd pkg && ./a.sh)` | nothing | exit 2, shell syntax error |
+> | `./a.sh ;` / `./a.sh &` | nothing | exit 127 |
+> | `./a.sh > out.txt` | `a.sh` | `a.sh`'s status |
+>
+> The pipeline row is the serious one and it is independent of any flag.
+> Measured with a failing runner piped to a formatter: **npm exits 0** while the
+> runner exits 1, and the runner's argv is empty so it ran its default suite
+> rather than the scope. On the RED leg exit 0 means "tests passed", so a branch
+> whose new test genuinely fails is REFUSED — blocking legitimate work, which
+> this repo's rule never licenses. `mocha | tap-spec`, `jest | tee log` and
+> `tap | tap-nyc` are ordinary shapes.
+>
+> Not carried by ISSUE-135 (which tests RAN), nor ISSUE-136 (the flag on the
+> other two legs), nor ISSUE-131 (watch mode). Filed separately because the
+> mechanism and the fix are different: this is about the scope and the status,
+> not about `--passWithNoTests`.
+>
+> **Filed late, and that is part of the record.** ISSUE-122's third rework
+> claimed this issue existed; the script that was supposed to create it returned
+> on an earlier failed anchor and never reached the insertion, and its progress
+> output was believed instead of the tree. The fourth review found the reference
+> with no issue behind it.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; measured 2026-12-25/26 during the third and fourth independent reviews of PR #176)
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+The gate either delivers its scope to the process that runs the tests and reads
+that process's own exit status, or it states that it cannot and declines to
+interpret the result — rather than acting on a status that belongs to a
+different command.
+
+#### Scope
+
+**In**
+- Measure what each compound form does to the argv AND to the exit status, per
+  leg: `&&`, `||`, `;`, `&`, `|`, a newline, a subshell, a redirect, a line
+  continuation, `npm-run-all`, `concurrently`, and a workspace fan-out.
+- Decide the control, with at least two options and a measurable trade-off line
+  each: refuse to scope a compound script and say so; detect and warn but
+  proceed; or invoke the runner directly instead of through `npm test`.
+- Decide what the gate does when it cannot tell. Both directions cost
+  something and the choice must be stated.
+- Whether `pipefail` can be imposed on the script npm runs, and what that
+  breaks for projects relying on the current behaviour.
+
+**Out**
+- `--passWithNoTests` itself — ISSUE-122 for the RED leg, ISSUE-136 for the
+  others.
+- Establishing which tests ran — ISSUE-135.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a project whose `scripts.test` is `<runner> | <formatter>` and whose scoped test genuinely FAILS, when the RED checkpoint runs, then it does not refuse the phase — measured at a real runner, because today the pipeline's exit 0 makes the gate read a real failure as a pass.
+- [ ] Given that same project, when the checkpoint runs, then the runner receives the scope — measured by dumping the runner's own `"$@"`, because today it receives nothing and runs its default suite.
+- [ ] Given a project whose `scripts.test` is `./a.sh && ./b.sh`, when the checkpoint runs, then the gate's output states which command received the scope, or states that it cannot scope this script — rather than reporting a scoped run it did not perform.
+- [ ] Given a project whose `scripts.test` ends in `;` or `&`, or is a subshell, when the checkpoint runs, then it does not fail with a raw shell error — measured, those exit 127 and 2 with nothing run.
+- [ ] Given an ordinary single-command `scripts.test`, when the checkpoint runs, then its behaviour is byte-identical to today's — the disarm direction, so the control is not a blanket refusal of npm projects.
+- [ ] Given the compound-form matrix, when it is recorded, then every row is measured at real npm or labelled unmeasured; no row is inferred from another form.
+
+#### Implementation Notes
+- The armed direction is a pipeline masking a real failure, which presents as
+  the gate REFUSING correct work. A probe built only from a passing test will
+  confirm the gate works and never see it.
+- `npm test` exiting with the last stage's status is npm handing the string to
+  `sh -c`; it is not npm-specific and will not change by upgrading.
+- Any fix that parses the script string inherits the shell's grammar, and
+  ISSUE-122 has now had three successive parses broken by review — a bare regex,
+  a wider regex, and a token split. The alternative, invoking the runner
+  directly, gives up on `scripts.test` as the source of truth, which
+  `_detect_test_runners` relies on everywhere else. That trade-off is this
+  issue's decision to make.
 
 ---

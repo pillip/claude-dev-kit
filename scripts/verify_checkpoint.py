@@ -1974,47 +1974,75 @@ _PASS_WITH_NO_TESTS_OK = ("jest", "vitest")
 #: ``_mocha``; measured, it does not.
 _PASS_WITH_NO_TESTS_BAD = ("mocha", "_mocha")
 
-#: npm appends the forwarded argv to the END of the `scripts.test` string, so
-#: only the last command receives the scope. Measured at npm 11.5.2 / node
-#: v22.18.0 with a `scripts.test` that dumps its own `"$@"`, one separator per
-#: row:
-#:
-#:     "./a.sh && ./b.sh"   -> b.sh got the argv, a.sh got nothing
-#:     "./a.sh || ./b.sh"   -> b.sh
-#:     "./a.sh ; ./b.sh"    -> b.sh
-#:     "./a.sh & ./b.sh"    -> b.sh
-#:     "./a.sh | ./b.sh"    -> b.sh      (and b.sh's status becomes npm's)
-#:     "./a.sh \n ./b.sh"   -> b.sh
-#:     "./a.sh > out.txt"   -> a.sh      (a redirect is not a separator)
-#:     "./a.sh \<newline> --foo" -> a.sh (a continuation is not either)
-#:
-#: The first version split on `&&`, `||` and `;` only, so `&`, `|` and a
-#: newline resolved to the FIRST command while the LAST one received the scope —
-#: the same false-RED direction as the chained-`&&` defect that version was
-#: written to fix.
-_SCRIPT_CHAIN_RE = re.compile(r"&&|\|\||;|&|\||\n")
+def _runner_named_last(script: str) -> str | None:
+    r"""Which runner ``scripts.test`` names LAST, or None if it names none.
 
+    "Names" means as a whole token. ``\b`` is the wrong boundary: it treats
+    ``-``, ``_``, ``.`` and digits as separators, and those all appear INSIDE
+    package and file names. Measured over fifteen real ``scripts.test``
+    strings, ``\bmocha\b`` was wrong on five — it fired on ``mocha-tests``,
+    ``./mocha-legacy.sh``, ``./mocha-helpers/run.sh`` and
+    ``--reporters=mocha-junit-reporter``, none of which runs mocha, and missed
+    ``_mocha``, which does. A name character on either side means this is a
+    different name. (The ``r`` prefix on this docstring is load-bearing:
+    without it those ``\b``\ s compile to literal backspaces and the sentence
+    explaining the fix renders as an invisible control character. Found by
+    review; the three sibling docstrings in this module with the same problem
+    were fixed in the same commit.)
 
-def _last_script_command(script: str) -> str:
-    """The command in ``scripts.test`` that npm's forwarded argv reaches."""
-    parts = [part.strip() for part in _SCRIPT_CHAIN_RE.split(script)]
-    parts = [part for part in parts if part]
-    return parts[-1] if parts else ""
+    It cannot tell an invocation from an argument, so
+    ``jest --testPathIgnorePatterns=/mocha/`` reads as naming mocha. The
+    boundary admits ``/`` on the left so that ``./node_modules/.bin/mocha``
+    matches, and the two cannot be separated without parsing each runner's own
+    option grammar. Carried by ISSUE-135, whose subject is that this leg cannot
+    establish what actually ran.
 
+    **This does not parse the shell, and that is the fix.** npm appends the
+    forwarded argv to the END of the `scripts.test` string before handing it to
+    a shell — measured at npm 11.5.2 / node v22.18.0 with a script that dumps
+    its own ``"$@"`` — so the command that receives the scope is the last one,
+    and the runner that receives it is therefore the one named last. Searching
+    for that is a different problem from splitting the script into commands, and
+    only the search is needed.
 
-def _names_runner(command: str, runner: str) -> bool:
-    """Does ``command`` invoke ``runner`` as a whole shell token?
+    Four successive attempts to split it were each broken by review:
 
-    ``\b`` is the wrong boundary here: it treats ``-``, ``_``, ``.`` and digits
-    as separators, and those all appear INSIDE package and file names. Measured
-    over fifteen real ``scripts.test`` strings, ``\bmocha\b`` was wrong on five
-    — it fired on ``mocha-tests``, ``./mocha-legacy.sh``,
-    ``./mocha-helpers/run.sh`` and ``--reporters=mocha-junit-reporter``, none of
-    which runs mocha, and missed ``_mocha``, which does. A name character on
-    either side means this is a different name.
+    * ``&&|\|\||;`` missed ``&``, ``|`` and a newline, so ``mocha & jest``
+      named mocha while jest got the scope;
+    * widening it to include those split the ``&`` inside ``2>&1`` and ``>&2``
+      and the newline of a ``\``-continuation, which this module's own measured
+      table records as NOT separators;
+    * both split a separator inside a QUOTED argument —
+      ``jest --testPathIgnorePatterns="/node_modules/|/dist/"`` reduced to
+      ``/dist/"``, which names no runner, so a jest project fell through to the
+      dependency list, found a legacy mocha and WITHHELD. That is the false-RED
+      direction and the same "dependency list overruled the command line"
+      Critical the rework before it existed to close; reproduced end to end at
+      real jest 29.7.0, certifying the RED phase off zero executed tests;
+    * and a real tokeniser fixed the quoting but still missed a bare newline,
+      because ``shlex`` treats it as whitespace.
+
+    The position rule makes all of that unnecessary, and the reason is
+    structural rather than lucky: a command that comes EARLIER in the string
+    cannot contain a name that is LATER in the string, so which command a name
+    belongs to never changes which name is last. Mutation confirmed it — with
+    this rule, removing any single operator from a split set changed no verdict
+    at all, which is how the splitting machinery was found to be dead and
+    deleted rather than left as configuration that cannot fire.
+
+    It also decides the two-runners-in-one-command case by measurement instead
+    of preference: ``concurrently "jest" "mocha"`` hands the argv to mocha and
+    ``npx --package=mocha jest`` runs jest. An earlier rework pinned the second
+    as WITHHOLD, calling it "the safe direction" — a preference standing in for
+    a measurement.
     """
-    pattern = rf"(?<![A-Za-z0-9_.-]){re.escape(runner)}(?![A-Za-z0-9_.-])"
-    return re.search(pattern, command) is not None
+    best: tuple[int, str] | None = None
+    for runner in (*_PASS_WITH_NO_TESTS_OK, *_PASS_WITH_NO_TESTS_BAD):
+        pattern = rf"(?<![A-Za-z0-9_.-]){re.escape(runner)}(?![A-Za-z0-9_.-])"
+        for match in re.finditer(pattern, script):
+            if best is None or match.start() > best[0]:
+                best = (match.start(), runner)
+    return best[1] if best else None
 
 
 def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
@@ -2060,16 +2088,15 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
 
     scripts = data.get("scripts")
     script = scripts.get("test", "") if isinstance(scripts, dict) else ""
-    low = _last_script_command(script if isinstance(script, str) else "").lower()
+    low = (script if isinstance(script, str) else "").lower()
 
-    for bad in _PASS_WITH_NO_TESTS_BAD:
-        if _names_runner(low, bad):
-            return False, (
-                f"scripts.test runs {bad} last, which does not recognise the flag"
-            )
-    for good in _PASS_WITH_NO_TESTS_OK:
-        if _names_runner(low, good):
-            return True, f"scripts.test runs {good} last"
+    named = _runner_named_last(low)
+    if named in _PASS_WITH_NO_TESTS_BAD:
+        return False, (
+            f"scripts.test runs {named} last, which does not recognise the flag"
+        )
+    if named is not None:
+        return True, f"scripts.test runs {named} last"
 
     declared: set[str] = set()
     for key in ("devDependencies", "dependencies", "peerDependencies"):
@@ -2545,7 +2572,7 @@ def verify_review_review(issue_id: str, **_) -> bool:
     no ``<wt>/.claude/runs``) the requirement cannot fire and a delegated
     review that skipped the binding passes here. A receipt that exists and
     cannot be read is a loud FAIL, never a silent pass.
-    """
+    r"""
     wt_path = _find_worktree_path(issue_id)
     if not wt_path:
         print(f"FAIL: no worktree found for {issue_id}")
@@ -3236,7 +3263,7 @@ def verify_kickoff_data_model(issue_id: str, **_) -> bool:
 
 
 def _issues_md_ok(root: Path, *, require_evidence: bool) -> bool:
-    """issues.md has >=1 ``### ISSUE-`` block with the expected fields."""
+    """issues.md has >=1 ``### ISSUE-`` block with the expected fields.r"""
     path = root / "issues.md"
     if not path.exists():
         print("FAIL: issues.md not found")
@@ -3285,7 +3312,7 @@ def verify_scan_requirements(issue_id: str, **_) -> bool:
 
 
 def verify_scan_architecture(issue_id: str, **_) -> bool:
-    """scan Steps 2&3: architecture.md with Tech Stack and Modules sections."""
+    """scan Steps 2&3: architecture.md with Tech Stack and Modules sections.r"""
     if not _require_doc_terms(
         _repo_root(), "docs/architecture.md", ("Tech Stack", "Module")
     ):
