@@ -8485,6 +8485,28 @@ mutant was removed as EQUIVALENT: widening the component walk to include the
 last component cannot change any outcome now, because the path itself is tested
 first and returns before the loop.
 
+**Self-attacked after the fix, since this Critical has now recurred twice.**
+Enumerated every hostile path form against `check-ignore -z --stdin` at git
+2.44.0 rather than arguing from the two that were fixed. Seven forms exit >= 2:
+a path beyond a symlink in three spellings (`lnk/a.env`, `lnk/`, `lnk//a.env`),
+`/`, `..`, `../x`, an absolute path, an empty record, and `:(glob)x.env`.
+
+Of those, the pre-pass refuses every symlink spelling and every trailing-slash
+form by name. The rest are unreachable for a reason that was NOT written down
+anywhere, so it is now stated at the call site: **`ls-files` is run from the
+repo root**, and it reports paths relative to it. Measured — the same command
+run from a subdirectory emits `deep/a.env`, a path that resolves to nothing from
+the root, so if `$root` ever became the caller's cwd this would both miss files
+and fatal. `test_create_from_a_SUBDIRECTORY_still_copies` pins it, and running
+from a subdirectory is the ordinary case: nobody `cd`s to the repo root before
+invoking a kit skill.
+
+Two more measurements while there. 10,000 paths resolve in one `--stdin` call
+(matched 10,000 of 10,000) — the first attempt at that probe reported 0,
+because `$( )` strips NUL bytes in bash; the artefact was in the probe, and the
+code redirects to a file. And a path too long for the filesystem makes git warn
+on stderr and exit 0, after which `[ -f ]` refuses it with the right reason.
+
 #### Third rework — 2026-12-24, after the second re-review of PR #175
 
 The re-review confirmed every previous fix still holds — it killed a mutant for

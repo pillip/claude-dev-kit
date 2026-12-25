@@ -2323,6 +2323,40 @@ class TestWorktreeInclude:
             f"expected exactly two batched check-ignore calls, got {dict(small)}"
         )
 
+    def test_create_from_a_SUBDIRECTORY_still_copies(self, git_repo):
+        """The premise the whole fatal-path analysis rests on, pinned.
+
+        Three of the forms that make `git check-ignore` fatal are `..`,
+        `../x` and an absolute path, and none is screened by the pre-pass. They
+        are unreachable only because `ls-files` reports paths relative to the
+        repo ROOT and the copier always runs it there (`$root` is
+        `git rev-parse --show-toplevel`). Measured: the same `ls-files` run from
+        a subdirectory emits `deep/a.env` — a path that resolves to nothing from
+        the root — so if `$root` ever became the caller's cwd, every declared
+        path under a subdirectory would silently miss and anything above it
+        could fatal.
+
+        Running from a subdirectory is also the ordinary case: nobody `cd`s to
+        the repo root before invoking a kit skill.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="*.env\n.worktrees/\n",
+            include="*.env\n",
+            files={"top.env": "T=1\n", "sub/deep/nested.env": "N=1\n"},
+        )
+        subdir = os.path.join(repo, "sub", "deep")
+        result = _run(["create", "issue/X"], subdir)
+        assert result.returncode == 0, result.stderr
+        wt = result.stdout.strip()
+        assert os.path.isabs(wt), f"stdout must stay an absolute path: {wt!r}"
+        for rel in ("top.env", os.path.join("sub", "deep", "nested.env")):
+            assert os.path.isfile(os.path.join(wt, rel)), (
+                f"{rel} was not copied when create ran from a subdirectory — "
+                f"the listing is no longer root-relative:\n{result.stderr}"
+            )
+        assert "could not be asked" not in result.stderr, result.stderr
+
     def test_an_entry_added_later_does_NOT_reach_an_existing_worktree(
         self, git_repo
     ):

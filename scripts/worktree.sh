@@ -424,7 +424,16 @@ copy_worktree_includes() {
   # `EXIT` -> rc 143, not resumed, nothing leaked.
   trap 'rm -rf "$tmp"' EXIT
 
-  # 1. Declared AND untracked. `-z` so git never quotes a path: with
+  # 1. Declared AND untracked, listed FROM THE REPO ROOT — which is the premise
+  #    the fatal-path analysis below rests on. Three forms make `check-ignore`
+  #    fatal and none is screened by the pre-pass: `..`, `../x` and an absolute
+  #    path. They are unreachable only because `ls-files` reports paths relative
+  #    to the root. Measured: the same command run from a subdirectory emits
+  #    `deep/a.env`, a path that resolves to nothing from the root, so if
+  #    `$root` ever became the caller's cwd this would both miss files and
+  #    fatal. (An empty record is guarded separately, in the loop.)
+  #
+  #    `-z` so git never quotes a path: with
   #    `core.quotePath=false` a non-ASCII name still arrives raw, but `"`, `\`
   #    and any control character are C-quoted regardless, and a quoted name
   #    resolves to nothing on disk (fix 4).
