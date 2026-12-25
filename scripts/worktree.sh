@@ -352,12 +352,22 @@ _wti_verdict() {
 # so the refusal names the file and the rest of the set still arrives.
 _wti_leading_symlink() {
   local wt_path="$1" rel="$2" prefix=""
+  # `set -f` is GLOBAL shell state, not function-local like `IFS` above, so it
+  # is restored to what the caller had rather than switched off. Nothing in this
+  # kit enables it today — measured — which is exactly why an unconditional
+  # `set +f` would sit here unnoticed until something did.
+  local restore_noglob=""
+  case "$-" in *f*) restore_noglob="set -f" ;; esac
   local IFS=/
   set -f
+  # Word splitting on `/` is the point; the glob guard above is why it is safe.
   # shellcheck disable=SC2086
   set -- $rel
   set +f
   unset IFS
+  ${restore_noglob:+$restore_noglob}
+  # Stops one short: the LAST component is the file itself, and a symlink there
+  # is a different refusal with a different message.
   while [ "$#" -gt 1 ]; do
     prefix="$prefix$1"
     [ ! -L "$wt_path/$prefix" ] || return 0

@@ -98,6 +98,12 @@ def _names(stderr: str, token: str) -> bool:
     return re.search(re.escape(token) + r"(?![\w-])", stderr) is not None
 
 
+def _worktree_source() -> str:
+    """``scripts/worktree.sh`` as text, for the structural and helper probes."""
+    with open(SCRIPT, encoding="utf-8") as handle:
+        return handle.read()
+
+
 @pytest.fixture()
 def git_repo(tmp_path):
     """Create a minimal git repo with an initial commit."""
@@ -1277,8 +1283,7 @@ class TestWorktreeInclude:
         which takes the candidate set on stdin and answers in one subprocess
         regardless of size.
         """
-        with open(SCRIPT, encoding="utf-8") as handle:
-            src = handle.read()
+        src = _worktree_source()
         # Every function that runs per candidate, not just the loop. The first
         # version of this test sliced from `copy_worktree_includes` to
         # `cmd_create`, which EXCLUDED `_wti_verdict` — called once per admitted
@@ -1560,6 +1565,88 @@ class TestWorktreeInclude:
         assert "WARNING no declared file was copied" in result.stderr, (
             f"{label}: a non-arrival of EVERYTHING must say so — this is the "
             f"silence the whole rework exists to remove:\n{result.stderr}"
+        )
+
+    @pytest.mark.parametrize("rel,expected", [
+        ("link/x.env", True),
+        ("link//x.env", True),
+        ("./link/x.env", True),
+        ("plain/../link/x.env", True),
+        ("deep/link/x.env", True),
+        ("plain/sub/x.env", False),
+        ("x.env", False),
+        ("link", False),
+        ("", False),
+    ])
+    def test_the_leading_symlink_walk_stops_one_component_short(
+        self, tmp_path, rel, expected
+    ):
+        """The walk examines every component ABOVE the file and not the file
+        itself, because a symlink AT the path is a different refusal with a
+        different message.
+
+        Driven against the helper directly, because the end-to-end test next
+        door can only build one shape per run and the interesting inputs are
+        the malformed ones: a doubled slash, a leading `./`, a `..` that
+        traverses back through the link, and a single-component path where the
+        loop must not run at all. `link` as the whole path is False — it is the
+        final component, so the `[ -L ]` check inside `_wti_verdict` owns it.
+        """
+        (tmp_path / "real").mkdir()
+        (tmp_path / "plain" / "sub").mkdir(parents=True)
+        (tmp_path / "deep").mkdir()
+        os.symlink(tmp_path / "real", tmp_path / "link")
+        os.symlink(tmp_path / "real", tmp_path / "deep" / "link")
+        src = _worktree_source()
+        helper = src[src.index("_wti_leading_symlink() {"):]
+        helper = helper[:helper.index("\n}\n") + 3]
+        probe = subprocess.run(
+            ["bash", "-c",
+             f'{helper}\n_wti_leading_symlink "$1" "$2" && echo YES || echo NO',
+             "_", str(tmp_path), rel],
+            capture_output=True, text=True, env=_env(),
+        )
+        assert probe.returncode == 0, probe.stderr
+        got = probe.stdout.strip() == "YES"
+        assert got is expected, (
+            f"{rel!r}: expected {'a leading symlink' if expected else 'clean'}, "
+            f"got {probe.stdout.strip()}\n{probe.stderr}"
+        )
+
+    def test_the_leading_symlink_walk_restores_the_callers_shell_state(
+        self, tmp_path
+    ):
+        """`IFS` is function-local via `local`, but `set -f` is GLOBAL, so
+        switching it off unconditionally would clobber a caller that wanted it.
+
+        Nothing in this kit enables `noglob` today — measured — which is exactly
+        why an unconditional `set +f` would sit here unnoticed until something
+        did. The positional parameters are also checked: the helper uses
+        `set --` to split the path, and that must not reach the caller.
+        """
+        (tmp_path / "plain" / "sub").mkdir(parents=True)
+        src = _worktree_source()
+        helper = src[src.index("_wti_leading_symlink() {"):]
+        helper = helper[:helper.index("\n}\n") + 3]
+        script = (
+            f"{helper}\n"
+            'set -f\n'
+            'set -- alpha beta gamma\n'
+            '_wti_leading_symlink "$1" plain/sub/x.env || true\n'
+            'case "$-" in *f*) echo "noglob=on" ;; *) echo "noglob=OFF" ;; esac\n'
+            'echo "argv=$*"\n'
+        )
+        probe = subprocess.run(
+            ["bash", "-c", script, "_", str(tmp_path)],
+            capture_output=True, text=True, env=_env(),
+        )
+        assert probe.returncode == 0, probe.stderr
+        assert "noglob=on" in probe.stdout, (
+            "the caller had `set -f` and the helper turned it off:\n"
+            f"{probe.stdout}"
+        )
+        assert "argv=alpha beta gamma" in probe.stdout, (
+            f"the caller's positional parameters were mangled:\n{probe.stdout}"
         )
 
     def test_a_symlink_ABOVE_the_path_refuses_only_THAT_path(

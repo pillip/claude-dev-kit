@@ -8486,6 +8486,29 @@ desync "is reported", both refuted above.
 **Mutation: 20 of 20 killed**, including all eight the re-review reported as
 survivors.
 
+**Self-attacked while the re-review ran, two things measured and one fixed.**
+
+The new first-oracle guard reports "no declared file was copied" on ANY non-zero
+exit from `git ls-files`, which is the blocking direction if a legitimate
+project can produce one. Measured at git 2.44.0 — empty repo with no commits,
+CRLF line endings, a blank `.worktreeinclude`, only a negated pattern, a
+malformed bracket pattern, 20,000 patterns, a UTF-8 BOM, no trailing newline —
+**every one exits 0**. The guard fires only on a real failure.
+
+`_wti_leading_symlink` **clobbered `set -f`**. `IFS` is function-local via
+`local`; `set -f` is global shell state, and the helper switched it off
+unconditionally. Nothing in the kit enables `noglob` today — measured — which is
+precisely why an unconditional `set +f` would have sat there unnoticed until
+something did. Now saved and restored, with the caller's positional parameters
+checked in the same test (the helper splits the path with `set --`). Both halves
+kill their mutants.
+
+The walk's shape is now pinned directly against the helper rather than only
+end-to-end, because the end-to-end fixture can build one shape per run and the
+interesting inputs are the malformed ones: a doubled slash, a leading `./`, a
+`..` that traverses back through the link, and a single-component path where
+the loop must not run at all.
+
 **Two of the new tests were themselves defective, and CI found one of them.**
 The desync fixture reversed the oracle's records with `tail -r`, which is
 BSD-only: on the Linux runners the pipeline produced nothing, every path was
