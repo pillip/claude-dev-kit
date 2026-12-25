@@ -101,12 +101,12 @@
 - [x] ISSUE-128: Lift the sprint's `Scope:` into the `## Meta` schema — the practice invented the field and the schema never caught up _(track: platform, P1, 0.5d — measured 2026-12-19: 8 of 12 historical sprints declare a `- Scope:` line, and every one of the last 9 does, while `templates/sprint_state.md` has no such field. It is unvalidated prose, so nothing can tell a drifted scope from a correct one. REPORT ONLY — the 4 sprints with no Scope all completed 100%, so refusing an absent one would block work that succeeded; depends on none)_ **SHIPPED 2026-12-20 — PR #172.** Reviewed REWORK on two Highs. The echoed scope could FORGE a bracketed sentinel into `reason` ahead of the genuine one (reproduced at the real CLI) because the parser was mirrored and `_truncate_value` — which exists for exactly this and names the attack in its own docstring — was not. And the no-refusal evidence rested on UNTRACKED archives, so it was red in CI; measured, every tracked archive declares a Scope, so there was no tracked real input at all. Both fixed, plus the sibling parser's line-separator refusal and a DISCLOSED+pinned fence residual.
 - [x] ISSUE-129: Require a VERDICT on the sprint's declared scope at close — `Status: completed` currently means the loop ended, not that anything was achieved _(track: platform, P1, 1d — the durable carrier for the theme-level closure gap: ISSUE-081 is `Status: drop` and still left 5 live obligations, ~72% of open issues were spawned by other issues, and 10 issues have >=3 dependents, so `Depends-On` is acting as a de-facto epic with no way to close one. Needs ISSUE-127 first: a verdict on work the sprint cannot see it skipped would be false by construction; depends on ISSUE-127, ISSUE-128)_
 - [ ] ISSUE-130: Copy `.worktreeinclude` files into worktrees the kit creates _(track: platform, P1, 0.5d — `cmd_create` runs `git worktree add` and nothing else, so gitignored run-time files (`.env`, `.env.local`) are absent from `.worktrees/<branch>/`; checkpoints already install `node_modules` there (verify_checkpoint.py:1988), so the gap is env files specifically. Follows Claude Code's `.worktreeinclude` convention — 0 mentions in this repo today — instead of inventing a kit-specific one; depends on none)_
-- [ ] ISSUE-131: Fail fast when `npm test` is a watch-mode command _(track: platform, P1, 0.5d — the npm leg runs `npm test -- [--passWithNoTests] <scope>` (verify_checkpoint.py:1470, the flag per-runner since ISSUE-122); a watch-mode `scripts.test` may never exit, and the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`s with a timeout that does not name the cause. EXTENDS ISSUE-122's preflight rather than adding a second one; depends on ISSUE-122)_
+- [ ] ISSUE-131: Fail fast when `npm test` is a watch-mode command _(track: platform, P1, 0.5d — the npm leg runs `npm test -- [--passWithNoTests] <scope>` (the `cmd =` assignment in `verify_implement_red`'s npm branch; the flag per-runner since ISSUE-122); a watch-mode `scripts.test` may never exit, and the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`s with a timeout that does not name the cause. EXTENDS ISSUE-122's preflight rather than adding a second one; depends on ISSUE-122)_
 - [ ] ISSUE-132: Resolve section-style `PRD-Ref`s and pass the cited PRD sections verbatim to /implement and /review _(track: platform, P1, 1d — `/implement` step 2b reads the derived docs and never the PRD, and `PRD-Ref` is only warned about when empty (validate_issues.py:140). Measured blast radius: of 128 `PRD-Ref` fields, 7 are already section-style and 0 are empty, so promoting ONLY section-style refs to error touches 7 fields; depends on none)_
 - [ ] ISSUE-133: `References:` issue field — local design reference files for /implement and /review _(track: platform, P2, 1d — UI context for implement/review is limited to kit-generated docs, prototypes or Figma URLs; a project whose design exists as local PNGs or static HTML has no first-class way to make the developer and `ui-reviewer` consult them. ISSUE-011 made references image-grounded for `/uiux` only; depends on ISSUE-132)_
 - [ ] ISSUE-134: `/kickoff --issues-only` — plan from a detailed PRD without regenerating the derived docs _(track: platform, P2, 1.5d — `/kickoff` always runs six subagents and re-running overwrites every output, so a PRD that is already a full spec gets paraphrased into four derived docs that can drift from it. Mode-aware checkpoints are the risk: the mode marker lives in author-writable `STATUS.md`; depends on ISSUE-132)_
 - [ ] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
-- [ ] ISSUE-136: The GREEN leg and the post-merge ship smoke still inject `--passWithNoTests` unconditionally, and a `node -e` test script exits 9 on it _(track: platform, P1, 0.5d — ISSUE-122 made only the RED leg per-runner; `_run_js_tests_in_worktree` (the call at verify_checkpoint.py:1844) and the ship smoke (the call at :3026) are unchanged. Measured: `"test": "node -e \"process.exit(0)\""` exits 0 bare and **9** with the flag — `node: bad option`. This is the BLOCKING direction, which the governing rule never licenses, unlike the RED leg's false-pass direction; depends on ISSUE-122)_
+- [ ] ISSUE-136: The GREEN leg and the post-merge ship smoke still inject `--passWithNoTests` unconditionally, and a `node -e` test script exits 9 on it _(track: platform, P1, 0.5d — ISSUE-122 made only the RED leg per-runner; the `npm test` calls inside `_run_js_tests_in_worktree` and `verify_ship_smoke` are unchanged (named, not line-cited: three rounds re-derived these numbers and all three were stale when read). Measured: `"test": "node -e \"process.exit(0)\""` exits 0 bare and **9** with the flag — `node: bad option`. This is the BLOCKING direction, which the governing rule never licenses, unlike the RED leg's false-pass direction; depends on ISSUE-122)_
 
 ### Doing
 
@@ -7657,6 +7657,78 @@ The flag is therefore **load-bearing for jest and vitest and harmful for
 mocha** — "always inject" is this issue's defect and "never inject" would be a
 new one.
 
+#### Third rework — 2026-12-25, after the third review of PR #176
+
+No Critical and no High. The second rework's own Critical and High are
+confirmed fixed — the reviewer reproduced both fixes — but three of the seven
+findings are **defect classes this issue claimed to have closed**, which is the
+part worth recording.
+
+**Finding 6 (Low by realism, but it is the same class as the Critical) — `\b` is
+the wrong boundary for a command name.** It treats `-`, `_`, `.` and digits as
+separators, and all four appear INSIDE package and file names. Measured over
+fifteen real `scripts.test` strings, `\bmocha\b` was wrong on **five**: it fired
+on `npm-run-all lint mocha-tests`, `./mocha-legacy.sh`, `./mocha-helpers/run.sh`
+and `jest --reporters=mocha-junit-reporter` — none of which runs mocha, each a
+false RED for whatever runner they do use — and it MISSED `_mocha`, mocha's own
+alternate binary, which this file's own comment claimed it matched. Replaced by
+a name-character boundary; wrong on 1 of 15 instead of 5, and the remaining one
+(`_mocha`) is now named in the bad list rather than left to a regex.
+
+**Finding 4 (Medium) — three more separators relocate the argv, and the first
+rework split on none of them.** Measured at npm 11.5.2: `&`, `|` and a newline
+all hand the scope to the LAST command exactly as `&&` does, so
+`mocha & jest` and `mocha<newline>jest` resolved to WITHHOLD on mocha's account
+while **jest** received the scope — byte-identical to the `&&` defect the second
+rework was written to fix. A redirect and a line continuation are NOT separators
+and are now measured as such rather than assumed.
+
+**Finding 5 (Medium) — three load-bearing behaviours survived mutation while
+this issue claimed "16 of 16 killed".** The dependency tie-break
+(`good_dep`) decides only the REASON — both branches withhold — so deleting it
+changed no verdict; bad-before-good WITHIN the last command had no fixture where
+one command names both runners; and the good side's boundary could not change a
+verdict at all, since the good branches and the default both SEND. Closed by
+pinning the exact reason text (the gate prints it and a reader acts on it), by
+`concurrently "jest" "mocha"`, and by `jestify` beside a declared `mocha` —
+the one shape where a substring match on the good side flips the verdict.
+
+**Finding 2 (Medium) — the ambiguous-case tie-break is THIS LEG's, and was
+stated unconditionally inside the helper ISSUE-136 is told to reuse.**
+"Withholding can only turn a would-be exit 0 into exit 1" holds only because the
+RED leg reads non-zero as PASS. On the GREEN leg and the ship smoke the reading
+is inverted, so withholding is the BLOCKING direction — measured at jest 29.7.0
+with no matching tests, the shape the flag exists for: bare `npm test` exits 1
+and refuses, with the flag it exits 0. The docstring now carries that warning
+and ISSUE-136 has an AC for it, so the next caller cannot inherit the verdict by
+reading only the helper.
+
+**Finding 1 (Medium) — the record asserted the mechanism the section below it
+reversed.** The Detector paragraph still described substring matching with every
+bad source first, in the present tense, sixty lines above the rework that
+reversed both halves. Struck through rather than deleted.
+
+**Finding 3 (Medium) — all three line citations were stale again, off by exactly
+six, because the commit that "fixed" them added six lines above.** Third
+consecutive round on the same artefact, so the fix is structural: the citations
+are now FUNCTION NAMES. A line number in this file is a derived fact with no
+generator, which is what this repo's own rule says not to write down.
+
+**Finding 7 (Low) — the new AC-1 test did not pin WHY the gate refused.**
+`returncode != 0` plus no PASS line is also satisfied by the "changed N test
+files but none that npm test can execute" refusal. It now asserts the specific
+refusal and the file it names.
+
+**Residual with no carrier → ISSUE-137.** The reviewer measured that a pipelined
+`scripts.test` sends the SCOPE to the formatter and gives npm the pipeline's
+exit status, so `mocha | tap-spec` reports exit 0 when mocha fails and every
+genuine RED in such a project is REFUSED. That is neither this issue's subject
+nor ISSUE-135's (which tests ran) nor ISSUE-136's (the flag on other legs), so
+it is filed rather than noted.
+
+**Mutation: 5 of 5 on the new behaviours**, including all three the review
+reported as survivors.
+
 #### Second rework — 2026-12-24, after the re-review of PR #176
 
 The re-review confirmed the first rework's seven mutations all genuinely kill,
@@ -8979,9 +9051,15 @@ injection defaults license a false pass).
 
 > Found by the independent review of PR #176. ISSUE-122 made the flag
 > per-runner on the RED leg only. Two of the three injection sites are
-> unchanged: `_run_js_tests_in_worktree` (the `npm test` call at
-> `verify_checkpoint.py:1844`) and the
-> post-merge ship smoke (the `npm test` call at `:3026`).
+> unchanged: the `npm test` calls inside `_run_js_tests_in_worktree` and
+> `verify_ship_smoke`, both in `scripts/verify_checkpoint.py`.
+>
+> **Named rather than line-cited on purpose.** Three consecutive rounds of
+> ISSUE-122 re-derived line numbers for these two call sites, and all three were
+> stale by the time a reviewer read them — the last time off by exactly six,
+> because the commit that "fixed" them added six lines above. A line number in
+> this file is a derived fact with no generator, which is precisely what this
+> repo's own rule says not to write down.
 >
 > These are the opposite direction from the RED leg's, and the more serious one
 > under this repo's governing rule. On the RED leg an unrecognised flag yields a

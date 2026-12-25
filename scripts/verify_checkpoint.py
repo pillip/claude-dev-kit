@@ -1968,11 +1968,31 @@ def _run_js_tests_in_worktree(cwd: str | None) -> bool:
 # spec, and it can refuse a genuinely failing scoped test. Carried by ISSUE-135,
 # whose subject is the leg's inability to establish WHICH tests ran.
 _PASS_WITH_NO_TESTS_OK = ("jest", "vitest")
-_PASS_WITH_NO_TESTS_BAD = ("mocha",)
+#: ``_mocha`` is mocha's own alternate binary and is a separate token, not a
+#: suffix of ``mocha`` — the boundary below treats ``_`` as a name character, so
+#: it has to be named. An earlier comment here claimed ``\bmocha\b`` matched
+#: ``_mocha``; measured, it does not.
+_PASS_WITH_NO_TESTS_BAD = ("mocha", "_mocha")
 
 #: npm appends the forwarded argv to the END of the `scripts.test` string, so
-#: only the last command in a chain receives the scope. Measured at npm 11.5.2.
-_SCRIPT_CHAIN_RE = re.compile(r"&&|\|\||;")
+#: only the last command receives the scope. Measured at npm 11.5.2 / node
+#: v22.18.0 with a `scripts.test` that dumps its own `"$@"`, one separator per
+#: row:
+#:
+#:     "./a.sh && ./b.sh"   -> b.sh got the argv, a.sh got nothing
+#:     "./a.sh || ./b.sh"   -> b.sh
+#:     "./a.sh ; ./b.sh"    -> b.sh
+#:     "./a.sh & ./b.sh"    -> b.sh
+#:     "./a.sh | ./b.sh"    -> b.sh      (and b.sh's status becomes npm's)
+#:     "./a.sh \n ./b.sh"   -> b.sh
+#:     "./a.sh > out.txt"   -> a.sh      (a redirect is not a separator)
+#:     "./a.sh \<newline> --foo" -> a.sh (a continuation is not either)
+#:
+#: The first version split on `&&`, `||` and `;` only, so `&`, `|` and a
+#: newline resolved to the FIRST command while the LAST one received the scope —
+#: the same false-RED direction as the chained-`&&` defect that version was
+#: written to fix.
+_SCRIPT_CHAIN_RE = re.compile(r"&&|\|\||;|&|\||\n")
 
 
 def _last_script_command(script: str) -> str:
@@ -1980,6 +2000,21 @@ def _last_script_command(script: str) -> str:
     parts = [part.strip() for part in _SCRIPT_CHAIN_RE.split(script)]
     parts = [part for part in parts if part]
     return parts[-1] if parts else ""
+
+
+def _names_runner(command: str, runner: str) -> bool:
+    """Does ``command`` invoke ``runner`` as a whole shell token?
+
+    ``\b`` is the wrong boundary here: it treats ``-``, ``_``, ``.`` and digits
+    as separators, and those all appear INSIDE package and file names. Measured
+    over fifteen real ``scripts.test`` strings, ``\bmocha\b`` was wrong on five
+    — it fired on ``mocha-tests``, ``./mocha-legacy.sh``,
+    ``./mocha-helpers/run.sh`` and ``--reporters=mocha-junit-reporter``, none of
+    which runs mocha, and missed ``_mocha``, which does. A name character on
+    either side means this is a different name.
+    """
+    pattern = rf"(?<![A-Za-z0-9_.-]){re.escape(runner)}(?![A-Za-z0-9_.-])"
+    return re.search(pattern, command) is not None
 
 
 def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
@@ -1994,8 +2029,19 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
     script names nothing, which is the indirect case (``npm run test:unit``,
     ``node ./run-tests.js``); there a declared ``mocha`` withholds, including
     when a good runner is declared too, because an indirect script cannot say
-    which one gets the scope and withholding is the only direction that cannot
-    refuse work that is correct.
+    which one gets the scope.
+
+    .. warning::
+
+       **That tie-break is specific to the RED leg and does not transfer.** It
+       rests on the RED leg reading a non-zero exit as PASS, which makes
+       withholding the non-blocking direction *there*. On the GREEN leg and the
+       ship smoke the readings are inverted, and withholding is the BLOCKING
+       direction — measured at jest 29.7.0 with no matching tests, the shape the
+       flag exists for: bare ``npm test`` exits 1 and refuses, with the flag it
+       exits 0. A caller on another leg must re-derive the tie-break for its own
+       reading of the exit code rather than inherit this one; ISSUE-136 says so
+       explicitly.
 
     When nothing names a runner the flag IS sent. That default is the first
     review's finding: identification reads ``package.json``, so it misses jest
@@ -2017,12 +2063,12 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
     low = _last_script_command(script if isinstance(script, str) else "").lower()
 
     for bad in _PASS_WITH_NO_TESTS_BAD:
-        if re.search(rf"\b{re.escape(bad)}\b", low):
+        if _names_runner(low, bad):
             return False, (
                 f"scripts.test runs {bad} last, which does not recognise the flag"
             )
     for good in _PASS_WITH_NO_TESTS_OK:
-        if re.search(rf"\b{re.escape(good)}\b", low):
+        if _names_runner(low, good):
             return True, f"scripts.test runs {good} last"
 
     declared: set[str] = set()
@@ -2036,13 +2082,19 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
          if any(good in name for good in _PASS_WITH_NO_TESTS_OK)), None)
     for bad in _PASS_WITH_NO_TESTS_BAD:
         if bad in declared:
-            # Both declared behind an indirect script: genuinely ambiguous, and
-            # the two errors are not symmetric. Withholding can only turn a
-            # would-be exit 0 into exit 1 — toward certifying, never toward
-            # refusing. Sending to mocha replaces the scope with the project's
-            # default spec, which can REFUSE a genuinely failing scoped test.
-            # The governing rule never licenses blocking legitimate work, so an
-            # ambiguous case resolves to withhold.
+            # Both declared behind an indirect script: genuinely ambiguous,
+            # and ON THIS LEG the two errors are not symmetric. Withholding can
+            # only turn a would-be exit 0 into exit 1 — toward certifying, never
+            # toward refusing — because this leg reads non-zero as PASS.
+            # Sending to mocha replaces the scope with the project's default
+            # spec, which can REFUSE a genuinely failing scoped test. The
+            # governing rule never licenses blocking legitimate work, so the
+            # ambiguous case takes the non-blocking direction.
+            #
+            # The qualifier is load-bearing: on the GREEN leg and the ship
+            # smoke, which read a non-zero exit as FAILURE, withholding is the
+            # blocking direction instead. See the warning in this function's
+            # docstring before reusing this verdict anywhere else.
             if good_dep is not None:
                 return False, (
                     f"scripts.test names no runner and both {bad} and "

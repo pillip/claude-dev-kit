@@ -4435,11 +4435,53 @@ class TestPassWithNoTestsIsPerRunner:
          {"scripts": {"test": "npm run t"},
           "devDependencies": {"MOCHA": "^10"}}, False),
         ("MOCHA uppercase in the script", {"scripts": {"test": "MOCHA"}}, False),
-        # `\bmocha\b` is a word boundary, so a command that merely embeds the
-        # letters is not mocha. `_mocha` is mocha's own alternate binary and IS
-        # matched; `mochaify` is not a runner.
         ("nyc mocha", {"scripts": {"test": "nyc mocha"}}, False),
+        # Finding 6 from the third review. `\b` is the WRONG boundary: it treats
+        # `-`, `_`, `.` and digits as separators and those appear INSIDE package
+        # and file names. Measured over fifteen real `scripts.test` strings,
+        # `\bmocha\b` was wrong on five. The first four rows below are the ones
+        # it fired on wrongly — none runs mocha — and `_mocha` is the one it
+        # MISSED, which does; an earlier comment here claimed the opposite.
+        ("mocha-tests via npm-run-all",
+         {"scripts": {"test": "npm-run-all lint mocha-tests"}}, True),
+        ("./mocha-legacy.sh", {"scripts": {"test": "./mocha-legacy.sh"}}, True),
+        ("./mocha-helpers/run.sh",
+         {"scripts": {"test": "./mocha-helpers/run.sh"}}, True),
+        ("jest with a mocha reporter",
+         {"scripts": {"test": "jest --reporters=mocha-junit-reporter"}}, True),
+        ("_mocha, mocha's own alternate binary",
+         {"scripts": {"test": "_mocha"}}, False),
+        ("nyc _mocha", {"scripts": {"test": "nyc _mocha"}}, False),
         ("mochaify in the script", {"scripts": {"test": "mochaify"}}, True),
+        # Finding 4: `&`, `|` and a newline relocate the forwarded argv exactly
+        # as `&&` does, and the first version split on none of them — so these
+        # resolved to the FIRST command while the LAST one got the scope, the
+        # same false-RED direction as the `&&` defect that version fixed. Each
+        # separator appears with the BAD runner first, which is the direction
+        # where failing to split gives the wrong answer.
+        ("mocha & jest", {"scripts": {"test": "mocha & jest"}}, True),
+        ("jest & mocha", {"scripts": {"test": "jest & mocha"}}, False),
+        ("mocha newline jest", {"scripts": {"test": "mocha\njest"}}, True),
+        ("jest newline mocha", {"scripts": {"test": "jest\nmocha"}}, False),
+        ("jest piped to tee", {"scripts": {"test": "jest | tee log"}}, True),
+        # A redirect and a line continuation are NOT separators — measured, the
+        # argv still reaches the command on their left.
+        ("mocha with a redirect",
+         {"scripts": {"test": "mocha > out.txt"}}, False),
+        # Finding 5: bad-before-good WITHIN the last command was unpinned, and
+        # these are the shapes where one command names both runners.
+        ("concurrently naming both",
+         {"scripts": {"test": 'concurrently "jest" "mocha"'}}, False),
+        ("npx --package=mocha jest",
+         {"scripts": {"test": "npx --package=mocha jest"}}, False),
+        # Finding 5: the GOOD side's boundary has to change a VERDICT somewhere,
+        # or widening it to a substring is unobservable — every good branch and
+        # the default both return SEND. Here a substring match on `jestify`
+        # would short-circuit to SEND; the token boundary falls through to the
+        # dependency list, which names mocha.
+        ("jestify beside a declared mocha",
+         {"scripts": {"test": "jestify"},
+          "devDependencies": {"mocha": "^10"}}, False),
         # Expo's default template names jest directly; `jest-expo` alone with an
         # indirect script is the shape that needs the substring match.
         ("expo default", {"scripts": {"test": "jest --watchAll"}}, True),
@@ -4461,7 +4503,7 @@ class TestPassWithNoTestsIsPerRunner:
         assert accepts is expected, f"{label}: {reason}"
         assert reason, "the reason is echoed into the gate output — never empty"
 
-    @pytest.mark.parametrize("label,pkg,expected", [
+    @pytest.mark.parametrize("label,pkg,expected,expected_reason", [
         # An INDIRECT script declaring both is genuinely ambiguous: nothing says
         # which runner receives the scope. It resolves to withhold, because
         # withholding can only turn a would-be exit 0 into exit 1 — toward
@@ -4469,12 +4511,27 @@ class TestPassWithNoTestsIsPerRunner:
         # project's default spec and can REFUSE a genuinely failing scoped test.
         # Blocking correct work is the one thing this repo's rule never
         # licenses, so the ambiguous case takes the non-blocking direction.
+        # Finding 5 again: the dependency tie-break decides only the REASON
+        # here — both branches withhold — so `good_dep = None` survived
+        # mutation. The reason is what the gate PRINTS, and a reader acts on it,
+        # so these rows pin the exact sentence rather than "mocha appears
+        # somewhere in it".
         ("indirect script, both declared",
          {"scripts": {"test": "node ./r.js"},
-          "devDependencies": {"jest": "^29", "mocha": "^10"}}, False),
+          "devDependencies": {"jest": "^29", "mocha": "^10"}},
+         False, "both mocha and jest are declared"),
         ("indirect script, both declared, reversed order",
          {"scripts": {"test": "node ./r.js"},
-          "devDependencies": {"mocha": "^10", "jest": "^29"}}, False),
+          "devDependencies": {"mocha": "^10", "jest": "^29"}},
+         False, "both mocha and jest are declared"),
+        ("indirect script, only the bad one declared",
+         {"scripts": {"test": "node ./r.js"},
+          "devDependencies": {"mocha": "^10"}},
+         False, "mocha is a declared dependency"),
+        ("indirect script, only the good one declared",
+         {"scripts": {"test": "node ./r.js"},
+          "devDependencies": {"jest": "^29"}},
+         True, "jest is a declared dependency"),
         # But a script that NAMES a runner is not ambiguous at all, and this is
         # the row the re-review's Critical 1 turned on: the first rework
         # returned WITHHOLD here, false-REDing a jest project because of an
@@ -4482,13 +4539,15 @@ class TestPassWithNoTestsIsPerRunner:
         # the dependency list is only consulted when it names nothing.
         ("scripts.test runs the GOOD one",
          {"scripts": {"test": "jest"},
-          "devDependencies": {"jest": "^29", "mocha": "^10"}}, True),
+          "devDependencies": {"jest": "^29", "mocha": "^10"}},
+         True, "scripts.test runs jest last"),
         ("scripts.test runs the BAD one",
          {"scripts": {"test": "mocha"},
-          "devDependencies": {"jest": "^29", "mocha": "^10"}}, False),
+          "devDependencies": {"jest": "^29", "mocha": "^10"}},
+         False, "scripts.test runs mocha last"),
     ])
     def test_a_project_declaring_both_resolves_by_WHERE_the_runner_is_named(
-        self, tmp_path, label, pkg, expected
+        self, tmp_path, label, pkg, expected, expected_reason
     ):
         """Two sources, and they are not peers.
 
@@ -4502,8 +4561,8 @@ class TestPassWithNoTestsIsPerRunner:
                                                encoding="utf-8")
         accepts, reason = vc._npm_accepts_pass_with_no_tests(tmp_path)
         assert accepts is expected, f"{label}: {reason}"
-        assert "mocha" in reason or "jest" in reason, (
-            f"{label}: the reason must name the runner that decided it, got "
+        assert expected_reason in reason, (
+            f"{label}: expected a reason containing {expected_reason!r}, got "
             f"{reason!r}"
         )
 
@@ -4796,6 +4855,16 @@ class TestPassWithNoTestsIsPerRunner:
             f"default spec, not off the branch:\n{out[-1200:]}"
         )
         assert "PASS: RED phase" not in out, out[-1200:]
+        # WHY it refused, not just that it did. `returncode != 0` plus the
+        # absence of a PASS line is also satisfied by the gate's "changed N test
+        # file(s) but none that npm test can execute" refusal, which would mean
+        # this fixture never reached the runner at all. Not reachable today —
+        # `.js` is in `js_scoped` — but one fixture change away from hollow.
+        assert "tests passed but should fail" in out, (
+            "the refusal must be the one this test is about (the branch's own "
+            f"tests passing), not an incidental one:\n{out[-1200:]}"
+        )
+        assert "src/feature.test.js" in out, out[-1200:]
 
     def test_a_jest_project_BEHIND_A_WRAPPER_still_gets_the_flag(self, tmp_path):
         """F1 from the review, at a real jest — the regression this rework
