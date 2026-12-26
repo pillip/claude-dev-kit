@@ -8408,6 +8408,36 @@ the wrong reason. It now asserts WHICH check fired: the root-side AND is the
 designed exclusion and rejects silently, the destination check is a refusal and
 names itself.
 
+#### Filename-space sweep — 2026-12-26, self-attack after the fifth rework
+
+Four of the five rounds found a defect in the same place: what happens to an
+awkward FILENAME. Non-ASCII silently skipped (round 1), a quoted-path refusal
+blocking resolvable `"` and `\` names while blaming a control character
+(round 2), a newline refused by name (round 4, since reverted — it works), and
+pathspec magic either fatalling the batch or making the oracle answer about a
+different path (round 5).
+
+Each fix was narrow and each round found the next shape, which is what asserting
+one shape per test invites. Measured the whole space in one go instead —
+seventeen filenames plus a nested path under a directory with a space:
+
+```
+.env  ..env  -dash.env  :colon.env  :(glob).env  :!bang.env  :^caret.env
+spa ce.env  café.env  back\slash.env  qu"ote.env  sq'uote.env  $dollar.env
+*star.env  [brack].env  new<newline>line.env  tab<tab>here.env
+```
+
+All eighteen arrive, zero warnings, worktree clean, stdout exactly the path. The
+`./`-prefix round-trip was measured separately against git's echo: nine hostile
+shapes sent, nine echoed, every one with the prefix intact and in input order,
+so the strip is exact — and tolerant in the other direction too, since a path
+echoed WITHOUT the prefix still matches the unprefixed `candidates` side.
+
+`test_the_whole_hostile_FILENAME_space_arrives` keeps it. It fixture-pins that
+git actually LISTS each name first, because asserting about files the copier
+never sees proves nothing — a bare FIFO is exactly that case. Verified to catch
+the pathspec regression on its own by removing the prefix pass.
+
 #### Fifth rework — 2026-12-26, after the fourth re-review of PR #175
 
 One Critical, two Highs, and a correction to this record's own mutation claim.

@@ -2618,6 +2618,68 @@ class TestWorktreeInclude:
         )
         assert "WARNING" not in result.stderr, result.stderr
 
+    def test_the_whole_hostile_FILENAME_space_arrives(self, git_repo):
+        """One net over every filename shape five rounds of review turned up,
+        because each of those rounds fixed one shape and the next found another.
+
+        Four separate defects lived in this space: non-ASCII silently skipped
+        (round 1), a quoted-path refusal that blocked resolvable `"` and `\\`
+        names while blaming a control character (round 2), a newline refused by
+        name (round 4, since reverted — it works now), and pathspec magic that
+        either fatalled the whole batch or made the oracle answer about a
+        different path (round 5).
+
+        Asserting them one per test invited exactly the pattern that happened:
+        a fixture per shape, each fix narrow, the space never swept. This sweeps
+        it, and the per-shape tests stay for their diagnostics.
+        """
+        names = [
+            ".env", "..env", "-dash.env", ":colon.env", ":(glob).env",
+            ":!bang.env", ":^caret.env", "spa ce.env", "caf\u00e9.env",
+            "back\\slash.env", 'qu"ote.env', "sq'uote.env", "$dollar.env",
+            "*star.env", "[brack].env", "new\nline.env", "tab\there.env",
+        ]
+        repo = self._repo(
+            git_repo,
+            gitignore="*.env\n.worktrees/\n",
+            include="*.env\n",
+            files={name: "X=1\n" for name in names},
+        )
+        os.makedirs(os.path.join(repo, "sub dir"), exist_ok=True)
+        nested = os.path.join("sub dir", "nested.env")
+        with open(os.path.join(repo, nested), "w", encoding="utf-8") as handle:
+            handle.write("Y=1\n")
+
+        # Fixture pin: git must actually LIST every one of them, or the test is
+        # asserting about files the copier never sees. A bare FIFO, for example,
+        # is never listed — see the symlink-to-FIFO test.
+        listed = subprocess.run(
+            ["git", "-C", repo, "ls-files", "-z", "-o", "-i",
+             "--exclude-standard"],
+            capture_output=True, check=True).stdout.decode()
+        emitted = {entry for entry in listed.split("\0") if entry}
+        for name in [*names, nested]:
+            assert name in emitted, f"git did not list {name!r}"
+
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0, result.stderr
+        wt = result.stdout.strip()
+        missing = [name for name in [*names, nested]
+                   if not os.path.isfile(os.path.join(wt, name))]
+        assert not missing, (
+            f"{len(missing)} declared file(s) did not arrive: {missing}\n"
+            f"{result.stderr}"
+        )
+        assert "WARNING" not in result.stderr, (
+            f"every one of these is declared, gitignored and resolvable, so "
+            f"none of them is a non-arrival to report:\n{result.stderr}"
+        )
+        status = subprocess.run(["git", "-C", wt, "status", "--porcelain"],
+                                capture_output=True, text=True, check=True)
+        assert status.stdout.strip() == "", (
+            f"the copy left the worktree dirty: {status.stdout!r}"
+        )
+
     def test_an_entry_added_later_does_NOT_reach_an_existing_worktree(
         self, git_repo
     ):
