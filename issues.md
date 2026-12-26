@@ -8408,6 +8408,79 @@ the wrong reason. It now asserts WHICH check fired: the root-side AND is the
 designed exclusion and rejects silently, the destination check is a refusal and
 names itself.
 
+#### Sixth rework — 2026-12-26, after the fifth re-review of PR #175
+
+**The same Critical, reported a FOURTH time, and that settles how to fix it.**
+
+`git check-ignore` exits 128 with `fatal: Pathspec './sub/app.env' is in
+submodule 'sub'` for any path under a gitlink in the consulted tree's index.
+Nothing screened it: the `*/` directory-entry rule does not match, a checked-out
+submodule is a plain directory so no symlink is found, and the `./` prefix does
+not neutralise it. Batched over `--stdin`, that fatal killed the whole stream —
+`.env.local` absent, NO file named, exit 0, worktree path on stdout. Reachable
+whenever the DESTINATION branch tracks a submodule where the root checkout has a
+plain directory holding a declared, gitignored file: creating a worktree for a
+branch that vendors a dependency.
+
+The first three fixes were all the same shape — find the form that makes
+`check-ignore` fatal and screen it out before the batch:
+
+| round | form |
+|---|---|
+| 3 | a tracked symlink in the leading path |
+| 4 | a bare directory entry with a trailing slash (`vendor/`) |
+| 5 | pathspec magic — `:(glob)x` and a bare leading `:` |
+| 6 | a path under a submodule the destination branch tracks |
+
+Round 5 claimed to have "enumerated every hostile path form". Round 6 found
+another, which answers the question: **the enumeration is not the control.** So
+the batch is no longer required to succeed. On a fatal, each path is asked
+individually; the ones git refuses are refused BY NAME and the rest are answered
+normally. A seventh form needs no new screening. The fast path is unchanged at
+one subprocess; the fallback is one per candidate and runs only after a fatal,
+which is the right trade against losing the entire set — measured four times.
+
+**A count bug I introduced in the same change, caught by its own test.** The
+destination-refusal loop runs AFTER the pre-pass folds its counter in, so
+incrementing `skipped_early` there dropped those refusals from the summary: two
+refusals reported as "1 declared file(s) not copied". Only a count assertion sees
+that, and the submodule test now carries one.
+
+**Medium — `$(dirname …)` strips every trailing newline from its output.** For a
+declared, gitignored, perfectly resolvable path whose DIRECTORY component ends in
+a newline, `mkdir` created the WRONG name and `cp` then failed — blocking
+legitimate work and leaving a spurious empty directory in the worktree, a
+destination mutation nobody asked for. It also falsified this function's claim
+that there is "no name this function cannot handle, including one with a newline
+in it": the existing newline test puts the newline in the FILE name at the repo
+root, where `dirname` returns `.` and the bug cannot appear. Replaced with
+parameter expansion, which has no such loss and removes a subprocess per copied
+file.
+
+**Medium — the "one silent case" claim was false; there are three.** A declared,
+gitignored file inside a SUBMODULE, and one inside a nested repository when the
+pattern names the file rather than the directory, are both dropped with
+completely empty stderr — `git ls-files` declines to look inside another
+repository's tree, which the copier cannot tell from "no such file". Neither is
+"matched but not gitignored". The README's "check that it is actually
+gitignored" sent the user down a dead end in both; all three are now listed, in
+the order worth checking.
+
+**Low — the README stated a refusal order the code does not use.** The table put
+"symlink above" first and claimed the order "names the real cause";
+`_wti_dest_symlink` tests `at` first, so for a path with both the message names
+the one at the path. Table reordered and the claim narrowed to what is true.
+
+**Low — further unverified numbers.** Commit `2df0a0b` claims "Suite: 3182
+passed / 2 skipped" where the tree measures 3181/3 — the same off-by-one as the
+already-corrected 96-vs-95, one skip counted as a pass. Both came from reading a
+figure rather than generating it.
+
+**Four cannot-fire guards removed**, which this function's own comment forbids:
+the `[ -n "$pending" ]` conjunct (`rel` is already non-empty), and the
+empty-record guards that advertise a defence for a state neither stream can
+produce.
+
 #### Filename-space sweep — 2026-12-26, self-attack after the fifth rework
 
 Four of the five rounds found a defect in the same place: what happens to an

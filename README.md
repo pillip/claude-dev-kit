@@ -930,25 +930,39 @@ these cases are declined rather than forced:
 
 | what the destination says | what happens |
 |---|---|
-| it has a **symlink** in the path above the file | refused — copying would write *through* it, outside the repo |
-| it has a **symlink** at the path itself | refused, for the same reason |
+| it has a **symlink** at the path itself | refused — copying would write *through* it, outside the repo |
+| it has a **symlink** in the path above the file | refused, for the same reason |
 | it already has the path | not copied — the branch tracks it |
 | its branch does not gitignore the path | not copied — the copy would be committable |
 
-Checked in that order so the warning names the real cause. A declared file is
-also skipped when git reports a bare directory entry for it (which it does at a
-nested repository), when `test -f` sees no regular file at it here — a dangling
-symlink, a symlink to a device or a pipe — and the whole set is skipped, with a
-reason, when either ignore oracle cannot be consulted at all.
+Checked in that order. When a path has a symlink both at it and above it the
+message names the one at it; the table was previously written the other way
+round and claimed the order "names the real cause", which was true for only one
+of the two.
+
+A declared file is also skipped when git reports a bare directory entry for it
+(which it does at a nested repository), and when `test -f` sees no regular file
+at it here — a dangling symlink, a symlink to a device or a pipe. And when
+either ignore oracle returns a fatal for a path — most often because the
+destination branch tracks a **submodule** there — **only that path** is refused,
+by name; the rest of the declared set is copied normally.
 
 Each of those prints a `WARNING` naming the file and the reason, and none of them
 fails worktree creation.
 
-**One case is deliberately silent**, and it is the one you are most likely to
-hit: a file that `.worktreeinclude` matches but `.gitignore` does **not**. That
-is the AND doing its job — the file was never admitted, so there is nothing to
-report about it not arriving. If a declared file is missing and stderr says
-nothing, check that it is actually gitignored.
+**Three cases are silent**, because in each the copier never sees the file:
+
+- `.worktreeinclude` matches it but `.gitignore` does **not** — the AND doing its
+  job; it was never admitted, so there is nothing to report about it not
+  arriving. This is the one you are most likely to hit;
+- it is inside a **submodule**;
+- it is inside a **nested repository** and the pattern names the file rather than
+  the directory.
+
+The last two are `git ls-files` declining to look inside another repository's
+tree, which the copier cannot tell apart from "no such file". If a declared file
+is missing and stderr says nothing about it, check in that order: is it actually
+gitignored, and is it inside another git repository?
 
 Four bounds worth knowing:
 

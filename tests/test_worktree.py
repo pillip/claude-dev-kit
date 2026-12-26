@@ -1354,18 +1354,20 @@ class TestWorktreeInclude:
         # commands they report on ("git ls-files exited $rc"), and a mention
         # inside a message is not an invocation.
         unquoted = re.sub(r'"[^"]*"', '""', code)
-        git_calls = re.findall(r"\bgit [a-z-]+", unquoted)
+        git_calls = sorted(re.findall(r"\bgit [a-z-]+", unquoted))
         assert git_calls == [
-            "git ls-files", "git check-ignore", "git check-ignore",
+            "git check-ignore", "git check-ignore", "git ls-files",
         ], (
-            f"the whole copier may run exactly three git commands — one listing "
-            f"and two batched intersections — regardless of how many files the "
-            f"project has; found {git_calls}"
+            f"the copier may name exactly three git commands — one listing, one "
+            f"batched intersection, and the per-path fallback that runs only "
+            f"after a batch is refused; found {git_calls}"
         )
+        # Sorted, because the order in the SOURCE is not the order at runtime
+        # and asserting the text order pins where a function happens to sit in
+        # the file. The runtime bound is the separate subprocess-count test.
         assert unquoted.count("check-ignore -z --stdin") == 2, (
-            "both intersections — this checkout's ignore rules and the "
-            "destination branch's — must be answered by one `check-ignore` "
-            "each, not by a membership test per file"
+            "one batched intersection plus one per-path fallback, and nothing "
+            "else — a third spelling would be a membership test per file"
         )
         # `grep -q` was the first version's SIGPIPE skip, but spelling it
         # exactly is evaded by `grep -Fxq`; forbid the whole family inside the
@@ -1473,8 +1475,8 @@ class TestWorktreeInclude:
         assert "file(s) total" not in result.stderr
 
     @pytest.mark.parametrize("where,marker", [
-        ("root", "this checkout could not be asked"),
-        ("worktree", "the new worktree could not be asked"),
+        ("root", "this checkout refuses to say"),
+        ("worktree", "the new worktree refuses"),
     ])
     def test_an_ignore_oracle_that_FAILS_is_not_read_as_an_empty_set(
         self, git_repo, tmp_path, where, marker
@@ -1530,13 +1532,23 @@ class TestWorktreeInclude:
                       PATH=f"{shim_dir}:{os.environ.get('PATH', '')}")
         assert result.returncode == 0, "creation must still succeed"
         assert marker in result.stderr, (
-            f"the {where} oracle failed, and a failed oracle must say so rather "
-            "than report the refusal a successful EMPTY answer would produce:"
-            f"\n{result.stderr}"
+            f"the {where} oracle refused, and the refusal must name the PATH. "
+            "The whole-set abort this used to produce is gone: a batch failure "
+            "now falls back to asking about each path individually, so one "
+            "awkward path can no longer cost the entire set — which is the "
+            f"defect four separate reviews reported:\n{result.stderr}"
+        )
+        assert ".env.local" in result.stderr, (
+            f"and it must name the file, not just the condition:\n"
+            f"{result.stderr}"
         )
         assert "does not gitignore it" not in result.stderr, (
             "this sentence is a claim about the branch's `.gitignore`, and the "
             f"code never got an answer to make it:\n{result.stderr}"
+        )
+        assert "no declared file was copied" not in result.stderr, (
+            "a per-path refusal must not be reported as a whole-set failure — "
+            f"that message blames the tree for one path:\n{result.stderr}"
         )
         wt = result.stdout.strip()
         assert not os.path.exists(os.path.join(wt, ".env.local")), (
@@ -2227,6 +2239,12 @@ class TestWorktreeInclude:
 
     @pytest.mark.parametrize("code,expect_warning", [
         (1, False),
+        # Exit 2 is the boundary itself, and no shim ever produced it — so
+        # `-ge 2` could have been `-ge 3` with nothing noticing. Real git only
+        # uses 0/1/128 today, which is why this is a boundary pin rather than a
+        # reachable defect, but the guard is written as `>= 2` and that is the
+        # number it has to hold at.
+        (2, True),
         (128, True),
     ])
     def test_the_oracles_distinguish_NO_MATCH_from_a_failure(
@@ -2274,10 +2292,12 @@ class TestWorktreeInclude:
             f"both directions must fail closed:\n{result.stderr}"
         )
         if expect_warning:
-            assert "could not be asked" in result.stderr, (
-                f"exit {code} is a real failure and must say so:\n"
+            assert "refuses to say" in result.stderr, (
+                f"exit {code} is a real failure, and the path it happened on "
+                f"must be named rather than the whole set abandoned:\n"
                 f"{result.stderr}"
             )
+            assert ".env.local" in result.stderr, result.stderr
         else:
             assert "could not be asked" not in result.stderr, (
                 "exit 1 means NOTHING MATCHED, which is not a failure — "
@@ -2679,6 +2699,141 @@ class TestWorktreeInclude:
         assert status.stdout.strip() == "", (
             f"the copy left the worktree dirty: {status.stdout!r}"
         )
+
+    def test_a_SUBMODULE_on_the_destination_branch_refuses_only_ITS_paths(
+        self, git_repo, tmp_path
+    ):
+        """The sixth review's Critical, and the FOURTH report of the same one.
+
+        `git check-ignore` exits 128 with `fatal: Pathspec './sub/app.env' is in
+        submodule 'sub'` for any path under a gitlink in the consulted tree's
+        index. Nothing screened it: the `*/` directory-entry rule does not match,
+        a checked-out submodule is a plain directory so no symlink is found, and
+        the `./` prefix does not neutralise it. Batched over `--stdin`, that
+        fatal killed the whole stream — so `.env.local` did not arrive, NO file
+        was named, and the message blamed the worktree's ability to answer when
+        the oracle answered fine for every path but one.
+
+        Reachable whenever the DESTINATION branch tracks a submodule where the
+        root checkout has a plain directory holding a declared, gitignored file —
+        i.e. creating a worktree for a branch that vendors a dependency.
+
+        The fix is not a fifth screen. Three rounds screened one form each and a
+        fourth form appeared anyway, so the batch is no longer required to
+        succeed: on a fatal, each path is asked individually, the ones git
+        refuses are refused BY NAME, and the rest are answered normally.
+        """
+        subrepo = tmp_path / "subrepo"
+        subrepo.mkdir()
+        _git(str(subrepo), "init", "-q", ".")
+        _git(str(subrepo), "config", "user.email", "t@t.com")
+        _git(str(subrepo), "config", "user.name", "T")
+        (subrepo / "lib.txt").write_text("lib\n", encoding="utf-8")
+        _git(str(subrepo), "add", "lib.txt")
+        _git(str(subrepo), "commit", "-q", "-m", "sub")
+
+        repo = self._repo(
+            git_repo,
+            gitignore="*.env\n.env.local\n.worktrees/\n",
+            include="*.env\n.env.local\n",
+            files={"seed.txt": "seed\n"},
+        )
+        self._commit_tracked(repo, ["seed.txt"])
+        _git(repo, "checkout", "-q", "-b", "feat")
+        add = subprocess.run(
+            ["git", "-c", "protocol.file.allow=always", "-C", repo,
+             "submodule", "add", "-q", str(subrepo), "sub"],
+            capture_output=True, text=True, env=_env())
+        if add.returncode != 0:
+            pytest.skip("this git refuses a local-path submodule:\n"
+                        + (add.stderr or add.stdout)[-200:])
+        _git(repo, "commit", "-q", "-m", "vendor as submodule")
+        _git(repo, "checkout", "-q", "-")
+        shutil.rmtree(os.path.join(repo, "sub"), ignore_errors=True)
+        for stray in (".gitmodules",):
+            path = os.path.join(repo, stray)
+            if os.path.exists(path):
+                os.remove(path)
+
+        os.makedirs(os.path.join(repo, "sub"), exist_ok=True)
+        with open(os.path.join(repo, "sub", "app.env"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("APP=1\n")
+        with open(os.path.join(repo, ".env.local"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("SECRET=1\n")
+
+        # Fixture pin: both paths really are in the declared set, or the test
+        # is not modelling the collision.
+        listed = subprocess.run(
+            ["git", "-C", repo, "ls-files", "-z", "-o", "-i",
+             "--exclude-from=.worktreeinclude"],
+            capture_output=True, check=True).stdout.decode()
+        emitted = {entry for entry in listed.split("\0") if entry}
+        assert {".env.local", os.path.join("sub", "app.env")} <= emitted, emitted
+
+        result = _run(["create", "feat"], repo)
+        assert result.returncode == 0, result.stderr
+        wt = result.stdout.strip()
+        assert os.path.isfile(os.path.join(wt, ".env.local")), (
+            "the ordinary declared file must arrive — one path git refuses to "
+            f"answer about must not cost the whole set:\n{result.stderr}"
+        )
+        assert "sub/app.env" in result.stderr, (
+            f"the refused path must name itself:\n{result.stderr}"
+        )
+        assert "no declared file was copied" not in result.stderr, (
+            "and it must not be reported as a whole-set failure:\n"
+            f"{result.stderr}"
+        )
+        # The summary has to COUNT it. The destination-refusal loop runs after
+        # the pre-pass folds its own counter in, so incrementing the wrong one
+        # there silently drops these from the total — which is exactly what the
+        # first version of this fix did, and only a count assertion sees it.
+        assert "1 declared file(s) not copied" in result.stderr, (
+            f"the refused path must be counted in the summary:\n"
+            f"{result.stderr}"
+        )
+
+    def test_a_declared_path_whose_DIRECTORY_ends_in_a_newline(self, git_repo):
+        """`$(dirname …)` strips every trailing newline from its output.
+
+        For a declared, gitignored, perfectly resolvable path whose DIRECTORY
+        component ends in a newline, `mkdir` therefore created the WRONG name
+        and `cp` then failed — blocking legitimate work and leaving a spurious
+        empty directory in the worktree, a destination mutation nobody asked
+        for. It also falsified this function's claim that there is "no name this
+        function cannot handle, including one with a newline in it": the
+        existing newline test puts the newline in the FILE name at the repo
+        root, where `dirname` returns `.` and the bug cannot appear.
+
+        Parameter expansion has no such loss, and removes a subprocess per
+        copied file as well.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="*.env\n.worktrees/\n",
+            include="*.env\n",
+            files={"plain.env": "P=1\n"},
+        )
+        weird_dir = os.path.join(repo, "dir\n")
+        os.makedirs(weird_dir, exist_ok=True)
+        with open(os.path.join(weird_dir, "a.env"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("A=1\n")
+
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0, result.stderr
+        wt = result.stdout.strip()
+        assert os.path.isfile(os.path.join(wt, "dir\n", "a.env")), (
+            "the path resolves and is gitignored, so it must arrive:\n"
+            f"{result.stderr}"
+        )
+        assert not os.path.exists(os.path.join(wt, "dir")), (
+            "and no directory under the WRONG name may be created — a failed "
+            "copy must not mutate the destination"
+        )
+        assert "could not copy" not in result.stderr, result.stderr
 
     def test_an_entry_added_later_does_NOT_reach_an_existing_worktree(
         self, git_repo

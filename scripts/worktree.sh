@@ -374,6 +374,65 @@ _wti_verdict() {
   echo "copy|"
 }
 
+# Ask one tree which of these paths it ignores, surviving a path it refuses to
+# be asked about.
+#
+# THIS IS THE FOURTH TIME the same Critical has been reported, and the first
+# three fixes were all the same shape: find the form that makes `check-ignore`
+# fatal, and screen it out before the batch. A batched `--stdin` call abandons
+# the whole stream on one fatal, so each time, one awkward path meant NO
+# declared file arrived, with NO file named and exit 0 — the exact opposite of
+# this function's stated contract. The forms, in the order they were found:
+#
+#   round 3  a tracked symlink in the leading path
+#   round 4  a bare directory entry with a trailing slash (`vendor/`)
+#   round 5  pathspec magic — `:(glob)x` and a bare leading `:`
+#   round 6  a path under a SUBMODULE the destination branch tracks:
+#            `fatal: Pathspec './sub/app.env' is in submodule 'sub'`
+#
+# Round 5 claimed to have "enumerated every hostile path form". Round 6 found
+# another one, which settles the question: the enumeration is not the control.
+# So the batch is no longer required to succeed. When it fails, each path is
+# asked individually; whichever ones git refuses are refused BY NAME and the
+# rest are answered normally. A fifth form needs no new screening.
+#
+# Cost: the fast path is unchanged (one subprocess). The fallback is one
+# subprocess per candidate, and it runs only after a fatal — which is the right
+# trade, because the alternative measured four times is losing the entire set.
+_wti_ignored_in() {
+  local dir="$1" in_file="$2" out_file="$3" refused_file="$4" label="$5"
+  local rc=0
+  : > "$out_file"
+  : > "$refused_file"
+
+  (cd "$dir" && git check-ignore -z --stdin) < "$in_file" \
+      > "$out_file.spec" 2>/dev/null || rc=$?
+  if [ "$rc" -lt 2 ]; then
+    _wti_strip_records < "$out_file.spec" > "$out_file"
+    return 0
+  fi
+
+  # A fatal names at most the path it choked on, and git may have stopped
+  # anywhere in the stream, so nothing about the batch output is trustworthy.
+  # Start over, one at a time.
+  echo "worktree.sh: $label refused a path (git check-ignore exited $rc);" \
+       "asking about each declared path separately" >&2
+  local rec stripped
+  while IFS= read -r -d '' rec; do
+    [ -n "$rec" ] || continue
+    stripped="${rec#"$_WTI_SPEC_PREFIX"}"
+    rc=0
+    printf '%s\0' "$rec" | (cd "$dir" && git check-ignore -z --stdin) \
+        > /dev/null 2>&1 || rc=$?
+    case "$rc" in
+      0) printf '%s\0' "$stripped" >> "$out_file" ;;
+      1) ;;
+      *) printf '%s\0' "$stripped" >> "$refused_file" ;;
+    esac
+  done < "$in_file"
+  return 0
+}
+
 # Make each NUL record a path rather than a pathspec, and undo it. Written with
 # `sed -z`... no: `sed -z` is GNU-only and this repo has already shipped one
 # BSD-only idiom that CI caught. `tr` cannot do it either, because it is a
@@ -385,6 +444,22 @@ _wti_prefix_records() {
   while IFS= read -r -d '' rec; do
     [ -n "$rec" ] || continue
     printf '%s%s\0' "$_WTI_SPEC_PREFIX" "$rec"
+  done
+}
+
+# stdin minus the NUL records in $1, order preserved. Written as a shell loop
+# over a bracketed string rather than `grep -z`, which is GNU-only, and `comm
+# -z`, which does not exist — both measured earlier in this issue.
+_wti_without_records() {
+  local drop_file="$1" nl='
+' dropped rec
+  dropped="$nl$(tr '\0' '\n' < "$drop_file")$nl"
+  while IFS= read -r -d '' rec; do
+    [ -n "$rec" ] || continue
+    case "$dropped" in
+      *"$nl$rec$nl"*) continue ;;
+    esac
+    printf '%s\0' "$rec"
   done
 }
 
@@ -477,7 +552,7 @@ copy_worktree_includes() {
     return 0
   fi
 
-  local tmp
+  local tmp skipped_early=0
   if ! tmp="$(mktemp -d "${TMPDIR:-/tmp}/wti.XXXXXX" 2>/dev/null)"; then
     echo "worktree.sh: WARNING no declared file was copied — could not create a" \
          "temporary directory under ${TMPDIR:-/tmp}" >&2
@@ -540,17 +615,14 @@ copy_worktree_includes() {
   # out, so everything downstream still works in plain repo-relative paths.
   _wti_prefix_records < "$tmp/matched" > "$tmp/matched.spec"
   rc=0
-  (cd "$root" && git check-ignore -z --stdin) < "$tmp/matched.spec" \
-      > "$tmp/admitted.spec" 2>/dev/null || rc=$?
-  if [ "$rc" -ge 2 ]; then
-    echo "worktree.sh: WARNING no declared file was copied — this checkout" \
-         "could not be asked which paths it gitignores (git check-ignore" \
-         "exited $rc)" >&2
-    rm -rf "$tmp"
-    trap - EXIT
-    return 0
-  fi
-  _wti_strip_records < "$tmp/admitted.spec" > "$tmp/admitted"
+  _wti_ignored_in "$root" "$tmp/matched.spec" "$tmp/admitted" \
+      "$tmp/root-refused" "this checkout" || rc=$?
+  while IFS= read -r -d '' rel; do
+    [ -n "$rel" ] || continue
+    echo "worktree.sh: WARNING not copying $rel — this checkout refuses to say" \
+         "whether it gitignores that path, so it is not admitted" >&2
+    skipped_early=$((skipped_early + 1))
+  done < "$tmp/root-refused"
   if [ ! -s "$tmp/admitted" ]; then
     rm -rf "$tmp"
     trap - EXIT
@@ -568,6 +640,7 @@ copy_worktree_includes() {
   #     exactly as it writes through one at the path itself.
   local rel skipped=0 where
   : > "$tmp/candidates"
+  skipped=$((skipped + skipped_early))
   while IFS= read -r -d '' rel <&3; do
     [ -n "$rel" ] || continue
 
@@ -617,15 +690,25 @@ copy_worktree_includes() {
   #    "could not tell".
   _wti_prefix_records < "$tmp/candidates" > "$tmp/candidates.spec"
   rc=0
-  (cd "$wt_path" && git check-ignore -z --stdin) < "$tmp/candidates.spec" \
-      > "$tmp/dest.spec" 2>/dev/null || rc=$?
-  if [ "$rc" -ge 2 ]; then
-    echo "worktree.sh: WARNING no declared file was copied — the new worktree" \
-         "could not be asked which paths its branch gitignores (git" \
-         "check-ignore exited $rc)" >&2
-    rm -rf "$tmp"
-    trap - EXIT
-    return 0
+  _wti_ignored_in "$wt_path" "$tmp/candidates.spec" "$tmp/dest" \
+      "$tmp/dest-refused" "the new worktree" || rc=$?
+  # A path the destination refuses to answer about is refused by name, and the
+  # direction is closed: an unknown ignore status is not a licence to deposit a
+  # secret. It is removed from the candidate stream so the lockstep below still
+  # lines up.
+  if [ -s "$tmp/dest-refused" ]; then
+    while IFS= read -r -d '' rel; do
+      [ -n "$rel" ] || continue
+      echo "worktree.sh: WARNING not copying $rel — the new worktree refuses" \
+           "to say whether its branch gitignores that path" >&2
+      # `skipped`, not `skipped_early`: this runs AFTER the pre-pass folded
+      # `skipped_early` in, so incrementing that one here would drop these from
+      # the summary count. Caught by the summary saying "1" for two refusals.
+      skipped=$((skipped + 1))
+    done < "$tmp/dest-refused"
+    _wti_without_records "$tmp/dest-refused" < "$tmp/candidates" \
+        > "$tmp/candidates.kept"
+    mv "$tmp/candidates.kept" "$tmp/candidates"
   fi
 
   # `check-ignore` emits its matches in INPUT order (measured), so `dest` is a
@@ -635,17 +718,19 @@ copy_worktree_includes() {
   # dest-ignored path would be read as not-ignored and REFUSED, so the failure
   # direction is to copy nothing; the leftover check after the loop reports it
   # rather than leaving it silent.
-  _wti_strip_records < "$tmp/dest.spec" > "$tmp/dest"
   exec 3< "$tmp/candidates"
   exec 4< "$tmp/dest"
   local pending=""
   IFS= read -r -d '' pending <&4 || pending=""
 
-  local copied=0 verdict reason dest_ignores
+  local copied=0 verdict reason dest_ignores rel_dir
   while IFS= read -r -d '' rel <&3; do
     [ -n "$rel" ] || continue
     dest_ignores=0
-    if [ -n "$pending" ] && [ "$rel" = "$pending" ]; then
+    # No `[ -n "$pending" ]`: `rel` is already non-empty here, and an empty
+    # `pending` can never equal it — a guard that cannot fire is the dead code
+    # this repo forbids.
+    if [ "$rel" = "$pending" ]; then
       dest_ignores=1
       IFS= read -r -d '' pending <&4 || pending=""
     fi
@@ -660,7 +745,18 @@ copy_worktree_includes() {
         ;;
     esac
 
-    if mkdir -p "$wt_path/$(dirname -- "$rel")" 2>/dev/null &&
+    # `$(dirname …)` strips every trailing newline from its output, so a
+    # declared, gitignored, perfectly resolvable path whose DIRECTORY component
+    # ends in a newline had `mkdir` create the wrong name and `cp` then fail —
+    # blocking legitimate work AND leaving a spurious empty directory in the
+    # worktree. Parameter expansion has no such loss, and removes a subprocess
+    # per copied file as well. (`${rel%/*}` is the whole path when there is no
+    # slash, hence the case.)
+    case "$rel" in
+      */*) rel_dir="${rel%/*}" ;;
+      *) rel_dir="" ;;
+    esac
+    if { [ -z "$rel_dir" ] || mkdir -p "$wt_path/$rel_dir" 2>/dev/null; } &&
        cp "$root/$rel" "$wt_path/$rel" 2>/dev/null; then
       copied=$((copied + 1))
       if [ "$copied" -le "$_WTI_LOG_CAP" ]; then
