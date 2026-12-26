@@ -103,6 +103,7 @@
 - [x] ISSUE-130: Copy `.worktreeinclude` files into worktrees the kit creates _(track: platform, P1, 0.5d — `cmd_create` runs `git worktree add` and nothing else, so gitignored run-time files (`.env`, `.env.local`) are absent from `.worktrees/<branch>/`; checkpoints already install `node_modules` there (verify_checkpoint.py:1988), so the gap is env files specifically. Follows Claude Code's `.worktreeinclude` convention — 0 mentions in this repo today — instead of inventing a kit-specific one; depends on none)_
 - [ ] ISSUE-131: Fail fast when `npm test` is a watch-mode command _(track: platform, P1, 0.5d — the npm leg runs `npm test -- [--passWithNoTests] <scope>` (the `cmd =` assignment in `verify_implement_red`'s npm branch; the flag per-runner since ISSUE-122); a watch-mode `scripts.test` may never exit, and the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`s with a timeout that does not name the cause. EXTENDS ISSUE-122's preflight rather than adding a second one; depends on ISSUE-122)_
 - [ ] ISSUE-132: Resolve section-style `PRD-Ref`s and pass the cited PRD sections verbatim to /implement and /review _(track: platform, P1, 1d — `/implement` step 2b reads the derived docs and never the PRD, and `PRD-Ref` is only warned about when empty (validate_issues.py:140). Measured blast radius: of 128 `PRD-Ref` fields, 7 are already section-style and 0 are empty, so promoting ONLY section-style refs to error touches 7 fields; depends on none)_
+- [ ] ISSUE-140: A fresh worktree's `.venv` lacks the dev extras, so three tests fail for environmental reasons and read as a regression _(track: platform, P2, 0.5d — measured 2026-12-27 while writing SPEC-133/134: a worktree created by `scripts/worktree.sh create` got a `.venv` WITHOUT `pytest-cov`, and `tests/test_red_gate_scoping.py` reported 3 failures whose messages name coverage behaviour, while the same three passed on `main`. `uv sync --all-extras` in the worktree took it to 243 passed. `worktree.sh` contains zero `uv sync` calls, so every fresh worktree starts in this state and the first full-suite run of any new issue looks like it broke something. This repo already has a lesson that numbers must be generated from the canonical dev-extras environment; this is the same hazard one step earlier, at attribution rather than at measurement; depends on none)_
 - [ ] ISSUE-133: `References:` issue field — local design reference files for /implement and /review _(track: platform, P2, 1d — UI context for implement/review is limited to kit-generated docs, prototypes or Figma URLs; a project whose design exists as local PNGs or static HTML has no first-class way to make the developer and `ui-reviewer` consult them. ISSUE-011 made references image-grounded for `/uiux` only; depends on ISSUE-132)_
 - [ ] ISSUE-134: `/kickoff --issues-only` — plan from a detailed PRD without regenerating the derived docs _(track: platform, P2, 1.5d — `/kickoff` always runs six subagents and re-running overwrites every output, so a PRD that is already a full spec gets paraphrased into four derived docs that can drift from it. Mode-aware checkpoints are the risk: the mode marker lives in author-writable `STATUS.md`; depends on ISSUE-132)_
 - [ ] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
@@ -9485,6 +9486,77 @@ unreadable, because the grammar only ever added an accepted form.
 
 ---
 
+### ISSUE-140: A fresh worktree's `.venv` lacks the dev extras
+
+- Status: todo
+- Track: platform
+- Priority: P2
+- Estimate: 0.5d
+- Depends-On: none
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; measured while writing SPEC-133/134)
+
+#### Goal
+
+A newly created worktree runs the suite with the same verdict as `main`, or says
+plainly that its environment is not yet provisioned — instead of reporting three
+failures whose messages read as a code defect.
+
+#### Measured 2026-12-27
+
+`scripts/worktree.sh create issue/ISSUE-134-spec` then
+`uv run pytest tests/test_red_gate_scoping.py -q`:
+
+```
+3 failed, 240 passed
+  TestRedAttributionRequired::test_nothing_blamed_coverage_threshold_real_consumer
+  TestNoSummaryProjectIsNotRefused::test_the_two_header_absent_cases_are_told_apart
+  TestScopeEnforcementFrameForAddopts::…[cov-ISSUE-905-reported no test failure at all]
+```
+
+The same three pass on `main`. Cause:
+`.worktrees/issue-ISSUE-134-spec/.venv` had no `pytest_cov` while `main/.venv`
+had 7.1.0, so the probe projects' coverage routes exited 4 (nothing collected /
+usage error) instead of running. `uv sync --all-extras` in the worktree → 243
+passed.
+
+`grep -c "uv sync" scripts/worktree.sh` returns **0**, so no create path
+provisions the environment. Every fresh worktree starts here, which means the
+first full-suite run of every new issue shows three failures that look like the
+issue broke them.
+
+The cost is misattribution, not a broken gate: the failure messages talk about
+coverage thresholds and refusal framing, so the natural first read is "my change
+did this". This session spent a round on exactly that shape with `NODE_OPTIONS`.
+
+#### Scope
+
+**In**
+- Decide whether `worktree.sh create` provisions the environment, or whether the
+  suite detects an unprovisioned one and says so. Note the create path
+  deliberately does NOT copy `.venv` (see the comment at `worktree.sh:252` — a
+  mid-size `.venv` is 5k–30k files), so copying is not the answer.
+- Whichever is chosen, the signal must distinguish "this environment cannot run
+  these tests" from "these tests fail".
+
+**Out**
+- Changing what the three tests assert — they are correct on a provisioned
+  environment.
+- Copying `.venv` into worktrees.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a worktree created by `scripts/worktree.sh create` and no manual sync, when the suite runs, then either it passes or it reports that the environment is unprovisioned and names the missing package — asserted by creating a real worktree, not by mocking.
+- [ ] Given a provisioned worktree, when the suite runs, then the verdict is identical to `main`'s.
+- [ ] Given the fix, when `worktree.sh create` runs, then it does not copy `.venv` and does not block the caller on a multi-minute install without saying so.
+
+#### Rollback
+
+`git revert`. Worktrees return to needing a manual `uv sync --all-extras`, which
+is the current state.
+
+---
+
 ### ISSUE-133: `References:` issue field — local design reference files for /implement and /review
 
 > UI context for `/implement` and `/review` is limited to kit-generated docs and
@@ -9503,7 +9575,7 @@ unreadable, because the grammar only ever added an accepted form.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-133.md
 - PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project whose design exists as local reference files)
 - Priority: P2
 - Estimate: 1d
@@ -9573,7 +9645,7 @@ issues are unaffected because the field was optional.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-134.md
 - PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project whose PRD is already the detailed spec)
 - Priority: P2
 - Estimate: 1.5d
