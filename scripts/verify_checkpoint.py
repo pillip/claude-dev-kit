@@ -927,7 +927,7 @@ _PYTEST_FAILURE_COUNT_RE = re.compile(r"\b\d+\s+(?:failed|error|errors)\b")
 
 
 def _blamed_test_files(output: str) -> list[str]:
-    """Every test file the runner's summary blamed, in order, deduplicated.
+    r"""Every test file the runner's summary blamed, in order, deduplicated.
 
     Oracle: pytest's "short test summary info" section (requested explicitly with
     ``-rfE`` so the format does not depend on the project's ``addopts``), whose
@@ -979,7 +979,7 @@ _SUMMARY_DELIMITERS = ("::", " - ")
 
 
 def _failed_test_files(output: str, scope) -> list[str]:
-    """Which of ``scope``'s paths the test runner's summary blamed, in order.
+    r"""Which of ``scope``'s paths the test runner's summary blamed, in order.
 
     Attribution is by changed test FILE and is deliberately conservative: a path
     is reported only when the summary names it AND it is a member of the scoped
@@ -1990,12 +1990,29 @@ def _runner_named_last(script: str) -> str | None:
     review; the three sibling docstrings in this module with the same problem
     were fixed in the same commit.)
 
-    It cannot tell an invocation from an argument, so
-    ``jest --testPathIgnorePatterns=/mocha/`` reads as naming mocha. The
-    boundary admits ``/`` on the left so that ``./node_modules/.bin/mocha``
-    matches, and the two cannot be separated without parsing each runner's own
-    option grammar. Carried by ISSUE-135, whose subject is that this leg cannot
-    establish what actually ran.
+    A trailing ``/`` is a name character too, and that asymmetry is deliberate.
+    An INVOCATION by path is the LAST component of it — ``.bin/mocha`` — while a
+    runner named in the middle of a path is a directory: ``test/jest/**``,
+    ``./mocha/setup.js``. So ``/`` is admitted on the left and excluded on the
+    right. Measured over ten real `scripts.test` strings, excluding it on the
+    right alone took the wrong answers from three to one.
+
+    Found by the fifth review, which reproduced the one direction that matters:
+    ``mocha --ignore 'test/jest/**'`` with mocha declared in BOTH sources read
+    as jest, sent the flag, destroyed mocha's scope, and the gate then REFUSED a
+    branch whose scoped test genuinely failed — blocking legitimate work, which
+    this repo's rule never licenses. The record had stated the open mocha
+    population as "names mocha nowhere in package.json", and this names it in
+    both places.
+
+    What remains, stated rather than implied: a runner named inside a QUOTED
+    argument of another runner's command — ``mocha --grep "jest"`` — still reads
+    as the quoted name. Separating that needs each runner's own option grammar.
+    It is the same invocation-vs-argument limit as before, now narrowed to
+    quoted arguments, and the direction is the blocking one; carried by
+    ISSUE-135. The reverse, ``node ./node_modules/mocha/bin/mocha.js``, now
+    matches nothing and falls to the dependency list, which names mocha in any
+    project that runs it.
 
     **This does not parse the shell, and that is the fix.** npm appends the
     forwarded argv to the END of the `scripts.test` string before handing it to
@@ -2030,15 +2047,24 @@ def _runner_named_last(script: str) -> str | None:
     at all, which is how the splitting machinery was found to be dead and
     deleted rather than left as configuration that cannot fire.
 
-    It also decides the two-runners-in-one-command case by measurement instead
-    of preference: ``concurrently "jest" "mocha"`` hands the argv to mocha and
-    ``npx --package=mocha jest`` runs jest. An earlier rework pinned the second
-    as WITHHOLD, calling it "the safe direction" — a preference standing in for
-    a measurement.
+    It also decides the two-runners-in-one-command case by position rather than
+    by preference: an earlier rework pinned ``npx --package=mocha jest`` as
+    WITHHOLD, calling it "the safe direction", where in fact npx executes the
+    ``jest`` binary and SEND is correct.
+
+    One claim made here was itself wrong and is withdrawn. This docstring said
+    ``concurrently "jest" "mocha"`` "hands the argv to mocha", presented as a
+    measurement. Measured at real concurrently@9 by the fifth review, the
+    forwarded scope becomes a THIRD concurrent command and NEITHER runner
+    receives it (`[2] ./src/scope.test.js exited with code 127`). The flag
+    verdict for that shape is therefore not determined by this function at all;
+    the scope is misdelivered before any flag matters, which is ISSUE-137's
+    subject. The row stays in the table as a positional pin, not as a claim
+    about what concurrently does.
     """
     best: tuple[int, str] | None = None
     for runner in (*_PASS_WITH_NO_TESTS_OK, *_PASS_WITH_NO_TESTS_BAD):
-        pattern = rf"(?<![A-Za-z0-9_.-]){re.escape(runner)}(?![A-Za-z0-9_.-])"
+        pattern = rf"(?<![A-Za-z0-9_.-]){re.escape(runner)}(?![A-Za-z0-9_.\-/])"
         for match in re.finditer(pattern, script):
             if best is None or match.start() > best[0]:
                 best = (match.start(), runner)
@@ -2104,11 +2130,23 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
         if isinstance(section, dict):
             declared.update(str(name).lower() for name in section)
 
-    good_dep = next(
+    # The name goes into the gate's printed reason, so it is rendered with the
+    # defence this module already built for that channel. Without it a
+    # `devDependencies` KEY — project-authored text — reached agent-read output
+    # raw: a key of `jest\x1b[2K\x1b[1A\nPASS: RED phase …` produced a 290-char
+    # line carrying a real ESC and a real newline, and the line-erasing escapes
+    # work regardless of the `.lower()` that happens to lowercase a forged
+    # verdict. Found by the fifth review; `_quote_child_stderr` exists because
+    # the adjacent echo was measured to admit exactly this.
+    good_dep_raw = next(
         (name for name in sorted(declared)
          if any(good in name for good in _PASS_WITH_NO_TESTS_OK)), None)
+    good_dep = (_quote_child_stderr(good_dep_raw)
+                if good_dep_raw is not None else None)
     for bad in _PASS_WITH_NO_TESTS_BAD:
         if bad in declared:
+            # `bad` is from this module's own tuple, not from the project, so
+            # it needs no rendering; `good_dep` above does.
             # Both declared behind an indirect script: genuinely ambiguous,
             # and ON THIS LEG the two errors are not symmetric. Withholding can
             # only turn a would-be exit 0 into exit 1 — toward certifying, never
@@ -2572,7 +2610,7 @@ def verify_review_review(issue_id: str, **_) -> bool:
     no ``<wt>/.claude/runs``) the requirement cannot fire and a delegated
     review that skipped the binding passes here. A receipt that exists and
     cannot be read is a loud FAIL, never a silent pass.
-    r"""
+    """
     wt_path = _find_worktree_path(issue_id)
     if not wt_path:
         print(f"FAIL: no worktree found for {issue_id}")
@@ -3263,7 +3301,7 @@ def verify_kickoff_data_model(issue_id: str, **_) -> bool:
 
 
 def _issues_md_ok(root: Path, *, require_evidence: bool) -> bool:
-    """issues.md has >=1 ``### ISSUE-`` block with the expected fields.r"""
+    """issues.md has >=1 ``### ISSUE-`` block with the expected fields."""
     path = root / "issues.md"
     if not path.exists():
         print("FAIL: issues.md not found")
@@ -3312,7 +3350,7 @@ def verify_scan_requirements(issue_id: str, **_) -> bool:
 
 
 def verify_scan_architecture(issue_id: str, **_) -> bool:
-    """scan Steps 2&3: architecture.md with Tech Stack and Modules sections.r"""
+    """scan Steps 2&3: architecture.md with Tech Stack and Modules sections."""
     if not _require_doc_terms(
         _repo_root(), "docs/architecture.md", ("Tech Stack", "Module")
     ):

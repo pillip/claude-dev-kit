@@ -107,7 +107,7 @@
 - [ ] ISSUE-134: `/kickoff --issues-only` — plan from a detailed PRD without regenerating the derived docs _(track: platform, P2, 1.5d — `/kickoff` always runs six subagents and re-running overwrites every output, so a PRD that is already a full spec gets paraphrased into four derived docs that can drift from it. Mode-aware checkpoints are the risk: the mode marker lives in author-writable `STATUS.md`; depends on ISSUE-132)_
 - [ ] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
 - [ ] ISSUE-136: The GREEN leg and the post-merge ship smoke still inject `--passWithNoTests` unconditionally, and a `node -e` test script exits 9 on it _(track: platform, P1, 0.5d — ISSUE-122 made only the RED leg per-runner; the `npm test` calls inside `_run_js_tests_in_worktree` and `verify_ship_smoke` are unchanged (named, not line-cited: three rounds re-derived these numbers and all three were stale when read). Measured: `"test": "node -e \"process.exit(0)\""` exits 0 bare and **9** with the flag — `node: bad option`. This is the BLOCKING direction, which the governing rule never licenses, unlike the RED leg's false-pass direction; depends on ISSUE-122)_
-- [ ] ISSUE-137: A compound `scripts.test` misdelivers the gate's scope, and a pipeline replaces the runner's exit status _(track: platform, P1, 1d — measured at npm 11.5.2 during ISSUE-122's reviews: npm appends the forwarded argv to the END of the script string, so for `./runner.sh | ./formatter.sh` the formatter receives the scope and **the runner receives nothing**, running its full default suite; and `npm test` exits with the pipeline's last status, so a runner exiting 1 reads as exit 0 and every genuine RED in such a project is REFUSED — the blocking direction. A trailing `&` or `;` exits 127 and a subshell exits 2, both because the appended argv becomes its own command. ISSUE-122 parses the last command to decide one FLAG; nothing acts on the scope being misdelivered. Pre-existing and flag-independent; depends on none)_
+- [ ] ISSUE-137: A compound `scripts.test` misdelivers the gate's scope, and a pipeline replaces the runner's exit status _(track: platform, P1, 1d — measured at npm 11.5.2 during ISSUE-122's reviews: npm appends the forwarded argv to the END of the script string, so for `./runner.sh | ./formatter.sh` the formatter receives the scope and **the runner receives nothing**, running its full default suite; and `npm test` exits with the pipeline's last status, so a runner exiting 1 reads as exit 0 and every genuine RED in such a project is REFUSED — the blocking direction. A trailing `&` or `;` exits 127 and a subshell exits 2, both because the appended argv becomes its own command. ISSUE-122 reads the LAST RUNNER NAMED to decide one FLAG — it does not parse the script; nothing acts on the scope being misdelivered. Pre-existing and flag-independent; depends on none)_
 
 ### Doing
 
@@ -7658,6 +7658,72 @@ The flag is therefore **load-bearing for jest and vitest and harmful for
 mocha** — "always inject" is this issue's defect and "never inject" would be a
 new one.
 
+#### Fifth rework — 2026-12-26, after the fifth review of PR #176
+
+Two Highs, and the worst finding is one I introduced: the previous rework
+DAMAGED code that was fine.
+
+**The `r`-prefix "fix" put the `r` on CLOSING delimiters.** Seven docstrings in
+this module ended in a stray literal `r` as a result — `_issues_md_ok`,
+`verify_review_review`, `verify_scan_architecture` and four more — while the one
+with a real problem, `_blamed_test_files`'s `\S`, was never touched. The record
+claiming "the three SIBLING docstrings with the same corruption were fixed in
+the same commit" was false on both halves. Cause: a regex over `"""` pairs,
+which matches pairs that are not docstrings. Redone with `ast`, which gives the
+exact offset of each docstring literal, and verified four ways on the tree —
+no stray `r`, no non-raw docstring containing an escape, no backspace, and no
+`SyntaxWarning` (the `\S` warning that had been printing on every test run in
+this session is gone).
+
+**High — the stated mocha residual was wrong, and the uncovered shape BLOCKS.**
+The record said the open population was "a mocha project that names mocha
+NOWHERE in package.json". Reproduced counterexample with mocha named in BOTH
+sources: `mocha --ignore 'test/jest/**'` read as jest, sent the flag, destroyed
+mocha's scope, and the gate then REFUSED a branch whose scoped test genuinely
+fails. The fix is a boundary asymmetry with a reason: an invocation by path is
+the LAST component of it (`.bin/mocha`), while a runner named mid-path is a
+directory (`test/jest/**`, `./mocha/setup.js`) — so `/` is admitted on the left
+and excluded on the right. Measured over ten real `scripts.test` strings, that
+took the wrong answers from three to one. What remains is a runner named inside
+a QUOTED argument (`mocha --grep "jest"`), stated rather than implied, direction
+recorded as blocking, carried by ISSUE-135.
+
+**High — `vitest` and the whole lookbehind were VERDICT-DEAD.** Deleting
+`vitest` from the good list passed all 233 tests, because the single vitest row
+fell through to a default that also SENDs; deleting the lookbehind entirely
+passed too. The "15 of 15 killed" claim was true of the fifteen mutants chosen
+and said nothing about coverage — the review ran 41. Nine rows added, and all
+six of the reported survivors now die, including each lookbehind character
+(`_`, `.`, digit) against a realistic shape (`test_jest`, `app.jest`, `test2jest`
+beside a declared mocha).
+
+**Medium — a dependency NAME reached agent-read output raw.** A
+`devDependencies` key of `jest\x1b[2K\x1b[1A\nPASS: RED phase …` produced a
+290-character line carrying a real ESC and a real newline; `\x1b[2K\x1b[1A`
+erases the line above it, so a forged verdict can replace a real FAIL, and the
+`.lower()` that happens to lowercase the forged words is not a defence. Rendered
+through `_quote_child_stderr`, which this module built for the adjacent echo for
+exactly this reason.
+
+**Medium — a claim presented as a measurement was false.** This issue's record
+said `concurrently "jest" "mocha"` "hands the argv to mocha". Measured at real
+concurrently@9, the forwarded scope becomes a THIRD concurrent command and
+NEITHER runner receives it. Withdrawn; the row stays as a positional pin, not as
+a claim about concurrently.
+
+**Low — two artefacts recorded as DELETED were never committed.**
+`_SCRIPT_OPERATORS` and an `import shlex` existed only inside one working
+session; the constant that was committed and removed is `_SCRIPT_CHAIN_RE`.
+Likewise "four successive parses broken by review" counts working-session
+attempts — **two** reached a commit (`8eb237f`, `dea57dc`). Corrected against
+`git show` on each commit rather than against memory, which is the same class as
+this issue's earlier "believed the progress output" failure, pointed the other
+way.
+
+**Mutation: 6 of 6 of the reported survivors killed.** Not restated as a total,
+because the previous total was what misled: a count of chosen mutants is not a
+coverage claim.
+
 #### Fourth rework — 2026-12-26, after the fourth review of PR #176
 
 One Critical, and two process failures of mine that the review surfaced before
@@ -9299,8 +9365,9 @@ different command.
 - `npm test` exiting with the last stage's status is npm handing the string to
   `sh -c`; it is not npm-specific and will not change by upgrading.
 - Any fix that parses the script string inherits the shell's grammar, and
-  ISSUE-122 has now had three successive parses broken by review — a bare regex,
-  a wider regex, and a token split. The alternative, invoking the runner
+  ISSUE-122 has had two COMMITTED parses broken by review — a bare regex and a
+  wider one — plus two more discarded inside working sessions before review saw
+  them, and the shipped code now parses nothing at all. The alternative, invoking the runner
   directly, gives up on `scripts.test` as the source of truth, which
   `_detect_test_runners` relies on everywhere else. That trade-off is this
   issue's decision to make.
