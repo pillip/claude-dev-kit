@@ -8682,11 +8682,11 @@ Closing a sprint requires stating what became of its declared scope, and what be
 - PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project, where `EXPO_PUBLIC_*` vars live in gitignored `.env` files)
 - Priority: P1
 - Estimate: 0.5d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-130-worktreeinclude
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/175
 - Depends-On: none
 
 #### Goal
@@ -8711,20 +8711,23 @@ checkout is.
   different issue with a different risk profile.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given `.gitignore` lists `.env.local`, the file exists in the main checkout, and `.worktreeinclude` lists it, when `worktree.sh create issue/X` runs, then the new worktree contains a byte-identical `.env.local` and stdout is exactly the worktree path with nothing else on it.
-- [ ] Given `.worktreeinclude` lists a nested entry such as `config/secrets.json`, when create runs, then the file is copied with its directory created.
-- [ ] Given `.worktreeinclude` matches a tracked file, or a file that is untracked but not gitignored, when create runs, then neither is copied and no error is raised.
-- [ ] Given the matched file already exists in the worktree, when create runs, then it is left untouched.
-- [ ] Given a copy fails (unreadable source, unwritable target), when create runs, then a warning goes to stderr and worktree creation still succeeds.
-- [ ] Given no `.worktreeinclude` exists, when create runs, then behaviour is identical to today and every existing test in `tests/test_worktree.py` passes unchanged.
+- [x] Given `.gitignore` lists `.env.local`, the file exists in the main checkout, and `.worktreeinclude` lists it, when `worktree.sh create issue/X` runs, then the new worktree contains a byte-identical `.env.local` and stdout is exactly the worktree path with nothing else on it.
+- [x] Given `.worktreeinclude` lists a nested entry such as `config/secrets.json`, when create runs, then the file is copied with its directory created.
+- [x] Given `.worktreeinclude` matches a tracked file, or a file that is untracked but not gitignored, when create runs, then neither is copied and no error is raised.
+- [x] Given the matched file already exists in the worktree, when create runs, then it is left untouched. **GUARDED, destination-side.** The first version answered this with an argument instead — that an admitted path is matched AND gitignored, hence untracked, so it cannot already be in the worktree — and deleted the guard. The argument evaluates "untracked" in the ROOT checkout and concludes about the DESTINATION worktree, which is checked out at a different branch where the same path CAN be tracked; the review built the collision and the copy overwrote branch-tracked content with the developer's local file, staged for commit. Pinned by `test_a_path_the_BRANCH_tracks_is_not_overwritten` (the collision) and `test_the_admitted_set_and_the_worktrees_own_content_are_disjoint` (the ordinary case, where no refusal fires). The superseded measurement — `ls-files -o -i` returns files rather than directories for a directory pattern — is also not universally true: at a nested-repository boundary it emits `vendor/sub/` with a trailing slash, which is now reported as "not a regular file" rather than dropped silently.
+- [x] Given a copy fails (unreadable source, unwritable target), when create runs, then a warning goes to stderr and worktree creation still succeeds.
+- [x] Given no `.worktreeinclude` exists, when create runs, then behaviour is identical to today and every existing test in `tests/test_worktree.py` passes unchanged.
 
 #### Implementation Notes
-- Intersect `git ls-files -o -i --exclude-from=<root>/.worktreeinclude` with
-  `git ls-files -o -i --exclude-standard`, both run in the main checkout. This
-  was executed against a scratch repo (see the quote block above) and produces
-  exactly the admission set the acceptance criteria describe — `-o` already
-  excludes tracked files, and the intersection is what excludes
-  matched-but-not-ignored ones.
+- Intersect `git ls-files -o -i --exclude-from=<root>/.worktreeinclude` with the
+  project's ignore rules. `-o` already excludes tracked files, and the
+  intersection is what excludes matched-but-not-ignored ones. **The second
+  listing is NOT how the intersection is taken.** Materialising the whole
+  ignored set and testing membership per candidate is quadratic — measured at 4x
+  per doubling, ~2.5 hours at `node_modules` scale — whichever way the
+  membership test is written. `git check-ignore -z --stdin` answers the same
+  question about the candidate set in one subprocess, and the destination's
+  rules need a second call there anyway.
 - **The stdout contract is load-bearing.** Callers do
   `WT="$(bash scripts/wt_setup.sh …)"`, so stdout must stay the worktree path
   only. Every copy log line goes to **stderr** as
@@ -8732,6 +8735,567 @@ checkout is.
 - A failed copy must warn and continue. Failing creation because one optional
   file could not be copied would block legitimate work, which this repo's rule
   forbids outright.
+
+#### Implementation record — 2026-12-23
+
+- **Mutation: 6 of 6 killed.** Dropping the ignored-intersection; admitting a
+  matched-but-not-ignored path; logging to stdout instead of stderr; failing
+  creation on a failed copy; skipping the copy entirely; and substring instead
+  of whole-line comparison.
+- **Two of those came from survivors, not from foresight.** The first pass had
+  two survivors. One was the overwrite guard (see AC-4 above — unreachable, now
+  removed). The other was `grep -qxF` -> `grep -qF`: no test had a path that is
+  a PREFIX of another, so a substring comparison could admit a file git does not
+  ignore via a longer ignored line. `test_a_prefix_overlapping_path_is_not_admitted_by_accident`
+  closes it with `env` matched-but-not-ignored beside an ignored `env.local`.
+- **The stdout assertion is full equality, not a substring.** One log line
+  leaking to stdout breaks every caller that does
+  `WT="$(bash scripts/wt_setup.sh …)"`, and a substring assertion would not see
+  it. The stdout-leak mutant fails 5 tests.
+- **A fabricated documentation URL was caught before commit.** The README draft
+  linked Claude Code's `.worktreeinclude` convention to a URL that was invented;
+  the link is gone and the convention is named without one.
+
+#### Rework — 2026-12-23, after independent review of PR #175
+
+Three Criticals, all reproduced by the reviewer and all re-reproduced here
+before fixing. Two of them were defended by a comment I wrote arguing the
+opposite.
+
+**F1 — the feature silently did nothing in the exact shape it exists for.**
+Membership was tested with
+`printf '%s\n' "$ignored" | grep -qxF -- "$rel"` per file. `grep -q` exits at
+its first match; once `$ignored` exceeds the pipe buffer `printf` takes SIGPIPE
+and exits 141, `set -o pipefail` promotes that to the pipeline status, and
+`|| continue` SKIPS THE ADMITTED FILE — with no warning, because it is an
+admission skip rather than a copy failure. Threshold: ~2500 ignored paths
+(64 KiB pipe buffer). Re-reproduced in the motivating case — an Expo/Node repo
+with `node_modules/` gitignored, 3001 ignored paths, 90,011 bytes:
+`.env.local` ABSENT, stderr carrying zero copy or warning lines. Now a bash
+`case` over a newline-bracketed string: no pipe, no per-file subprocess.
+
+**F2 — the "unreachable state" argument was false, and a live guard had been
+deleted.** It evaluated "an admitted path is untracked" in the ROOT checkout and
+concluded about the DESTINATION worktree, which is checked out at a different
+branch where the same path can be tracked. Reproduced: the copy overwrote
+branch-tracked content with the local file and `git status` in the worktree
+showed it staged for commit.
+
+**F3 — `cp` dereferences the DESTINATION.** With a tracked symlink at the path,
+the secret was written through it to a file outside the repository, destroying
+it — and because `cmd_create` resolves branches from `refs/remotes/origin/`, the
+write target was chosen by committed branch content.
+
+**F4 (High) — the ignore oracle was evaluated in the wrong tree.**
+`--exclude-standard` answers about root's `.gitignore`; the file lands in a
+worktree governed by the branch's. A branch predating the ignore rule received
+the secret as an untracked, NON-ignored file that `git add -A` would commit. The
+destination is now asked directly, once, via `check-ignore --stdin -z`.
+
+**F5 (High) — the "warns" test never asserted the warning**, so silencing the
+WARNING branch survived mutation. That missing assertion is also WHY F1 was
+invisible: the only channel that reveals a non-copy was untested. It now asserts
+the text, and skips under root where `chmod 000` does not restrict.
+
+**F6/F7 (Medium)** — paths git quotes (`"caf\303\251.env"`) were silently
+skipped; now read with `core.quotePath=false`. Per-file logging is capped at 20
+with a total afterwards.
+
+**Mutation: 10 of 10 killed**, one per finding plus the originals. One survivor
+on the first pass — weakening the root comparison to a substring — was masked
+because the destination check rejects the same input, so the test was passing for
+the wrong reason. It now asserts WHICH check fired: the root-side AND is the
+designed exclusion and rejects silently, the destination check is a refusal and
+names itself.
+
+#### Sixth rework — 2026-12-26, after the fifth re-review of PR #175
+
+**The same Critical, reported a FOURTH time, and that settles how to fix it.**
+
+`git check-ignore` exits 128 with `fatal: Pathspec './sub/app.env' is in
+submodule 'sub'` for any path under a gitlink in the consulted tree's index.
+Nothing screened it: the `*/` directory-entry rule does not match, a checked-out
+submodule is a plain directory so no symlink is found, and the `./` prefix does
+not neutralise it. Batched over `--stdin`, that fatal killed the whole stream —
+`.env.local` absent, NO file named, exit 0, worktree path on stdout. Reachable
+whenever the DESTINATION branch tracks a submodule where the root checkout has a
+plain directory holding a declared, gitignored file: creating a worktree for a
+branch that vendors a dependency.
+
+The first three fixes were all the same shape — find the form that makes
+`check-ignore` fatal and screen it out before the batch:
+
+| round | form |
+|---|---|
+| 3 | a tracked symlink in the leading path |
+| 4 | a bare directory entry with a trailing slash (`vendor/`) |
+| 5 | pathspec magic — `:(glob)x` and a bare leading `:` |
+| 6 | a path under a submodule the destination branch tracks |
+
+Round 5 claimed to have "enumerated every hostile path form". Round 6 found
+another, which answers the question: **the enumeration is not the control.** So
+the batch is no longer required to succeed. On a fatal, each path is asked
+individually; the ones git refuses are refused BY NAME and the rest are answered
+normally. A seventh form needs no new screening. The fast path is unchanged at
+one subprocess; the fallback is one per candidate and runs only after a fatal,
+which is the right trade against losing the entire set — measured four times.
+
+**A count bug I introduced in the same change, caught by its own test.** The
+destination-refusal loop runs AFTER the pre-pass folds its counter in, so
+incrementing `skipped_early` there dropped those refusals from the summary: two
+refusals reported as "1 declared file(s) not copied". Only a count assertion sees
+that, and the submodule test now carries one.
+
+**Medium — `$(dirname …)` strips every trailing newline from its output.** For a
+declared, gitignored, perfectly resolvable path whose DIRECTORY component ends in
+a newline, `mkdir` created the WRONG name and `cp` then failed — blocking
+legitimate work and leaving a spurious empty directory in the worktree, a
+destination mutation nobody asked for. It also falsified this function's claim
+that there is "no name this function cannot handle, including one with a newline
+in it": the existing newline test puts the newline in the FILE name at the repo
+root, where `dirname` returns `.` and the bug cannot appear. Replaced with
+parameter expansion, which has no such loss and removes a subprocess per copied
+file.
+
+**Medium — the "one silent case" claim was false; there are three.** A declared,
+gitignored file inside a SUBMODULE, and one inside a nested repository when the
+pattern names the file rather than the directory, are both dropped with
+completely empty stderr — `git ls-files` declines to look inside another
+repository's tree, which the copier cannot tell from "no such file". Neither is
+"matched but not gitignored". The README's "check that it is actually
+gitignored" sent the user down a dead end in both; all three are now listed, in
+the order worth checking.
+
+**Low — the README stated a refusal order the code does not use.** The table put
+"symlink above" first and claimed the order "names the real cause";
+`_wti_dest_symlink` tests `at` first, so for a path with both the message names
+the one at the path. Table reordered and the claim narrowed to what is true.
+
+**Low — further unverified numbers.** Commit `2df0a0b` claims "Suite: 3182
+passed / 2 skipped" where the tree measures 3181/3 — the same off-by-one as the
+already-corrected 96-vs-95, one skip counted as a pass. Both came from reading a
+figure rather than generating it.
+
+**Four cannot-fire guards removed**, which this function's own comment forbids:
+the `[ -n "$pending" ]` conjunct (`rel` is already non-empty), and the
+empty-record guards that advertise a defence for a state neither stream can
+produce.
+
+#### Filename-space sweep — 2026-12-26, self-attack after the fifth rework
+
+Four of the five rounds found a defect in the same place: what happens to an
+awkward FILENAME. Non-ASCII silently skipped (round 1), a quoted-path refusal
+blocking resolvable `"` and `\` names while blaming a control character
+(round 2), a newline refused by name (round 4, since reverted — it works), and
+pathspec magic either fatalling the batch or making the oracle answer about a
+different path (round 5).
+
+Each fix was narrow and each round found the next shape, which is what asserting
+one shape per test invites. Measured the whole space in one go instead —
+seventeen filenames plus a nested path under a directory with a space:
+
+```
+.env  ..env  -dash.env  :colon.env  :(glob).env  :!bang.env  :^caret.env
+spa ce.env  café.env  back\slash.env  qu"ote.env  sq'uote.env  $dollar.env
+*star.env  [brack].env  new<newline>line.env  tab<tab>here.env
+```
+
+All eighteen arrive, zero warnings, worktree clean, stdout exactly the path. The
+`./`-prefix round-trip was measured separately against git's echo: nine hostile
+shapes sent, nine echoed, every one with the prefix intact and in input order,
+so the strip is exact — and tolerant in the other direction too, since a path
+echoed WITHOUT the prefix still matches the unprefixed `candidates` side.
+
+`test_the_whole_hostile_FILENAME_space_arrives` keeps it. It fixture-pins that
+git actually LISTS each name first, because asserting about files the copier
+never sees proves nothing — a bare FIFO is exactly that case. Verified to catch
+the pathspec regression on its own by removing the prefix pass.
+
+#### Fifth rework — 2026-12-26, after the fourth re-review of PR #175
+
+One Critical, two Highs, and a correction to this record's own mutation claim.
+
+**Critical — `git check-ignore --stdin` parses every record as a PATHSPEC, not a
+pathname**, and a leading `:` is pathspec magic. It broke in both directions at
+once, measured at git 2.44.0:
+
+* `:(glob)x`, `:!x` and `:^x` are magic this command does not support, so it
+  exits 128 — and batched over `--stdin` that aborts the whole stream. That is
+  the whole-set abort of the two previous rounds for a THIRD time, through a
+  hazard neither symlink control covers and which the root oracle had no
+  screening for at all.
+* a bare leading `:` is consumed as an EMPTY magic signature, so git answers
+  about the path minus the colon. `:secrets.env` is untracked and NOT ignored
+  (`git status` → `?? :secrets.env`) while `secrets.env` is ignored, and the
+  oracle reported the first as ignored — so the AND was defeated and a
+  **committable file was copied into the worktree**. The same confusion dropped
+  `:prod.env`, which IS ignored under its real name, with no line of any kind.
+
+`--literal-pathspecs` is not the fix — `check-ignore` rejects it outright
+(`pathspec magic not supported by this command: 'literal'`), measured. A leading
+`./` is, because it makes the record a path from the start: `./:secrets.env` →
+exit 1, correctly not ignored; `./:(glob)x.keep` → exit 0, correctly ignored, no
+fatal; ordinary paths unchanged; git echoes the prefix back verbatim and still
+in input order, so the lockstep compares the prefixed form on both sides. It is
+also the same transform SPEC-114 route (c) applies to the RED gate's scope, for
+the same reason: a path handed to git as an argument is a pathspec until you
+make it look like a path. All three directions verified end to end.
+
+**High — the docs promised the inverse of what the code does, pointed at the
+commonest mistake.** "**Every** non-arrival prints a WARNING … silence means the
+file arrived" is false for a file `.worktreeinclude` matches but `.gitignore`
+does not — the AND's designed exclusion, which this suite's own test asserts is
+silent. The script header asserted "the rule now has no exceptions" and then
+named the exception two sentences later. All three now state the one silent case
+instead of denying it.
+
+**High — a declared symlink to a FIFO hangs `cp` forever**, on `/implement`'s
+critical path via `WT="$(bash scripts/wt_setup.sh …)"`, and widening `[ -f ]` to
+`[ -e ]` survived the whole class. The review demonstrated it on a bare FIFO;
+re-measured, **git does not list one** — `ls-files -o -i` skips a FIFO — so that
+shape cannot reach `cp`. It does list a symlink, and a symlink to a FIFO is the
+reachable form: `[ -f ]` false, `[ -e ]` true, `[ -L ]` true,
+`timeout 3 cp` → rc 124. Pinned at that shape, with the fixture asserting git
+actually lists it.
+
+**The previous round's "24 of 24 killed" was partly luck, and that is the part
+worth recording.** Chasing the one reported survivor showed the signal test
+PASSED in isolation and FAILED inside the class with the swallowing trap applied
+— a racy pin on a real defect. When the trap swallows SIGTERM the function
+resumes with its temp directory already deleted, so what happens next depends on
+where the signal landed: `set -e` may abort on the next missing file, or the run
+may complete. "Exited non-zero" is therefore not the property; **died from the
+signal** is, and Python reports a signal-killed process as a NEGATIVE
+returncode, which is true in exactly one of the two states regardless of timing.
+Changed to `== -signal.SIGTERM` and re-measured: 5 of 5 kills, where it had been
+2 of 3.
+
+**Findings 4, 6, 8** — the destination overwrite guard was pinned only by a
+regular file, so narrowing `[ -e ]` to `[ -f ]` survived (a branch tracking a
+DIRECTORY where the root has a file is ordinary); `${2%/}` stripped exactly ONE
+trailing slash, so `link//` reported "no symlink" for a path that has one, which
+is the mutant the previous round excused as EQUIVALENT and was not; and the
+entry point's `[ -f "$include" ] || return 0` treated "not using the feature"
+and "the file is unusable" as the same state — absent stays silent, a directory
+or dangling symlink there does not.
+
+**Finding 5** — the performance attribution was wrong again and is re-measured
+on the current tree rather than copied: the two per-candidate subshells are
+~30% and `mkdir -p` + `cp` ~78% (the shares overlap because each measurement
+removes one piece from the same baseline), ~8 ms/file, and the absolute figure
+is machine-dependent while the split is not.
+
+#### Fourth rework — 2026-12-25, after the third re-review of PR #175
+
+One Critical and two Highs, all reproduced here before fixing, and the Critical
+is the round-3 Critical back again through a form neither control could see.
+
+**Critical — the whole-set abort was STILL LIVE, via the directory-entry form.**
+`git ls-files -o -i` emits a bare directory entry WITH a trailing slash at a
+nested-repository boundary (`vendor/`). Under that form both symlink controls
+were blind: `[ -L "$wt/vendor/" ]` is FALSE because the trailing slash
+dereferences, and splitting `vendor/` on `/` yields ONE component, so a walk
+that stops one short never ran. `git check-ignore` still fatals on it, and
+batched over `--stdin` that fatal aborts the whole stream. Reproduced end to
+end in the ordinary monorepo shape — a branch tracking `vendor` as a symlink
+into a shared directory — with `.env.local` absent, **no file named**, and the
+message blaming the worktree's ability to answer. Fixed three ways: the trailing
+slash is stripped before the walk, the path ITSELF is tested (not only the
+components above it), and a directory entry is refused by name in the pre-pass,
+before the batch, since `cp` could never copy one anyway.
+
+**High — the `trap` SWALLOWED the signal.** A trap handler without an `exit`
+RESUMES the interrupted command, so `trap 'rm -rf "$tmp"' EXIT HUP INT TERM`
+ran the cleanup and then carried on through a function whose working files had
+just been deleted underneath it — where every emptiness guard reads the deletion
+as "the project declares nothing". Measured on this exact shape: SIGTERM mid-run
+gave **rc 0, the worktree path on stdout, and not one declared file copied,
+silently** — which `wt_setup.sh` accepts as a completed setup. Measured
+alongside it, `trap … EXIT` alone is both sufficient and correct: bash runs an
+EXIT trap when it dies from a fatal signal, so the directory is still removed
+and the abort is honoured (rc 143, nothing on stdout, nothing leaked). The
+signal list is now EXIT only.
+
+**High — the signal test was hollow and passed while that was happening.** It
+asserted only that no temp directory was left behind, which was true in the
+swallowed state too; replacing the trap body with `:` also passed, because the
+function then reached its ordinary cleanup. It now asserts the signal was
+HONOURED — non-zero exit, empty stdout — and the old test is deleted rather than
+kept beside it, since the new one asserts strictly more.
+
+**Finding 4 (Medium) — the structural pin was evadable four ways**, and after
+the timing test was withdrawn it was the only defence left. A helper defined
+above the slice, `git  check-ignore` with two spaces, the command held in a
+variable, and a pure-shell rescan all slipped past a regex over the text. The
+slice is now DERIVED from every `_wti_*` definition rather than hard-coded — two
+rounds named a specific function and both were wrong once a helper moved — and
+the real bound is measured at RUNTIME: a `git` shim on PATH logs every
+invocation, and the count must not change when the declared set grows 40x. That
+is immune to spelling. It still does not catch a pure-shell quadratic with no
+`git` at all, which is stated in the test rather than implied.
+
+**Finding 5 (Medium) — one assertion asserted nothing.** `"did not line up"`
+appears nowhere in `scripts/`; the script says "never reached in that order". So
+the guard proving the legitimate proper-subset case does not spuriously report a
+desync was vacuous — forcing the desync warning on every run left it passing.
+
+**Finding 6 — four mutation survivors**, against a claim of 20 of 20: the final
+`rm -rf "$tmp"` (every successful create leaked a directory), the pre-pass skip
+count, the noglob restore, and the `>= 2` oracle boundary, which no shim ever
+exercised at 1 — and widening it to `-ne 0` turns the ordinary
+"nothing matched" into "this checkout could not be asked", telling an operator
+their repo is broken when it is fine. All four closed, and the glob row needed
+three attempts: `glob*` and `a?` both MATCH THEMSELVES and sort first, so
+globbing still finds the symlink and the mutant survives; `[a]z` matches only
+`az`, which is what makes the guard observable. The probe also has to run with
+the repo as its cwd, because pathname expansion resolves there.
+
+**Findings 7, 8, 9** — the noglob leak was already fixed in this branch before
+the review landed; the README said "three cases" above a four-row table and
+`docs/troubleshooting.md` omitted the leading-symlink refusal entirely, both now
+corrected along with the claim that **every** non-arrival is named; and the
+README's performance attribution was wrong — measured, ~38% of the per-file cost
+is two shell forks, not `cp`.
+
+**Mutation at the time: 24 of 24 killed** — but one of those kills was RACY,
+see the fifth rework above. One
+mutant was removed as EQUIVALENT: widening the component walk to include the
+last component cannot change any outcome now, because the path itself is tested
+first and returns before the loop.
+
+**Self-attacked after the fix, since this Critical has now recurred twice.**
+Enumerated every hostile path form against `check-ignore -z --stdin` at git
+2.44.0 rather than arguing from the two that were fixed. Seven forms exit >= 2:
+a path beyond a symlink in three spellings (`lnk/a.env`, `lnk/`, `lnk//a.env`),
+`/`, `..`, `../x`, an absolute path, an empty record, and `:(glob)x.env`.
+
+Of those, the pre-pass refuses every symlink spelling and every trailing-slash
+form by name. The rest are unreachable for a reason that was NOT written down
+anywhere, so it is now stated at the call site: **`ls-files` is run from the
+repo root**, and it reports paths relative to it. Measured — the same command
+run from a subdirectory emits `deep/a.env`, a path that resolves to nothing from
+the root, so if `$root` ever became the caller's cwd this would both miss files
+and fatal. `test_create_from_a_SUBDIRECTORY_still_copies` pins it, and running
+from a subdirectory is the ordinary case: nobody `cd`s to the repo root before
+invoking a kit skill.
+
+Two more measurements while there. 10,000 paths resolve in one `--stdin` call
+(matched 10,000 of 10,000) — the first attempt at that probe reported 0,
+because `$( )` strips NUL bytes in bash; the artefact was in the probe, and the
+code redirects to a file. And a path too long for the filesystem makes git warn
+on stderr and exit 0, after which `[ -f ]` refuses it with the right reason.
+
+#### Third rework — 2026-12-24, after the second re-review of PR #175
+
+The re-review confirmed every previous fix still holds — it killed a mutant for
+each — and found nine more. Two were High, and both were mine.
+
+**Finding 2 (High) — the guard was on the second and third ignore oracles,
+never the FIRST.** `git ls-files --exclude-from` was captured with `|| rc=$?`
+and the handler then returned on a non-zero exit **silently**, identically to
+"the project declares nothing". Reached three ways — `TMPDIR` missing, `TMPDIR`
+read-only, `.worktreeinclude` mode `000` — each producing exit 0 with
+`.env.local` absent and no stderr line but the ordinary branch banner. That
+falsified this function's own stated property and the README's "**Every**
+non-arrival prints a WARNING". `mktemp -d` failing was the same class and is
+covered by the same parametrisation.
+
+**Finding 3 (High) — one path refused the ENTIRE set and named no file.**
+`git check-ignore` applies `PATHSPEC_SYMLINK_LEADING_PATH` and dies with
+`fatal: pathspec '…' is beyond a symbolic link`; because the candidates are
+batched over `--stdin`, that fatal aborts the whole stream and the whole-set
+failure branch fired. The shape is an ordinary monorepo — a branch tracking
+`config` as a symlink into a shared directory — and the consequence was that
+`.env.local`, this feature's headline case, did not arrive while the message
+blamed the worktree's ability to answer. Leading components are now checked per
+path, BEFORE the batch, so the offending path is refused by name and its
+neighbours still arrive. That is also the right verdict on its own terms: `cp`
+writes through a leading symlink exactly as through one at the path itself.
+
+**Finding 1 (High) — the quadratic guard failed CORRECT code under load, and
+its two bands overlapped.** Its docstring claimed a scale-free ratio "roughly a
+quarter clear of both sides"; measured, linear is 5.1–6.2x against a 7.0
+threshold on an idle machine, and 6.8–10.5x on unmodified code under CPU
+contention — 5 of 6 runs red. A loaded linear run also exceeds an unloaded
+quadratic one, so a pass established nothing either. **Withdrawn** (kept, skipped,
+as the record of what was measured). The complexity class is pinned structurally
+instead, and that pin is now the real bound: a CONSTANT three `git` subprocesses
+for the whole copier, whatever the project's size.
+
+**Finding 6 (Low, and it made finding 1's replacement necessary)** — the
+structural pin sliced from `copy_worktree_includes`, which EXCLUDED
+`_wti_verdict`, the function that runs once per candidate. A quadratic scan
+placed there was invisible to it, `grep -q` did not match `grep -Fxq`, and
+counting only the batched spelling permitted ADDING a per-file call beside it.
+All three closed.
+
+**Finding 5 (Medium) — the desync reporter was untested, and its claim was
+wrong.** Measuring it corrected the claim rather than the code: a leftover
+answer catches reordering and an answer naming a path the loop never asked
+about; it CANNOT catch an answer that never arrived, because `pending` empty
+already implies every answer was matched in order. A count was added for that
+case and then **removed as dead** — it cannot fire independently, and this repo
+forbids guards that cannot fire. A missing answer is in any case
+indistinguishable from "the branch does not ignore this path", which is the
+correct reading of silence from `check-ignore`; that bound and its direction
+(closed, neighbours unaffected) are now a test rather than a sentence.
+
+**Finding 4 (Medium)** — every fixture had the destination ignoring either ALL
+of the admitted set or NONE, so deleting the lockstep comparison entirely left
+the suite green. The proper-subset case is the ordinary one (a branch that
+forked before one of two declared files was gitignored) and is now pinned.
+
+**Findings 7, 8, 9** — the "not a regular file" message enumerated three causes
+and a symlink to a device node is none of them, so it asserted something false;
+it now states the observation (`test -f` does not see a regular file) rather
+than guessing the cause, and a declared DIRECTORY pins the `-f` boundary that a
+dangling symlink alone could not. A declared symlink arrives as a content
+snapshot rather than a link — deliberate, since keeping the link would make an
+edit in the worktree write through to the shared file — now pinned and
+documented instead of untested. And a signal mid-copy leaked the temp
+directory; there is a `trap` now.
+
+**Finding 10** — records that no longer matched the code: a test docstring still
+explained the `case`-over-a-bracketed-string mechanism the second rework
+removed, and the previous entry claimed "Mutation: 15 of 15 killed" and that a
+desync "is reported", both refuted above.
+
+**Mutation at the time: 20 of 20 killed** — refuted by the next review, which
+found four more survivors; see the fourth rework above.
+
+**Self-attacked while the re-review ran, two things measured and one fixed.**
+
+The new first-oracle guard reports "no declared file was copied" on ANY non-zero
+exit from `git ls-files`, which is the blocking direction if a legitimate
+project can produce one. Measured at git 2.44.0 — empty repo with no commits,
+CRLF line endings, a blank `.worktreeinclude`, only a negated pattern, a
+malformed bracket pattern, 20,000 patterns, a UTF-8 BOM, no trailing newline —
+**every one exits 0**. The guard fires only on a real failure.
+
+`_wti_leading_symlink` **clobbered `set -f`**. `IFS` is function-local via
+`local`; `set -f` is global shell state, and the helper switched it off
+unconditionally. Nothing in the kit enables `noglob` today — measured — which is
+precisely why an unconditional `set +f` would have sat there unnoticed until
+something did. Now saved and restored, with the caller's positional parameters
+checked in the same test (the helper splits the path with `set --`). Both halves
+kill their mutants.
+
+The walk's shape is now pinned directly against the helper rather than only
+end-to-end, because the end-to-end fixture can build one shape per run and the
+interesting inputs are the malformed ones: a doubled slash, a leading `./`, a
+`..` that traverses back through the link, and a single-component path where
+the loop must not run at all.
+
+**Two of the new tests were themselves defective, and CI found one of them.**
+The desync fixture reversed the oracle's records with `tail -r`, which is
+BSD-only: on the Linux runners the pipeline produced nothing, every path was
+refused as "the branch does not gitignore it", and the test failed claiming the
+desync went unreported — a broken fixture accusing correct code. The record
+surgery is now a python helper, where NUL records are a first-class thing rather
+than a `tr` round trip. And the signal test raced a 400-file copy to get a
+signal in mid-flight, so it passed VACUOUSLY whenever the machine won: nothing
+observed, nothing left behind, green. The pause is deterministic now (a `git`
+shim sleeps inside the destination `check-ignore`, after `mktemp` and before any
+cleanup) and the fixture ASSERTS it observed the temp directory before
+signalling — without that assertion the test cannot tell "cleaned up" from
+"never started". Verified by re-running the no-trap mutant against it.
+
+#### Second rework — 2026-12-24, after the re-review of PR #175
+
+The re-review confirmed all three Criticals were genuinely closed — it killed a
+mutant for each — and then rejected the fix for the first one.
+
+**Finding 1 (High) — the F1 fix traded a silent skip for an unusable runtime.**
+The bash `case` over a newline-bracketed string is correct and QUADRATIC: bash
+rebuilds and rescans that string once per candidate. Measured end-to-end, 4x per
+doubling — 1000 paths 8.9s, 2000 22.7s, 4000 71.0s — extrapolating to ~6 min at
+20k files and ~2.5 hours at 100k. `wt_setup.sh` is on `/implement`'s critical
+path via `WT="$(...)"`, so the caller blocks, and the README justified the log
+cap by saying the feature runs "at `node_modules/` scale" — a scale at which the
+code could not finish. Same defect as the first version, different mechanism.
+
+Both intersections are now `git check-ignore -z --stdin`, which answers about
+the candidate set in ONE subprocess regardless of how many files the project
+ignores. Re-measured end to end on the same shape: 1000 → 6.43s, 2000 → 12.82s,
+4000 → 25.82s, 20000 → 135.43s. Linear, and at 4000 files 2.75x faster in
+absolute terms. The remaining cost is `cp` itself, which is stated in the README
+rather than left to be discovered.
+
+The destination answer is matched to each file by walking the two NUL streams in
+**lockstep** — `check-ignore` emits matches in input order (measured), so its
+output is a subsequence of its input. No membership test, and no pattern file,
+which a path containing a newline could not appear in anyway. If the ordering
+assumption ever broke, a dest-ignored path would read as not-ignored and be
+REFUSED, so the failure direction is to copy nothing; a leftover check after the
+loop reports a desynchronisation rather than leaving it silent.
+
+**Finding 2 (Medium) — the silent non-action was still live** on
+`[ -f "$root/$rel" ] || continue`: a dangling source symlink, or a directory
+entry `ls-files` emits whole at a nested-repository boundary, was dropped with
+no warning, no skip count and no line of any kind. That also refuted the
+measurement recorded in AC-4 ("`ls-files -o -i` returns FILES even for a
+directory pattern"). Now reported by name, and the rule has no exceptions: if
+`.worktreeinclude` names it and it does not arrive, a line says which file and
+why. Silence means the file arrived.
+
+**Finding 3 (Medium) — the quoted-path refusal blocked resolvable files and
+blamed the wrong cause.** git C-quotes on `"` and `\` as well as control codes,
+so `back\slash.env` and `qu"ote.env` — both perfectly resolvable — were refused
+and told they "contain a character this copier cannot resolve". That is this
+repo's own lesson about one sentence covering two causes, violated in the commit
+that applied it. Reading with `-z` removes the class instead of diagnosing it:
+paths arrive raw, so all three are now copied, including the newline one (a glob
+or a directory pattern CAN gitignore such a path, measured).
+
+**Finding 4 (Medium) — the log cap had no assertion anywhere**, so deleting it
+and setting it to 1 both survived mutation. Pinned on both sides of its
+boundary now: exactly `_WTI_LOG_CAP` per-file lines plus a total stating how
+many were not listed, and at exactly the cap, no total at all.
+
+**Finding 8 (Low, reported as latent) — `|| dest_ignored=""` made a FAILED
+oracle indistinguishable from "nothing is ignored"**, and the latter refuses
+every declared file with a sentence the code never verified. Closed by exit
+code rather than by an argument about reachability: 1 means "none matched" and
+is not an error, >=2 is. The first attempt at this test failed `check-ignore`
+everywhere, so the root guard returned before the destination guard was reached
+and deleting the destination guard SURVIVED; the shim now keys on its own
+working directory so each call site fails alone.
+
+**Findings 5, 6, 7** — `dirname -- "$rel"` (a leading-dash path leaked
+`dirname: illegal option` to the caller and lost nested files); AC-4 and a test
+name still claimed the overwrite guard had been removed as unreachable, 150
+lines above the test that builds the collision; the README's three-refusal table
+had no header or delimiter row so it rendered as literal pipes, and "Two bounds"
+sat above three bullets.
+
+**Mutation at the time: 15 of 15 killed** — refuted by the next review, which
+found eight more survivors; see the third rework above. One survivor was removed
+from the harness as EQUIVALENT rather than chased: weakening the lockstep comparison to a prefix
+match cannot change any outcome, because `check-ignore` preserves input order,
+so `pending` is never positioned before `rel` — and a prefix of `rel` sorts
+strictly before it. Nothing can reach the difference.
+
+**Superseded by the above:** the first rework's note that a newline in a
+filename is "refused by name" (it is now copied), and its count of 12 of 12.
+
+**Two of PR #175's own attack points, answered by measurement rather than
+handed on.** (a) `case` normally globs on its pattern side, which would admit a
+file through another path's line — it does not here, because the expansion is
+quoted inside the pattern, and `?.env` matched-but-not-ignored beside an ignored
+`a.env` now pins it at the seam. (b) F1's determinism claim checked against real
+`ls-files` order: `.env.local` is line 1, `node_modules/pkg0000/index.js` line 2,
+so the SIGPIPE skip was deterministic, not flaky. A third was found while
+measuring (a): `quotePath=false` does not stop git C-quoting a CONTROL character,
+so a newline in a filename still arrives as `"we\nird.env"` and would have been
+dropped by `[ -f ]` SILENTLY. Refused by name instead — this loop reads one path
+per line and cannot represent that name at all. (Both of those last two
+sentences were themselves wrong, and the second rework above corrects them.)
+
+**One fixture premise was wrong and is corrected:** the helper did not commit
+`.gitignore`, which is a legitimate state in which the destination cannot know a
+path is ignored — so those fixtures were testing the refusal rather than the
+copy. Real repositories commit it, and the helper now does too. Documented in
+the README and troubleshooting as a bound.
 
 #### Tests
 - [ ] The five admission cases above, each as its own test in

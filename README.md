@@ -902,6 +902,102 @@ bash scripts/worktree.sh remove issue/ISSUE-001-login   # cleanup
 bash scripts/worktree.sh root                            # main repo root
 ```
 
+### Run-time files in a worktree — `.worktreeinclude`
+
+`git worktree add` gives a worktree **tracked content only**, so gitignored
+run-time files (`.env`, `.env.local`) are absent from it. Checkpoints already
+install `node_modules` there, which left env files as the remaining gap: API
+routes, scripts and tests that read them run unconfigured.
+
+Put a `.worktreeinclude` at the repo root, `.gitignore` syntax, and
+`worktree.sh create` copies each matching file into the new worktree:
+
+```
+# .worktreeinclude
+.env.local
+config/secrets.json
+```
+
+A file is copied only when it **matches a pattern AND is gitignored** — that AND
+is what keeps tracked files from ever being duplicated. This follows Claude Code's own
+`.worktreeinclude` convention rather than inventing a kit-specific one; the kit
+applies it to the worktrees **it** creates, which Claude Code's own
+implementation does not cover.
+
+**A copy is refused, by name, when the destination says no.** A worktree is a
+checkout of a *branch*, and the branch may disagree with your working copy, so
+these cases are declined rather than forced:
+
+| what the destination says | what happens |
+|---|---|
+| it has a **symlink** at the path itself | refused — copying would write *through* it, outside the repo |
+| it has a **symlink** in the path above the file | refused, for the same reason |
+| it already has the path | not copied — the branch tracks it |
+| its branch does not gitignore the path | not copied — the copy would be committable |
+
+Checked in that order. When a path has a symlink both at it and above it the
+message names the one at it; the table was previously written the other way
+round and claimed the order "names the real cause", which was true for only one
+of the two.
+
+A declared file is also skipped when git reports a bare directory entry for it
+(which it does at a nested repository), and when `test -f` sees no regular file
+at it here — a dangling symlink, a symlink to a device or a pipe. And when
+either ignore oracle returns a fatal for a path — most often because the
+destination branch tracks a **submodule** there — **only that path** is refused,
+by name; the rest of the declared set is copied normally.
+
+Each of those prints a `WARNING` naming the file and the reason, and none of them
+fails worktree creation.
+
+**Three cases are silent**, because in each the copier never sees the file:
+
+- `.worktreeinclude` matches it but `.gitignore` does **not** — the AND doing its
+  job; it was never admitted, so there is nothing to report about it not
+  arriving. This is the one you are most likely to hit;
+- it is inside a **submodule**;
+- it is inside a **nested repository** and the pattern names the file rather than
+  the directory.
+
+The last two are `git ls-files` declining to look inside another repository's
+tree, which the copier cannot tell apart from "no such file". If a declared file
+is missing and stderr says nothing about it, check in that order: is it actually
+gitignored, and is it inside another git repository?
+
+Four bounds worth knowing:
+
+- **Existing worktrees are not retrofitted.** `create` returns early when the
+  directory exists, so adding an entry later does not reach worktrees already
+  made — remove and recreate, or copy by hand.
+- **Your `.gitignore` must be committed** for the branch to inherit it. An
+  uncommitted `.gitignore` is a state in which the destination genuinely cannot
+  know the path is ignored, so the copy is declined with the third warning
+  above.
+- **`**/` patterns inside wholly ignored directories** follow plain
+  `.gitignore` semantics here, not Claude Code's special-casing of that shape.
+- **A declared symlink arrives as a content snapshot, not as a link.** If
+  `.env` points at a shared file outside the repo, the worktree gets a copy of
+  the bytes. That is deliberate: keeping the link would make an edit inside the
+  worktree write through to the shared file — the same hazard the destination
+  symlink refusals exist to prevent, pointed the other way.
+
+A copy that fails warns on stderr and does not fail worktree creation. Per-file
+log lines are capped at 20, followed by a total that states how many were not
+listed, because at `node_modules/` scale one line per file floods the caller.
+stdout stays the worktree path alone, because callers do
+`WT="$(bash scripts/wt_setup.sh …)"`.
+
+Copying is linear in the number of declared files: the whole copier runs a
+constant three `git` subprocesses — one listing and two batched intersections —
+so 100,000 ignored paths are resolved in under a second. Declaring a directory
+with tens of thousands of files is still expensive, because the remaining cost
+is **per file**: ~8 ms each on an M-series laptop, so 20,000 files take a few
+minutes. The absolute figure is machine- and load-dependent; the split is not.
+Measured by removing each piece in turn rather than attributed by guess, about
+**30%** is the two per-candidate shell subshells and about **78%** is
+`mkdir -p` plus `cp` (the shares overlap because each measurement removes one
+piece from the same baseline).
+
 Shared files (`issues.md`, `STATUS.md`) live in the main repo root and are
 protected by an exclusive file lock during read-modify-write:
 
