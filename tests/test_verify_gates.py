@@ -1568,3 +1568,185 @@ class TestTheIntegrationSkipNamesItsInterpreter:
             "the integration SKIP printed no interpreter provenance, so a reader "
             "cannot tell 'nothing ran' from 'this interpreter collected nothing'"
         )
+
+
+class TestWatchModeToken:
+    """The refusal set must equal the MEASURED hanging set, exactly.
+
+    This is a new blocking refusal, so over-refusal is the direction this
+    repository's rule never licenses. Every row below was measured at jest
+    29.7.0 / vitest 3.2.7 through the checkpoint's own subprocess shape — no
+    TTY, captured pipes — inside a git repository, because every kit caller runs
+    in a worktree. The table is reproduced in `verify_gates.py` beside the
+    constant; these are its two directions as assertions.
+    """
+
+    #: MEASURED to never exit.
+    HANGS = [
+        "jest --watch",
+        "jest --watchAll",
+        "jest --watch=true",
+        "jest --watchAll=true",
+        "vitest --watch",
+        "vitest --watch=true",
+        "vitest --watch run",
+        "echo pre && jest --watch",
+        # Hangs even though jest is NOT the last command: a process that never
+        # exits never reaches the `&&`. The neighbouring
+        # `_npm_accepts_pass_with_no_tests` looks only at the last command
+        # because npm appends the forwarded argv there; taking that rule over
+        # to here would have missed this row.
+        "jest --watch && echo post",
+    ]
+
+    #: MEASURED to exit. Refusing any of these blocks a project whose tests run.
+    EXITS = [
+        "jest",
+        "jest --ci",
+        "jest --watch=false",
+        "jest --watchAll=false",
+        # `-w` is jest's `--maxWorkers`, not a watch alias.
+        "jest -w",
+        "vitest",
+        "vitest run",
+        # A watch flag inside a QUOTED argument never reaches the runner as a
+        # flag. Measured: exits 1 in 0.7s. A text scan refuses it.
+        "jest --testPathPattern='--watch'",
+        "jest --testPathIgnorePatterns=\"--watchAll\"",
+        # Indirect scripts name no runner and no flag.
+        "npm run test:unit",
+        "node ./scripts/run-tests.js",
+    ]
+
+    @pytest.mark.parametrize("script", HANGS)
+    def test_a_measured_hang_is_detected(self, script):
+        token = vg.watch_mode_token(script)
+        assert token is not None, (
+            f"{script!r} was MEASURED to never exit; letting it through costs "
+            f"the full test timeout and reports a timeout that does not name "
+            f"the cause"
+        )
+        assert token in script
+
+    @pytest.mark.parametrize("script", EXITS)
+    def test_a_measured_NON_hang_is_not_refused(self, script):
+        assert vg.watch_mode_token(script) is None, (
+            f"{script!r} was MEASURED to exit; refusing it blocks a project "
+            f"whose tests run, which is the direction this repo forbids "
+            f"outright"
+        )
+
+    def test_an_unbalanced_quote_is_not_refused(self):
+        """Cannot establish what npm will run, so it must not guess in the
+        refusing direction."""
+        assert vg.watch_mode_token("jest --watch='unterminated") is None
+
+    def test_CI_is_not_part_of_the_decision(self):
+        """`CI=1` does NOT rescue either runner — measured on four rows — so
+        the detector must not be conditioned on it, and nothing about the
+        environment may change its answer."""
+        import os as _os
+        for value in ("1", "true", ""):
+            with patch.dict(_os.environ, {"CI": value}):
+                assert vg.watch_mode_token("jest --watchAll") is not None
+
+
+class TestNpmWatchModeRefusal:
+    def _pkg(self, root: Path, script, *, bom: bool = False) -> None:
+        body = json.dumps({"name": "p", "scripts": {"test": script}}
+                          if script is not None else {"name": "p"})
+        root.joinpath("package.json").write_text(
+            ("﻿" if bom else "") + body, encoding="utf-8")
+
+    def test_the_message_names_the_file_the_token_and_a_remedy(self, tmp_path):
+        """The token is named SEPARATELY from the script, not merely contained
+        in the quoted script.
+
+        `"--watchAll" in message` cannot see the difference: the message quotes
+        `scripts.test`, and the token always comes from that string, so the two
+        candidate sources agree and the assertion is satisfied by either.
+        Mutation proved it — replacing `{token!r}` with the words "a watch flag"
+        survived. An operator reading a long script needs to be told WHICH flag
+        is the problem, so this pins the token's own mention by POSITION:
+        somewhere after the quoted script ends.
+        """
+        script = "tsc --noEmit && jest --watchAll --coverage --runInBand"
+        self._pkg(tmp_path, script)
+        message = vg.npm_watch_mode_refusal(tmp_path)
+        assert message is not None
+        assert "scripts.test" in message
+        assert script in message, "the script itself must be quoted"
+        # The FIRST line only. Scanning the whole message is defeated by the
+        # remedy, which names `--watchAll=false` — and `--watchAll` is a
+        # substring of that, so a message that dropped the token entirely still
+        # passed. Mutation found it; the window is now the line that makes the
+        # accusation, before any advice.
+        first_line = message.splitlines()[0]
+        tail = first_line[first_line.index(script) + len(script):]
+        assert "--watchAll" in tail, (
+            "the offending token is only present inside the quoted script, so "
+            "the message does not say WHICH flag is the problem:\n" + message
+        )
+        assert "test:watch" in message, "the remedy must be in the message"
+        assert "jest --ci" in message or "vitest run" in message
+
+    @pytest.mark.parametrize("script,expected", [
+        ("jest --ci", None),
+        (None, None),            # no `test` script at all
+        ("jest --watchAll", "refusal"),
+    ])
+    def test_only_a_watch_script_is_refused(self, tmp_path, script, expected):
+        self._pkg(tmp_path, script)
+        result = vg.npm_watch_mode_refusal(tmp_path)
+        assert (result is None) == (expected is None), result
+
+    def test_no_package_json_is_not_refused(self, tmp_path):
+        assert vg.npm_watch_mode_refusal(tmp_path) is None
+
+    def test_unparseable_package_json_is_not_refused(self, tmp_path):
+        tmp_path.joinpath("package.json").write_text("{not json", encoding="utf-8")
+        assert vg.npm_watch_mode_refusal(tmp_path) is None
+
+    def test_a_BOM_does_not_hide_a_watch_script(self, tmp_path):
+        """npm accepts a BOM, so a BOM'd watch project must still be refused —
+        the same reason `_npm_accepts_pass_with_no_tests` reads utf-8-sig."""
+        self._pkg(tmp_path, "jest --watchAll", bom=True)
+        assert vg.npm_watch_mode_refusal(tmp_path) is not None
+
+    def test_a_non_string_test_script_is_not_refused(self, tmp_path):
+        tmp_path.joinpath("package.json").write_text(
+            json.dumps({"scripts": {"test": ["jest", "--watchAll"]}}),
+            encoding="utf-8")
+        assert vg.npm_watch_mode_refusal(tmp_path) is None
+
+
+class TestUnitGateRefusesWatchModeWithoutSpawning:
+    def test_the_unit_gate_refuses_and_npm_is_NEVER_spawned(self, tmp_path):
+        """Asserted by the ABSENCE of the subprocess call, not by elapsed time.
+
+        ISSUE-131 explicitly rejected a "fails in under 5 seconds" bound: the
+        preflight is a `package.json` read, so a five-second bound is five
+        orders of magnitude loose and cannot discriminate. This repo already
+        measured a cap test whose comfortable bound survived removing the cap.
+        """
+        tmp_path.joinpath("package.json").write_text(
+            json.dumps({"scripts": {"test": "jest --watchAll"}}),
+            encoding="utf-8")
+        with patch.object(vg, "_run") as run:
+            result = vg.run_gate_unit(tmp_path)
+        assert run.call_count == 0, (
+            f"npm test was spawned anyway: {run.call_args_list}"
+        )
+        assert result.status == "fail"
+        assert result.blocking is True
+        assert "--watchAll" in result.output
+
+    def test_a_single_run_js_project_is_UNCHANGED(self, tmp_path):
+        """The gate must still run `npm test` for an ordinary project."""
+        tmp_path.joinpath("package.json").write_text(
+            json.dumps({"scripts": {"test": "jest --ci"}}), encoding="utf-8")
+        with patch.object(vg, "_run", return_value=_mock_run(0)) as run:
+            result = vg.run_gate_unit(tmp_path)
+        assert run.call_count == 1, run.call_args_list
+        assert run.call_args_list[0].args[0] == ["npm", "test"]
+        assert result.status == "pass", result.output

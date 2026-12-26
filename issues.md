@@ -9317,7 +9317,9 @@ the README and troubleshooting as a bound.
 
 > **Measured before filing.** The npm leg runs
 > `["npm", "test", "--", "--passWithNoTests", …]`
-> (`scripts/verify_checkpoint.py:1458`), used by the `red` and `test` phases and
+> (`verify_implement_red`'s npm branch — a FUNCTION NAME, because the `:1458`
+> this issue was filed with is now `:1476` and a line number in that file is a
+> derived fact with no generator), used by the `red` and `test` phases and
 > by the `unit` gate (`scripts/verify_gates.py`). When `package.json`
 > `scripts.test` is a watch command (for example `jest --watchAll`), the run may
 > never exit; the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`
@@ -9342,9 +9344,9 @@ the README and troubleshooting as a bound.
 - PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project, where a `jest-expo` setup is a plausible source of a watch-mode `test` script)
 - Priority: P1
 - Estimate: 0.5d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-131-watch-mode-preflight
 - GH-Issue:
 - PR:
 - Depends-On: ISSUE-122
@@ -9356,7 +9358,12 @@ something that does not say why.
 
 #### Scope (In/Out)
 - In: one shared, deterministic preflight used by every code path that runs
-  `npm test` — the `red` and `test` phases and the `unit` gate; reading
+  `npm test` — **four**, not the three named here: `verify_implement_red`,
+  `_run_js_tests_in_worktree` (the GREEN leg), `verify_ship_smoke` (the
+  post-merge smoke) and `run_gate_unit`. The fourth was found by grepping for
+  `"npm", "test"` rather than by reading this issue; a watch command hangs there
+  exactly as it does elsewhere, and covering three of four would have been a
+  silent non-action. Reading
   `scripts.test`; detecting the watch-mode shapes **measured** to hang; a failure
   message naming `package.json` `scripts.test`, the offending token, and the
   remedy (make `npm test` a single-run command such as `jest --ci`; keep
@@ -9365,6 +9372,18 @@ something that does not say why.
   (no TTY), over `--watch`, `--watchAll`, bare `vitest`, `--watchAll=false` and
   `CI=1` on jest 29.x and vitest 3.x, recorded next to the tests as the existing
   runner measurements are.
+  **Done, and it refuted three of this issue's premises.** Measured at jest
+  29.7.0 / vitest 3.2.7 inside a git repository (the condition every caller runs
+  in, because it runs in a worktree): bare `vitest` **does not hang** — vitest 3
+  runs once with no TTY, so refusing it would have blocked every ordinary vitest
+  project; `CI=1` does **not** rescue either runner, so the usual "just set CI"
+  advice is not a remedy and the refusal cannot be conditioned on it; and
+  `jest -w` is `--maxWorkers`, not a watch alias. Two further results shaped the
+  check: `jest --watch && echo post` hangs even though jest is not the last
+  command, so the "only the last command matters" rule from
+  `_npm_accepts_pass_with_no_tests` does NOT transfer; and
+  `jest --testPathPattern='--watch'` exits in 0.7s, so the scan tokenises with
+  `shlex` instead of matching text.
 - Out: changing timeouts; pytest behaviour; rewriting `package.json`; appending
   runner-specific flags; auto-fixing the project.
 

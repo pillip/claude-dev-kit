@@ -844,6 +844,22 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str, test_files: list[str]) 
 # `.venv`) and this repo's standing lesson is that a duplicated oracle drifts.
 
 
+def _npm_watch_mode_refusal(project: str | Path) -> str | None:
+    """Imported from `verify_gates`, never re-typed.
+
+    Same reason as `_pytest_prefix`: a duplicated oracle drifts, and this one
+    decides a BLOCKING refusal over a measured set that must not widen by
+    accident. Returns None when `verify_gates` is unavailable, which keeps a
+    checkout missing the sibling working exactly as it does today rather than
+    refusing everything — the fallback direction that cannot block.
+    """
+    try:
+        import verify_gates
+    except ImportError:
+        return None
+    return verify_gates.npm_watch_mode_refusal(Path(project))
+
+
 def _pytest_prefix(project: str | Path, *, gate: str) -> tuple[list[str], str, str]:
     """``(argv_prefix, provenance, refusal)`` for one blocking pytest run.
 
@@ -1467,6 +1483,13 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         # ran. Both directions were reproduced there: a RED certified off an
         # unrelated standing failure, and a genuinely failing scoped test
         # refused. Carried by ISSUE-135.
+        watch_refusal = _npm_watch_mode_refusal(wt)
+        if watch_refusal is not None:
+            print(f"FAIL: {watch_refusal}")
+            print("  The RED phase cannot establish that the branch's own "
+                  "tests fail if `npm test` never finishes running them.")
+            return False
+
         accepts_flag, flag_reason = _npm_accepts_pass_with_no_tests(wt)
         flag_args = ["--passWithNoTests"] if accepts_flag else []
         print(
@@ -1846,6 +1869,11 @@ def _run_js_tests_in_worktree(cwd: str | None) -> bool:
             return True  # No test script defined
     except (OSError, json.JSONDecodeError):
         return True
+
+    watch_refusal = _npm_watch_mode_refusal(cwd)
+    if watch_refusal is not None:
+        print(f"FAIL: {watch_refusal}")
+        return False
 
     result = _run(["npm", "test", "--", "--passWithNoTests"], cwd=cwd, timeout=_test_timeout())
     if result.returncode != 0:
@@ -3146,12 +3174,17 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
             ok = False
 
     if has_js:
-        result = _run(["npm", "test", "--", "--passWithNoTests"], cwd=str(root), timeout=timeout)
-        if result.returncode != 0:
-            print("FAIL: npm test failed on main")
-            if result.stdout:
-                print(result.stdout[-500:])
+        watch_refusal = _npm_watch_mode_refusal(root)
+        if watch_refusal is not None:
+            print(f"FAIL: {watch_refusal}")
             ok = False
+        else:
+            result = _run(["npm", "test", "--", "--passWithNoTests"], cwd=str(root), timeout=timeout)
+            if result.returncode != 0:
+                print("FAIL: npm test failed on main")
+                if result.stdout:
+                    print(result.stdout[-500:])
+                ok = False
 
     # Run verify_gates as blocking (gate failures block ship)
     if ok:

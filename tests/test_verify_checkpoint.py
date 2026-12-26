@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 import os
 import subprocess
@@ -2236,3 +2237,119 @@ class TestTheBlockingGatesPinTheirInterpreter:
         assert "|| true)" in sh, "the probe can still kill the script under set -e"
         # The header must stop describing a resolution the script never did.
         assert "worktree.sh root`\" && python3" not in sh
+
+
+class TestWatchModePreflight:
+    """Every path that spawns `npm test` refuses a watch command first.
+
+    Four paths, not the three ISSUE-131 named: the RED leg, the GREEN leg, the
+    `unit` gate (in `test_verify_gates.py`) and the post-merge ship smoke. The
+    smoke was found by grepping for `"npm", "test"` rather than by reading the
+    issue — a watch command hangs there exactly as it does everywhere else, and
+    covering three of four would have been a silent non-action.
+    """
+
+    WATCH = json.dumps({"name": "p", "scripts": {"test": "jest --watchAll"}})
+    SINGLE = json.dumps({"name": "p", "scripts": {"test": "jest --ci"}})
+
+    def test_the_GREEN_leg_refuses_without_spawning(self, tmp_path, capsys):
+        (tmp_path / "package.json").write_text(self.WATCH, encoding="utf-8")
+        with patch.object(vc, "_run") as run:
+            assert vc._run_js_tests_in_worktree(str(tmp_path)) is False
+        assert run.call_count == 0, run.call_args_list
+        assert "--watchAll" in capsys.readouterr().out
+
+    def test_the_GREEN_leg_is_UNCHANGED_for_a_single_run_script(
+        self, tmp_path, capsys
+    ):
+        (tmp_path / "package.json").write_text(self.SINGLE, encoding="utf-8")
+        with patch.object(vc, "_run", return_value=_mock_run(0)) as run:
+            assert vc._run_js_tests_in_worktree(str(tmp_path)) is True
+        assert run.call_count == 1, run.call_args_list
+
+    def test_the_SHIP_SMOKE_refuses_without_spawning_npm(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.setattr(vc, "_repo_root", lambda: tmp_path)
+        monkeypatch.setattr(vc, "_default_branch", lambda: "main")
+        (tmp_path / "package.json").write_text(self.WATCH, encoding="utf-8")
+
+        spawned = []
+
+        def side_effect(cmd, **kwargs):
+            spawned.append(cmd)
+            if cmd == ["git", "branch", "--show-current"]:
+                return _mock_run(0, stdout="main\n")
+            return _mock_run(0)
+
+        with patch.object(vc, "_run", side_effect=side_effect):
+            assert vc.verify_ship_smoke("ISSUE-001") is False
+        assert not any("npm" in c for c in spawned), spawned
+        assert "--watchAll" in capsys.readouterr().out
+
+    def test_the_SHIP_SMOKE_still_PASSES_an_ordinary_js_project(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """The regression this class exists to pin as much as the refusal.
+
+        Adding the guard re-indented the block below it by one level, which put
+        `ok = False` OUTSIDE `if result.returncode != 0:` — so every JS project
+        failed its post-merge smoke regardless of its tests. `ast.parse`
+        accepted it and counting the call sites accepted it; only running the
+        healthy path sees it. Every pre-existing smoke test used a
+        `pyproject.toml`, so the JS branch had no passing-case coverage at all.
+        """
+        monkeypatch.setattr(vc, "_repo_root", lambda: tmp_path)
+        monkeypatch.setattr(vc, "_default_branch", lambda: "main")
+        (tmp_path / "package.json").write_text(self.SINGLE, encoding="utf-8")
+
+        def side_effect(cmd, **kwargs):
+            if cmd == ["git", "branch", "--show-current"]:
+                return _mock_run(0, stdout="main\n")
+            return _mock_run(0)
+
+        with patch.object(vc, "_run", side_effect=side_effect):
+            with patch.object(vc, "_run_verify_gates", return_value=True):
+                assert vc.verify_ship_smoke("ISSUE-001") is True, (
+                    capsys.readouterr().out
+                )
+
+    def test_the_definition_is_IMPORTED_not_re_typed(self):
+        """One oracle for a blocking refusal over a measured set.
+
+        `verify_gates` owns it; this module imports it, the same direction and
+        the same reason as `_pytest_prefix`'s interpreter resolver. A second
+        copy would drift, and a wider copy blocks.
+        """
+        source = (Path(__file__).resolve().parents[1] / "scripts"
+                  / "verify_checkpoint.py").read_text(encoding="utf-8")
+        assert "_WATCH_MODE_TOKENS" not in source, (
+            "verify_checkpoint.py grew its own copy of the measured token set"
+        )
+        assert "import verify_gates" in source
+        import verify_gates as vg_mod  # noqa: PLC0415
+        assert vc._npm_watch_mode_refusal is not vg_mod.npm_watch_mode_refusal
+        for script, refused in [("jest --watchAll", True), ("jest --ci", False)]:
+            import tempfile  # noqa: PLC0415
+            with tempfile.TemporaryDirectory() as d:
+                Path(d, "package.json").write_text(
+                    json.dumps({"scripts": {"test": script}}), encoding="utf-8")
+                assert (vc._npm_watch_mode_refusal(d) is not None) is refused
+
+    def test_an_unavailable_verify_gates_does_NOT_refuse(self, tmp_path):
+        """The fallback direction that cannot block.
+
+        A checkout missing the sibling behaves exactly as it does today instead
+        of refusing every JS project — `_pytest_prefix` makes the same call for
+        the same reason.
+        """
+        (tmp_path / "package.json").write_text(self.WATCH, encoding="utf-8")
+        real_import = builtins.__import__
+
+        def no_verify_gates(name, *args, **kwargs):
+            if name == "verify_gates":
+                raise ImportError("simulated")
+            return real_import(name, *args, **kwargs)
+
+        with patch.object(builtins, "__import__", side_effect=no_verify_gates):
+            assert vc._npm_watch_mode_refusal(tmp_path) is None
