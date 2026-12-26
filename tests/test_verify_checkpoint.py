@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -2340,9 +2341,96 @@ class TestVerifyImplementPrdRefs:
         assert "PRD.md#nope" in out
         assert "cites 1 PRD section(s)" in out, out
 
-    def test_an_issue_with_no_detail_section_auto_passes(self, repo_root, capsys):
+    def test_an_UNREADABLE_issue_FAILS_rather_than_auto_passing(
+        self, repo_root, capsys
+    ):
+        """Fail CLOSED when the subject cannot be computed.
+
+        The first version returned True here, which printed `FAIL: ISSUE-901
+        not found in issues.md` (from `_find_issue_block`) and `PASS: …` in the
+        same breath, then exited 0. The stated boundary is "cites no
+        section-style ref"; "could not read the issue at all" is a different
+        thing, and a gate that could not read its subject has checked nothing.
+        Every other consumer of `_find_issue_block` returns False here.
+        """
         _setup_issues(repo_root, "### ISSUE-902: Other\n\n- PRD-Ref: none\n")
+        assert vc.verify_implement_prd_refs("ISSUE-901") is False
+        out = capsys.readouterr().out
+        assert "PASS" not in out, f"a FAIL and a PASS in one verdict:\n{out}"
+
+    def test_an_issue_with_no_PRD_Ref_FIELD_auto_passes(self, repo_root, capsys):
+        """Distinct from the case above: the issue IS readable and cites
+        nothing. That is ordinary, so it passes."""
+        self._scripts(repo_root)
+        _setup_issues(repo_root, "### ISSUE-901: Thing\n\n- Status: doing\n")
         assert vc.verify_implement_prd_refs("ISSUE-901") is True
+        assert "no PRD-Ref field" in capsys.readouterr().out
+
+    def test_the_gate_is_CALLED_in_the_generated_skill_not_only_registered(self):
+        """Reachability, asserted against the GENERATED file.
+
+        This change registered the verifier and shipped with no call site once
+        already, so the gate could never run and every test still passed —
+        registration, classification and the unit tests above are all satisfied
+        by a verifier nothing invokes. The template is not the artefact the
+        agent reads; `skills/implement/SKILL.md` is.
+        """
+        repo = Path(__file__).resolve().parents[1]
+        skill = (repo / "skills" / "implement" / "SKILL.md").read_text(
+            encoding="utf-8")
+        lines = skill.splitlines()
+        # The INVOCATION, not any prose that mentions the phase name — step 2b
+        # itself refers to "the `prd-refs` checkpoint above", so a substring
+        # search finds a hit even with the call site deleted.
+        # The phase name must match EXACTLY, not as a substring: mutating the
+        # call to `--phase prd-refsXX` left a line that still contains
+        # `--phase prd-refs`, so a substring search called the deleted gate
+        # present. This repo's own lesson about append-defeated blocklists.
+        invocation = re.compile(r"--phase\s+prd-refs(?![A-Za-z0-9_-])")
+        calls = [i for i, line in enumerate(lines)
+                 if invocation.search(line) and "checkpoint" in line]
+        assert len(calls) == 1, (
+            f"expected exactly one prd-refs checkpoint invocation in the "
+            f"generated implement/SKILL.md, found {len(calls)} — the gate "
+            f"cannot run without one"
+        )
+        gather = [i for i, line in enumerate(lines)
+                  if line.startswith("2b) Gather context")]
+        assert len(gather) == 1, f"step 2b not found: {gather}"
+        assert calls[0] < gather[0], (
+            f"the prd-refs gate is called at line {calls[0] + 1}, AFTER step "
+            f"2b at line {gather[0] + 1}. It must run before the step that "
+            f"quotes the sections it exists to prove resolvable."
+        )
+
+    def test_one_section_ref_grammar(self):
+        """No module may grow its own copy of the grammar again.
+
+        Three copies shipped in the first version: this module's and
+        `validate_issues.py`'s narrow `_SECTION_REF_RE`, whose comment claimed
+        they were "kept identical" with nothing enforcing it, plus
+        `prd_section.py`'s wider `_REF_RE` — the one that actually decides what
+        gets RESOLVED. They diverged on `my spec.md#2`: unchecked by the gate,
+        then attempted by step 2b, whose prose calls a non-zero exit "the PRD
+        changed under you".
+        """
+        import prd_section  # noqa: PLC0415
+
+        repo = Path(__file__).resolve().parents[1]
+        for name in ("verify_checkpoint.py", "validate_issues.py"):
+            source = (repo / "scripts" / name).read_text(encoding="utf-8")
+            assert "_SECTION_REF_RE" not in source, (
+                f"{name} defines its own section-ref grammar again; "
+                f"delegate to prd_section.is_section_ref"
+            )
+        for part, expected in [
+            ("docs/PRD.md#2-login", True),
+            ("my spec.md#a b", True),
+            ("FR-012", False),
+            ("none (kit self-development; superseded by PR #92)", False),
+        ]:
+            assert prd_section.is_section_ref(part) is expected, part
+            assert vc._is_section_ref(part) is expected, part
 
     def test_the_gate_is_registered_as_blocking(self):
         """Registration AND classification. The first version of this change

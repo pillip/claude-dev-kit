@@ -23,16 +23,28 @@ Exit codes:
 * **1** — at least one ERROR. Introduced by ISSUE-132 for the section-ref check
   ONLY, and the narrowness is deliberate: every other check here warns and does
   not enforce, and promoting those would fail this repository's own `issues.md`
-  immediately (16 violations, measured). Measured before changing it: `scripts/`
-  contains **no** caller of this script — it is run by hand and named in skill
-  prose — so nothing that exists today reads the old "always 0" contract.
-  ISSUE-007's acceptance criterion asking for a non-zero exit on a
+  immediately — run `python3 scripts/validate_issues.py issues.md` for the
+  current count; it is not written down here because a number with no generator
+  in a document drifts and this repo keeps finding that defect in its own
+  records.
+
+  The old "always 0" contract DID have a reader, and the first version of this
+  change said otherwise. `.github/workflows/ci.yml` runs this script with no
+  `|| true`, so its exit code gates the job — the claim that `scripts/` holds no
+  caller was true and the conclusion drawn from it was false, because the audit
+  grepped one directory and was written up as if it had covered the repository.
+  Nothing breaks today only because `issues.md` has no section-style ref to
+  fail on, which is a fact about the data and not a property of the change.
+
+  ISSUE-006's acceptance criterion asking for a non-zero exit on a
   `Spec-Required` violation is still unmet and belongs to its own carrier, not
-  to this change.
+  to this change. (ISSUE-007 is the SPEC skill; the criterion is ISSUE-006's,
+  and attributing it to 007 was an error this change shipped in four places.)
 """
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import subprocess
 import sys
@@ -116,19 +128,34 @@ def _spec_path_satisfied(spec_path: str, issues_md_dir: Path | None) -> bool:
 
 
 
-#: A section-style ref is `<file>.md#<anchor>`. The grammar is narrow on
-#: purpose: `FR-012`, `Story-3` and the `none (kit self-development; … PR #92)`
-#: rationales that make up every existing `PRD-Ref` here must not be mistaken
-#: for one. Measured before implementing — of 136 `PRD-Ref` fields in this
-#: repository, 0 are section-style, so this check reports on nothing that
-#: exists today.
-_SECTION_REF_RE = re.compile(r"^[^#\s]+\.md#\S+$")
+def _is_section_ref(part: str) -> bool:
+    """Delegate to `prd_section.py` — see `is_section_ref` there.
+
+    Loaded by path rather than imported by name because these scripts are run
+    standalone (`python3 scripts/<name>.py`) and `scripts/` is not a package;
+    the path is the same one this module already uses to RUN the oracle, so a
+    layout where the import works and the run does not cannot arise.
+    """
+    script = Path(__file__).resolve().parent / "prd_section.py"
+    spec = importlib.util.spec_from_file_location("_prd_section", script)
+    if spec is None or spec.loader is None:  # pragma: no cover - unreachable
+        raise RuntimeError(f"cannot load {script}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.is_section_ref(part)
 
 
 def _section_refs(prd_ref: str) -> list[str]:
-    """The section-style refs in a `PRD-Ref` value, if any."""
+    """The section-style refs in a `PRD-Ref` value, if any.
+
+    The grammar must exclude what every existing `PRD-Ref` here actually holds
+    — `FR-012`, `Story-3`, and `none (kit self-development; … PR #92)`
+    rationales. Measured on this repository: 136 fields, 0 section-style, so
+    this check reports on nothing that exists today. Re-measured when the
+    grammar widened to the oracle's: still 0 newly caught.
+    """
     return [part.strip() for part in prd_ref.split(",")
-            if _SECTION_REF_RE.match(part.strip())]
+            if _is_section_ref(part)]
 
 
 def _section_ref_problem(ref: str, issues_md_dir: Path) -> str | None:
@@ -159,7 +186,8 @@ def validate_errors(issues: list[dict], issues_md_dir: Path) -> list[str]:
 
     One check lives here, and the narrowness is the design. Every other check in
     this file warns and does not enforce; promoting those would fail this
-    repository's own `issues.md` immediately (16 violations, measured), which is
+    repository's own `issues.md` immediately — the script prints the count on
+    every run, so it is not duplicated here — which is
     the blocking direction this repo's rule never licenses. A section-style
     `PRD-Ref` is different in kind: `/implement` quotes the section it names to
     a developer as AUTHORITATIVE, so a ref that cannot be quoted has nothing to

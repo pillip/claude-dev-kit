@@ -102,13 +102,14 @@
 - [x] ISSUE-129: Require a VERDICT on the sprint's declared scope at close — `Status: completed` currently means the loop ended, not that anything was achieved _(track: platform, P1, 1d — the durable carrier for the theme-level closure gap: ISSUE-081 is `Status: drop` and still left 5 live obligations, ~72% of open issues were spawned by other issues, and 10 issues have >=3 dependents, so `Depends-On` is acting as a de-facto epic with no way to close one. Needs ISSUE-127 first: a verdict on work the sprint cannot see it skipped would be false by construction; depends on ISSUE-127, ISSUE-128)_
 - [x] ISSUE-130: Copy `.worktreeinclude` files into worktrees the kit creates _(track: platform, P1, 0.5d — `cmd_create` runs `git worktree add` and nothing else, so gitignored run-time files (`.env`, `.env.local`) are absent from `.worktrees/<branch>/`; checkpoints already install `node_modules` there (verify_checkpoint.py:1988), so the gap is env files specifically. Follows Claude Code's `.worktreeinclude` convention — 0 mentions in this repo today — instead of inventing a kit-specific one; depends on none)_
 - [ ] ISSUE-131: Fail fast when `npm test` is a watch-mode command _(track: platform, P1, 0.5d — the npm leg runs `npm test -- [--passWithNoTests] <scope>` (the `cmd =` assignment in `verify_implement_red`'s npm branch; the flag per-runner since ISSUE-122); a watch-mode `scripts.test` may never exit, and the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`s with a timeout that does not name the cause. EXTENDS ISSUE-122's preflight rather than adding a second one; depends on ISSUE-122)_
-- [ ] ISSUE-132: Resolve section-style `PRD-Ref`s and pass the cited PRD sections verbatim to /implement and /review _(track: platform, P1, 1d — `/implement` step 2b reads the derived docs and never the PRD, and `PRD-Ref` is only warned about when empty (validate_issues.py:140). Measured blast radius: of 128 `PRD-Ref` fields, 7 are already section-style and 0 are empty, so promoting ONLY section-style refs to error touches 7 fields; depends on none)_
+- [ ] ISSUE-132: Resolve section-style `PRD-Ref`s and pass the cited PRD sections verbatim to /implement and /review _(track: platform, P1, 1d — `/implement` step 2b reads the derived docs and never the PRD, and `PRD-Ref` is only warned about when empty (validate_issues.py:140). Measured blast radius (re-measured 2026-12-27, the first figure was wrong): 137 `PRD-Ref` fields, **0** section-style, 0 empty — so promoting section-style refs to error touches nothing that exists today. The original "128 fields, 7 section-style" counted `PRD-Ref` lines containing a `#`, every one of which is a PR number inside a `none (kit self-development; … PR #92)` rationale; depends on none)_
 - [ ] ISSUE-133: `References:` issue field — local design reference files for /implement and /review _(track: platform, P2, 1d — UI context for implement/review is limited to kit-generated docs, prototypes or Figma URLs; a project whose design exists as local PNGs or static HTML has no first-class way to make the developer and `ui-reviewer` consult them. ISSUE-011 made references image-grounded for `/uiux` only; depends on ISSUE-132)_
 - [ ] ISSUE-134: `/kickoff --issues-only` — plan from a detailed PRD without regenerating the derived docs _(track: platform, P2, 1.5d — `/kickoff` always runs six subagents and re-running overwrites every output, so a PRD that is already a full spec gets paraphrased into four derived docs that can drift from it. Mode-aware checkpoints are the risk: the mode marker lives in author-writable `STATUS.md`; depends on ISSUE-132)_
 - [ ] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
 - [ ] ISSUE-136: The GREEN leg and the post-merge ship smoke still inject `--passWithNoTests` unconditionally, and a `node -e` test script exits 9 on it _(track: platform, P1, 0.5d — ISSUE-122 made only the RED leg per-runner; the `npm test` calls inside `_run_js_tests_in_worktree` and `verify_ship_smoke` are unchanged (named, not line-cited: three rounds re-derived these numbers and all three were stale when read). Measured: `"test": "node -e \"process.exit(0)\""` exits 0 bare and **9** with the flag — `node: bad option`. This is the BLOCKING direction, which the governing rule never licenses, unlike the RED leg's false-pass direction; depends on ISSUE-122)_
 - [ ] ISSUE-137: A compound `scripts.test` misdelivers the gate's scope, and a pipeline replaces the runner's exit status _(track: platform, P1, 1d — measured at npm 11.5.2 during ISSUE-122's reviews: npm appends the forwarded argv to the END of the script string, so for `./runner.sh | ./formatter.sh` the formatter receives the scope and **the runner receives nothing**, running its full default suite; and `npm test` exits with the pipeline's last status, so a runner exiting 1 reads as exit 0 and every genuine RED in such a project is REFUSED — the blocking direction. A trailing `&` or `;` exits 127 and a subshell exits 2, both because the appended argv becomes its own command. ISSUE-122 reads the LAST RUNNER NAMED to decide one FLAG — it does not parse the script; nothing acts on the scope being misdelivered. Pre-existing and flag-independent; depends on none)_
-- [ ] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-007's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-007's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (16 violations, measured). Decide which of the remaining checks enforce, and what happens to the 16; depends on none)_
+- [ ] ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky — it pins cleanup the signal path cannot guarantee _(track: platform, P2, 0.5d — observed 2026-12-27 while verifying ISSUE-132: FAILED once in a full-suite run (`Left contains one more item: 'wti.lCcKue'`), then passed 5/5 in isolation, 3/3 in-class, 2/2 in-file and on a second full-suite run. Its last assertion requires the temp directory to be gone after SIGTERM, but ISSUE-130 deliberately traps EXIT only — whether bash finishes the trap's `rm -rf` before dying depends on where the signal lands, so the assertion is timing-dependent by construction. The test's SUBJECT (SIGTERM is not swallowed) is pinned by the `-signal.SIGTERM` assertion above it and is not at risk; depends on none)_
+- [ ] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-006's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-006's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (17 violations when this was filed; the script prints the current count, which is why the number is not relied on elsewhere). Decide which of the remaining checks enforce, and what happens to them. Note that a caller reading the exit code ALREADY exists — `.github/workflows/ci.yml` runs the script with no `|| true` — so this issue does not need to add one; depends on none)_
 
 ### Doing
 
@@ -9498,7 +9499,8 @@ to reconcile silently.
    cannot see what is missing from it.
 3. **The error class is scoped to this one check.** Every other check in
    `validate_issues.py` warns and does not enforce; promoting them would fail
-   this repository's own `issues.md` immediately (16 violations, measured),
+   this repository's own `issues.md` immediately (the script prints the count
+   on every run; 17 at the time of writing),
    which is the blocking direction. `validate()` also keeps its old return type:
    putting errors in it would have meant editing 17 existing call sites, a diff
    large enough to hide what actually changed.
@@ -9537,7 +9539,7 @@ zero anchor misses**.
 classifying it as advisory or blocking fails that test by name; `prd-refs` is
 recorded as blocking, with the reason, in the contract table.
 
-**Filed, not fixed here: ISSUE-138.** ISSUE-007's acceptance criterion asks for
+**Filed, not fixed here: ISSUE-138.** ISSUE-006's acceptance criterion asks for
 a non-zero exit on a `Spec-Required` violation and the script exits 0 —
 measured. Fixing it inside this issue would have widened the scope silently.
 
@@ -10018,7 +10020,68 @@ different command.
 
 ---
 
-### ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-007's non-zero-exit AC is unmet
+### ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky
+
+- Status: todo
+- Track: platform
+- Priority: P2
+- Estimate: 0.5d
+- Depends-On: none
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; observed while verifying ISSUE-132)
+
+#### Goal
+
+The test's final assertion requires `wti.*` to be gone from the private temp
+directory after the process dies from SIGTERM. ISSUE-130 established, with a
+measurement, that the trap must be `EXIT` only — adding `HUP INT TERM` makes a
+handler that RESUMES the interrupted command, which is the defect that fix
+closed. So whether the EXIT trap's `rm -rf` completes before bash dies depends
+on where the signal lands relative to the copy loop, and under full-suite load
+it does not.
+
+Observed 2026-12-27: one FAILURE in a full-suite run (`Left contains one more
+item: 'wti.lCcKue'`); then 5/5 in isolation, 3/3 for the class, 2/2 for the
+file, and a clean second full-suite run (3334 passed / 3 skipped). A test that
+passes or fails with machine load is the flaky class this repo's own rules
+forbid.
+
+The test's SUBJECT is not in question. `assert proc.returncode == -signal.SIGTERM`
+is the pin that would catch a swallowing trap, and it is deterministic — that
+assertion was itself chosen in ISSUE-130 to replace a racy `returncode != 0`.
+The leftover-directory assertion was added beside it and pins something the
+design does not promise.
+
+#### Scope
+
+**In**
+- Decide what the signal path should promise about the temp directory, and make
+  the test assert exactly that — either the directory is allowed to survive a
+  signal (the current design) or the script is changed to guarantee cleanup
+  without re-introducing the resuming handler.
+- If cleanup on signal IS wanted, name the mechanism that achieves it without a
+  handler that resumes.
+
+**Out**
+- The `-signal.SIGTERM` assertion and the swallowing-trap defect — ISSUE-130
+  closed that and this issue must not weaken it.
+- The success path: `test_a_SUCCESSFUL_create_leaves_no_temp_directory` covers
+  it and is not flaky.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given the full test suite under load, when the signal test runs 10 times, then it has the same verdict every time — measured by running it, not by reasoning about the trap.
+- [ ] Given a `worktree.sh` whose trap swallows SIGTERM, when the suite runs, then the test still FAILS — the fix must not be "delete the assertion".
+
+#### Rollback
+
+Revert the test change. No production code is involved unless the issue decides
+to change the trap, in which case ISSUE-130's measurement is the thing to
+re-run.
+
+---
+
+### ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-006's non-zero-exit AC is unmet
 
 > **Measured 2026-12-26 while implementing ISSUE-132**, by running the script
 > rather than reading it:
@@ -10030,7 +10093,7 @@ different command.
 >   exit=0
 > ```
 >
-> ISSUE-007's acceptance criterion reads *"Given an issue is `done` with
+> ISSUE-006's acceptance criterion reads *"Given an issue is `done` with
 > `Spec-Required: true` but `Spec: none`, when `validate_issues.py` runs, then it
 > **exits non-zero** with a clear error naming the issue"* (`issues.md`, ISSUE-007
 > AC). It names the issue; it does not exit non-zero. The AC is ticked on a
@@ -10045,7 +10108,7 @@ different command.
 > **ISSUE-132 did not fix it, on purpose.** It introduced the error class and
 > the exit-1 path, and scoped them to section-style `PRD-Ref` alone. Promoting
 > the other checks in the same change would have failed this repository's own
-> `issues.md` on the next run — 16 violations, measured — which is the blocking
+> `issues.md` on the next run — run the script for the current count — which is the blocking
 > direction the governing rule never licenses, and it would have widened
 > ISSUE-132's scope silently.
 >
@@ -10073,21 +10136,27 @@ different command.
 #### Goal
 Every check in `validate_issues.py` is deliberately either an error or a
 warning, the exit code reflects that, at least one caller checks it, and
-ISSUE-007's acceptance criterion is either met or amended to match what the
+ISSUE-006's acceptance criterion is either met or amended to match what the
 script actually does.
 
 #### Scope
 
+A caller that reads the exit code is NOT in scope: `.github/workflows/ci.yml`
+already runs the script with no `|| true`, so its exit code gates the job. The
+first version of this issue filed that as work to do, on the strength of an
+audit that grepped `scripts/` and was written up as if it had covered the
+repository. What is missing is not a consumer — it is a decision about which
+checks should make the consumer fail.
+
 **In**
 - Classify every existing check as error or warning, with the reason recorded
   per check rather than as a blanket rule.
-- Decide what happens to the 16 violations currently in this repository's
+- Decide what happens to the violations currently in this repository's
   `issues.md` for whichever checks become errors: fix them, grandfather them, or
   leave those checks as warnings. Measure the count per check before deciding —
-  "16 violations" is the total, and the split across checks is not yet known.
-- A caller that reads the exit code. A non-zero exit no consumer checks is a
-  control that cannot fire, which this repo forbids.
-- ISSUE-007's AC: met, or amended with the amendment recorded.
+  the script prints only the TOTAL (17 at filing time), and the split across
+  checks is what the decision needs.
+- ISSUE-006's AC: met, or amended with the amendment recorded.
 
 **Out**
 - The section-style `PRD-Ref` check — ISSUE-132 owns it and it already errors.
@@ -10095,7 +10164,7 @@ script actually does.
 - Changing what the checks look for; this is about what their results DO.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a `Spec-Required: true` issue that is `done` with `Spec: none`, when `validate_issues.py` runs, then its exit code matches whatever this issue decides, and ISSUE-007's AC states the same thing — asserted by a test, not by reading.
+- [ ] Given a `Spec-Required: true` issue that is `done` with `Spec: none`, when `validate_issues.py` runs, then its exit code matches whatever this issue decides, and ISSUE-006's AC states the same thing — asserted by a test, not by reading.
 - [ ] Given this repository's own `issues.md`, when `validate_issues.py` runs, then it exits 0 — or the violations that stop it from doing so are fixed in the same change, so the kit does not ship failing its own validator.
 - [ ] Given a check classified as a warning, when it fires, then the exit code is unchanged — the classification is per check and is not a blanket promotion.
 - [ ] Given the caller added by this issue, when the script reports an error, then the caller fails — asserted at the caller, because an exit code nothing reads is not a control.

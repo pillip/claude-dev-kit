@@ -151,7 +151,8 @@ Both agents depend on requirements but NOT on each other. Run them in parallel t
 ### Phase 4 — Verification
 6) Run `scripts/validate_issues.py issues.md` to validate issue quality:
    - If violations are found, re-invoke the planner subagent once with the violation list and ask it to fix the issues.
-   - If violations remain after the retry, log them in `STATUS.md` under `## Warnings` and proceed.
+   - Exit 1 means at least one **ERROR** (today: an unresolvable section-style `PRD-Ref`). STOP and report it; do not write it into `STATUS.md` as a warning and continue.
+   - Exit 0 with violations printed means WARNINGS only: if they remain after the retry, log them in `STATUS.md` under `## Warnings` and proceed.
 6.5) **Cross-document validation** — verify consistency between subagent outputs:
    - **data_model ↔ architecture**: Entity names in `docs/data_model.md` should match the data model overview in `docs/architecture.md`. Flag mismatches.
    - **issues ↔ requirements**: Every FR/NFR referenced in `issues.md` (PRD-Ref field) should exist in `docs/requirements.md`. Flag dangling references.

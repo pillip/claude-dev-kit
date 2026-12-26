@@ -175,7 +175,9 @@ The script reads `issues.md`, detects sprint mode via `KIT_SPRINT_MODE=1`, scans
    - **Cited PRD sections — AUTHORITATIVE, read FIRST.** If the issue's `PRD-Ref`
      contains any `<file>.md#<anchor>` entry, run
      `python3 scripts/prd_section.py '<the PRD-Ref value>'` and read its output
-     before the derived documents below. It prints those sections **verbatim**
+     before the derived documents below. Pass the **whole** `PRD-Ref` value —
+     parts that are not section refs (`FR-012`, `Story-3`) are ignored, not
+     rejected. It prints those sections **verbatim**
      from the PRD. Everything else in this list is a generated paraphrase: when
      one of them disagrees with a quoted section — an exact string, a token
      value, a state name — the quoted section wins, and the disagreement is

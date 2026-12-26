@@ -136,14 +136,146 @@ class TestResolution:
         assert "authoritative" in result.stdout
 
 
+class TestFences:
+    """A fence is closed only by a run of the SAME character, at least as long,
+    with no info string. The first version normalised the length away
+    (`marker[0] * 3`), so a four-backtick fence — the shape that wraps a
+    markdown example, this repository's own house style — was closed by the
+    first three-backtick line inside it. The quote then stopped at that inner
+    line and exit stayed 0, so the gate passed and the developer was handed a
+    TRUNCATED block labelled authoritative: a false pass in the one dimension
+    the feature exists for.
+    """
+
+    LONG = (
+        "# Product\n\n## 1. One\n\n"
+        "````\n```python\n# 5. Fake heading\ndef f(): ...\n```\n````\n\n"
+        "Real body of section one.\n\n## 2. Two\n\nx\n"
+    )
+
+    @pytest.fixture()
+    def nested(self, tmp_path):
+        (tmp_path / "A.md").write_text(self.LONG, encoding="utf-8")
+        return str(tmp_path)
+
+    def test_a_longer_fence_is_not_closed_by_a_shorter_run_inside_it(
+        self, nested
+    ):
+        result = _run("A.md#1-one", nested)
+        assert result.returncode == 0, result.stderr
+        assert "Real body of section one." in result.stdout, (
+            "the quote was truncated at the inner ``` line:\n" + result.stdout
+        )
+        # The END boundary, not only the start. Normalising the length to a
+        # minimum of three closes the 4-fence at the bare ``` and then REOPENS
+        # one at the real closing ````, which hides `## 2. Two` and makes
+        # section one swallow the rest of the document. Asserting only that the
+        # body survived cannot see that.
+        assert "## 2. Two" not in result.stdout, (
+            "section one ran past its next peer heading — a fence is still "
+            "open when it should have closed:\n" + result.stdout
+        )
+
+    def test_a_heading_inside_a_longer_fence_is_not_a_section(self, nested):
+        result = _run("A.md#5", nested)
+        assert result.returncode == 2, result.stdout
+        assert "no heading matches" in result.stderr
+
+    def test_a_closing_fence_may_not_carry_an_info_string(self, tmp_path):
+        """``` ruby mid-block opens nothing and closes nothing; treating it as
+        a close would expose the rest of the block to heading parsing."""
+        (tmp_path / "B.md").write_text(
+            "# P\n\n## 1. One\n\n```\n```ruby\n# 9. Fake\n```\n\nBody.\n\n"
+            "## 2. Two\n\nx\n", encoding="utf-8")
+        assert _run("B.md#9", str(tmp_path)).returncode == 2
+
+    def test_an_UNCLOSED_fence_does_not_hide_every_later_heading(self, tmp_path):
+        (tmp_path / "U.md").write_text(
+            "# P\n\n## 1. One\n\n```\nunclosed\n\n## 2. Two\n\nbody\n",
+            encoding="utf-8")
+        result = _run("U.md#1-one", str(tmp_path))
+        assert result.returncode == 0, result.stderr
+
+
+class TestSlugMatchesGitHub:
+    """Measured against GitHub, not described as "GitHub-style".
+
+    The first version disagreed on 5 of 14 realistic headings, in two classes
+    that both arise from ordinary PRD punctuation. It mattered because an
+    anchor copied from the rendered PRD then failed to resolve — and the gate
+    reading it is BLOCKING, so the divergence blocked legitimate work.
+    """
+
+    @pytest.mark.parametrize("heading,anchor", [
+        # Punctuation surrounded by spaces leaves TWO hyphens: GitHub drops the
+        # punctuation, then maps each remaining space. Collapsing runs gave one.
+        ("Terms & Conditions", "terms--conditions"),
+        ("3. Login / Signup", "3-login--signup"),
+        ("5. Checkout — the flow", "5-checkout--the-flow"),
+        ("6. Errors: retry + backoff", "6-errors-retry--backoff"),
+        # An underscore is a word character, so it survives punctuation
+        # stripping and GitHub KEEPS it. Hyphenating it was wrong.
+        ("4. API_Tokens", "4-api_tokens"),
+        ("Simple Heading", "simple-heading"),
+        ("7. Rate-limits", "7-rate-limits"),
+    ])
+    def test_the_anchor_github_would_generate_resolves(
+        self, tmp_path, heading, anchor
+    ):
+        (tmp_path / "G.md").write_text(
+            f"# Doc\n\n## {heading}\n\nBody here.\n", encoding="utf-8")
+        result = _run(f"G.md#{anchor}", str(tmp_path))
+        assert result.returncode == 0, (
+            f"GitHub renders {heading!r} as #{anchor}; this refused it:\n"
+            f"{result.stderr}"
+        )
+        assert "Body here." in result.stdout
+
+
+class TestAvailableAnchors:
+    """A refusal carries the anchors that DO resolve. Three things the first
+    version got wrong made that list worse than useless to its reader.
+    """
+
+    NUMBERED = "# Doc\n\n" + "".join(
+        f"## {n}. Section {n}\n\nBody {n}.\n\n" for n in range(1, 13))
+
+    def test_both_the_number_AND_the_slug_are_offered(self, tmp_path):
+        """It offered `_numeric_key(h) or _slug(h)`, so a NUMBERED PRD — the
+        case this feature exists for — listed only `1, 2, 3` and never the slug
+        the author was more likely reaching for. Both resolve, so both are
+        offered."""
+        (tmp_path / "N.md").write_text(self.NUMBERED, encoding="utf-8")
+        err = _run("N.md#nope", str(tmp_path)).stderr
+        assert "1-section-1" in err, err
+        assert "1," in err or "1 " in err, err
+
+    def test_the_list_is_in_DOCUMENT_order_not_sorted(self, tmp_path):
+        """Sorting the strings showed `1, 10, 11, 12, 2, 3` and truncated
+        before section 9."""
+        (tmp_path / "N.md").write_text(self.NUMBERED, encoding="utf-8")
+        err = _run("N.md#nope", str(tmp_path)).stderr
+        offered = err.split("available:", 1)[1]
+        assert offered.index("1,") < offered.index("2"), offered
+        assert "10" not in offered.split("2")[0], (
+            "sorted, not document order: " + offered
+        )
+
+    def test_an_anchor_the_script_would_REFUSE_is_not_offered(self, prd):
+        """A duplicated heading was advertised, and replaying it returned
+        "ambiguous" — the correction sent the reader into a second refusal."""
+        err = _run("PRD.md#nope", prd).stderr
+        assert "5-4" not in err, (
+            "the duplicated 5.4 heading cannot be quoted, so it must not be "
+            "offered as available:\n" + err
+        )
+
+
 class TestRefusal:
     @pytest.mark.parametrize("ref,needle", [
         ("PRD.md#5-4", "ambiguous"),
         ("PRD.md#9-9", "no heading matches"),
-        ("PRD.md", "not a section ref"),
         ("missing.md#1", "cannot read"),
-        ("FR-012", "not a section ref"),
-        ("Story-3", "not a section ref"),
     ])
     def test_a_ref_that_cannot_be_quoted_exits_2_and_names_itself(
         self, prd, ref, needle
@@ -155,6 +287,41 @@ class TestRefusal:
         )
         assert ref in result.stderr, result.stderr
         assert needle in result.stderr, result.stderr
+
+    @pytest.mark.parametrize("value", [
+        "FR-012",
+        "Story-3",
+        "PRD.md",
+        "FR-012, Story-3",
+        "none (kit self-development; superseded by PR #92)",
+    ])
+    def test_a_value_with_no_section_ref_exits_0_and_says_so(self, prd, value):
+        """NOT an error. Both skills are told to pass the whole `PRD-Ref`
+        value, and most values cite no section at all. The first version split
+        the value and demanded every part be a section ref, so `FR-012` exited
+        2 — and the skill prose reads a non-zero exit as "the PRD changed under
+        you; stop and report it". That blocked legitimate work with a false
+        diagnosis, which this repository's rule never licenses.
+
+        Exit 0 with nothing on stdout would be indistinguishable from a silent
+        drop, so the reason goes to stderr.
+        """
+        result = _run(value, prd)
+        assert result.returncode == 0, (
+            f"{value!r} cites no section; that is not a failure:\n"
+            f"{result.stderr}"
+        )
+        assert result.stdout == "", result.stdout
+        assert "no section-style ref" in result.stderr, result.stderr
+
+    def test_a_mixed_value_quotes_the_section_and_ignores_the_rest(self, prd):
+        """`FR-012, PRD.md#2-scope` is a legitimate value. The section is
+        quoted; the `FR-012` part is not an error."""
+        result = _run("FR-012, PRD.md#5-5, Story-3", prd)
+        assert result.returncode == 0, result.stderr
+        assert "PRD.md#5-5" in result.stdout
+        assert "States" in result.stdout
+        assert "FR-012" not in result.stderr
 
     def test_a_DUPLICATED_heading_is_an_error_not_a_first_match(self, prd):
         """Both occurrences are named, with line numbers.

@@ -74,11 +74,18 @@ Steps:
    **Read all applicable context files via parallel Read tool calls in a single message.**
    - **Cited PRD sections — AUTHORITATIVE.** If the issue's `PRD-Ref` contains any
      `<file>.md#<anchor>` entry, run
-     `python3 scripts/prd_section.py '<the PRD-Ref value>'` and read its output.
+     `python3 scripts/prd_section.py '<the PRD-Ref value>'` **from the repository
+     root, not from `$WT/`** — the ref's path is repo-relative and the same gate
+     resolved it there during `/implement`. Pass the whole `PRD-Ref` value; parts
+     that are not section refs are ignored.
      Those are the PRD's own words. Review the diff against **them**, not against
      a derived document's summary of them: a value that matches
      `docs/architecture.md` but contradicts a quoted PRD section is a finding,
      and so is an implementation that silently resolved such a contradiction.
+     **If it exits non-zero, stop and report that** — it prints nothing on
+     stdout when a ref fails, so continuing would silently fall back to the
+     derived-doc paraphrase this step exists to replace, while still claiming
+     the PRD was consulted.
    - **Recalled review lessons** — recurring patterns recorded by past reviews auto-recall from native memory into this session; apply them (the legacy `docs/review_lessons.md` is retired, ISSUE-033).
    - `docs/architecture.md` — if exists (for conformance checks)
    - For UI issues, also read in parallel: `docs/design_system.md` (or `design_system_mobile.md`), `docs/copy_guide.md`, `docs/interactions.md` (or `interactions_mobile.md`), `docs/wireframes.md` (or `wireframes_mobile.md`).

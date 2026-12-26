@@ -216,7 +216,8 @@ class TestSectionStylePrdRef:
 
     The narrowness matters as much as the check. Every other violation in this
     file stays a warning — promoting them would fail this repository's own
-    `issues.md` immediately (16 violations, measured), and blocking correct work
+    `issues.md` immediately (the script prints the count on every run), and
+    blocking correct work
     is the direction the repo's rule never licenses.
     """
 
@@ -316,7 +317,7 @@ class TestExitCode:
         assert "PRD.md#nope" in result.stdout
 
     def test_a_SPEC_REQUIRED_violation_still_exits_0(self, tmp_path: Path):
-        """Deliberately NOT promoted. ISSUE-007's acceptance criterion asking
+        """Deliberately NOT promoted. ISSUE-006's acceptance criterion asking
         for a non-zero exit here is still unmet and belongs to its own carrier —
         promoting it inside ISSUE-132 would widen the scope silently and fail
         this repo's own `issues.md`.

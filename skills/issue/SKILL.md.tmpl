@@ -103,7 +103,8 @@ If none of the planning docs exist, warn the user but proceed with `issues.md` +
 
 8) Run `python3 scripts/validate_issues.py issues.md`.
    - If violations are found: re-invoke the agent (issue-writer or planner, matching Phase 3) once with the violation list to fix them. Then re-validate.
-   - If violations remain after retry: log warnings and proceed.
+   - Exit 1 means at least one **ERROR** (today: a section-style `PRD-Ref` that cannot be resolved to one PRD section). STOP and report it — `/implement` quotes that section to a developer as authoritative, so there is nothing to proceed with.
+   - Exit 0 with violations printed means WARNINGS only: if they remain after retry, log them and proceed.
 
 9) **Cross-document validation** (when design docs were updated):
    - New wireframe screens (`### Screen:` in `wireframes.md`) have matching entries in `docs/ux_spec.md`

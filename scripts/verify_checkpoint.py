@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import importlib.util
 import re
 import subprocess
 import sys
@@ -477,10 +478,21 @@ def verify_implement_figma(issue_id: str, **_) -> bool:
 
 
 
-#: `<file>.md#<anchor>`. Kept identical to `validate_issues.py`'s copy so the
-#: gate and the validator cannot disagree about what a section ref IS; the
-#: resolution itself is delegated to `prd_section.py` for the same reason.
-_SECTION_REF_RE = re.compile(r"^[^#\s]+\.md#\S+$")
+def _is_section_ref(part: str) -> bool:
+    """Delegate to `prd_section.py` — see `is_section_ref` there.
+
+    Loaded by path rather than imported by name because these scripts are run
+    standalone (`python3 scripts/<name>.py`) and `scripts/` is not a package;
+    the path is the same one this module already uses to RUN the oracle, so a
+    layout where the import works and the run does not cannot arise.
+    """
+    script = Path(__file__).resolve().parent / "prd_section.py"
+    spec = importlib.util.spec_from_file_location("_prd_section", script)
+    if spec is None or spec.loader is None:  # pragma: no cover - unreachable
+        raise RuntimeError(f"cannot load {script}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.is_section_ref(part)
 
 
 def verify_implement_prd_refs(issue_id: str, **_) -> bool:
@@ -500,14 +512,27 @@ def verify_implement_prd_refs(issue_id: str, **_) -> bool:
     """
     block = _find_issue_block(issue_id)
     if block is None:
-        print(f"PASS: {issue_id} has no Issue Detail section to read a "
-              f"PRD-Ref from")
-        return True
+        # FAIL, not PASS. `_find_issue_block` returns None for "issues.md is
+        # missing" and "this id is not in it" alike, and it has already printed
+        # its own FAIL line — so returning True printed `FAIL:` and `PASS:`
+        # together and exited 0. Every other consumer of this helper returns
+        # False here. The stated boundary is "cites no section-style ref";
+        # "could not compute the subject at all" is a different thing, and a
+        # gate whose subject it could not read has not checked anything.
+        print(f"FAIL: {issue_id} — cannot read a PRD-Ref, so the cited "
+              f"sections cannot be proved quotable")
+        return False
 
     match = re.search(r"^- PRD-Ref:\s*(.*)$", block, re.M)
-    prd_ref = match.group(1).strip() if match else ""
+    if match is None:
+        # An issue with no PRD-Ref FIELD cites nothing, which is a real and
+        # ordinary state (the field is only warned about elsewhere). Distinct
+        # from the block being unreadable above.
+        print(f"PASS: {issue_id} has no PRD-Ref field")
+        return True
+    prd_ref = match.group(1).strip()
     refs = [part.strip() for part in prd_ref.split(",")
-            if _SECTION_REF_RE.match(part.strip())]
+            if _is_section_ref(part)]
     if not refs:
         print(f"PASS: {issue_id} cites no section-style PRD-Ref")
         return True
