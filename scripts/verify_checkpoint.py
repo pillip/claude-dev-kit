@@ -856,6 +856,15 @@ def _npm_watch_mode_refusal(project: str | Path) -> str | None:
     try:
         import verify_gates
     except ImportError:
+        # Say so. `_pytest_prefix` returns provenance that names the fallback
+        # and `_run_verify_gates` prints `WARN: verify_gates.py not available`;
+        # this one turned a blocking safety check off with no trace, and the
+        # test pinned the silence by asserting only the return value.
+        print("WARN: verify_gates unavailable — the watch-mode preflight did "
+              "not run, so a watch `scripts.test` will consume the full test "
+              "timeout instead of being refused")
+        return None
+    if project is None:
         return None
     return verify_gates.npm_watch_mode_refusal(Path(project))
 
@@ -1870,7 +1879,13 @@ def _run_js_tests_in_worktree(cwd: str | None) -> bool:
     except (OSError, json.JSONDecodeError):
         return True
 
-    watch_refusal = _npm_watch_mode_refusal(cwd)
+    # `wt`, not `cwd`: `verify_implement_test` sets `cwd = wt_path if wt_path
+    # else None`, so on an issue with no registered worktree the first version
+    # reached `Path(None)` and raised `TypeError` — a traceback instead of a
+    # verdict, for EVERY JS project on this leg, including one whose
+    # `scripts.test` is the measured-safe `jest --ci`. `wt` is the Path this
+    # function already resolved three lines above.
+    watch_refusal = _npm_watch_mode_refusal(wt)
     if watch_refusal is not None:
         print(f"FAIL: {watch_refusal}")
         return False

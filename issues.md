@@ -9386,10 +9386,22 @@ something that does not say why.
   `shlex` instead of matching text.
 - Out: changing timeouts; pytest behaviour; rewriting `package.json`; appending
   runner-specific flags; auto-fixing the project.
+- **Out (stated residual, measured 2026-12-27).** A watch flag reaching a runner
+  the check cannot SEE is not refused, in two shapes: one level of `npm run`
+  indirection (`"test": "npm run test:unit"` where `test:unit` is
+  `jest --watch` — measured HANGS, allowed), and a wrapper that watches by
+  default (`react-scripts test`, `craco test`, `nx run-many -t test`). The
+  refusal requires a segment to NAME jest or vitest, because dropping that
+  requirement over-refuses `jest --ci || echo '--watch'`, which exits in 0.8s —
+  and blocking legitimate work is the direction this repo's rule never
+  licenses, while this residual is the pre-existing behaviour (the run consumes
+  the test timeout). Same "the gate cannot establish which runner runs" family
+  as ISSUE-135. Pinned as a test (`TestWatchModeToken.UNREFUSED_RESIDUAL`) so
+  the boundary is a fact about the code, not only a sentence.
 
 #### Acceptance Criteria (DoD)
 - [ ] Given `scripts.test` is a shape the measurement showed to hang, when the `red` or `test` phase or the `unit` gate runs, then the phase fails with the message above and `npm test` is **never spawned** — asserted by the absence of the subprocess call, not by elapsed time.
-- [ ] Given `scripts.test` is `jest --ci`, or carries an explicitly disabled watch flag such as `--watchAll=false`, when any of those paths run, then behaviour is unchanged from today.
+- [ ] Given `scripts.test` is `jest --ci`, or carries an explicitly disabled watch flag such as `--watchAll=false`, when any of those paths run, then behaviour is unchanged from today. **The flag must be the LAST watch flag**: measured, `jest --watchAll --watchAll=false` exits 0 in 1.1s and `jest --watchAll=false --watchAll` HANGS, so the rule is positional. The first version refused both, which refused the very remedy the gate's own message names.
 - [ ] Given a shape the measurement showed does **not** hang, when the phase runs, then it is not refused — the refusal set is exactly the measured set and no wider.
 - [ ] Given no `package.json`, or a `package.json` with no `scripts.test`, when any of those paths run, then behaviour is unchanged from today.
 - [ ] Given the preflight, when the suite runs, then it has unit tests in both `tests/test_verify_checkpoint.py` and `tests/test_verify_gates.py` and `python3 -m pytest` is green.
