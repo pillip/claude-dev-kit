@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -2236,3 +2237,212 @@ class TestTheBlockingGatesPinTheirInterpreter:
         assert "|| true)" in sh, "the probe can still kill the script under set -e"
         # The header must stop describing a resolution the script never did.
         assert "worktree.sh root`\" && python3" not in sh
+
+
+# ── verify_implement_prd_refs (ISSUE-132) ─────────────────────────────
+
+
+class TestVerifyImplementPrdRefs:
+    """The gate that proves a cited PRD section can be quoted before step 2b
+    pastes it in as authoritative.
+
+    Added after mutation: with only the end-to-end probe behind it, replacing
+    this gate's whole FAIL branch with `if False` left every test green. A gate
+    nothing asserts the REFUSAL of is the same defect as a gate nothing calls —
+    and that one was found in this same change, by grepping the template for the
+    phase name and getting zero.
+    """
+
+    def _issue(self, prd_ref: str) -> str:
+        return (
+            "### ISSUE-901: A thing\n\n"
+            "- Track: platform\n"
+            f"- PRD-Ref: {prd_ref}\n"
+            "- Status: doing\n"
+            "- Depends-On: none\n\n"
+            "#### Acceptance Criteria (DoD)\n"
+            "- [ ] Given a, when b, then c.\n"
+        )
+
+    def _prd(self, root: Path, body: str | None = None) -> None:
+        (root / "PRD.md").write_text(
+            body if body is not None
+            else "# Product\n\n## 5. Checkout\n\nPay now.\n\n## 6. Next\n\nx\n",
+            encoding="utf-8")
+
+    def _scripts(self, root: Path) -> None:
+        """`prd_section.py` is resolved next to `verify_checkpoint.py`, not under
+        the patched root, so nothing needs copying — asserted here so the test
+        fails loudly if that resolution ever changes."""
+        assert (Path(vc.__file__).resolve().parent / "prd_section.py").is_file()
+
+    def test_no_section_ref_auto_passes(self, repo_root, capsys):
+        _setup_issues(repo_root, self._issue("none (kit self-development)"))
+        assert vc.verify_implement_prd_refs("ISSUE-901") is True
+        assert "cites no section-style" in capsys.readouterr().out
+
+    def test_an_FR_ref_is_not_a_section_ref(self, repo_root, capsys):
+        _setup_issues(repo_root, self._issue("FR-001, Story-3"))
+        assert vc.verify_implement_prd_refs("ISSUE-901") is True
+
+    def test_a_PR_number_in_a_rationale_is_not_a_section_ref(
+        self, repo_root, capsys
+    ):
+        """The `#` in `PR #92` is how this issue's own blast-radius figure came
+        out wrong before implementation, so the gate pins it too."""
+        _setup_issues(repo_root, self._issue(
+            "none (kit self-development; measured 2026-12-26 — see PR #92)"))
+        assert vc.verify_implement_prd_refs("ISSUE-901") is True
+        assert "cites no section-style" in capsys.readouterr().out
+
+    def test_a_resolving_ref_passes_and_names_it(self, repo_root, capsys):
+        self._scripts(repo_root)
+        self._prd(repo_root)
+        _setup_issues(repo_root, self._issue("PRD.md#5-checkout"))
+        assert vc.verify_implement_prd_refs("ISSUE-901") is True
+        out = capsys.readouterr().out
+        assert "resolved: PRD.md#5-checkout" in out
+        assert "all 1 section-style" in out
+
+    def test_a_NON_RESOLVING_ref_FAILS_and_names_the_ref(self, repo_root, capsys):
+        """The refusal itself — the thing the surviving mutant proved was
+        unasserted."""
+        self._scripts(repo_root)
+        self._prd(repo_root)
+        _setup_issues(repo_root, self._issue("PRD.md#nope"))
+        assert vc.verify_implement_prd_refs("ISSUE-901") is False
+        out = capsys.readouterr().out
+        assert "FAIL" in out
+        assert "PRD.md#nope" in out
+        assert "no heading matches" in out
+        assert "authoritative" in out, (
+            "the refusal must say WHY it cannot be waved through"
+        )
+
+    def test_an_AMBIGUOUS_ref_FAILS(self, repo_root, capsys):
+        self._scripts(repo_root)
+        self._prd(repo_root, "# P\n\n## 5. A\n\nx\n\n## 5. A\n\ny\n")
+        _setup_issues(repo_root, self._issue("PRD.md#5-a"))
+        assert vc.verify_implement_prd_refs("ISSUE-901") is False
+        assert "ambiguous" in capsys.readouterr().out
+
+    def test_a_MISSING_prd_file_FAILS(self, repo_root, capsys):
+        self._scripts(repo_root)
+        _setup_issues(repo_root, self._issue("PRD.md#5-checkout"))
+        assert vc.verify_implement_prd_refs("ISSUE-901") is False
+        assert "cannot read" in capsys.readouterr().out
+
+    def test_one_bad_ref_among_several_FAILS(self, repo_root, capsys):
+        self._scripts(repo_root)
+        self._prd(repo_root)
+        _setup_issues(repo_root, self._issue("PRD.md#5-checkout, PRD.md#nope"))
+        assert vc.verify_implement_prd_refs("ISSUE-901") is False
+        out = capsys.readouterr().out
+        assert "PRD.md#nope" in out
+        assert "cites 1 PRD section(s)" in out, out
+
+    def test_an_UNREADABLE_issue_FAILS_rather_than_auto_passing(
+        self, repo_root, capsys
+    ):
+        """Fail CLOSED when the subject cannot be computed.
+
+        The first version returned True here, which printed `FAIL: ISSUE-901
+        not found in issues.md` (from `_find_issue_block`) and `PASS: …` in the
+        same breath, then exited 0. The stated boundary is "cites no
+        section-style ref"; "could not read the issue at all" is a different
+        thing, and a gate that could not read its subject has checked nothing.
+        Every other consumer of `_find_issue_block` returns False here.
+        """
+        _setup_issues(repo_root, "### ISSUE-902: Other\n\n- PRD-Ref: none\n")
+        assert vc.verify_implement_prd_refs("ISSUE-901") is False
+        out = capsys.readouterr().out
+        assert "PASS" not in out, f"a FAIL and a PASS in one verdict:\n{out}"
+
+    def test_an_issue_with_no_PRD_Ref_FIELD_auto_passes(self, repo_root, capsys):
+        """Distinct from the case above: the issue IS readable and cites
+        nothing. That is ordinary, so it passes."""
+        self._scripts(repo_root)
+        _setup_issues(repo_root, "### ISSUE-901: Thing\n\n- Status: doing\n")
+        assert vc.verify_implement_prd_refs("ISSUE-901") is True
+        assert "no PRD-Ref field" in capsys.readouterr().out
+
+    def test_the_gate_is_CALLED_in_the_generated_skill_not_only_registered(self):
+        """Reachability, asserted against the GENERATED file.
+
+        This change registered the verifier and shipped with no call site once
+        already, so the gate could never run and every test still passed —
+        registration, classification and the unit tests above are all satisfied
+        by a verifier nothing invokes. The template is not the artefact the
+        agent reads; `skills/implement/SKILL.md` is.
+        """
+        repo = Path(__file__).resolve().parents[1]
+        skill = (repo / "skills" / "implement" / "SKILL.md").read_text(
+            encoding="utf-8")
+        lines = skill.splitlines()
+        # The INVOCATION, not any prose that mentions the phase name — step 2b
+        # itself refers to "the `prd-refs` checkpoint above", so a substring
+        # search finds a hit even with the call site deleted.
+        # The phase name must match EXACTLY, not as a substring: mutating the
+        # call to `--phase prd-refsXX` left a line that still contains
+        # `--phase prd-refs`, so a substring search called the deleted gate
+        # present. This repo's own lesson about append-defeated blocklists.
+        invocation = re.compile(r"--phase\s+prd-refs(?![A-Za-z0-9_-])")
+        calls = [i for i, line in enumerate(lines)
+                 if invocation.search(line) and "checkpoint" in line]
+        assert len(calls) == 1, (
+            f"expected exactly one prd-refs checkpoint invocation in the "
+            f"generated implement/SKILL.md, found {len(calls)} — the gate "
+            f"cannot run without one"
+        )
+        gather = [i for i, line in enumerate(lines)
+                  if line.startswith("2b) Gather context")]
+        assert len(gather) == 1, f"step 2b not found: {gather}"
+        assert calls[0] < gather[0], (
+            f"the prd-refs gate is called at line {calls[0] + 1}, AFTER step "
+            f"2b at line {gather[0] + 1}. It must run before the step that "
+            f"quotes the sections it exists to prove resolvable."
+        )
+
+    def test_one_section_ref_grammar(self):
+        """All THREE deciders agree, asserted behaviourally.
+
+        Three copies shipped originally: this module's and
+        `validate_issues.py`'s narrow `_SECTION_REF_RE`, whose comment claimed
+        they were "kept identical" with nothing enforcing it, plus
+        `prd_section.py`'s `_REF_RE` — the one that actually decides what gets
+        RESOLVED.
+
+        The first fix asserted `"_SECTION_REF_RE" not in source`, which is a
+        substring blocklist over source text: review reinstalled the exact
+        original defect in `validate_issues.py` under the name `_SEC_REF` and
+        all 261 tests stayed green. The behavioural half missed it too, because
+        it exercised `prd_section` and `verify_checkpoint` and never
+        `validate_issues._is_section_ref` — the module that had re-diverged.
+        All three are driven here, so re-diverging has to fail an assertion
+        about behaviour rather than about spelling.
+        """
+        import prd_section  # noqa: PLC0415
+        import validate_issues  # noqa: PLC0415
+
+        for part, expected in [
+            ("docs/PRD.md#2-login", True),
+            ("PRD.md#5-4", True),
+            ("FR-012", False),
+            ("none (kit self-development; superseded by PR #92)", False),
+            # Narrowed for the shapes a real project writes — see `_REF_RE`.
+            ("PRD.md#2-login (copy deck)", False),
+            ("[PRD 2](docs/PRD.md#2-login)", False),
+            ("see PRD.md#2-login", False),
+            ("https://github.com/acme/app/blob/main/PRD.md#2-login", False),
+        ]:
+            assert prd_section.is_section_ref(part) is expected, part
+            assert vc._is_section_ref(part) is expected, part
+            assert validate_issues._is_section_ref(part) is expected, part
+
+    def test_the_gate_is_registered_as_blocking(self):
+        """Registration AND classification. The first version of this change
+        registered the verifier and never added a call site, so it could never
+        run; `test_partition_is_exact` then caught the missing classification.
+        """
+        assert ("implement", "prd-refs") in vc.VERIFIERS
+        assert ("implement", "prd-refs") not in vc.ADVISORY_PHASES

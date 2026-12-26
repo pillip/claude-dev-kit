@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import importlib.util
 import re
 import subprocess
 import sys
@@ -475,6 +476,124 @@ def verify_implement_figma(issue_id: str, **_) -> bool:
     print(f"PASS: {issue_id} — Figma prototype upserted (platform={platform}, {frame_count} frame(s), {screen_count} screen(s), {color_count} colors, {style_count} text styles, {len(actual_assets)} asset(s))")
     return True
 
+
+
+_PRD_SECTION = None
+
+
+def _prd_section_module():
+    """The `prd_section` module, loaded once by path.
+
+    Three things this replaces, all found by the second review:
+
+    * TWO byte-identical copies of this loader, in this file and in
+      `verify_checkpoint.py`. Eliminating two regex copies produced two loader
+      copies, which is the duplication this change was written to stop.
+    * A guard that could NOT FIRE. `_section_ref_problem` checked
+      `script.is_file()` and returned a graceful "prd_section.py is missing",
+      but `validate_errors` reaches `_is_section_ref` first, which called
+      `exec_module` with no guard — so the real behaviour with the file absent
+      was an uncaught `FileNotFoundError` traceback and exit 1, which
+      `checkpoint.sh` reads as FAIL. Dead code and guards that cannot fire are
+      forbidden here, and the graceful path was the dead one.
+    * Re-execution on every call. The module was not cached, so each call
+      re-ran it: measured 119 us/call against 0.13 us for a direct call. Not
+      hot-path at this repository's scale (~20 ms over 138 issues), which is
+      why it is recorded as cleanliness rather than performance.
+
+    Raises `FileNotFoundError` with the path, for callers to turn into a
+    verdict.
+    """
+    global _PRD_SECTION
+    if _PRD_SECTION is None:
+        script = Path(__file__).resolve().parent / "prd_section.py"
+        if not script.is_file():
+            raise FileNotFoundError(f"{script} is missing")
+        spec = importlib.util.spec_from_file_location("_prd_section", script)
+        if spec is None or spec.loader is None:  # pragma: no cover
+            raise FileNotFoundError(f"cannot load {script}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _PRD_SECTION = module
+    return _PRD_SECTION
+
+
+def _is_section_ref(part: str) -> bool:
+    """Delegate to `prd_section.py` — see `is_section_ref` there.
+
+    Loaded by path rather than imported by name because these scripts are run
+    standalone (`python3 scripts/<name>.py`) and `scripts/` is not a package;
+    the path is the same one this module already uses to RUN the oracle, so a
+    layout where the import works and the run does not cannot arise.
+    """
+    return _prd_section_module().is_section_ref(part)
+
+
+def verify_implement_prd_refs(issue_id: str, **_) -> bool:
+    """Every section-style `PRD-Ref` on this issue resolves to one section.
+
+    Auto-passes when the issue cites no section-style ref, which is every issue
+    in this repository today (0 of its `PRD-Ref` fields section-style, measured) —
+    the gate exists for the projects the kit is used ON.
+
+    Blocking, unlike the advisory gates around it, because of what step 2b does
+    with the result: it pastes the cited section into the developer's context
+    and labels it AUTHORITATIVE. A ref that cannot be resolved has nothing to
+    put there, and the failure mode without this gate is not an error — it is
+    the developer working from a paraphrase of a derived document while the
+    issue claims the PRD was consulted. That is the drift ISSUE-132 exists to
+    stop, so letting it through advisory would defeat the feature.
+    """
+    block = _find_issue_block(issue_id)
+    if block is None:
+        # FAIL, not PASS. `_find_issue_block` returns None for "issues.md is
+        # missing" and "this id is not in it" alike, and it has already printed
+        # its own FAIL line — so returning True printed `FAIL:` and `PASS:`
+        # together and exited 0. Every other consumer of this helper returns
+        # False here. The stated boundary is "cites no section-style ref";
+        # "could not compute the subject at all" is a different thing, and a
+        # gate whose subject it could not read has not checked anything.
+        print(f"FAIL: {issue_id} — cannot read a PRD-Ref, so the cited "
+              f"sections cannot be proved quotable")
+        return False
+
+    match = re.search(r"^- PRD-Ref:\s*(.*)$", block, re.M)
+    if match is None:
+        # An issue with no PRD-Ref FIELD cites nothing, which is a real and
+        # ordinary state (the field is only warned about elsewhere). Distinct
+        # from the block being unreadable above.
+        print(f"PASS: {issue_id} has no PRD-Ref field")
+        return True
+    prd_ref = match.group(1).strip()
+    refs = [part.strip() for part in prd_ref.split(",")
+            if _is_section_ref(part)]
+    if not refs:
+        print(f"PASS: {issue_id} cites no section-style PRD-Ref")
+        return True
+
+    script = Path(__file__).resolve().parent / "prd_section.py"
+    failures = []
+    for ref in refs:
+        result = _run([sys.executable, str(script), ref],
+                      cwd=str(_repo_root()), timeout=30)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip().splitlines()
+            failures.append(f"{ref} — {detail[0] if detail else 'unresolved'}")
+        else:
+            print(f"  resolved: {ref}")
+
+    if failures:
+        print(f"FAIL: {issue_id} cites {len(failures)} PRD section(s) that "
+              f"cannot be quoted:")
+        for failure in failures:
+            print(f"  - {failure}")
+        print("  Fix the ref in issues.md, or the heading in the PRD. The "
+              "section is pasted into the developer's context as "
+              "authoritative, so an unresolvable ref cannot be waved through.")
+        return False
+
+    print(f"PASS: all {len(refs)} section-style PRD-Ref(s) resolve")
+    return True
 
 def verify_implement_test_plan(issue_id: str, **_) -> bool:
     """Verify docs/test_plan.md exists and has a non-empty Risk Matrix.
@@ -3539,6 +3658,7 @@ def verify_desktop_uiux_system(issue_id: str, **_) -> bool:
 # ── Registry ─────────────────────────────────────────────────────────
 
 VERIFIERS = {
+    ("implement", "prd-refs"): verify_implement_prd_refs,
     ("implement", "test-plan"): verify_implement_test_plan,
     ("implement", "figma"): verify_implement_figma,
     ("implement", "issue"): verify_implement_issue,

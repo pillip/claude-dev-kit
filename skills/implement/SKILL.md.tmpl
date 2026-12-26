@@ -115,8 +115,27 @@ The script reads `issues.md`, detects sprint mode via `KIT_SPRINT_MODE=1`, scans
 > Auto-passes when no Figma URLs exist. Fails if Figma URLs found but design_data.json not generated.
 > If exit code ≠ 0: STOP immediately and report the failure. Do NOT proceed.
 
+> **CHECKPOINT — MANDATORY — NEVER SKIP**
+> Run: `{{CHECKPOINT_CMD}} --skill implement --phase prd-refs --issue $ARGUMENTS`
+> Auto-passes when the issue cites no `<file>.md#<anchor>` PRD-Ref. Fails when one
+> cannot be resolved to exactly one section — step 2b pastes that section in as
+> AUTHORITATIVE, so there is nothing to put there if it does not resolve.
+> If exit code ≠ 0: STOP immediately and report the failure. Do NOT proceed.
+
 2b) Gather context — read the following docs (if they exist, skip silently if not).
    **Read all applicable documents via parallel Read tool calls in a single message. Do NOT read them sequentially.**
+   - **Cited PRD sections — AUTHORITATIVE, read FIRST.** If the issue's `PRD-Ref`
+     contains any `<file>.md#<anchor>` entry, run
+     `python3 scripts/prd_section.py '<the PRD-Ref value>'` and read its output
+     before the derived documents below. Pass the **whole** `PRD-Ref` value —
+     parts that are not section refs (`FR-012`, `Story-3`) are ignored, not
+     rejected. It prints those sections **verbatim**
+     from the PRD. Everything else in this list is a generated paraphrase: when
+     one of them disagrees with a quoted section — an exact string, a token
+     value, a state name — the quoted section wins, and the disagreement is
+     **reported as a finding in the PR body**, not reconciled silently. The
+     `prd-refs` checkpoint above has already proved these refs resolve, so a
+     non-zero exit here means the PRD changed under you; stop and report it.
    - `docs/prd_digest.md` — quick PRD context (goals, features, NFRs, scope)
    - `docs/architecture.md` — tech stack, modules, API design
    - `docs/data_model.md` — schema, indexes, query patterns, seed data, migrations
