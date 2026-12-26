@@ -2,7 +2,9 @@
 
 from pathlib import Path
 
-from scripts.validate_issues import parse_issues, validate
+import pytest
+
+from scripts.validate_issues import parse_issues, validate, validate_errors
 
 
 def _make_issue(
@@ -201,3 +203,130 @@ class TestSpecRequired:
         issues = parse_issues(text)
         warnings = validate(issues, issues_md_dir=tmp_path)
         assert not any("Spec-Required" in w for w in warnings)
+
+
+class TestSectionStylePrdRef:
+    """ISSUE-132 — a `PRD-Ref` of the form `<file>.md#<anchor>` is an ERROR when
+    it does not resolve to exactly one heading.
+
+    An error, not a warning, because `/implement` quotes the named section to a
+    developer as AUTHORITATIVE: a ref that cannot be quoted has nothing to put
+    in its place, and a paraphrase of a derived doc is what the whole feature
+    exists to stop being the only channel.
+
+    The narrowness matters as much as the check. Every other violation in this
+    file stays a warning — promoting them would fail this repository's own
+    `issues.md` immediately (16 violations, measured), and blocking correct work
+    is the direction the repo's rule never licenses.
+    """
+
+    def _prd(self, tmp_path: Path, body: str = None) -> None:
+        (tmp_path / "PRD.md").write_text(
+            body if body is not None else
+            "# Product\n\n## 5. Checkout\n\nBody.\n\n## 6. Settings\n\nMore.\n",
+            encoding="utf-8")
+
+    def test_a_resolving_ref_is_not_an_error(self, tmp_path: Path):
+        self._prd(tmp_path)
+        issues = parse_issues(_make_issue(prd_ref="PRD.md#5-checkout"))
+        assert validate_errors(issues, tmp_path) == []
+
+    @pytest.mark.parametrize("ref,needle", [
+        ("PRD.md#nope", "no heading matches"),
+        ("missing.md#5-checkout", "cannot read"),
+    ])
+    def test_a_non_resolving_ref_is_an_error_naming_issue_and_ref(
+        self, tmp_path: Path, ref: str, needle: str
+    ):
+        self._prd(tmp_path)
+        issues = parse_issues(_make_issue(prd_ref=ref))
+        errors = validate_errors(issues, tmp_path)
+        assert len(errors) == 1, errors
+        assert "ISSUE-001" in errors[0], errors[0]
+        assert ref in errors[0], errors[0]
+        assert needle in errors[0], errors[0]
+
+    def test_an_AMBIGUOUS_ref_is_an_error(self, tmp_path: Path):
+        """Two headings with the same anchor cannot be quoted as "the" section."""
+        self._prd(tmp_path,
+                  "# P\n\n## 5. A\n\nx\n\n## 5. A\n\ny\n")
+        issues = parse_issues(_make_issue(prd_ref="PRD.md#5-a"))
+        errors = validate_errors(issues, tmp_path)
+        assert len(errors) == 1 and "ambiguous" in errors[0], errors
+
+    @pytest.mark.parametrize("prd_ref", [
+        "FR-001",
+        "Story-3",
+        "FR-001, Story-3",
+        "none (kit self-development; measured 2026-12-26 — see PR #92)",
+        "none",
+    ])
+    def test_a_ref_that_is_not_section_style_is_untouched(
+        self, tmp_path: Path, prd_ref: str
+    ):
+        """Including the `none (… PR #92)` shape that makes up every existing
+        field here — the `#` in a PR number must not make it a section ref.
+        That mis-read is exactly how this issue's own blast-radius figure came
+        out wrong before implementation.
+        """
+        self._prd(tmp_path)
+        issues = parse_issues(_make_issue(prd_ref=prd_ref))
+        assert validate_errors(issues, tmp_path) == []
+
+    def test_a_mixed_value_checks_only_the_section_part(self, tmp_path: Path):
+        self._prd(tmp_path)
+        issues = parse_issues(_make_issue(prd_ref="FR-001, PRD.md#nope"))
+        errors = validate_errors(issues, tmp_path)
+        assert len(errors) == 1 and "PRD.md#nope" in errors[0], errors
+
+    def test_the_warning_list_is_unchanged_by_this_check(self, tmp_path: Path):
+        """`validate()` keeps its old return type and its old contents.
+
+        Putting errors in it would have meant editing 17 existing call sites, a
+        diff large enough to hide what actually changed.
+        """
+        self._prd(tmp_path)
+        issues = parse_issues(_make_issue(prd_ref="PRD.md#nope"))
+        warnings = validate(issues, issues_md_dir=tmp_path)
+        assert isinstance(warnings, list)
+        assert not any("PRD.md#nope" in w for w in warnings), warnings
+
+
+class TestExitCode:
+    """The script exited 0 unconditionally before ISSUE-132 — its docstring said
+    so — and `scripts/` contains no caller of it, measured, so nothing read that
+    contract. Only the section-ref error changes it."""
+
+    def _write(self, tmp_path: Path, prd_ref: str, **kw) -> Path:
+        path = tmp_path / "issues.md"
+        path.write_text(_make_issue(prd_ref=prd_ref, **kw), encoding="utf-8")
+        return path
+
+    def _run(self, path: Path):
+        import subprocess, sys
+        script = Path(__file__).resolve().parents[1] / "scripts" / "validate_issues.py"
+        return subprocess.run([sys.executable, str(script), str(path)],
+                              capture_output=True, text=True)
+
+    def test_a_non_resolving_section_ref_exits_1(self, tmp_path: Path):
+        (tmp_path / "PRD.md").write_text("# P\n\n## 5. A\n\nx\n", encoding="utf-8")
+        result = self._run(self._write(tmp_path, "PRD.md#nope"))
+        assert result.returncode == 1, result.stdout
+        assert "error(s)" in result.stdout
+        assert "PRD.md#nope" in result.stdout
+
+    def test_a_SPEC_REQUIRED_violation_still_exits_0(self, tmp_path: Path):
+        """Deliberately NOT promoted. ISSUE-007's acceptance criterion asking
+        for a non-zero exit here is still unmet and belongs to its own carrier —
+        promoting it inside ISSUE-132 would widen the scope silently and fail
+        this repo's own `issues.md`.
+        """
+        result = self._run(self._write(
+            tmp_path, "FR-001", spec_required="true", status="done", spec="none"))
+        assert result.returncode == 0, result.stdout
+        assert "Spec-Required" in result.stdout, result.stdout
+
+    def test_a_clean_file_exits_0(self, tmp_path: Path):
+        (tmp_path / "PRD.md").write_text("# P\n\n## 5. A\n\nx\n", encoding="utf-8")
+        result = self._run(self._write(tmp_path, "PRD.md#5-a"))
+        assert result.returncode == 0, result.stdout

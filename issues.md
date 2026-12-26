@@ -108,6 +108,7 @@
 - [ ] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
 - [ ] ISSUE-136: The GREEN leg and the post-merge ship smoke still inject `--passWithNoTests` unconditionally, and a `node -e` test script exits 9 on it _(track: platform, P1, 0.5d — ISSUE-122 made only the RED leg per-runner; the `npm test` calls inside `_run_js_tests_in_worktree` and `verify_ship_smoke` are unchanged (named, not line-cited: three rounds re-derived these numbers and all three were stale when read). Measured: `"test": "node -e \"process.exit(0)\""` exits 0 bare and **9** with the flag — `node: bad option`. This is the BLOCKING direction, which the governing rule never licenses, unlike the RED leg's false-pass direction; depends on ISSUE-122)_
 - [ ] ISSUE-137: A compound `scripts.test` misdelivers the gate's scope, and a pipeline replaces the runner's exit status _(track: platform, P1, 1d — measured at npm 11.5.2 during ISSUE-122's reviews: npm appends the forwarded argv to the END of the script string, so for `./runner.sh | ./formatter.sh` the formatter receives the scope and **the runner receives nothing**, running its full default suite; and `npm test` exits with the pipeline's last status, so a runner exiting 1 reads as exit 0 and every genuine RED in such a project is REFUSED — the blocking direction. A trailing `&` or `;` exits 127 and a subshell exits 2, both because the appended argv becomes its own command. ISSUE-122 reads the LAST RUNNER NAMED to decide one FLAG — it does not parse the script; nothing acts on the scope being misdelivered. Pre-existing and flag-independent; depends on none)_
+- [ ] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-007's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-007's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (16 violations, measured). Decide which of the remaining checks enforce, and what happens to the 16; depends on none)_
 
 ### Doing
 
@@ -9416,10 +9417,24 @@ to consuming the full timeout. Nothing else depends on it.
 > developer and the reviewer only through LLM paraphrases of the derived docs,
 > and no gate detects the drift.
 >
-> **Blast radius of the error promotion, measured:** of **128** `PRD-Ref` fields
-> in `issues.md`, **7** are already section-style (`path#ref`) and **0** are
-> empty. Promoting only section-style refs to error therefore touches 7 fields
-> and leaves 121 on today's warning behaviour.
+> **Blast radius of the error promotion — CORRECTED 2026-12-26, before
+> implementation.** The figure first recorded here ("of 128 fields, 7 are
+> already section-style") was wrong, and the way it was wrong is the point: it
+> counted `PRD-Ref` lines containing a `#`, and every one of those is a PR
+> number (`PR #92`, `PR #121`) inside a `none (kit self-development; …)`
+> rationale. Re-measured with a pattern that requires `<file>.md#` at the start
+> of the value: **136 fields, 0 section-style, 0 empty** — all 136 are
+> `none (…)`, because this repository is the kit and has no PRD.
+>
+> So promoting section-style refs to an error touches **nothing that exists
+> today**; the migration cost is zero and there is no 121-field compatibility
+> surface to preserve. The feature is for the projects the kit is used ON, which
+> is also why its tests need a fixture PRD rather than this repo's own
+> `issues.md`.
+>
+> Recorded rather than quietly fixed: a number written into an issue without
+> being generated is the same defect class this repo keeps finding in its own
+> commits, and AC-3 below was written against the wrong figure.
 
 - Track: platform
 - UI: false
@@ -9430,9 +9445,9 @@ to consuming the full timeout. Nothing else depends on it.
 - PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project whose PRD is itself the detailed spec)
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-132-prd-ref-sections
 - GH-Issue:
 - PR:
 - Depends-On: none
@@ -9456,10 +9471,75 @@ paraphrase.
 #### Acceptance Criteria (DoD)
 - [ ] Given a PRD with nested headings, when `prd_section.py PRD.md#5-4` runs, then it prints that section verbatim from its heading to the line before the next heading of the same or a higher level, and exits 0.
 - [ ] Given a ref naming a duplicated heading, or a heading that does not exist, when the script runs, then it exits non-zero and names the ref.
-- [ ] Given an issue whose `PRD-Ref` is section-style and does not resolve, when `validate_issues.py` runs, then it reports an **error** naming both the issue and the ref — and given the 121 existing fields that are not section-style, their behaviour is unchanged.
+- [ ] Given an issue whose `PRD-Ref` is section-style and does not resolve, when `validate_issues.py` runs, then it reports an **error** naming both the issue and the ref — and given every field that is not section-style (all 136 of them in this repo, measured), their behaviour is unchanged.
 - [ ] Given an issue with a resolving section-style ref, when `/implement` step 2b runs, then the section text is passed to the developer verbatim and labelled authoritative, and when a derived doc contradicts it, the contradiction is reported as a finding rather than resolved silently.
 - [ ] Given an issue with only FR/Story refs, when any of these paths run, then behaviour is exactly as today.
 - [ ] Given the change, when `python3 scripts/gen_skills.py --dry-run` and `python3 -m pytest` run, then both are clean.
+
+#### Implementation record — 2026-12-27
+
+**What ships.** `scripts/prd_section.py` quotes a named section verbatim from
+its heading to the line before the next heading of the same or a higher level.
+`validate_issues.py` gains `validate_errors()`, which reports an unresolvable
+section-style `PRD-Ref` as an ERROR and makes the script exit 1. A blocking
+`implement/prd-refs` checkpoint proves the refs resolve before step 2b runs, and
+both `/implement` step 2b and `/review` step 3 read the quoted sections FIRST and
+treat a derived document that contradicts one as a finding rather than something
+to reconcile silently.
+
+**Three design decisions, each forced by a measurement rather than a preference:**
+
+1. **Ambiguity is an error, not a first match.** The output is pasted into a
+   developer's context as "the section you asked for"; "one of the sections you
+   might have meant" is not interchangeable with that. A duplicated heading
+   names both line numbers.
+2. **A failing ref prints NOTHING on stdout**, even when earlier refs resolved.
+   A partial quote labelled authoritative is worse than none, because the reader
+   cannot see what is missing from it.
+3. **The error class is scoped to this one check.** Every other check in
+   `validate_issues.py` warns and does not enforce; promoting them would fail
+   this repository's own `issues.md` immediately (16 violations, measured),
+   which is the blocking direction. `validate()` also keeps its old return type:
+   putting errors in it would have meant editing 17 existing call sites, a diff
+   large enough to hide what actually changed.
+
+**Resolution is delegated, not reimplemented.** `validate_issues.py` and the
+checkpoint both shell out to `prd_section.py` rather than parsing headings
+themselves, so the thing that CHECKS a ref and the thing that QUOTES it cannot
+disagree — this repo's lesson about a hand-rolled parser claiming to mirror an
+oracle.
+
+**Two of my own errors, caught before they could matter:**
+
+- I called a helper `_issue_block` that does not exist; the real one is
+  `_find_issue_block`, which also locates `issues.md` itself. Syntax checks pass
+  on a name that is never resolved until the function runs, so this would have
+  surfaced as a crash in the gate rather than at edit time.
+- I registered the verifier in `VERIFIERS` and **never added a call site**, so
+  the gate could never run. Found by grepping the template for the phase name
+  and getting 0 — the same shape as this repo's lesson that forbidding X and
+  delegating it to "the caller" needs the receiving instruction at every call
+  site. The inserted call also hard-coded `bash scripts/checkpoint.sh` where the
+  other eleven use `{{CHECKPOINT_CMD}}`, which would have broken under the
+  plugin install path.
+
+**Mutation found a gate nobody asserted the REFUSAL of.** 12 of 13 on the first
+pass; the survivor replaced the gate's entire FAIL branch with `if False` and
+every test stayed green, because the gate had only the end-to-end probe behind
+it and probes are not in the suite. That is the same defect as the missing call
+site above, one step along: a control that cannot fire versus a control whose
+firing nothing checks. Ten unit tests now drive the verifier directly — the
+refusal, the ambiguous case, the missing file, one bad ref among several, and
+the `PR #92` shape — and the second pass is **13 of 13 killed, zero survivors,
+zero anchor misses**.
+
+**`test_partition_is_exact` did its job.** Registering a phase without
+classifying it as advisory or blocking fails that test by name; `prd-refs` is
+recorded as blocking, with the reason, in the contract table.
+
+**Filed, not fixed here: ISSUE-138.** ISSUE-007's acceptance criterion asks for
+a non-zero exit on a `Spec-Required` violation and the script exits 0 —
+measured. Fixing it inside this issue would have widened the scope silently.
 
 #### Implementation Notes
 - The SPEC's real work is the **grammar and the resolution rule**, not the
@@ -9935,5 +10015,99 @@ different command.
   directly, gives up on `scripts.test` as the source of truth, which
   `_detect_test_runners` relies on everywhere else. That trade-off is this
   issue's decision to make.
+
+---
+
+### ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-007's non-zero-exit AC is unmet
+
+> **Measured 2026-12-26 while implementing ISSUE-132**, by running the script
+> rather than reading it:
+>
+> ```
+> Spec-Required: true, Status: done, Spec: none
+>   Found 1 violation(s):
+>     - ISSUE-001: Spec-Required=true and Status=done, but Spec: 'none' is missing or unreadable
+>   exit=0
+> ```
+>
+> ISSUE-007's acceptance criterion reads *"Given an issue is `done` with
+> `Spec-Required: true` but `Spec: none`, when `validate_issues.py` runs, then it
+> **exits non-zero** with a clear error naming the issue"* (`issues.md`, ISSUE-007
+> AC). It names the issue; it does not exit non-zero. The AC is ticked on a
+> behaviour that does not exist, and the script's docstring stated the opposite
+> contract outright — "Exit code is always 0 (non-blocking)".
+>
+> This was already half-known: `issues.md` records *"`validate_issues.py`'s
+> warn-without-enforcing behaviour, which is the same shape in a different
+> script and should get its own carrier if it is worth fixing"*. This is that
+> carrier.
+>
+> **ISSUE-132 did not fix it, on purpose.** It introduced the error class and
+> the exit-1 path, and scoped them to section-style `PRD-Ref` alone. Promoting
+> the other checks in the same change would have failed this repository's own
+> `issues.md` on the next run — 16 violations, measured — which is the blocking
+> direction the governing rule never licenses, and it would have widened
+> ISSUE-132's scope silently.
+>
+> **Also measured: `scripts/` contains no caller of this script.** It is run by
+> hand and named in skill prose. So whatever this issue decides, the thing that
+> makes an exit code matter is a CALLER that checks it; without one, promoting a
+> check changes nothing an agent or a human would notice.
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; measured 2026-12-26 while implementing ISSUE-132)
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+Every check in `validate_issues.py` is deliberately either an error or a
+warning, the exit code reflects that, at least one caller checks it, and
+ISSUE-007's acceptance criterion is either met or amended to match what the
+script actually does.
+
+#### Scope
+
+**In**
+- Classify every existing check as error or warning, with the reason recorded
+  per check rather than as a blanket rule.
+- Decide what happens to the 16 violations currently in this repository's
+  `issues.md` for whichever checks become errors: fix them, grandfather them, or
+  leave those checks as warnings. Measure the count per check before deciding —
+  "16 violations" is the total, and the split across checks is not yet known.
+- A caller that reads the exit code. A non-zero exit no consumer checks is a
+  control that cannot fire, which this repo forbids.
+- ISSUE-007's AC: met, or amended with the amendment recorded.
+
+**Out**
+- The section-style `PRD-Ref` check — ISSUE-132 owns it and it already errors.
+- Board/Detail disagreement detection — ISSUE-125.
+- Changing what the checks look for; this is about what their results DO.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a `Spec-Required: true` issue that is `done` with `Spec: none`, when `validate_issues.py` runs, then its exit code matches whatever this issue decides, and ISSUE-007's AC states the same thing — asserted by a test, not by reading.
+- [ ] Given this repository's own `issues.md`, when `validate_issues.py` runs, then it exits 0 — or the violations that stop it from doing so are fixed in the same change, so the kit does not ship failing its own validator.
+- [ ] Given a check classified as a warning, when it fires, then the exit code is unchanged — the classification is per check and is not a blanket promotion.
+- [ ] Given the caller added by this issue, when the script reports an error, then the caller fails — asserted at the caller, because an exit code nothing reads is not a control.
+- [ ] Given the per-check classification, when it is recorded, then each entry names why that check is an error or a warning; no entry is classified by default.
+
+#### Implementation Notes
+- The armed direction is OVER-promotion: a check that becomes an error and then
+  fires on an ordinary project blocks correct work, which this repo's rule
+  forbids outright. Measure the violation count per check on at least this
+  repository and one non-kit roster before promoting any of them.
+- ISSUE-132's `validate_errors()` is the seam. It takes the same issues list and
+  returns only errors, so a check moves between classes by moving between the
+  two functions rather than by growing a flag.
 
 ---

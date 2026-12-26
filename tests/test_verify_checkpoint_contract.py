@@ -40,6 +40,14 @@ EXPECTED_ADVISORY = {
 # non-zero on failure. (review/debt is advisory by internal design — it always
 # returns ok — but stays out of ADVISORY_PHASES to keep that explicit.)
 EXPECTED_BLOCKING = {
+    # ISSUE-132. Blocking, not advisory, and the reason is what step 2b does
+    # with the result: it pastes the cited PRD section into the developer's
+    # context labelled AUTHORITATIVE. A ref that does not resolve has nothing to
+    # put there, and the failure without a gate is not an error message — it is
+    # the developer working from a paraphrase of a derived doc while the issue
+    # claims the PRD was consulted, which is the drift the whole issue exists to
+    # stop. Advisory would defeat it.
+    ("implement", "prd-refs"),
     ("implement", "test-plan"),
     ("implement", "figma"),
     ("implement", "tests-written"),

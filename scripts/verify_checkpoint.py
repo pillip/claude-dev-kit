@@ -476,6 +476,66 @@ def verify_implement_figma(issue_id: str, **_) -> bool:
     return True
 
 
+
+#: `<file>.md#<anchor>`. Kept identical to `validate_issues.py`'s copy so the
+#: gate and the validator cannot disagree about what a section ref IS; the
+#: resolution itself is delegated to `prd_section.py` for the same reason.
+_SECTION_REF_RE = re.compile(r"^[^#\s]+\.md#\S+$")
+
+
+def verify_implement_prd_refs(issue_id: str, **_) -> bool:
+    """Every section-style `PRD-Ref` on this issue resolves to one section.
+
+    Auto-passes when the issue cites no section-style ref, which is every issue
+    in this repository today (136 `PRD-Ref` fields, 0 section-style, measured) —
+    the gate exists for the projects the kit is used ON.
+
+    Blocking, unlike the advisory gates around it, because of what step 2b does
+    with the result: it pastes the cited section into the developer's context
+    and labels it AUTHORITATIVE. A ref that cannot be resolved has nothing to
+    put there, and the failure mode without this gate is not an error — it is
+    the developer working from a paraphrase of a derived document while the
+    issue claims the PRD was consulted. That is the drift ISSUE-132 exists to
+    stop, so letting it through advisory would defeat the feature.
+    """
+    block = _find_issue_block(issue_id)
+    if block is None:
+        print(f"PASS: {issue_id} has no Issue Detail section to read a "
+              f"PRD-Ref from")
+        return True
+
+    match = re.search(r"^- PRD-Ref:\s*(.*)$", block, re.M)
+    prd_ref = match.group(1).strip() if match else ""
+    refs = [part.strip() for part in prd_ref.split(",")
+            if _SECTION_REF_RE.match(part.strip())]
+    if not refs:
+        print(f"PASS: {issue_id} cites no section-style PRD-Ref")
+        return True
+
+    script = Path(__file__).resolve().parent / "prd_section.py"
+    failures = []
+    for ref in refs:
+        result = _run([sys.executable, str(script), ref],
+                      cwd=str(_repo_root()), timeout=30)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip().splitlines()
+            failures.append(f"{ref} — {detail[0] if detail else 'unresolved'}")
+        else:
+            print(f"  resolved: {ref}")
+
+    if failures:
+        print(f"FAIL: {issue_id} cites {len(failures)} PRD section(s) that "
+              f"cannot be quoted:")
+        for failure in failures:
+            print(f"  - {failure}")
+        print("  Fix the ref in issues.md, or the heading in the PRD. The "
+              "section is pasted into the developer's context as "
+              "authoritative, so an unresolvable ref cannot be waved through.")
+        return False
+
+    print(f"PASS: all {len(refs)} section-style PRD-Ref(s) resolve")
+    return True
+
 def verify_implement_test_plan(issue_id: str, **_) -> bool:
     """Verify docs/test_plan.md exists and has a non-empty Risk Matrix.
 
@@ -3539,6 +3599,7 @@ def verify_desktop_uiux_system(issue_id: str, **_) -> bool:
 # ── Registry ─────────────────────────────────────────────────────────
 
 VERIFIERS = {
+    ("implement", "prd-refs"): verify_implement_prd_refs,
     ("implement", "test-plan"): verify_implement_test_plan,
     ("implement", "figma"): verify_implement_figma,
     ("implement", "issue"): verify_implement_issue,

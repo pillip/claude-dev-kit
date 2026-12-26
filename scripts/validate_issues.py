@@ -11,13 +11,30 @@ Checks each issue for:
 - Depends-On references exist (no dangling references)
 - No circular dependencies (DAG validation)
 - Dependency chain depth ≤ 3 (warning if exceeded)
+- A section-style `PRD-Ref` (`<file>.md#<anchor>`) resolves to exactly one
+  heading — an ERROR, because the cited section is quoted to a developer as
+  authoritative and a ref that cannot be quoted has nothing to offer in its
+  place.
 
-Exit code is always 0 (non-blocking). Violations are printed to stdout.
+Exit codes:
+
+* **0** — no errors. Warnings may still have been printed; they are advisory and
+  always have been.
+* **1** — at least one ERROR. Introduced by ISSUE-132 for the section-ref check
+  ONLY, and the narrowness is deliberate: every other check here warns and does
+  not enforce, and promoting those would fail this repository's own `issues.md`
+  immediately (16 violations, measured). Measured before changing it: `scripts/`
+  contains **no** caller of this script — it is run by hand and named in skill
+  prose — so nothing that exists today reads the old "always 0" contract.
+  ISSUE-007's acceptance criterion asking for a non-zero exit on a
+  `Spec-Required` violation is still unmet and belongs to its own carrier, not
+  to this change.
 """
 
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -98,11 +115,79 @@ def _spec_path_satisfied(spec_path: str, issues_md_dir: Path | None) -> bool:
     return spec_file.exists()
 
 
+
+#: A section-style ref is `<file>.md#<anchor>`. The grammar is narrow on
+#: purpose: `FR-012`, `Story-3` and the `none (kit self-development; … PR #92)`
+#: rationales that make up every existing `PRD-Ref` here must not be mistaken
+#: for one. Measured before implementing — of 136 `PRD-Ref` fields in this
+#: repository, 0 are section-style, so this check reports on nothing that
+#: exists today.
+_SECTION_REF_RE = re.compile(r"^[^#\s]+\.md#\S+$")
+
+
+def _section_refs(prd_ref: str) -> list[str]:
+    """The section-style refs in a `PRD-Ref` value, if any."""
+    return [part.strip() for part in prd_ref.split(",")
+            if _SECTION_REF_RE.match(part.strip())]
+
+
+def _section_ref_problem(ref: str, issues_md_dir: Path) -> str | None:
+    """None if `ref` resolves to exactly one heading, else why it does not.
+
+    Delegates to `prd_section.py` rather than re-implementing the resolution,
+    because two implementations of "which heading does this name" drift and this
+    repository has a lesson about exactly that: a hand-rolled parser claiming to
+    mirror an oracle must match its edge cases. Here the oracle IS the thing
+    `/implement` will run, so the check and the quote cannot disagree.
+    """
+    script = Path(__file__).resolve().parent / "prd_section.py"
+    if not script.is_file():
+        return f"PRD-Ref {ref!r} cannot be checked: {script.name} is missing"
+    result = subprocess.run(
+        [sys.executable, str(script), ref],
+        cwd=str(issues_md_dir), capture_output=True, text=True,
+    )
+    if result.returncode == 0:
+        return None
+    detail = (result.stderr or result.stdout).strip().splitlines()
+    first = detail[0] if detail else f"exit {result.returncode}"
+    return first.replace("prd_section.py: ", "PRD-Ref ", 1)
+
+
+def validate_errors(issues: list[dict], issues_md_dir: Path) -> list[str]:
+    """Return ERROR messages — violations that make the exit code non-zero.
+
+    One check lives here, and the narrowness is the design. Every other check in
+    this file warns and does not enforce; promoting those would fail this
+    repository's own `issues.md` immediately (16 violations, measured), which is
+    the blocking direction this repo's rule never licenses. A section-style
+    `PRD-Ref` is different in kind: `/implement` quotes the section it names to
+    a developer as AUTHORITATIVE, so a ref that cannot be quoted has nothing to
+    offer in its place.
+    """
+    errors: list[str] = []
+    for issue in issues:
+        iid = issue.get("id", "?")
+        prd_ref = issue.get("prd_ref", "")
+        for ref in _section_refs(prd_ref):
+            problem = _section_ref_problem(ref, issues_md_dir)
+            if problem is not None:
+                errors.append(f"{iid}: {problem}")
+    return errors
+
+
 def validate(issues: list[dict], issues_md_dir: Path | None = None) -> list[str]:
-    """Return a list of violation messages.
+    """Return a list of WARNING messages.
+
+    Unchanged on purpose. ISSUE-132 added an error class, and putting it in this
+    return value would have meant editing 17 existing call sites in
+    `tests/test_validate_issues.py` and `tests/test_integration.py` — a diff
+    large enough to hide what actually changed. Errors come from
+    `validate_errors()` instead, and `main()` reports both.
 
     issues_md_dir: directory containing issues.md. Used to resolve Spec: paths
-    when checking existence. Pass None to skip file-existence checks (unit tests).
+    when checking existence. Pass None to skip file-existence checks
+    (unit tests).
     """
     warnings: list[str] = []
     seen_nums: dict[str, str] = {}
@@ -272,16 +357,22 @@ def main(argv: list[str] | None = None) -> int:
         print("Warning: no issues found in file")
         return 0
 
-    warnings = validate(issues, issues_md_dir=path.resolve().parent)
+    issues_md_dir = path.resolve().parent
+    warnings = validate(issues, issues_md_dir=issues_md_dir)
+    errors = validate_errors(issues, issues_md_dir)
 
+    if errors:
+        print(f"Found {len(errors)} error(s):")
+        for e in errors:
+            print(f"  - {e}")
     if warnings:
         print(f"Found {len(warnings)} violation(s):")
         for w in warnings:
             print(f"  - {w}")
-    else:
+    if not errors and not warnings:
         print(f"All {len(issues)} issue(s) passed validation.")
 
-    return 0
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":
