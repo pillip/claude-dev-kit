@@ -5,6 +5,55 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.10.0 — 2026-12-26
+
+### Fixed
+
+- **A worktree the kit creates now receives the gitignored run-time files a
+  project declares** (ISSUE-130, PR #175). `git worktree add` materialises
+  tracked content only, so `.env`/`.env.local` were absent from
+  `.worktrees/<branch>/` and anything reading them ran unconfigured. A
+  `.worktreeinclude` at the repo root (`.gitignore` syntax) declares what to
+  copy; a file is copied only when it matches a pattern **and** is gitignored,
+  in the root checkout **and** at the destination branch.
+
+  Six independent review rounds; four found a Critical, and the same one
+  recurred four times — one awkward path made `git check-ignore` fatal and the
+  batched `--stdin` call lost the entire set, so no declared file arrived and
+  none was named. Three rounds screened one hostile form each (a leading
+  symlink, a trailing-slash directory entry, pathspec magic) and a fourth form
+  appeared anyway (a submodule on the destination branch). The batch is
+  therefore no longer required to succeed: on a fatal, each path is asked
+  individually and only the refused ones are refused, by name.
+
+  Also closed along the way: a `cp` that dereferenced a destination symlink and
+  wrote a secret outside the repository; an ignore oracle evaluated against the
+  wrong tree, which deposited a committable file; a `trap` that swallowed
+  SIGTERM and reported success for an interrupted run; and a symlink-to-FIFO
+  that hung `cp` forever on `/implement`'s critical path.
+
+- **`--passWithNoTests` is sent per runner, not unconditionally** (ISSUE-122,
+  PR #176). The flag is jest's. On the RED leg `no_run_codes = ()`, so every
+  non-zero exit reads as a genuine failing test — which means handing the flag
+  to a runner that rejects it decides, in whichever direction that runner
+  breaks, between a correct refusal and a RED certified off zero executed
+  tests. Measured at real jest 29.7.0, vitest 3.2.7 and mocha 10.8.2: the flag
+  is load-bearing for the first two and destroys the scope on the third.
+
+  Five review rounds. The decision is now the LAST runner named in
+  `scripts.test`, because npm appends the forwarded argv to the end of that
+  string — four successive attempts to *parse* the script were each broken by
+  review, and the property never needed a parse.
+
+### Known residuals, filed rather than claimed closed
+
+- **ISSUE-135** — the npm leg cannot establish WHICH tests ran, so a run that
+  executed nothing, or a different set, can certify the RED phase.
+- **ISSUE-136** — the GREEN leg and the post-merge ship smoke still inject the
+  flag unconditionally; that is the BLOCKING direction.
+- **ISSUE-137** — a compound `scripts.test` misdelivers the scope, and a
+  pipeline replaces the runner's exit status with the pipeline's.
+
 ## 0.9.0 — 2026-12-22
 
 ### Added
