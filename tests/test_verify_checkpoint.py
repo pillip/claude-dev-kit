@@ -2523,29 +2523,89 @@ class TestWatchModePreflight:
                     capsys.readouterr().out
                 )
 
-    def test_the_definition_is_IMPORTED_not_re_typed(self):
-        """One oracle for a blocking refusal over a measured set.
+    def test_the_decision_is_DELEGATED_asserted_at_the_seam(
+        self, tmp_path, monkeypatch
+    ):
+        """The wrapper must return what `verify_gates` decided.
 
-        `verify_gates` owns it; this module imports it, the same direction and
-        the same reason as `_pytest_prefix`'s interpreter resolver. A second
-        copy would drift, and a wider copy blocks.
+        The first version asserted `"_WATCH_MODE_TOKENS" not in source`, which
+        is a substring blocklist over source text. Review defeated it with a
+        one-word rename: a second, WIDER copy named `_WATCH_FLAG_SET` — widened
+        with two flags measured to exit — passed all 577 tests. Deleting the
+        constant outright satisfies it too. And its behavioural half used two
+        scripts both copies agree on, which is this repo's lesson that a
+        fixture whose candidate sources already AGREE cannot test which one was
+        consulted.
+
+        Patching the seam is the only assertion that cannot be satisfied by a
+        second implementation: if this module ever decides for itself, the
+        sentinel never comes back.
         """
-        source = (Path(__file__).resolve().parents[1] / "scripts"
-                  / "verify_checkpoint.py").read_text(encoding="utf-8")
-        assert "_WATCH_MODE_TOKENS" not in source, (
-            "verify_checkpoint.py grew its own copy of the measured token set"
-        )
-        assert "import verify_gates" in source
         import verify_gates as vg_mod  # noqa: PLC0415
-        assert vc._npm_watch_mode_refusal is not vg_mod.npm_watch_mode_refusal
-        for script, refused in [("jest --watchAll", True), ("jest --ci", False)]:
-            import tempfile  # noqa: PLC0415
-            with tempfile.TemporaryDirectory() as d:
-                Path(d, "package.json").write_text(
-                    json.dumps({"scripts": {"test": script}}), encoding="utf-8")
-                assert (vc._npm_watch_mode_refusal(d) is not None) is refused
 
-    def test_an_unavailable_verify_gates_does_NOT_refuse(self, tmp_path):
+        (tmp_path / "package.json").write_text(self.SINGLE, encoding="utf-8")
+        monkeypatch.setattr(vg_mod, "npm_watch_mode_refusal",
+                            lambda project: "SENTINEL")
+        assert vc._npm_watch_mode_refusal(tmp_path) == "SENTINEL", (
+            "verify_checkpoint decided for itself instead of delegating"
+        )
+
+    def test_a_None_project_is_not_a_crash(self, tmp_path):
+        """`verify_implement_test` sets `cwd = wt_path if wt_path else None`.
+
+        The first version passed that `cwd` straight through to `Path(...)`, so
+        an issue with no registered worktree got `TypeError` — a traceback
+        instead of a verdict, for every JS project on the GREEN leg, including
+        one whose `scripts.test` is the measured-safe `jest --ci`.
+        """
+        assert vc._npm_watch_mode_refusal(None) is None
+
+    def test_the_GREEN_leg_survives_a_missing_worktree(self, tmp_path, capsys):
+        """The call site, not just the helper: the leg passed `cwd` where `wt`
+        was already resolved three lines above."""
+        (tmp_path / "package.json").write_text(self.SINGLE, encoding="utf-8")
+        with patch.object(vc, "_run", return_value=_mock_run(0)):
+            assert vc._run_js_tests_in_worktree(None) is True
+
+    def test_a_watch_script_in_the_CWD_is_refused_when_cwd_is_None(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """`wt = Path(cwd) if cwd else Path.cwd()` — so with `cwd=None` this
+        function still READS and TESTS the CWD's `package.json`, and the
+        preflight has to check that same file.
+
+        Passing `cwd` instead gives the preflight `None`, which it answers with
+        "nothing to check" — so a watch script in the CWD-rooted project is let
+        through and `npm test` is spawned. The `None` guard in the helper makes
+        that mutation harmless to any test that supplies its own path, which is
+        why this one changes directory instead: mutation survived until it did.
+        """
+        (tmp_path / "package.json").write_text(self.WATCH, encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        with patch.object(vc, "_run") as run:
+            assert vc._run_js_tests_in_worktree(None) is False
+        assert run.call_count == 0, run.call_args_list
+        assert "--watchAll" in capsys.readouterr().out
+
+    def test_a_non_utf8_package_json_does_not_escape(self, tmp_path):
+        """`UnicodeDecodeError` is a `ValueError`, not a `JSONDecodeError`.
+
+        A cp949 `package.json` with a non-ASCII `author` raised it past the
+        handler: a traceback at the three `verify_checkpoint` sites, and at
+        `run_gate_unit` the consumer's blanket handler turned it into
+        "verify_gates raised an error" and dropped EVERY gate while the
+        non-blocking path still returned True.
+        """
+        body = ('{"name":"p","author":"\ud64d\uae38\ub3d9",'
+                '"scripts":{"test":"jest --watchAll"}}')
+        (tmp_path / "package.json").write_bytes(body.encode("cp949"))
+        # Still refused: the bytes that failed to decode are replaced, and
+        # `scripts.test` is ASCII, so the watch flag is still found.
+        assert vc._npm_watch_mode_refusal(tmp_path) is not None
+
+    def test_an_unavailable_verify_gates_does_NOT_refuse(
+        self, tmp_path, capsys
+    ):
         """The fallback direction that cannot block.
 
         A checkout missing the sibling behaves exactly as it does today instead
@@ -2562,3 +2622,9 @@ class TestWatchModePreflight:
 
         with patch.object(builtins, "__import__", side_effect=no_verify_gates):
             assert vc._npm_watch_mode_refusal(tmp_path) is None
+        # And it must SAY so. The first version pinned the silence: it asserted
+        # the return value and nothing about output, so a blocking safety check
+        # turned itself off with no trace — unlike `_pytest_prefix`, whose
+        # provenance names the fallback, and `_run_verify_gates`, which prints
+        # `WARN: verify_gates.py not available`.
+        assert "WARN: verify_gates unavailable" in capsys.readouterr().out
