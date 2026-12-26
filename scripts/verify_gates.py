@@ -444,6 +444,117 @@ def _interpreter_refusal_output(interp: Interpreter) -> str:
     )
 
 
+#: Tokens MEASURED to make `npm test` never exit, and the `=true` spellings of
+#: each. Measured at jest 29.7.0 and vitest 3.2.7 under the checkpoint's own
+#: subprocess shape — captured pipes, no TTY — inside a git repository, which is
+#: the condition every kit caller runs in because it runs in a worktree.
+#:
+#:   scripts.test                         CI unset   CI=1     seconds
+#:   -----------------------------------  ---------  -------  -------
+#:   jest                                 exit 0     -        1.2
+#:   jest --ci                            exit 0     -        0.8
+#:   jest --watch                         HANGS      HANGS    >25
+#:   jest --watchAll                      HANGS      HANGS    >25
+#:   jest --watch=true                    HANGS      -        >25
+#:   jest --watchAll=true                 HANGS      -        >25
+#:   jest --watch=false                   exit 0     -        0.8
+#:   jest --watchAll=false                exit 0     -        1.0
+#:   jest -w                              exit 0     -        0.9
+#:   vitest                               exit 0     exit 0   1.0
+#:   vitest run                           exit 0     -        0.7
+#:   vitest --watch                       HANGS      HANGS    >25
+#:   vitest --watch=true                  HANGS      -        >25
+#:   vitest --watch run                   HANGS      -        >25
+#:   jest --testPathPattern='--watch'     exit 1     -        0.7
+#:   echo pre && jest --watch             HANGS      -        >25
+#:   jest --watch && echo post            HANGS      -        >25
+#:
+#: Four results decide the shape of this check, and three of them refute an
+#: assumption ISSUE-131 was filed on:
+#:
+#: * `CI=1` does NOT rescue a watch flag. The usual advice to "just set CI" is
+#:   not a remedy for either runner, so the refusal cannot be conditioned on it.
+#: * **Bare `vitest` does not hang.** ISSUE-131 listed it among the shapes to
+#:   refuse; vitest 3.x runs once when stdin is not a TTY. Refusing it would
+#:   have blocked every ordinary vitest project.
+#: * `jest -w` is `--maxWorkers`, not a watch alias.
+#: * A watch flag inside a QUOTED argument does not reach the runner as a flag,
+#:   so this tokenises with `shlex` instead of scanning text. A text scan
+#:   refuses `--testPathPattern='--watch'`, which exits in under a second.
+_WATCH_MODE_TOKENS = frozenset({
+    "--watch", "--watchAll", "--watch=true", "--watchAll=true",
+})
+
+
+def watch_mode_token(test_script: str) -> str | None:
+    """The watch-mode flag in a `scripts.test` string, or None.
+
+    THE definition — `verify_checkpoint.py` imports this rather than re-typing
+    it, for the same reason the interpreter resolver is imported: a duplicated
+    oracle drifts, and this one decides a BLOCKING refusal.
+
+    The whole string is scanned, not only its last command. That is the opposite
+    of `_npm_accepts_pass_with_no_tests`, which must look at the last command
+    because npm appends the forwarded argv there — and the asymmetry is
+    measured, not assumed: `jest --watch && echo post` hangs, because a process
+    that never exits never reaches the `&&`. Taking the "only the last command
+    matters" rule from the neighbouring check would have missed it.
+
+    Returns None when the string cannot be tokenised. An unbalanced quote means
+    this function cannot establish what npm will run, and guessing in the
+    refusing direction blocks legitimate work — the one direction this
+    repository's rule never licenses.
+    """
+    try:
+        tokens = shlex.split(test_script)
+    except ValueError:
+        return None
+    for token in tokens:
+        if token in _WATCH_MODE_TOKENS:
+            return token
+    return None
+
+
+def npm_watch_mode_refusal(project: Path) -> str | None:
+    """A refusal message when `npm test` would watch instead of exiting.
+
+    None means "nothing to refuse", which covers no `package.json`, a
+    `package.json` that cannot be parsed, and no `test` script — every caller
+    already treats those as "not a JS project to test here", and changing that
+    is not this check's subject.
+
+    The message names the file, the offending token, and a remedy that was
+    MEASURED rather than assumed: appending `--watchAll=false` after the watch
+    flag does make jest exit 0, which is why "disable the watch flag" is stated
+    as a real option beside moving the watcher to another script name. The kit
+    does not append it for you — injecting runner-specific flags is what
+    ISSUE-122 spent five rounds establishing the gate must not guess at.
+    """
+    package_json = project / "package.json"
+    try:
+        # utf-8-sig: npm accepts a BOM and this repo reads one elsewhere for
+        # exactly that reason.
+        data = json.loads(package_json.read_text(encoding="utf-8-sig"))
+        script = data.get("scripts", {}).get("test", "")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return None
+    if not isinstance(script, str):
+        return None
+
+    token = watch_mode_token(script)
+    if token is None:
+        return None
+    return (
+        f"`npm test` is a WATCH command and would never exit: "
+        f"package.json scripts.test is {script!r}, which carries {token!r}.\n"
+        f"  Measured at jest 29.7.0 and vitest 3.2.7 with no TTY: this shape "
+        f"does not exit, and CI=1 does not change that.\n"
+        f"  Remedy: make `npm test` a single-run command — `jest --ci`, "
+        f"`vitest run`, or an explicit `--watchAll=false` — and keep the "
+        f"watcher under another script name such as `test:watch`."
+    )
+
+
 _DEFAULT_TEST_TIMEOUT = 600  # seconds — default for test-phase subprocess runs
 
 
@@ -747,6 +858,18 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
         )
         provenance = interp.provenance
     elif pkg_json.exists():
+        # Before spawning, not after timing out: a watch command consumes the
+        # full `_test_timeout()` and then reports a timeout that does not name
+        # the cause.
+        watch_refusal = npm_watch_mode_refusal(pp)
+        if watch_refusal is not None:
+            return GateResult(
+                gate="unit",
+                status="fail",
+                blocking=True,
+                output=watch_refusal,
+                duration_s=time.monotonic() - start,
+            )
         result = _run(["npm", "test"], timeout=_test_timeout(), cwd=str(pp))
         provenance = ""
     else:

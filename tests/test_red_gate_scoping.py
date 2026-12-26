@@ -5187,3 +5187,55 @@ class TestPassWithNoTestsIsPerRunner:
             "reads as a RED off a run that executed nothing — this is what the "
             "flag is for, and why 'drop it entirely' was rejected"
         )
+
+
+class TestWatchModeRefusedAtTheRealConsumer:
+    """ISSUE-131's AC-1 at the real consumer: refused, and `npm test` never run.
+
+    A watch script is the one shape where a regression is self-evident — without
+    the preflight the run does not finish — so the timeout here is pinned low
+    rather than left at the gate's 600s default. A refusal returns in well under
+    a second; a regression hits the bound and is reported as a timeout, which is
+    exactly the failure mode ISSUE-131 exists to replace.
+    """
+
+    def test_a_watch_script_is_refused_before_npm_is_spawned(self, tmp_path):
+        wt = _npm_probe_worktree(tmp_path, "940", "watchall", "jest --watchAll")
+        r = _run_red_checkpoint(wt, "ISSUE-940",
+                                {"KIT_CHECKPOINT_TEST_TIMEOUT": "20"})
+        out = r.stdout + r.stderr
+
+        assert r.returncode != 0, f"a watch script certified RED:\n{out}"
+        assert "--watchAll" in out, out
+        assert "scripts.test" in out, out
+        assert "test:watch" in out, "the remedy must reach the operator: " + out
+        # Not "it failed", but "it failed for THIS reason": a timeout, a missing
+        # runner and an ordinary test failure all produce a non-zero exit here,
+        # and the point of the issue is that the operator can tell them apart.
+        assert "WATCH command" in out, out
+        assert "timed out" not in out.lower(), (
+            "npm test was spawned and hit the timeout, which is the behaviour "
+            "this check replaces:\n" + out
+        )
+
+    def test_a_single_run_script_is_NOT_refused(self, tmp_path):
+        """The other direction, at the same consumer. `jest --watchAll=false`
+        was measured to exit 0 in 1.0s, so the gate must reach npm and report
+        on the tests rather than refusing the project."""
+        wt = _npm_probe_worktree(tmp_path, "941", "watchfalse",
+                                 "jest --watchAll=false")
+        r = _run_red_checkpoint(wt, "ISSUE-941",
+                                {"KIT_CHECKPOINT_TEST_TIMEOUT": "60"})
+        out = r.stdout + r.stderr
+        assert "WATCH command" not in out, (
+            "a single-run script was refused as a watcher:\n" + out
+        )
+        # The absence of the refusal is NOT evidence on its own — it is equally
+        # satisfied by a gate that never reached the npm leg at all. The
+        # `--passWithNoTests` decision line is printed by that leg and only by
+        # it, and the preflight sits immediately above it, so finding the line
+        # proves the preflight was crossed rather than skipped.
+        assert "--passWithNoTests:" in out, (
+            "the gate never reached the npm leg, so this row says nothing "
+            "about the preflight:\n" + out
+        )
