@@ -103,6 +103,7 @@
 - [x] ISSUE-130: Copy `.worktreeinclude` files into worktrees the kit creates _(track: platform, P1, 0.5d — `cmd_create` runs `git worktree add` and nothing else, so gitignored run-time files (`.env`, `.env.local`) are absent from `.worktrees/<branch>/`; checkpoints already install `node_modules` there (verify_checkpoint.py:1988), so the gap is env files specifically. Follows Claude Code's `.worktreeinclude` convention — 0 mentions in this repo today — instead of inventing a kit-specific one; depends on none)_
 - [ ] ISSUE-131: Fail fast when `npm test` is a watch-mode command _(track: platform, P1, 0.5d — the npm leg runs `npm test -- [--passWithNoTests] <scope>` (the `cmd =` assignment in `verify_implement_red`'s npm branch; the flag per-runner since ISSUE-122); a watch-mode `scripts.test` may never exit, and the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`s with a timeout that does not name the cause. EXTENDS ISSUE-122's preflight rather than adding a second one; depends on ISSUE-122)_
 - [x] ISSUE-132: Resolve section-style `PRD-Ref`s and pass the cited PRD sections verbatim to /implement and /review _(track: platform, P1, 1d — `/implement` step 2b reads the derived docs and never the PRD, and `PRD-Ref` is only warned about when empty (validate_issues.py:140). Measured blast radius (re-measured 2026-12-27, the first figure was wrong): 137 `PRD-Ref` fields, **0** section-style, 0 empty — so promoting section-style refs to error touches nothing that exists today. The original "128 fields, 7 section-style" counted `PRD-Ref` lines containing a `#`, every one of which is a PR number inside a `none (kit self-development; … PR #92)` rationale; depends on none)_
+- [ ] ISSUE-141: `verify_implement_test_plan`'s Risk Matrix check matches ACROSS LINES, so an unrelated two-column table anywhere in the document satisfies it _(track: platform, P2, 0.5d — measured 2026-12-27 while writing ISSUE-134's tests: the pattern `^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|` uses `[^|]+`, which matches NEWLINES, so two three-column rows read as one five-column row. Reproduced in both directions: a `test_plan.md` whose Risk Matrix is EMPTY (header and separator only) plus an unrelated `| key | value |` table elsewhere PASSES the blocking `implement/test-plan` gate, and a document with no Risk Matrix section at all passes on any two-row table; meanwhile a correct three-column matrix with ONE data row FAILS. Found because SPEC-134's measurement table recorded this gate as passing on a fixture whose matrix was malformed — the row was right about the mode and right for the wrong reason; depends on none)_
 - [ ] ISSUE-133: `References:` issue field — local design reference files for /implement and /review _(track: platform, P2, 1d — UI context for implement/review is limited to kit-generated docs, prototypes or Figma URLs; a project whose design exists as local PNGs or static HTML has no first-class way to make the developer and `ui-reviewer` consult them. ISSUE-011 made references image-grounded for `/uiux` only; depends on ISSUE-132)_
 - [ ] ISSUE-134: `/kickoff --issues-only` — plan from a detailed PRD without regenerating the derived docs _(track: platform, P2, 1.5d — `/kickoff` always runs six subagents and re-running overwrites every output, so a PRD that is already a full spec gets paraphrased into four derived docs that can drift from it. Mode-aware checkpoints are the risk: the mode marker lives in author-writable `STATUS.md`; depends on ISSUE-132)_
 - [ ] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
@@ -9567,6 +9568,79 @@ unreadable, because the grammar only ever added an accepted form.
 
 ---
 
+### ISSUE-141: The Risk Matrix check matches across lines
+
+- Status: todo
+- Track: platform
+- Priority: P2
+- Estimate: 0.5d
+- Depends-On: none
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; measured while writing ISSUE-134's tests)
+
+#### Goal
+
+`implement/test-plan` passes only when `docs/test_plan.md` actually has a
+filled Risk Matrix, and fails only when it does not.
+
+#### Measured 2026-12-27
+
+`verify_implement_test_plan` finds rows with
+
+```
+^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|
+```
+
+`[^|]+` matches a NEWLINE, so the pattern spans line boundaries and two
+three-column rows satisfy it as one five-column row. Both directions
+reproduce:
+
+| `docs/test_plan.md` | gate |
+|---|---|
+| Risk Matrix header + separator only, plus an unrelated `\| key \| value \|` table elsewhere | **PASS** |
+| no Risk Matrix section at all, any two-row table | **PASS** |
+| a three-column Risk Matrix with ONE data row | **FAIL** |
+| the kit template's five-column matrix, one row | PASS |
+
+The false-pass direction is the serious one: this is a BLOCKING gate whose
+subject is "the developer knows which flows are high-risk", and it is satisfied
+by pipe characters in an appendix.
+
+Found while writing ISSUE-134's AC-3 regression test. SPEC-134's measurement
+table records `implement/test-plan` as passing with and without the four derived
+documents — which is TRUE of the mode, and was obtained on a fixture whose Risk
+Matrix had three columns, i.e. right for the wrong reason. The mode conclusion
+does not depend on it (the gate reads only `docs/test_plan.md`), but the row was
+not evidence of what it looked like evidence of.
+
+#### Scope
+
+**In**
+- Anchor the row pattern to a single line (`[^|\n]+`, or match per line), and
+  decide whether the Risk Matrix section must be LOCATED before rows are counted
+  rather than scanning the whole document.
+- Both directions pinned as tests: the three false-pass fixtures above, and a
+  correct matrix of each column count the kit actually emits.
+
+**Out**
+- Changing the template's column set.
+- The other `_require_doc_terms` checks; this is about the one hand-rolled
+  table parser.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a `test_plan.md` whose Risk Matrix is empty and which contains an unrelated table, when `implement/test-plan` runs, then it FAILS and says the Risk Matrix is empty.
+- [ ] Given a `test_plan.md` with no Risk Matrix section at all, when the gate runs, then it FAILS naming the missing section rather than the empty matrix.
+- [ ] Given the kit template's five-column matrix with one data row, when the gate runs, then it passes — unchanged from today.
+- [ ] Given a filled matrix with a different column count than the template, when the gate runs, then the verdict is stated in this issue rather than left to the regex.
+
+#### Rollback
+
+`git revert`. The check returns to its current pattern, which passes on
+unrelated tables.
+
+---
+
 ### ISSUE-133: `References:` issue field — local design reference files for /implement and /review
 
 > UI context for `/implement` and `/review` is limited to kit-generated docs and
@@ -9659,9 +9733,9 @@ issues are unaffected because the field was optional.
 - PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project whose PRD is already the detailed spec)
 - Priority: P2
 - Estimate: 1.5d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-134-kickoff-issues-only
 - GH-Issue:
 - PR:
 - Depends-On: ISSUE-132
@@ -9683,8 +9757,8 @@ knows they are absent by design rather than missing by accident.
 #### Acceptance Criteria (DoD)
 - [ ] Given a fixture PRD and the flag, when `/kickoff` runs, then only the digest, `issues.md`, `docs/test_plan.md`, `STATUS.md` and `docs/README.md` are written, and any pre-existing derived doc is byte-identical afterwards.
 - [ ] Given the flag, when the planner emits issues, then every `PRD-Ref` is section-style, resolves, and `validate_issues.py` passes.
-- [ ] Given an issue produced in this mode, when `/implement` runs with the four derived docs absent, then its `test-plan` checkpoint passes and the phase completes.
-- [ ] Given the mode marker in `STATUS.md` is **absent or unreadable**, when a mode-aware checkpoint runs, then it requires the full default set and says which marker it could not read — it must not silently relax, because `STATUS.md` is author-writable state and a gate that relaxes on unreadable input is defeated by editing it.
+- [x] Given an issue produced in this mode, when `/implement` runs with the four derived docs absent, then its `test-plan` checkpoint passes and the phase completes. **Already true before this change** (SPEC-134 measured every `implement/*` phase returning the same verdict with and without the four), so it ships as a REGRESSION PIN rather than as work — `TestImplementRunsWithoutTheFourDocuments`, driving the real checkpoints.
+- [x] ~~Given the mode marker in `STATUS.md` is **absent or unreadable**, when a mode-aware checkpoint runs, then it requires the full default set and says which marker it could not read~~ — **AMENDED by SPEC-134, not met.** There are no mode-aware checkpoints: the reasoning this AC itself gives (`STATUS.md` is author-writable) applies just as well to a PRESENT, well-formed marker, which failing closed on absence does not address. Replaced by: given `verify_checkpoint.py`, `verify_gates.py` and `checkpoint.sh`, when the suite runs, then NONE of them mentions the mode or reads `STATUS.md` — asserted by `TestNoGateReadsTheMode`, so a later change cannot quietly introduce one.
 - [ ] Given no flag, when `/kickoff` runs, then default-mode fixtures are unchanged, `gen_skills.py --dry-run` is clean and `python3 -m pytest` is green.
 
 #### Implementation Notes
