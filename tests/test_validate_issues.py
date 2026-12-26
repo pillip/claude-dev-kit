@@ -1,9 +1,13 @@
 """Unit tests for scripts/validate_issues.py."""
 
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from scripts import validate_issues as vi
 from scripts.validate_issues import parse_issues, validate, validate_errors
 
 
@@ -295,8 +299,12 @@ class TestSectionStylePrdRef:
 
 class TestExitCode:
     """The script exited 0 unconditionally before ISSUE-132 — its docstring said
-    so — and `scripts/` contains no caller of it, measured, so nothing read that
-    contract. Only the section-ref error changes it."""
+    so — and `scripts/` contains no caller of it — but that was the wrong place to
+    look and the conclusion drawn from it was false. `.github/workflows/ci.yml`
+    runs this script with no `|| true`, so its exit code gates the job.
+    Nothing breaks today only because this repository's `issues.md` has no
+    section-style ref to fail on, which is a fact about the data and not a
+    property of the change. Only the section-ref error changes it."""
 
     def _write(self, tmp_path: Path, prd_ref: str, **kw) -> Path:
         path = tmp_path / "issues.md"
@@ -331,3 +339,89 @@ class TestExitCode:
         (tmp_path / "PRD.md").write_text("# P\n\n## 5. A\n\nx\n", encoding="utf-8")
         result = self._run(self._write(tmp_path, "PRD.md#5-a"))
         assert result.returncode == 0, result.stdout
+
+
+class TestTheOracleBeingAbsent:
+    """`prd_section.py` is the only thing that can decide whether a
+    section-style ref resolves. When it is missing this script cannot establish
+    the one condition it errors on.
+
+    The first version had a graceful `is_file()` message in
+    `_section_ref_problem` that could NOT FIRE — `validate_errors` reaches
+    `_is_section_ref` first, which called `exec_module` with no guard — so the
+    real behaviour was an uncaught `FileNotFoundError` traceback and exit 1:
+    the right code with no actionable message, from a path whose handler was
+    unreachable. Dead code and guards that cannot fire are forbidden here, and
+    the graceful one was the dead one.
+    """
+
+    def _scripts_without_oracle(self, tmp_path: Path) -> Path:
+        """A copy of `scripts/` with `prd_section.py` removed."""
+        src = Path(__file__).resolve().parents[1] / "scripts"
+        dst = tmp_path / "scripts"
+        dst.mkdir()
+        for name in ("validate_issues.py",):
+            shutil.copy2(src / name, dst / name)
+        return dst
+
+    def _issues(self, tmp_path: Path) -> Path:
+        path = tmp_path / "issues.md"
+        path.write_text(
+            "# Issues\n\n## Issue Detail\n\n### ISSUE-001: Thing\n\n"
+            "- Track: platform\n- Priority: P1\n- Estimate: 1d\n"
+            "- Status: doing\n- Depends-On: none\n- Spec-Required: false\n"
+            "- Spec: none\n- PRD-Ref: PRD.md#1-one\n\n#### Goal\nx\n\n"
+            "#### Acceptance Criteria (DoD)\n"
+            "- [ ] Given a, when b, then c.\n- [ ] Given d, when e, then f.\n\n"
+            "---\n", encoding="utf-8")
+        (tmp_path / "PRD.md").write_text("# P\n\n## 1. One\n\nx\n",
+                                         encoding="utf-8")
+        return path
+
+    def test_it_is_an_ERROR_with_a_named_reason_not_a_traceback(self, tmp_path):
+        scripts = self._scripts_without_oracle(tmp_path)
+        issues = self._issues(tmp_path)
+        result = subprocess.run(
+            [sys.executable, str(scripts / "validate_issues.py"), str(issues)],
+            capture_output=True, text=True, cwd=str(tmp_path))
+        assert result.returncode == 1, (
+            f"exit {result.returncode}\n{result.stdout}\n{result.stderr}")
+        assert "Traceback" not in result.stderr, result.stderr
+        assert "error(s)" in result.stdout, result.stdout
+        assert "prd_section.py" in result.stdout, (
+            "the reason must name the missing oracle: " + result.stdout)
+
+    def test_it_does_not_silently_report_a_pass(self, tmp_path):
+        """Reporting "no errors" here would turn the check off silently — the
+        boundary is "cites no section-style ref", not "could not check"."""
+        scripts = self._scripts_without_oracle(tmp_path)
+        issues = self._issues(tmp_path)
+        result = subprocess.run(
+            [sys.executable, str(scripts / "validate_issues.py"), str(issues)],
+            capture_output=True, text=True, cwd=str(tmp_path))
+        assert "passed validation" not in result.stdout, result.stdout
+
+
+class TestTheExitCodeContract:
+    """Four skills branch on this, so each code means exactly one thing. Exit 1
+    was told to them as "an ERROR in issues.md"; a usage mistake reported under
+    the same code hands the agent a specific, wrong diagnosis.
+    """
+
+    def test_no_argument_exits_2_not_1(self):
+        assert vi.main([]) == 2
+
+    def test_a_missing_file_exits_2_not_1(self, tmp_path):
+        assert vi.main([str(tmp_path / "nope.md")]) == 2
+
+    def test_a_clean_file_exits_0(self, tmp_path):
+        path = tmp_path / "issues.md"
+        path.write_text(
+            "# Issues\n\n## Issue Detail\n\n### ISSUE-001: Thing\n\n"
+            "- Track: platform\n- Priority: P1\n- Estimate: 1d\n"
+            "- Status: doing\n- Depends-On: none\n- Spec-Required: false\n"
+            "- Spec: none\n- PRD-Ref: none (probe)\n\n#### Goal\nx\n\n"
+            "#### Acceptance Criteria (DoD)\n"
+            "- [ ] Given a, when b, then c.\n- [ ] Given d, when e, then f.\n\n"
+            "---\n", encoding="utf-8")
+        assert vi.main([str(path)]) == 0

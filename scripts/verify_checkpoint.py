@@ -478,6 +478,46 @@ def verify_implement_figma(issue_id: str, **_) -> bool:
 
 
 
+_PRD_SECTION = None
+
+
+def _prd_section_module():
+    """The `prd_section` module, loaded once by path.
+
+    Three things this replaces, all found by the second review:
+
+    * TWO byte-identical copies of this loader, in this file and in
+      `verify_checkpoint.py`. Eliminating two regex copies produced two loader
+      copies, which is the duplication this change was written to stop.
+    * A guard that could NOT FIRE. `_section_ref_problem` checked
+      `script.is_file()` and returned a graceful "prd_section.py is missing",
+      but `validate_errors` reaches `_is_section_ref` first, which called
+      `exec_module` with no guard — so the real behaviour with the file absent
+      was an uncaught `FileNotFoundError` traceback and exit 1, which
+      `checkpoint.sh` reads as FAIL. Dead code and guards that cannot fire are
+      forbidden here, and the graceful path was the dead one.
+    * Re-execution on every call. The module was not cached, so each call
+      re-ran it: measured 119 us/call against 0.13 us for a direct call. Not
+      hot-path at this repository's scale (~20 ms over 138 issues), which is
+      why it is recorded as cleanliness rather than performance.
+
+    Raises `FileNotFoundError` with the path, for callers to turn into a
+    verdict.
+    """
+    global _PRD_SECTION
+    if _PRD_SECTION is None:
+        script = Path(__file__).resolve().parent / "prd_section.py"
+        if not script.is_file():
+            raise FileNotFoundError(f"{script} is missing")
+        spec = importlib.util.spec_from_file_location("_prd_section", script)
+        if spec is None or spec.loader is None:  # pragma: no cover
+            raise FileNotFoundError(f"cannot load {script}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _PRD_SECTION = module
+    return _PRD_SECTION
+
+
 def _is_section_ref(part: str) -> bool:
     """Delegate to `prd_section.py` — see `is_section_ref` there.
 
@@ -486,20 +526,14 @@ def _is_section_ref(part: str) -> bool:
     the path is the same one this module already uses to RUN the oracle, so a
     layout where the import works and the run does not cannot arise.
     """
-    script = Path(__file__).resolve().parent / "prd_section.py"
-    spec = importlib.util.spec_from_file_location("_prd_section", script)
-    if spec is None or spec.loader is None:  # pragma: no cover - unreachable
-        raise RuntimeError(f"cannot load {script}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.is_section_ref(part)
+    return _prd_section_module().is_section_ref(part)
 
 
 def verify_implement_prd_refs(issue_id: str, **_) -> bool:
     """Every section-style `PRD-Ref` on this issue resolves to one section.
 
     Auto-passes when the issue cites no section-style ref, which is every issue
-    in this repository today (136 `PRD-Ref` fields, 0 section-style, measured) —
+    in this repository today (0 of its `PRD-Ref` fields section-style, measured) —
     the gate exists for the projects the kit is used ON.
 
     Blocking, unlike the advisory gates around it, because of what step 2b does

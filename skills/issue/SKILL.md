@@ -127,7 +127,7 @@ If none of the planning docs exist, warn the user but proceed with `issues.md` +
    - New wireframe screens (`### Screen:` in `wireframes.md`) have matching entries in `docs/ux_spec.md`
    - New components referenced in wireframes are defined in `docs/design_system.md`
    - New screens in wireframes have copy entries in `docs/copy_guide.md`
-   - New issues' PRD-Ref fields reference valid FR/NFR entries in `docs/requirements.md`
+   - New issues' PRD-Ref fields reference valid FR/NFR entries in `docs/requirements.md`. A section-style `<file>.md#<anchor>` ref is NOT an FR/NFR id: it is checked by `prd_section.py` and by the `implement/prd-refs` checkpoint, so do **not** flag it as dangling.
    - Log any mismatches as warnings — they do NOT block the pipeline.
 
 10) Report to the user:

@@ -2404,33 +2404,40 @@ class TestVerifyImplementPrdRefs:
         )
 
     def test_one_section_ref_grammar(self):
-        """No module may grow its own copy of the grammar again.
+        """All THREE deciders agree, asserted behaviourally.
 
-        Three copies shipped in the first version: this module's and
+        Three copies shipped originally: this module's and
         `validate_issues.py`'s narrow `_SECTION_REF_RE`, whose comment claimed
         they were "kept identical" with nothing enforcing it, plus
-        `prd_section.py`'s wider `_REF_RE` — the one that actually decides what
-        gets RESOLVED. They diverged on `my spec.md#2`: unchecked by the gate,
-        then attempted by step 2b, whose prose calls a non-zero exit "the PRD
-        changed under you".
+        `prd_section.py`'s `_REF_RE` — the one that actually decides what gets
+        RESOLVED.
+
+        The first fix asserted `"_SECTION_REF_RE" not in source`, which is a
+        substring blocklist over source text: review reinstalled the exact
+        original defect in `validate_issues.py` under the name `_SEC_REF` and
+        all 261 tests stayed green. The behavioural half missed it too, because
+        it exercised `prd_section` and `verify_checkpoint` and never
+        `validate_issues._is_section_ref` — the module that had re-diverged.
+        All three are driven here, so re-diverging has to fail an assertion
+        about behaviour rather than about spelling.
         """
         import prd_section  # noqa: PLC0415
+        import validate_issues  # noqa: PLC0415
 
-        repo = Path(__file__).resolve().parents[1]
-        for name in ("verify_checkpoint.py", "validate_issues.py"):
-            source = (repo / "scripts" / name).read_text(encoding="utf-8")
-            assert "_SECTION_REF_RE" not in source, (
-                f"{name} defines its own section-ref grammar again; "
-                f"delegate to prd_section.is_section_ref"
-            )
         for part, expected in [
             ("docs/PRD.md#2-login", True),
-            ("my spec.md#a b", True),
+            ("PRD.md#5-4", True),
             ("FR-012", False),
             ("none (kit self-development; superseded by PR #92)", False),
+            # Narrowed for the shapes a real project writes — see `_REF_RE`.
+            ("PRD.md#2-login (copy deck)", False),
+            ("[PRD 2](docs/PRD.md#2-login)", False),
+            ("see PRD.md#2-login", False),
+            ("https://github.com/acme/app/blob/main/PRD.md#2-login", False),
         ]:
             assert prd_section.is_section_ref(part) is expected, part
             assert vc._is_section_ref(part) is expected, part
+            assert validate_issues._is_section_ref(part) is expected, part
 
     def test_the_gate_is_registered_as_blocking(self):
         """Registration AND classification. The first version of this change
