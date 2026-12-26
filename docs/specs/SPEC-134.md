@@ -24,41 +24,72 @@ blocking gates is a marker in a file the author can edit.
 
 ## Context
 
-**Measured 2026-12-27**, by running the real checkpoints against two fixture
-projects that differ only in whether the four derived docs exist
-(`verify_checkpoint.py --skill <s> --phase <p>`, both fixtures a git repo with
-digest, `issues.md`, `docs/test_plan.md`, `STATUS.md`):
+**Measured 2026-12-27, over all 63 entries in `VERIFIERS`** — the first
+version of this SPEC measured NINE checkpoints chosen by hand and wrote the
+result up as a total, which is the error that produced the wrong decision
+below. Generator: `scripts/measure_derived_doc_readers.py`, which walks the
+registry rather than a list.
 
-| checkpoint | derived docs present | absent |
+**Nine verifiers read one of the four documents, and only three are
+`kickoff/*`:**
+
+| checkpoint | document | blocking? |
+|---|---|---|
+| `kickoff/requirements` | `requirements.md` | yes |
+| `kickoff/ux-architecture` | `ux_spec.md`, `architecture.md` | yes |
+| `kickoff/data-model` | `data_model.md` | yes |
+| `scan/requirements` | `requirements.md` | yes |
+| `scan/architecture` | `architecture.md` | yes |
+| `scan/data-model` | `data_model.md` | yes |
+| `uiux/context` | `ux_spec.md` | **yes** |
+| `mobile-uiux/context` | `ux_spec.md` | **yes** |
+| `desktop-uiux/context` | `ux_spec.md` | **yes** |
+
+"blocking" means absent from `ADVISORY_PHASES`; all nine are.
+
+And `/implement`, measured phase by phase against two fixtures differing only in
+whether the four exist:
+
+| checkpoint | present | absent |
 |---|---|---|
 | `implement/test-plan` | 0 | 0 |
 | `implement/figma` | 0 | 0 |
 | `implement/issue` | 0 | 0 |
 | `implement/tests-written` | 1 | 1 |
-| `kickoff/prd-digest` | 1 | 1 |
-| `kickoff/requirements` | 0 | **1** |
-| `kickoff/ux-architecture` | 0 | **1** |
-| `kickoff/data-model` | 0 | **1** |
-| `kickoff/planning` | **0** | **0** |
+| `implement/prd-refs` | 0 | 0 |
+| `kickoff/planning` | 0 | 0 |
 
-Four facts follow, and they bound every option below:
+Five facts follow, and they bound every option below:
 
 1. **No `/implement` checkpoint reads the four derived documents at all.** Every
-   `implement/*` row has the same verdict in both columns; the two non-zero rows
-   fail identically in both for unrelated reasons (no `GH-Issue` field, no
-   worktree). So ISSUE-134's AC-3 — *"`/implement` runs with the four derived
-   docs absent, its `test-plan` checkpoint passes and the phase completes"* — is
-   **already true today**. It is a regression pin, not work.
-2. **Exactly three checkpoints require them**, and all three are `kickoff/*`:
-   `verify_kickoff_requirements`, `verify_kickoff_ux_architecture`,
-   `verify_kickoff_data_model`. Each is reached only by a `{{CHECKPOINT_CMD}}`
-   line inside `skills/kickoff/SKILL.md` — the step that produced the document it
-   checks.
-3. **`kickoff/planning` already passes without them.** The gate that guards the
+   `implement/*` row has the same verdict in both columns. The two non-zero rows
+   fail in both for reasons unrelated to the four — `implement/issue` for a
+   missing `GH-Issue` field (and it is ADVISORY, so it exits 0 anyway) and
+   `implement/tests-written` for the absent worktree. The first version of this
+   table also carried a `kickoff/prd-digest` row at 1/1 attributed to those same
+   causes; `verify_orch_prd_digest` reads nothing but `docs/prd_digest.md`'s
+   sections and cannot fail for either, so that row was wrong and is removed.
+   ISSUE-134's AC-3 — *"`/implement` runs with the four derived docs absent, its
+   `test-plan` checkpoint passes and the phase completes"* — is **already true
+   today**. It is a regression pin, not work.
+2. **`docs/ux_spec.md` has three BLOCKING readers outside `/kickoff`**, and
+   Phase 4 step 8 of `/kickoff` itself ends by suggesting `/uiux` or
+   `/mobile-uiux`. A mode that skipped `ux-designer` would therefore hand a
+   mobile project — this SPEC's own motivating case — a pipeline whose next step
+   fails with `FAIL: docs/ux_spec.md not found — run /kickoff first`, whose only
+   stated remedy is the thing the mode exists to avoid. **That is blocking
+   legitimate work**, which the rule below never licenses, so `ux-designer` is
+   NOT skipped. Three subagents are skipped, not four.
+3. **`architecture.md` and `data_model.md`'s readers outside `/kickoff` are all
+   in `/scan`**, which operates on an EXISTING codebase and is not on this
+   mode's path. Stated rather than ignored: a project that runs `/scan` after
+   `/kickoff --issues-only` hits three blocking gates, and the remedy is to run
+   `/kickoff` in default mode first.
+4. **`kickoff/planning` already passes without them.** The gate that guards the
    artifacts this mode exists to produce — `issues.md` and `docs/test_plan.md` —
    does not consult the four at all.
-4. **No checkpoint reads `STATUS.md` today.** `grep -n "STATUS.md"
-   scripts/verify_checkpoint.py` returns nothing. A mode marker there would be a
+5. **No checkpoint reads `STATUS.md` today** — verified across
+   `verify_checkpoint.py` and `verify_gates.py`. A mode marker there would be a
    new consumer of author-writable state, not an extension of an existing one.
 
 Two standing constraints from this repository's own rules:
@@ -81,7 +112,9 @@ Two standing constraints from this repository's own rules:
   full default set and name the marker that could not be read.
 - **Pros**:
   - The gates keep running in both modes, so "I skipped it" and "it passed" stay
-    distinguishable in the checkpoint log.
+    distinguishable in the agent's transcript. (Not a checkpoint log — there is
+    none: `docs/telemetry_schema.md` records that no verifier has an emit call
+    site.)
   - Matches ISSUE-134's AC-4 as literally written.
 - **Cons**:
   - `STATUS.md` is author-writable, so **a present, well-formed marker disarms
@@ -118,7 +151,7 @@ Two standing constraints from this repository's own rules:
     repeatedly found weaker than a mechanical control.
   - ISSUE-134's AC-4 becomes vacuous and must be amended rather than silently
     satisfied.
-- **Trade-off**: 0 relaxable blocking gates, 0 new author-writable trust dependencies, -120 lines vs Option A, 0 lines changed in `verify_checkpoint.py`; enforcement moves from a data field to skill prose, joining the 11 `/kickoff` checkpoint invocations already relying on it.
+- **Trade-off**: 0 relaxable blocking gates, 0 new author-writable trust dependencies, -120 lines vs Option A, 0 lines changed in `verify_checkpoint.py`; enforcement moves from a data field to skill prose, joining the 5 `/kickoff` checkpoint invocations (`grep -c '{{CHECKPOINT_CMD}}' skills/kickoff/SKILL.md.tmpl`) that already rely on it — of which 2 survive in this mode.
 
 ### Option C: Derive the mode from the artifacts, with no marker at all
 
@@ -127,13 +160,39 @@ Two standing constraints from this repository's own rules:
 - **Pros**:
   - Nothing to forge: the "marker" is the file tree.
 - **Cons**:
-  - **"Absent by design" and "absent by accident" become the same input**, which
-    is precisely what ISSUE-134's Goal says must be distinguishable. A project
-    whose `/kickoff` crashed after Phase 1.5 looks identical to one planned in
-    this mode, and the gate would pass it.
+  - It fails **OPEN** on an input Option B fails **CLOSED** on. "Absent by
+    design" and "absent by accident" are the same input to a gate under BOTH
+    options — that distinction is lost either way, and saying only that Option C
+    loses it was the first version's sleight of hand. The real difference is
+    direction: under C a project whose `/kickoff` crashed after Phase 1.5 looks
+    identical to one planned in this mode and the gate PASSES it; under B the
+    gate was never claimed, so nothing passes.
   - The file tree is author-writable too — `rm docs/requirements.md` relaxes the
     requirements gate.
 - **Trade-off**: +0 lines of parsing but 3 blocking gates relaxed by `rm` alone, and 1 required distinction lost ("absent by design" vs "absent by accident"), which is the direction ISSUE-134's Scope rules out ("Out: auto-detecting a 'detailed' PRD").
+
+### Option D: Establish the mode from POSITIVE artefact evidence — resolvable section-style `PRD-Ref`s
+
+- **Approach**: A gate treats a project as issues-only when every issue carries a
+  section-style `PRD-Ref` that RESOLVES against the PRD. Migration step 3 already
+  requires exactly that property, `scripts/prd_section.py` resolves it, and
+  `implement/prd-refs` is already a blocking gate on `main` that reads none of
+  the four documents.
+- **Pros**:
+  - Unlike a `STATUS.md` line, forging this carrier means authoring resolvable
+    PRD section refs for every issue — which is the work the mode exists to do,
+    so the "forgery" is indistinguishable from compliance.
+  - It is positive evidence of what the mode PRODUCED, not an inference from what
+    is missing, so it does not share Option C's absence ambiguity.
+- **Cons**:
+  - It still RELAXES three blocking gates, which is what Option A was rejected
+    for; the carrier is harder to forge but the relaxation is the same shape.
+  - It couples `/kickoff`'s mode to ISSUE-132's feature, so a project that
+    legitimately cites `FR-012` cannot use the mode at all — an over-refusal
+    introduced to avoid a false pass.
+  - The three gates it would relax are `kickoff/*`, which this mode does not run
+    anyway, so the mechanism buys nothing for the case that actually matters.
+- **Trade-off**: +3 relaxable blocking gates (same as Option A), +1 coupling to ISSUE-132's feature, -0 problems solved — 0 of those 3 gates are on this mode's path; the carrier is harder to forge than A's but relaxes the same things.
 
 ## Decision
 
@@ -144,8 +203,11 @@ new author-writable trust dependency*. Any local record of the mode is forgeable
 so a design where the mode RELAXES a blocking gate is defeated by editing one
 line of `STATUS.md` — and `/kickoff`'s own prose tells agents to write that file.
 Option B pays for avoiding this with a prose invariant, which is a real cost, but
-it is the cost the other ten `/kickoff` checkpoint invocations already carry; it
-adds no new class of weakness, while Option A does.
+it is the cost all 5 `/kickoff` checkpoint invocations already carry; it adds no
+new class of weakness, while Option A does. (The first version of this SPEC
+wrote "11" and "ten" in these two places. Five is the measured count;
+eleven was `/implement`'s, mislabelled — and it was the numeric token that made
+this trade-off line pass `validate_spec.py`'s measurability check.)
 
 Measurement decided the rest: because no `/implement` checkpoint reads the four
 documents, and `kickoff/planning` already passes without them, Option B needs
@@ -163,6 +225,11 @@ change plus tests, not a gate change.
   later. No gate may consult it; a future issue that wants to must first solve
   the forgeability problem, and this SPEC is the record that it was not solved
   here.
+- **ISSUE-134's Goal and AC-4 are amended, not met.** The Goal asks that "every
+  checkpoint downstream knows they are absent by design rather than missing by
+  accident". Under this decision no checkpoint knows anything about the mode —
+  that is the point — so the Goal is amended alongside the AC rather than left
+  standing as an unmet requirement.
 - **ISSUE-134's AC-4 is amended, not met.** As written it pins the fail-closed
   direction for "a mode-aware checkpoint". There are none, so the AC is replaced
   by one that asserts the absence: no checkpoint reads the mode marker, pinned by
@@ -213,15 +280,18 @@ point the forgeability problem has to be solved first, not worked around.
 - [ ] Does `qa-designer` produce a usable `docs/test_plan.md` from a detailed PRD
       without `docs/requirements.md`? Measured only that the GATE passes; not that
       the content is good. — owner: pillip, by: ISSUE-134 implementation
-- [ ] If a later issue wants a gate to read the mode, what non-forgeable carrier
-      could hold it? — owner: pillip, by: whenever that issue is filed
-- [ ] `scripts/validate_spec.py` warns without enforcing, the same shape
-      ISSUE-138 owns for `validate_issues.py`. Measured while writing this SPEC:
-      its first draft had two unmeasurable trade-off lines, and the script
-      printed `2 violation(s) across 1 SPEC(s)` and **exited 0** — so the SPEC
-      would have passed any caller reading only the exit code, including
-      `/spec`'s own step 18 which says to re-run until the validator passes.
-      Recorded here rather than in a PR body because ISSUE-138 does not exist on
-      `main` yet; fold it into that issue's scope once ISSUE-132 lands, so the
-      "which checks enforce" decision is made once for both scripts. —
+- [x] ~~If a later issue wants a gate to read the mode, what non-forgeable carrier
+      could hold it?~~ — answered by Option D above: resolvable section-style
+      `PRD-Ref`s are the closest thing, because forging them costs the mode's own
+      work. It is still rejected, because it relaxes three gates this mode does
+      not run.
+- [ ] `scripts/validate_spec.py` exits 0 while printing violations **when its
+      target is a DIRECTORY and `--strict` is absent** (`validate_spec.py:227`
+      is `return 1 if args.strict or target.is_file() else 0`). The first
+      version of this note said the SPEC "would have passed any caller reading
+      only the exit code, including `/spec`'s own step 18" — that is wrong:
+      step 18 passes a FILE (`skills/spec/SKILL.md`), so it gets exit 1 and IS
+      enforceable. The real exposure is a CI or batch caller passing
+      `docs/specs/`. Same warn-without-enforcing shape ISSUE-138 owns for
+      `validate_issues.py`; fold it in there so the decision is made once. —
       owner: pillip, by: ISSUE-138
