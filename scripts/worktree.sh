@@ -273,18 +273,22 @@ announce_divergence() {
 #     `.gitignore`: on a branch that predates the ignore rule the copy deposited
 #     a secret as an untracked, NON-ignored file that `git add -A` would commit.
 #
-# (3) EVERY NON-ARRIVAL OF A DECLARED FILE IS NAMED ON STDERR. The first
+# (3) EVERY ADMITTED FILE THAT DOES NOT ARRIVE IS NAMED ON STDERR. The first
 #     version's defects were invisible because a non-copy had no channel at all
 #     — its one "warns" test asserted the exit code and never the warning, so
-#     deleting the warning branch survived mutation. The rule now has no
-#     exceptions: if `.worktreeinclude` names it and it does not arrive, a line
-#     says which file and why. Silence means the file arrived.
+#     deleting the warning branch survived mutation. If a file reaches the copy
+#     loop and does not arrive, a line says which file and why.
 #
-#     The one deliberate exception is a file the admission test EXCLUDES —
-#     matched by `.worktreeinclude` but not gitignored. That is the AND doing
-#     its job on a file the project never declared as run-time state, and it is
-#     excluded by the same set operation that selects, so there is nothing to
-#     report per file.
+#     ADMITTED is the load-bearing word, and the earlier wording here got it
+#     wrong twice over: it said "every non-arrival ... the rule now has no
+#     exceptions ... silence means the file arrived", and then named an
+#     exception two sentences later. A file matched by `.worktreeinclude` but
+#     NOT gitignored is excluded by the AND — the same set operation that
+#     selects — so it never enters the loop and there is nothing to report
+#     about it. That is also the likeliest thing a user gets wrong, so both the
+#     README and docs/troubleshooting.md now state it as the one silent case
+#     rather than asserting the inverse. The absolute was repeated in both of
+#     them, where it was a false promise pointed at the commonest mistake.
 #
 # (4) THE DIAGNOSTIC BRANCHES ON WHY. The second version refused any path git
 #     quoted, with a message blaming a control character. git also quotes on `"`
@@ -305,6 +309,35 @@ announce_divergence() {
 # worktree because one optional file could not be copied would block legitimate
 # work.
 _WTI_LOG_CAP=20
+
+# `git check-ignore --stdin` parses every record as a PATHSPEC, not as a
+# pathname, and a leading `:` is pathspec magic. That is the fifth review's
+# Critical and it broke in BOTH directions at once:
+#
+#   * `:(glob)x` and `:!x` are magic this command does not support, so it exits
+#     128 — and batched over `--stdin` that aborts the whole stream, which is
+#     the whole-set abort of rounds 3 and 4 for a third time, through a hazard
+#     neither symlink control covers.
+#   * a bare leading `:` is consumed as an EMPTY magic signature, so git answers
+#     about the path minus the colon. Measured: `:secrets.env` is untracked and
+#     NOT ignored (`git status` -> `?? :secrets.env`) while `secrets.env` is
+#     ignored, and the oracle reported `:secrets.env` as ignored — so the AND
+#     was defeated and the file was copied, landing a committable secret in the
+#     worktree. That is the exact harm this feature's destination checks exist
+#     to prevent.
+#
+# `--literal-pathspecs` is NOT the fix: `check-ignore` rejects it outright
+# (`pathspec magic not supported by this command: 'literal'`) — measured. A
+# leading `./` is, because it makes the record a path from the start. Measured
+# at git 2.44.0, same repo: `./:secrets.env` -> exit 1, correctly NOT ignored;
+# `./:(glob)x.keep` -> exit 0, correctly ignored, no fatal; ordinary paths
+# unchanged. git echoes the prefix back verbatim and still in input order, so
+# the lockstep below compares the prefixed form on both sides.
+#
+# It is also the same transform SPEC-114 route (c) already applies to the RED
+# gate's scope, for the same reason: a path handed to git as an argument is a
+# pathspec until you make it look like a path.
+_WTI_SPEC_PREFIX="./"
 
 # What is left to check once the pre-pass has screened the destination's
 # symlinks, in the order whose diagnosis is correct: a path the branch TRACKS is
@@ -341,6 +374,28 @@ _wti_verdict() {
   echo "copy|"
 }
 
+# Make each NUL record a path rather than a pathspec, and undo it. Written with
+# `sed -z`... no: `sed -z` is GNU-only and this repo has already shipped one
+# BSD-only idiom that CI caught. `tr` cannot do it either, because it is a
+# per-record prefix and not a character map. A read loop is the portable answer,
+# and it runs once per record rather than per candidate, so it does not touch
+# the constant-subprocess bound.
+_wti_prefix_records() {
+  local rec
+  while IFS= read -r -d '' rec; do
+    [ -n "$rec" ] || continue
+    printf '%s%s\0' "$_WTI_SPEC_PREFIX" "$rec"
+  done
+}
+
+_wti_strip_records() {
+  local rec
+  while IFS= read -r -d '' rec; do
+    [ -n "$rec" ] || continue
+    printf '%s\0' "${rec#"$_WTI_SPEC_PREFIX"}"
+  done
+}
+
 # Does the worktree have a symlink AT `$rel`, or anywhere above it?
 #
 # `cp` writes through either, and `git check-ignore` refuses such a path outright
@@ -363,7 +418,14 @@ _wti_verdict() {
 # whole-set abort this function exists to prevent was reachable exactly as
 # before — measured end to end, with `.env.local` absent and no file named.
 _wti_dest_symlink() {
-  local wt_path="$1" rel="${2%/}" prefix=""
+  local wt_path="$1" rel="$2" prefix=""
+  # EVERY trailing slash, not one. `${2%/}` strips a single one, so `link//`
+  # still reached the component walk as one empty-tailed path and reported
+  # "no symlink" for a path that has one — found by re-running the mutant this
+  # issue had excused as equivalent, which it was not.
+  while [ "${rel%/}" != "$rel" ]; do
+    rel="${rel%/}"
+  done
   [ -n "$rel" ] || return 1
   if [ -L "$wt_path/$rel" ]; then
     echo "at"
@@ -402,7 +464,18 @@ _wti_dest_symlink() {
 copy_worktree_includes() {
   local root="$1" wt_path="$2"
   local include="$root/.worktreeinclude"
-  [ -f "$include" ] || return 0
+  # ABSENT is silent: the project is not using the feature, so there is nothing
+  # to report. PRESENT BUT UNUSABLE is not the same thing, and returning
+  # silently there is the entry-point instance of the silence this function's
+  # header forbids — a directory or a dangling symlink at that name means the
+  # author meant to declare something.
+  if [ ! -f "$include" ]; then
+    if [ -e "$include" ] || [ -L "$include" ]; then
+      echo "worktree.sh: WARNING no declared file was copied —" \
+           ".worktreeinclude exists but is not a readable regular file" >&2
+    fi
+    return 0
+  fi
 
   local tmp
   if ! tmp="$(mktemp -d "${TMPDIR:-/tmp}/wti.XXXXXX" 2>/dev/null)"; then
@@ -463,9 +536,12 @@ copy_worktree_includes() {
   # 2. ... AND gitignored HERE. rc=1 means "none of them are", which is not an
   #    error; rc>=2 is a real failure and must not be read as an empty set
   #    (fix 1).
+  # Prefixed on the way in, and the prefix is stripped back off on the way
+  # out, so everything downstream still works in plain repo-relative paths.
+  _wti_prefix_records < "$tmp/matched" > "$tmp/matched.spec"
   rc=0
-  (cd "$root" && git check-ignore -z --stdin) < "$tmp/matched" \
-      > "$tmp/admitted" 2>/dev/null || rc=$?
+  (cd "$root" && git check-ignore -z --stdin) < "$tmp/matched.spec" \
+      > "$tmp/admitted.spec" 2>/dev/null || rc=$?
   if [ "$rc" -ge 2 ]; then
     echo "worktree.sh: WARNING no declared file was copied — this checkout" \
          "could not be asked which paths it gitignores (git check-ignore" \
@@ -474,6 +550,7 @@ copy_worktree_includes() {
     trap - EXIT
     return 0
   fi
+  _wti_strip_records < "$tmp/admitted.spec" > "$tmp/admitted"
   if [ ! -s "$tmp/admitted" ]; then
     rm -rf "$tmp"
     trap - EXIT
@@ -538,9 +615,10 @@ copy_worktree_includes() {
   # 3. ... AND gitignored AT THE DESTINATION, which is a different branch with a
   #    different `.gitignore` (fix 2). Same distinction between "none" and
   #    "could not tell".
+  _wti_prefix_records < "$tmp/candidates" > "$tmp/candidates.spec"
   rc=0
-  (cd "$wt_path" && git check-ignore -z --stdin) < "$tmp/candidates" \
-      > "$tmp/dest" 2>/dev/null || rc=$?
+  (cd "$wt_path" && git check-ignore -z --stdin) < "$tmp/candidates.spec" \
+      > "$tmp/dest.spec" 2>/dev/null || rc=$?
   if [ "$rc" -ge 2 ]; then
     echo "worktree.sh: WARNING no declared file was copied — the new worktree" \
          "could not be asked which paths its branch gitignores (git" \
@@ -557,6 +635,7 @@ copy_worktree_includes() {
   # dest-ignored path would be read as not-ignored and REFUSED, so the failure
   # direction is to copy nothing; the leftover check after the loop reports it
   # rather than leaving it silent.
+  _wti_strip_records < "$tmp/dest.spec" > "$tmp/dest"
   exec 3< "$tmp/candidates"
   exec 4< "$tmp/dest"
   local pending=""

@@ -936,12 +936,19 @@ these cases are declined rather than forced:
 | its branch does not gitignore the path | not copied — the copy would be committable |
 
 Checked in that order so the warning names the real cause. A declared file is
-also skipped when `test -f` does not see a regular file at it here — a dangling
-symlink, a directory, a nested repository — and the whole set is skipped, with a
+also skipped when git reports a bare directory entry for it (which it does at a
+nested repository), when `test -f` sees no regular file at it here — a dangling
+symlink, a symlink to a device or a pipe — and the whole set is skipped, with a
 reason, when either ignore oracle cannot be consulted at all.
 
-**Every** non-arrival prints a `WARNING` naming the file and the reason, and none
-of them fails worktree creation: **silence means the file arrived.**
+Each of those prints a `WARNING` naming the file and the reason, and none of them
+fails worktree creation.
+
+**One case is deliberately silent**, and it is the one you are most likely to
+hit: a file that `.worktreeinclude` matches but `.gitignore` does **not**. That
+is the AND doing its job — the file was never admitted, so there is nothing to
+report about it not arriving. If a declared file is missing and stderr says
+nothing, check that it is actually gitignored.
 
 Four bounds worth knowing:
 
@@ -970,10 +977,12 @@ Copying is linear in the number of declared files: the whole copier runs a
 constant three `git` subprocesses — one listing and two batched intersections —
 so 100,000 ignored paths are resolved in under a second. Declaring a directory
 with tens of thousands of files is still expensive, because the remaining cost
-is **per file**: measured on an M-series laptop at ~8 ms each, so 20,000 files
-take roughly two and a half minutes. Of that, about 38% is two shell forks per
-file (`dirname` and the verdict subshell) and the rest is `mkdir -p` plus `cp` —
-measured by removing each in turn, not attributed by guess.
+is **per file**: ~8 ms each on an M-series laptop, so 20,000 files take a few
+minutes. The absolute figure is machine- and load-dependent; the split is not.
+Measured by removing each piece in turn rather than attributed by guess, about
+**30%** is the two per-candidate shell subshells and about **78%** is
+`mkdir -p` plus `cp` (the shares overlap because each measurement removes one
+piece from the same baseline).
 
 Shared files (`issues.md`, `STATUS.md`) live in the main repo root and are
 protected by an exclusive file lock during read-modify-write:

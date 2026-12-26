@@ -8408,6 +8408,80 @@ the wrong reason. It now asserts WHICH check fired: the root-side AND is the
 designed exclusion and rejects silently, the destination check is a refusal and
 names itself.
 
+#### Fifth rework — 2026-12-26, after the fourth re-review of PR #175
+
+One Critical, two Highs, and a correction to this record's own mutation claim.
+
+**Critical — `git check-ignore --stdin` parses every record as a PATHSPEC, not a
+pathname**, and a leading `:` is pathspec magic. It broke in both directions at
+once, measured at git 2.44.0:
+
+* `:(glob)x`, `:!x` and `:^x` are magic this command does not support, so it
+  exits 128 — and batched over `--stdin` that aborts the whole stream. That is
+  the whole-set abort of the two previous rounds for a THIRD time, through a
+  hazard neither symlink control covers and which the root oracle had no
+  screening for at all.
+* a bare leading `:` is consumed as an EMPTY magic signature, so git answers
+  about the path minus the colon. `:secrets.env` is untracked and NOT ignored
+  (`git status` → `?? :secrets.env`) while `secrets.env` is ignored, and the
+  oracle reported the first as ignored — so the AND was defeated and a
+  **committable file was copied into the worktree**. The same confusion dropped
+  `:prod.env`, which IS ignored under its real name, with no line of any kind.
+
+`--literal-pathspecs` is not the fix — `check-ignore` rejects it outright
+(`pathspec magic not supported by this command: 'literal'`), measured. A leading
+`./` is, because it makes the record a path from the start: `./:secrets.env` →
+exit 1, correctly not ignored; `./:(glob)x.keep` → exit 0, correctly ignored, no
+fatal; ordinary paths unchanged; git echoes the prefix back verbatim and still
+in input order, so the lockstep compares the prefixed form on both sides. It is
+also the same transform SPEC-114 route (c) applies to the RED gate's scope, for
+the same reason: a path handed to git as an argument is a pathspec until you
+make it look like a path. All three directions verified end to end.
+
+**High — the docs promised the inverse of what the code does, pointed at the
+commonest mistake.** "**Every** non-arrival prints a WARNING … silence means the
+file arrived" is false for a file `.worktreeinclude` matches but `.gitignore`
+does not — the AND's designed exclusion, which this suite's own test asserts is
+silent. The script header asserted "the rule now has no exceptions" and then
+named the exception two sentences later. All three now state the one silent case
+instead of denying it.
+
+**High — a declared symlink to a FIFO hangs `cp` forever**, on `/implement`'s
+critical path via `WT="$(bash scripts/wt_setup.sh …)"`, and widening `[ -f ]` to
+`[ -e ]` survived the whole class. The review demonstrated it on a bare FIFO;
+re-measured, **git does not list one** — `ls-files -o -i` skips a FIFO — so that
+shape cannot reach `cp`. It does list a symlink, and a symlink to a FIFO is the
+reachable form: `[ -f ]` false, `[ -e ]` true, `[ -L ]` true,
+`timeout 3 cp` → rc 124. Pinned at that shape, with the fixture asserting git
+actually lists it.
+
+**The previous round's "24 of 24 killed" was partly luck, and that is the part
+worth recording.** Chasing the one reported survivor showed the signal test
+PASSED in isolation and FAILED inside the class with the swallowing trap applied
+— a racy pin on a real defect. When the trap swallows SIGTERM the function
+resumes with its temp directory already deleted, so what happens next depends on
+where the signal landed: `set -e` may abort on the next missing file, or the run
+may complete. "Exited non-zero" is therefore not the property; **died from the
+signal** is, and Python reports a signal-killed process as a NEGATIVE
+returncode, which is true in exactly one of the two states regardless of timing.
+Changed to `== -signal.SIGTERM` and re-measured: 5 of 5 kills, where it had been
+2 of 3.
+
+**Findings 4, 6, 8** — the destination overwrite guard was pinned only by a
+regular file, so narrowing `[ -e ]` to `[ -f ]` survived (a branch tracking a
+DIRECTORY where the root has a file is ordinary); `${2%/}` stripped exactly ONE
+trailing slash, so `link//` reported "no symlink" for a path that has one, which
+is the mutant the previous round excused as EQUIVALENT and was not; and the
+entry point's `[ -f "$include" ] || return 0` treated "not using the feature"
+and "the file is unusable" as the same state — absent stays silent, a directory
+or dangling symlink there does not.
+
+**Finding 5** — the performance attribution was wrong again and is re-measured
+on the current tree rather than copied: the two per-candidate subshells are
+~30% and `mkdir -p` + `cp` ~78% (the shares overlap because each measurement
+removes one piece from the same baseline), ~8 ms/file, and the absolute figure
+is machine-dependent while the split is not.
+
 #### Fourth rework — 2026-12-25, after the third re-review of PR #175
 
 One Critical and two Highs, all reproduced here before fixing, and the Critical
@@ -8480,7 +8554,8 @@ corrected along with the claim that **every** non-arrival is named; and the
 README's performance attribution was wrong — measured, ~38% of the per-file cost
 is two shell forks, not `cp`.
 
-**Mutation: 24 of 24 killed**, including every survivor the review reported. One
+**Mutation at the time: 24 of 24 killed** — but one of those kills was RACY,
+see the fifth rework above. One
 mutant was removed as EQUIVALENT: widening the component walk to include the
 last component cannot change any outcome now, because the path itself is tested
 first and returns before the loop.

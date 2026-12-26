@@ -4,6 +4,7 @@ import collections
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -41,7 +42,16 @@ def _env() -> dict:
     return env
 
 
-def _run(args: list[str], cwd: str, **envvars: str) -> subprocess.CompletedProcess:
+def _run(
+    args: list[str], cwd: str, timeout: float | None = None, **envvars: str
+) -> subprocess.CompletedProcess:
+    """Run ``worktree.sh``.
+
+    ``timeout`` is an explicit parameter and not part of ``**envvars`` on
+    purpose: passed through the kwargs it would silently become an environment
+    variable named ``timeout``, the subprocess would be unbounded, and a test
+    written to catch a HANG would hang instead of failing.
+    """
     env = _env()
     env.update(envvars)
     return subprocess.run(
@@ -50,6 +60,7 @@ def _run(args: list[str], cwd: str, **envvars: str) -> subprocess.CompletedProce
         capture_output=True,
         text=True,
         env=env,
+        timeout=timeout,
     )
 
 
@@ -744,12 +755,13 @@ class TestWorktreeInclude:
         wt = result.stdout.strip()
         assert not os.path.exists(os.path.join(wt, "plain.txt"))
         assert "copied plain.txt" not in result.stderr
-        # And it must be SILENT. `git check-ignore` exits 1 here, because none
-        # of the declared paths are gitignored — that is the AND doing its job,
-        # not a failure. Widening the root oracle's guard from `-ge 2` to
-        # `-ne 0` turns this ordinary project into "this checkout could not be
-        # asked which paths it gitignores", telling the operator their repo is
-        # broken when it is fine. Found by mutation.
+        # And it must be SILENT — this is the ONE silent non-arrival, and the
+        # docs now say so instead of promising the inverse. `git check-ignore`
+        # exits 1 here, because none of the declared paths are gitignored: that
+        # is the AND doing its job, not a failure. Widening the root oracle's
+        # guard from `-ge 2` to `-ne 0` turns this ordinary project into "this
+        # checkout could not be asked which paths it gitignores", telling the
+        # operator their repo is broken when it is fine. Found by mutation.
         assert "could not be asked" not in result.stderr, (
             "exit 1 means NOTHING MATCHED, which is the designed exclusion:\n"
             f"{result.stderr}"
@@ -1621,6 +1633,13 @@ class TestWorktreeInclude:
         ("link", "at"),
         ("link/", "at"),
         ("deep/link/", "at"),
+        # `${2%/}` stripped exactly ONE slash, so these reported "no symlink"
+        # for a path that has one. Found by re-running the mutant the previous
+        # round had excused as EQUIVALENT — it was not: widening the walk
+        # changed the verdict on exactly these inputs.
+        ("link//", "at"),
+        ("deep/link//", "at"),
+        ("link///", "at"),
         # clean
         ("plain/sub/x.env", ""),
         ("plain/sub/", ""),
@@ -1960,7 +1979,9 @@ class TestWorktreeInclude:
         # trailing-slash form is also what defeated both symlink tests — see
         # `test_a_DIRECTORY_entry_beyond_a_symlink_refuses_only_ITSELF`. It
         # reached `[ -f ]` before, which was a correct refusal arriving too late
-        # to stop `check-ignore` fatalling on the same path.
+        # to stop `check-ignore` fatalling on the same path. The `[ -f ]` guard
+        # therefore no longer sees a directory at all, and its own boundary is
+        # pinned by the FIFO test instead.
         assert "it is a directory entry" in result.stderr, result.stderr
         # The pre-pass keeps its own `skipped` counter, and dropping the
         # increment survived mutation — the summary is the only place it shows.
@@ -2157,12 +2178,24 @@ class TestWorktreeInclude:
                 proc.kill()
                 proc.wait(timeout=30)
 
-        assert proc.returncode != 0, (
-            "SIGTERM was SWALLOWED: the trap handler ran and the function "
-            "resumed, reporting success for a run that was interrupted"
+        # DIED FROM the signal, not merely "exited non-zero". Python reports a
+        # process killed by a signal as a NEGATIVE returncode, and that is the
+        # only deterministic discriminator here: when the trap swallows SIGTERM
+        # the function resumes with its temp directory deleted underneath it, and
+        # what happens next depends on WHERE the signal landed — `set -e` may
+        # abort on the next missing file (non-zero), or the run may complete
+        # (zero). Measured: with the swallowing trap applied, `returncode != 0`
+        # passed in isolation and failed inside the class, i.e. it was a racy
+        # pin on a real defect. "Killed by SIGTERM" is true in exactly one of
+        # the two states regardless of timing.
+        assert proc.returncode == -signal.SIGTERM, (
+            f"SIGTERM was not honoured (returncode {proc.returncode}): a trap "
+            "handler without an `exit` RESUMES the interrupted command, so the "
+            "function carried on with its working files deleted underneath it "
+            "instead of dying"
         )
         assert out.strip() == "", (
-            "a swallowed signal also leaves a worktree path on stdout, which "
+            "a swallowed signal can also leave a worktree path on stdout, which "
             f"every caller doing `WT=$(...)` accepts as a completed setup: {out!r}"
         )
         remaining = [q for q in os.listdir(private) if q.startswith("wti.")]
@@ -2356,6 +2389,234 @@ class TestWorktreeInclude:
                 f"the listing is no longer root-relative:\n{result.stderr}"
             )
         assert "could not be asked" not in result.stderr, result.stderr
+
+    # ── the fifth review ───────────────────────────────────────────
+
+    @pytest.mark.parametrize("label,ignore,declare,name,should_arrive", [
+        # `:(glob)x` is pathspec magic `check-ignore` does not support, so it
+        # exits 128 — and batched over `--stdin` that aborted the WHOLE stream,
+        # which is the whole-set abort of the two previous rounds through a
+        # hazard neither symlink control covers.
+        ("magic that fatals", "*.keep", "*.keep", ":(glob)x.keep", True),
+        ("negation magic", "*.keep", "*.keep", ":!x.keep", True),
+        ("caret magic", "*.keep", "*.keep", ":^x.keep", True),
+        # A bare leading `:` is consumed as an EMPTY magic signature, so git
+        # answered about the path MINUS the colon. `:secrets.env` is untracked
+        # and NOT ignored while `secrets.env` is, so the oracle called it
+        # ignored, the AND was defeated, and a committable file was copied.
+        ("colon defeats the AND", "secrets.env", "*secrets.env",
+         ":secrets.env", False),
+        # The same confusion in the other direction: this one IS gitignored
+        # under its real name, and was dropped with no line of any kind.
+        ("colon drops a real file", ":prod.env", ":prod.env", ":prod.env", True),
+    ])
+    def test_a_PATHSPEC_metacharacter_in_a_filename(
+        self, git_repo, label, ignore, declare, name, should_arrive
+    ):
+        """The fifth review's Critical: `check-ignore --stdin` parses every
+        record as a PATHSPEC, not as a pathname.
+
+        Fixed with a `./` prefix on the way in — `--literal-pathspecs` is
+        rejected by this command outright, measured — which is the same
+        transform SPEC-114 route (c) applies to the RED gate's scope, for the
+        same reason: a path handed to git as an argument is a pathspec until you
+        make it look like a path.
+
+        Each row asserts against git's OWN view of the file, which is the only
+        thing that can arbitrate: `should_arrive` is True exactly when
+        `.gitignore` really covers the name as written.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore=f"{ignore}\n.worktrees/\n",
+            include=f"{declare}\n",
+            files={name: "K=1\n", "ordinary.txt": "o\n"},
+        )
+        # Fixture pin: git's own verdict on this exact name, so the expectation
+        # is not the author's belief about pathspec parsing.
+        ignored = subprocess.run(
+            ["git", "-C", repo, "check-ignore", "-q", "--", f"./{name}"],
+            capture_output=True).returncode == 0
+        assert ignored is should_arrive, (
+            f"{label}: the fixture does not model what it claims — git says "
+            f"ignored={ignored} for {name!r}, test expects {should_arrive}"
+        )
+
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0, result.stderr
+        wt = result.stdout.strip()
+        assert "could not be asked" not in result.stderr, (
+            f"{label}: one hostile filename aborted the whole set:\n"
+            f"{result.stderr}"
+        )
+        arrived = os.path.isfile(os.path.join(wt, name))
+        assert arrived is should_arrive, (
+            f"{label}: {name!r} arrived={arrived}, but git says it is "
+            f"{'gitignored' if should_arrive else 'NOT gitignored'}:\n"
+            f"{result.stderr}"
+        )
+        # And the worktree must still represent its branch either way.
+        status = subprocess.run(["git", "-C", wt, "status", "--porcelain"],
+                                capture_output=True, text=True, check=True)
+        assert status.stdout.strip() == "", (
+            f"{label}: the copy left the worktree dirty: {status.stdout!r}"
+        )
+
+    def test_a_declared_symlink_to_a_FIFO_does_not_hang_the_copy(self, git_repo):
+        """Finding 3, and the reason `[ -f ]` is not `[ -e ]`.
+
+        Widening that guard survived the whole class, because the only
+        non-regular file any fixture built was a dangling symlink — for which
+        `! -e` is true as well — and the directory case now leaves in the
+        pre-pass, so nothing reached the guard's actual boundary.
+
+        The reviewer demonstrated the consequence on a bare FIFO. Re-measured,
+        **git does not list one**: `ls-files -o -i` skips a FIFO entirely, so
+        that exact shape cannot reach `cp`. It does list a SYMLINK, and a
+        symlink to a FIFO is the reachable form — measured, all three of the
+        things that matter:
+
+            ls-files emits   piped.env
+            [ -f ] false   [ -e ] true   [ -L ] true
+            timeout 3 cp piped.env out  ->  rc 124   (it blocks)
+
+        And nothing on this path has a timeout. It is `/implement`'s critical
+        path via `WT="$(bash scripts/wt_setup.sh …)"`, so the weakened guard
+        hangs worktree creation forever rather than merely misreporting.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="*.env\n.worktrees/\n",
+            include="*.env\n",
+            files={"ordinary.env": "O=1\n"},
+        )
+        os.mkfifo(os.path.join(repo, "real_pipe"))
+        os.symlink(os.path.join(repo, "real_pipe"),
+                   os.path.join(repo, "pipe.env"))
+        # Fixture pins: git must actually list it, and it must be the shape
+        # that distinguishes the two guards. A bare FIFO satisfies the second
+        # but not the first, which is why this test is a symlink.
+        listed = subprocess.run(
+            ["git", "-C", repo, "ls-files", "-o", "-i", "--exclude-standard"],
+            capture_output=True, text=True, check=True).stdout.split()
+        assert "pipe.env" in listed, f"git did not list it: {listed}"
+        assert not os.path.isfile(os.path.join(repo, "pipe.env"))
+        assert os.path.exists(os.path.join(repo, "pipe.env"))
+
+        result = _run(["create", "issue/X"], repo, timeout=60)
+        assert result.returncode == 0, result.stderr
+        wt = result.stdout.strip()
+        assert os.path.isfile(os.path.join(wt, "ordinary.env")), result.stderr
+        assert not os.path.exists(os.path.join(wt, "pipe.env"))
+        assert "pipe.env" in result.stderr, (
+            f"the FIFO must name itself rather than being dropped:\n"
+            f"{result.stderr}"
+        )
+        assert "`test -f` does not see a regular file" in result.stderr
+
+    def test_a_declared_path_the_branch_has_as_a_DIRECTORY_is_not_overwritten(
+        self, git_repo
+    ):
+        """Finding 4: the destination overwrite guard was pinned only by a
+        regular file, so narrowing `[ -e ]` to `[ -f ]` survived.
+
+        The branch tracking a DIRECTORY where the root has a file is an ordinary
+        shape — a project that moved `config.env` to `config.env/` on a branch.
+        The correct verdict is "the worktree already has it (the branch tracks
+        this path)"; with the narrowed guard it degrades to a `cp` failure
+        reported as "could not copy", which names the wrong cause.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="config.env\n.worktrees/\n",
+            include="config.env\n",
+            files={"seed.txt": "seed\n"},
+        )
+        self._commit_tracked(repo, ["seed.txt"])
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-b", "feat"],
+                       check=True, capture_output=True)
+        os.makedirs(os.path.join(repo, "config.env"), exist_ok=True)
+        with open(os.path.join(repo, "config.env", "a.txt"), "w",
+                  encoding="utf-8") as h:
+            h.write("ON_BRANCH\n")
+        subprocess.run(["git", "-C", repo, "add", "-f", "config.env"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "commit", "-m", "dir on feat"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-"],
+                       check=True, capture_output=True)
+        import shutil as _shutil
+        _shutil.rmtree(os.path.join(repo, "config.env"), ignore_errors=True)
+        with open(os.path.join(repo, "config.env"), "w", encoding="utf-8") as h:
+            h.write("LOCAL_FILE\n")
+
+        result = _run(["create", "feat"], repo)
+        assert result.returncode == 0, result.stderr
+        wt = result.stdout.strip()
+        assert os.path.isdir(os.path.join(wt, "config.env")), (
+            "the branch's own directory must survive"
+        )
+        assert "the worktree already has it" in result.stderr, (
+            "the refusal must name the real cause (the branch tracks this "
+            f"path), not a copy failure:\n{result.stderr}"
+        )
+        assert "could not copy" not in result.stderr, result.stderr
+        status = subprocess.run(["git", "-C", wt, "status", "--porcelain"],
+                                capture_output=True, text=True, check=True)
+        assert status.stdout.strip() == "", status.stdout
+
+    @pytest.mark.parametrize("kind", ["directory", "dangling-symlink"])
+    def test_an_UNUSABLE_worktreeinclude_is_not_an_absent_one(
+        self, git_repo, kind
+    ):
+        """Finding 8: the entry point was the one remaining silent return.
+
+        `[ -f "$include" ] || return 0` treated "the project is not using this
+        feature" and "the project meant to declare something and the file is
+        unusable" as the same state. Absent stays silent — there is nothing to
+        report — but a directory or a dangling symlink at that name does not.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="*.env\n.worktrees/\n",
+            include="*.env\n",
+            files={"a.env": "A=1\n"},
+        )
+        include = os.path.join(repo, ".worktreeinclude")
+        os.remove(include)
+        if kind == "directory":
+            os.makedirs(include)
+        else:
+            os.symlink(os.path.join(repo, "no-such-file"), include)
+
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0, "creation must still succeed"
+        wt = result.stdout.strip()
+        assert not os.path.exists(os.path.join(wt, "a.env"))
+        assert "not a readable regular file" in result.stderr, (
+            f"an unusable include file must say so:\n{result.stderr}"
+        )
+
+    def test_NO_worktreeinclude_at_all_stays_silent(self, git_repo):
+        """The other side of finding 8's boundary: a project that does not use
+        the feature must produce no line about it, or every kit worktree in
+        every repo gains a warning. Pinned because the obvious fix for the
+        unusable case is a guard that also fires here.
+        """
+        repo = self._repo(
+            git_repo,
+            gitignore="*.env\n.worktrees/\n",
+            include="*.env\n",
+            files={"a.env": "A=1\n"},
+        )
+        os.remove(os.path.join(repo, ".worktreeinclude"))
+        result = _run(["create", "issue/X"], repo)
+        assert result.returncode == 0
+        assert "worktreeinclude" not in result.stderr, (
+            f"a project not using the feature must hear nothing:\n"
+            f"{result.stderr}"
+        )
+        assert "WARNING" not in result.stderr, result.stderr
 
     def test_an_entry_added_later_does_NOT_reach_an_existing_worktree(
         self, git_repo
