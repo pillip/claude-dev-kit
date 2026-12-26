@@ -9526,6 +9526,27 @@ provisions the environment. Every fresh worktree starts here, which means the
 first full-suite run of every new issue shows three failures that look like the
 issue broke them.
 
+**A detector for this already exists and CANNOT FIRE.**
+`tests/test_red_gate_scoping.py:953-957` opens with
+
+```python
+if "--cov" in out and "unrecognized arguments" in out:
+    pytest.fail("pytest-cov is absent from the child runner, …")
+```
+
+which is exactly AC-1's message. It never runs, because the `no_run_codes`
+branch of `verify_implement_red` prints only its two summary lines and never
+quotes the child's stderr — contrast the exit-127 route, which does, via
+`_quote_child_stderr`. So the child's `unrecognized arguments: --cov` never
+reaches `out`, the guard is skipped, and the test falls through to a plain
+`"1 passed" in out` assertion that fails with the gate's own wording instead.
+Measured: the failure is reported at line 965, not 954.
+
+That makes the fix a REPAIR of an existing detector — add
+`_quote_child_stderr(result.stderr)` to the `no_run_codes` branch — rather than
+a new one. Adding a parallel detector would leave this one dead, which is the
+class this repository forbids outright.
+
 The cost is misattribution, not a broken gate: the failure messages talk about
 coverage thresholds and refusal framing, so the natural first read is "my change
 did this". This session spent a round on exactly that shape with `NODE_OPTIONS`.
@@ -9533,10 +9554,15 @@ did this". This session spent a round on exactly that shape with `NODE_OPTIONS`.
 #### Scope
 
 **In**
+- Repair the dead detector at `tests/test_red_gate_scoping.py:953-957` by making
+  the `no_run_codes` branch of `verify_implement_red` quote the child's stderr,
+  the way the exit-127 route already does.
 - Decide whether `worktree.sh create` provisions the environment, or whether the
-  suite detects an unprovisioned one and says so. Note the create path
-  deliberately does NOT copy `.venv` (see the comment at `worktree.sh:252` — a
-  mid-size `.venv` is 5k–30k files), so copying is not the answer.
+  suite detects an unprovisioned one and says so. Note that `worktree.sh:252` — "a
+  mid-size `.venv` is 5k-30k files" — is a COST observation inside a comment
+  about the `.worktreeinclude` copy pipeline, not a decision by the create path
+  not to copy `.venv`; cite it as the cost argument it is. Copying is still not
+  the answer, for that cost.
 - Whichever is chosen, the signal must distinguish "this environment cannot run
   these tests" from "these tests fail".
 
@@ -9657,15 +9683,33 @@ issues are unaffected because the field was optional.
 - Depends-On: ISSUE-132
 
 #### Goal
-A detailed PRD can be planned into issues and a test plan without the four
-derived documents being created or overwritten, and every checkpoint downstream
-knows they are absent by design rather than missing by accident.
+A detailed PRD can be planned into issues and a test plan without
+`docs/requirements.md`, `docs/architecture.md` and `docs/data_model.md` being
+created or overwritten.
+
+**AMENDED by SPEC-134.** The original second clause — "and every checkpoint
+downstream knows they are absent by design rather than missing by accident" — is
+withdrawn. Under the chosen design NO checkpoint knows anything about the mode,
+deliberately: any local record of it is author-writable, so a gate that relaxed
+on one would be defeated by editing a line. The three skipped checkpoints keep
+their exact current meaning and a project in this mode simply never claims to
+have passed them. Amending the Goal alongside AC-4 rather than leaving it
+standing is the point: an unmet requirement left in place reads as a defect
+later.
 
 #### Scope (In/Out)
 - In: an explicit flag (name settled in the SPEC; working name `--issues-only`)
   that runs Phase 1, Phase 1.5, then `planner` and `qa-designer` in parallel with
-  the full PRD and the digest, skipping the other four subagents; never creating
-  or overwriting the four derived docs; passing them as context when they already
+  the full PRD and the digest, skipping **three** of the other four subagents;
+  never creating or overwriting **those three** derived docs.
+  **AMENDED 2026-12-27 — it was four.** `ux-designer` is NOT skipped:
+  `docs/ux_spec.md` is read by three BLOCKING gates outside `/kickoff`
+  (`uiux/context`, `mobile-uiux/context`, `desktop-uiux/context`, measured by
+  `scripts/measure_derived_doc_readers.py` over all 63 registry entries), and
+  Phase 4 step 8 of `/kickoff` ends by suggesting those very skills — so skipping
+  it would hand a mobile project, this issue's own motivating case, a pipeline
+  whose next step is guaranteed to fail. The first version measured nine
+  checkpoints chosen by hand and wrote the result up as a total; passing them as context when they already
   exist; section-style `PRD-Ref`s from the planner; mode-aware checkpoints and
   Phase 4; the mode recorded in `STATUS.md`.
 - Out: auto-detecting a "detailed" PRD; changes to `/uiux` and `/mobile-uiux`.

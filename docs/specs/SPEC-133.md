@@ -24,10 +24,15 @@ containment boundary derived from writable in-tree metadata is ATTACKER-derived
 
 ## Context
 
-**Measured 2026-12-27** against a fixture repository containing a symlink to a
-file outside it, a symlinked directory pointing outside it, a symlink to an
-in-repo file, and an untracked-but-present PNG. Eleven reference shapes, three
-candidate rules:
+**Measured 2026-12-27 on macOS/APFS (case-insensitive)** against a fixture
+repository containing a symlink to a file outside it, a symlinked directory
+pointing outside it, a symlink to an in-repo file, an untracked-but-present PNG,
+and a hardlink to a file outside it. Twelve reference shapes, three candidate
+rules. The platform is recorded because two verdicts depend on it:
+`DESIGN/HOME.PNG` resolves here and would be refused on a case-sensitive
+filesystem, and a path containing a NUL byte raises `ValueError` from `lstat`
+rather than returning a verdict — so the implementation must catch `ValueError`
+and REFUSE rather than propagate.
 
 | reference | should be allowed | textual+`resolve` | +no symlink component | +git-tracked |
 |---|---|---|---|---|
@@ -42,12 +47,16 @@ candidate rules:
 | `design/link.txt` → outside | no | no | no | no |
 | `design/elsewhere/secret.txt` → through a symlinked dir | no | no | no | no |
 | `design/missing.png` | no | no | no | no |
-| **wrong** | | **0 / 11** | **1 / 11** | **2 / 11** |
+| `design/passwd.txt` → hardlink to `/etc/passwd`, untracked | no | **yes** | no | no |
+| **wrong** | | **1 / 12** | **2 / 12** | **3 / 12** |
 
-Both stricter candidates are **strictly dominated**, and both fail in the
-direction this repository forbids outright: the no-symlink rule refuses a symlink
-to a file that *is* in the repo, and the git-tracked rule additionally refuses a
-PNG a designer just added. Neither catches anything the first rule misses.
+Neither stricter candidate is strictly dominated, which is what the first
+version of this SPEC got wrong. Both fail in the direction this repository
+forbids outright — the no-symlink rule refuses a symlink to a file that *is* in
+the repo, and the git-tracked rule additionally refuses a PNG a designer just
+added — but the git-tracked rule ALSO catches the untracked hardlink that the
+chosen rule allows. The choice is between one false pass inside a stated
+boundary and two refusals of correct work.
 
 **A second measurement changed what the rule is allowed to claim.** Running
 `resolve()` + `is_relative_to(root)` + `exists()` with the textual rejects
@@ -57,11 +66,15 @@ produce a precise message ("absolute path" rather than "outside the repository")
 and nothing more. Describing them as the security mechanism, or as
 defence-in-depth, would be the dead-guard class this repo forbids.
 
-One case does distinguish them: a repository that literally contains a file at
-`https:/example.com/a.png`. `(root / "https://example.com/a.png").resolve()`
-lands inside the root, so resolve-only would ALLOW it while the `://` textual
-check refuses it. Contrived, but it is the only reason that check is load-bearing
-rather than cosmetic, and it is the one the SPEC records.
+One case distinguishes them at all: a repository that literally contains a file
+at `https:/example.com/a.png`. `(root / "https://example.com/a.png").resolve()`
+lands inside the root, so resolve-only ALLOWS it while the `://` check refuses
+it. That is a difference in the SPELLING that reaches the agent, not in what it
+can read — measured, the same file is reachable through `**/*.png` regardless —
+so all three textual checks are DIAGNOSTICS satisfying ISSUE-133's AC-2, and
+none of them is load-bearing for containment. The first version of this SPEC
+called the `://` check load-bearing; under its own anti-dead-guard rule above,
+that overstated it.
 
 Bounding constraints:
 
@@ -86,11 +99,10 @@ Bounding constraints:
   - **Does not contain anything.** A tracked symlink — `design/link.txt` pointing
     at `/etc/passwd`, or `design/elsewhere/` pointing at a directory outside the
     repo — passes every textual test, and the sub-agent then reads through it.
-    Measured: 2 of the 11 shapes escape.
+    Measured: 3 of the 12 shapes escape (both symlinks and the hardlink).
   - Cannot tell a non-resolving entry from a resolving one, so ISSUE-133's AC-1
     (a reference that does not resolve must fail and name the path) is unmet.
-- **Trade-off**: +0 filesystem calls, but 2 of 11 measured shapes ESCAPE the
-  repository and 1 acceptance criterion is unmet.
+- **Trade-off**: +0 filesystem calls, but 3 of 12 measured shapes ESCAPE the repository and 1 acceptance criterion is unmet.
 
 ### Option B: `resolve()` + `is_relative_to(root)` + `exists()`, with the textual rejects kept as diagnostics
 
@@ -98,11 +110,13 @@ Bounding constraints:
   follows every symlink in the path. The entry is accepted only if the resolved
   real path stays inside the resolved root and exists. The textual checks run
   FIRST, and the SPEC and the code both state that they exist to name the failure
-  precisely — plus the one `://` case that is genuinely load-bearing — not to
-  contain anything. Globs expand against the root and each match goes through the
-  same rule; a glob matching zero files is an error.
+  precisely, not to contain anything — measured, none of the three changes a
+  containment verdict. Globs expand against the root and each match goes through the
+  same rule, with `is_file()` rather than `exists()` per match; a glob matching
+  zero files is an error.
 - **Pros**:
-  - **0 wrong across 11 measured shapes**, including both symlink escapes.
+  - **1 wrong across 12 measured shapes** — the only miss is the untracked
+    hardlink, stated as a residual below. Both symlink escapes are caught.
   - Accepts an untracked file and an in-repo symlink, which the stricter rules
     refuse.
   - Resolution is the same operation for a path and for a glob match, so there is
@@ -113,8 +127,7 @@ Bounding constraints:
     stated as a boundary below.
   - `resolve()` touches the filesystem for every entry, so a glob matching many
     files costs one `stat` each.
-- **Trade-off**: 0 of 11 measured shapes wrong, +1 `stat` per reference, +1
-  STATED residual (TOCTOU), 0 acceptance criteria unmet.
+- **Trade-off**: 1 of 12 measured shapes wrong (a false pass, stated), +1 `stat` per reference, +4 STATED residuals, 0 acceptance criteria unmet, 0 refusals of correct work.
 
 ### Option C: Option B plus a git-tracked requirement
 
@@ -126,26 +139,46 @@ Bounding constraints:
   - **Refuses `design/untracked.png`** — a PNG the designer just dropped in,
     which is the ordinary first state of every reference file. Measured as an
     over-refusal.
-  - Catches nothing Option B misses: both symlink escapes are already refused.
-- **Trade-off**: 2 of 11 measured shapes wrong, both OVER-refusals, +1 subprocess
-  per reference, 0 escapes additionally prevented.
+  - Also refuses `design/alias.png`, a symlink to an in-repo file.
+- **Pros (added after review, because the first version of this con was false)**:
+  - It catches **one escape Option B does not**: a HARDLINK to a file outside the
+    repository. Measured — `os.link("/etc/passwd", "design/passwd.txt")` has no
+    symlink for `resolve()` to follow, stays under the root, and `exists()` is
+    true, so Option B ALLOWS it and the sub-agent reads `/etc/passwd`. Option C
+    refuses it while it is untracked. (Once committed, both allow it — but then
+    `git diff` shows the divergence when the outside file changes.)
+- **Trade-off**: 2 of 12 measured shapes wrong, both OVER-refusals, +1 subprocess
+  per reference, **+1 escape class prevented** (untracked hardlink out).
 
 ## Decision
 
 **Chosen: Option B**
 
-The measurement decides it: Option B is 0-wrong across 11 shapes while A escapes
-on 2 and C over-refuses on 2, and neither A nor C prevents anything B does not.
-The line that tips it against C specifically is *"2 of 11 measured shapes wrong,
-both OVER-refusals … 0 escapes additionally prevented"* — paying in blocked
-legitimate work for no security gain is the trade this repository's rule forbids
-making.
+Option B is 0-wrong across the 11 shapes it was measured on while A escapes on 2
+and C over-refuses on 2. The first version of this SPEC also said C "prevents
+nothing B does not"; review falsified that, so the choice is a real trade rather
+than a free one:
 
-The second measurement is as important as the first: the textual rejects are
-**diagnostics**, with one genuinely load-bearing case (`://` against a repository
-that contains a path literally spelled like a URL). The code comment and the
-failure message must say that, because a reader who believes the `..` check is
-what stops traversal will eventually "simplify" the resolution away.
+* C prevents **one** escape class B allows — an untracked HARDLINK to a file
+  outside the repository, measured reading `/etc/passwd` through Option B.
+* C costs **two** over-refusals, both on ordinary states: a file the designer
+  has not committed yet, and a symlink to a file that IS in the repo.
+
+B is still chosen, because blocking legitimate work is the direction this
+repository's rule never licenses while a false pass is licensed inside a STATED
+boundary — and the hardlink is now stated below. The threat model matters too: an
+author who hardlinks a secret into their own branch to mislead a reviewer of that
+branch is doing something `git diff` will show the moment the content diverges,
+whereas an over-refusal stops work that is simply correct.
+
+The second measurement is as important as the first: all three textual rejects
+are **diagnostics**, and none of them changes a containment verdict. The `://`
+check does change one SPELLING (a repository containing a path literally spelled
+like a URL), but the same file is reachable through an ordinary glob, so it
+contains nothing either. The code comment and the failure message must say that,
+because a reader who believes the `..` check is what stops traversal will
+eventually "simplify" the resolution away — which is the only thing here that
+does contain.
 
 ## Trade-offs Accepted
 
@@ -155,6 +188,23 @@ what stops traversal will eventually "simplify" the resolution away.
   agent a resolved, pinned path — which is a bigger change than this issue, and
   the threat model here is an author misleading a reviewer of their own branch,
   not a remote attacker.
+- **A hardlink to a file outside the repository is accepted.** Measured: there is
+  no symlink for `resolve()` to follow, the path stays under the root, and
+  `exists()` is true. This is the one escape Option C would have prevented, and
+  it is the price of C's two over-refusals. A tracked hardlink is visible in
+  `git diff` once the outside content diverges; an untracked one is not.
+- **A gitignored file is accepted.** The rule deliberately admits untracked files
+  — that is why Option C was rejected — so `References: .env` resolves, exists,
+  and is handed to the sub-agent that writes PR bodies and review notes, without
+  appearing in any diff. Scoping this out is a decision, not an oversight: the
+  alternative is Option C's over-refusals.
+- **`exists()` is not `is_file()`, and the implementation must be.** Measured,
+  `exists()` admits a DIRECTORY (`References: design`), the repository root
+  itself (`References: .`) and `.git/config`. ISSUE-133's AC-1 says "at least one
+  existing **file** inside the repo", so the implementation uses `is_file()`
+  per path and per glob match, and excludes `.git/`. Recorded here because the
+  first version of this SPEC wrote the rule as `exists()` throughout and the
+  three shapes above were never in the table.
 - **Containment is against the repository root**, which `_repo_root()` derives by
   running `bash scripts/worktree.sh root` — in-tree, writable metadata. An author
   who can rewrite that script can move the boundary. Accepted because such an
