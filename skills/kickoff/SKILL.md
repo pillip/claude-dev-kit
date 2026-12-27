@@ -186,6 +186,17 @@ Both agents depend on requirements but NOT on each other. Run them in parallel t
 - **In `--issues-only`**: pass the full PRD and `docs/prd_digest.md`, plus ONLY those four derived docs that already exist — do not create them. Require every issue's `PRD-Ref` to be **section-style** (`<file>.md#<anchor>`) pointing into the PRD, because the PRD is the only spec this mode has: `scripts/prd_section.py` resolves them and the blocking `implement/prd-refs` checkpoint proves they resolve before `/implement` step 2b quotes them.
 - Agent produces: Issues sized 0.5d–1.5d with AC, tests, dependencies, implementation notes
 - Instruct the planner to set the `UI` field on each issue: `true` if the issue involves UI/frontend work (screens, components, styling, user-facing interactions), `false` otherwise.
+- **In `--issues-only`**, before the Task call run
+  `python3 scripts/prd_section.py --anchors <PRD>` and paste its output into
+  the prompt. Every anchor it prints resolves; one it omits is ambiguous, and
+  advertising an ambiguous anchor sends the planner into a second refusal. The
+  planner holds no `Bash` and cannot run it, and without the listing it guesses
+  slugs — a heading like ``### 9-1. `POST /api/chat` `` slugs to
+  `9-1-post-apichat`, which no writer guesses.
+  - Exit 2 means the PRD could not be read or carries no citable ATX heading
+    (it is written in setext, for example). Say which, and fall back to passing
+    the PRD alone — do NOT paste an empty listing and do not stop: this step
+    improves the planner's guesses, it does not gate the phase.
 
 **qa-designer → `docs/test_plan.md`**
 - Context to pass: PRD + `docs/prd_digest.md` + `docs/requirements.md` + `docs/ux_spec.md` + `docs/architecture.md` + `docs/data_model.md`

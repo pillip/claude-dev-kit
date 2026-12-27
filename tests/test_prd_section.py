@@ -831,3 +831,87 @@ class TestTheSetextNoteAndThematicBreaks:
         (tmp_path / "V.md").write_text(
             "# Doc\n\n## 1. One\n---\n\nx\n", encoding="utf-8")
         assert "SETEXT" not in _run("V.md#nope", str(tmp_path)).stderr
+
+
+class TestTheKickoffWiringIsReplayed:
+    """`/kickoff --issues-only` is told to run `--anchors`. The review that
+    caught this in its sibling PR found the instruction asserted only as a
+    STRING — the command was never executed, so a brief could name a flag that
+    did not exist and the test would pass. These run it.
+    """
+
+    @staticmethod
+    def _command(generated: str) -> str:
+        """The exact command the generated brief tells the agent to run."""
+        import re as _re
+        match = _re.search(r"`(python3 scripts/prd_section\.py --anchors [^`]+)`",
+                           generated)
+        assert match, "the kickoff brief names no --anchors command"
+        return match.group(1)
+
+    def test_the_brief_names_a_command_this_script_accepts(self, tmp_path):
+        import subprocess
+        import sys as _sys
+
+        from pathlib import Path  # noqa: PLC0415
+        kit_root = Path(__file__).resolve().parents[1]
+        generated = (kit_root / "skills" / "kickoff" / "SKILL.md").read_text(
+            encoding="utf-8")
+        command = self._command(generated)
+        assert command.endswith("<PRD>"), command
+
+        prd = tmp_path / "PRD.md"
+        prd.write_text("# Product\n\n## 5.4 Copy deck\n\nx\n\n"
+                       "### 9-1. `POST /api/chat`\n\ny\n", encoding="utf-8")
+        argv = command.replace("<PRD>", str(prd)).split()
+        result = subprocess.run([_sys.executable, *argv[1:]],
+                                cwd=str(kit_root), capture_output=True,
+                                text=True)
+        assert result.returncode == 0, (
+            f"the brief tells the agent to run `{command}` and it exited "
+            f"{result.returncode}: {result.stderr}")
+        assert "5-4" in result.stdout, result.stdout
+        assert "9-1" in result.stdout, result.stdout
+
+    def test_every_anchor_the_listing_prints_actually_resolves(self, tmp_path):
+        """The brief claims "every anchor it prints resolves". Replay it."""
+        import subprocess
+        import sys as _sys
+
+        from pathlib import Path  # noqa: PLC0415
+        kit_root = Path(__file__).resolve().parents[1]
+        script = kit_root / "scripts" / "prd_section.py"
+        prd = tmp_path / "PRD.md"
+        prd.write_text(
+            "# Product\n\n## 1. Scope\n\na\n\n## 5.4 Copy deck\n\nb\n\n"
+            "### 9-1. `POST /api/chat`\n\nc\n\n## 12 Rollout\n\nd\n",
+            encoding="utf-8")
+        listing = subprocess.run(
+            [_sys.executable, str(script), "--anchors", str(prd)],
+            cwd=str(tmp_path), capture_output=True, text=True)
+        assert listing.returncode == 0, listing.stderr
+        anchors = [key.strip()
+                   for line in listing.stdout.splitlines()
+                   for key in line.split("\t")[0].split(",")]
+        assert anchors, listing.stdout
+        for anchor in anchors:
+            resolved = subprocess.run(
+                [_sys.executable, str(script), f"PRD.md#{anchor}"],
+                cwd=str(tmp_path), capture_output=True, text=True)
+            assert resolved.returncode == 0, (
+                f"--anchors offered {anchor!r} and quoting it failed: "
+                f"{resolved.stderr}")
+
+    def test_the_brief_tells_the_agent_what_to_do_on_exit_2(self):
+        """A step with no stated failure path is a step that stops the phase.
+        `--anchors` exits 2 on a setext-only PRD, which is a legitimate PRD."""
+        from pathlib import Path  # noqa: PLC0415
+        kit_root = Path(__file__).resolve().parents[1]
+        generated = (kit_root / "skills" / "kickoff" / "SKILL.md").read_text(
+            encoding="utf-8")
+        start = generated.index("prd_section.py --anchors")
+        window = generated[start:start + 900]
+        assert "Exit 2" in window, (
+            "the brief does not say what exit 2 means, so the agent either "
+            "stops the phase or pastes an empty listing")
+        assert "fall back" in window and "do not stop" in window, window[:400]
