@@ -231,7 +231,16 @@ class TestTheOracleItself:
         (FIXTURE_DATA, False),
         ("", False),
         ("# appId: com.x\n", False),
-        ("  appId: com.x\n", False),
+        # Valid YAML that Maestro's own parser accepts. Rejecting these made
+        # `e2e-mobile` go from RUN on `main` to SKIP for a real project — and a
+        # skipped gate is a pass.
+        ("  appId: com.x\n", True),
+        ("appId : com.x\n", True),
+        ('"appId": com.x\n', True),
+        ("'appId': com.x\n", True),
+        # The HEADER is the document before the first `---`. An `appId:` in a
+        # second document is not a Maestro header.
+        ("- assertVisible: x\n---\nappId: com.x\n", False),
     ])
     def test_which_documents_are_flows(self, text, expected):
         assert mobile_e2e.is_flow(text) is expected
@@ -251,9 +260,16 @@ class TestTheOracleItself:
         # A longer identifier that merely starts with a command name.
         ('appId: x\n---\n- assertVisibleSoon: "Send"\n', "none"),
         ("appId: x\n---\n- assertTrueish: ${x}\n", "none"),
-        # A comment or a nested occurrence is not a top-level command.
+        # A comment is not a command.
         ("appId: x\n---\n# assertVisible is what we should add\n", "none"),
-        ("appId: x\n---\n- repeat:\n    - assertVisible: x\n", "none"),
+        # Maestro nests commands under `repeat:`, `retry:` and `when:`. A flow
+        # whose only assertion is inside one was reported as "built only from
+        # navigation commands" — advice to add what was already there. The
+        # column-0 anchor was over-correction for a CI-workflow yaml, which
+        # `is_flow` already rejects for having no `appId:` header.
+        ("appId: x\n---\n- repeat:\n    - assertVisible: x\n", "asserts"),
+        ("appId: x\n---\n- retry:\n    commands:\n"
+         "      - assertTrue: ${x}\n", "asserts"),
     ])
     def test_the_assertion_state(self, text, expected):
         assert mobile_e2e.assertion_state(text) == expected
@@ -268,7 +284,23 @@ class TestTheOracleItself:
 
     @pytest.mark.parametrize("word", ["scroll", "swipe", "back", "repeat",
                                       "travel"])
-    def test_a_plain_command_word_survives_stripping(self, word):
+    def test_a_plain_command_IN_THE_FLOW_survives_stripping(self, word):
+        """At COMMAND position, which is the only place the strip fires.
+
+        The plain-prose version of this test could not see the camelCase
+        filter: `strip_commands` is anchored on `- `, so a bare word in a
+        sentence was never a candidate. A flow that scrolls is legitimate
+        evidence for an AC about scrolling, and stripping its own command took
+        that away.
+        """
+        line = f"- {word}"
+        assert mobile_e2e.strip_commands(line) == line, (
+            f"the flow's own `{line}` command was stripped, so an AC about "
+            f"{word} loses the evidence the flow provides")
+
+    @pytest.mark.parametrize("word", ["scroll", "swipe", "back", "repeat",
+                                      "travel"])
+    def test_a_plain_command_word_in_prose_survives_stripping(self, word):
         """Only camelCase compounds contain a word they do not mean.
 
         `assertVisible` contains `visible`; `scroll` IS scroll. Stripping the
@@ -348,6 +380,47 @@ class TestTheOracleItself:
                          "apps/mobile/e2e/login.yaml",
                          "packages/app/.maestro/smoke.yml"}, sorted(under)
 
+    def test_a_symlink_loop_does_not_crash_or_count(self, tmp_path):
+        """`Path.resolve()` raises **RuntimeError** for a loop on Python 3.12
+        and returns the path on 3.13 — measured on both. Catching only
+        `OSError`/`ValueError` let that propagate out of a BLOCKING
+        checkpoint, so `tests-written` crashed on 3.12 for a tree 3.13 merely
+        reports as unreadable: a verdict that differs by interpreter.
+
+        What must hold on every version is that the loop never counts as
+        asserting evidence. Whether it is excluded (3.12) or surfaces as
+        `unreadable` (3.13) is the interpreter's business, and both answers
+        refuse.
+        """
+        root = tmp_path / "proj"
+        (root / "e2e").mkdir(parents=True)
+        (root / "e2e" / "a.yaml").symlink_to(root / "e2e" / "b.yaml")
+        (root / "e2e" / "b.yaml").symlink_to(root / "e2e" / "a.yaml")
+        among = mobile_e2e.flows_among(["e2e/a.yaml"], root)
+        under = mobile_e2e.flows_under(root)
+        assert all(mobile_e2e.read_flow(root / f)[0] == "unreadable"
+                   for f in among), among
+        assert all(mobile_e2e.read_flow(f)[0] == "unreadable"
+                   for f in under), under
+
+    @pytest.mark.parametrize("raised", [OSError, ValueError, RuntimeError])
+    def test_containment_fails_closed_on_every_resolve_failure(self, tmp_path,
+                                                               raised):
+        """`RuntimeError` is not padding, and this pins it on EVERY runtime.
+
+        `Path.resolve()` raises `RuntimeError` for a symlink loop on Python
+        3.12 and returns the path on 3.13 — measured on both — so a fixture
+        that builds a real loop can only exercise the catch on the interpreter
+        CI happens to run. Patching the call pins the property itself: every
+        failure to resolve fails CLOSED.
+        """
+        with patch.object(Path, "resolve", side_effect=raised("x")):
+            assert mobile_e2e._within(tmp_path, "e2e/chat.yaml") is False
+
+    def test_containment_fails_closed_on_a_nul_byte(self, tmp_path):
+        """`ValueError` is reachable without patching: `lstat` raises it."""
+        assert mobile_e2e._within(tmp_path, "e2e/\x00bad.yaml") is False
+
     def test_flow_roots_names_the_directories_the_runner_must_test(self,
                                                                    tmp_path):
         assert mobile_e2e.flow_roots(
@@ -358,6 +431,16 @@ class TestTheOracleItself:
             [".maestro", "e2e"]
         assert mobile_e2e.flow_roots(
             _tree(tmp_path / "c", {"e2e/config.yaml": MAESTRO_CONFIG})) == []
+        # NESTED. `split("/")[0]` returned `src`, so `maestro test src` would
+        # have been handed a directory full of application code. A fixture of
+        # top-level directories cannot see that — there the first segment and
+        # the flow directory are the same string.
+        assert mobile_e2e.flow_roots(
+            _tree(tmp_path / "d", {"src/e2e/a.yaml": FLOW})) == ["src/e2e"]
+        assert mobile_e2e.flow_roots(
+            _tree(tmp_path / "e", {"apps/mobile/e2e/a.yaml": FLOW,
+                                   "packages/x/.maestro/b.yml": FLOW})) == \
+            ["apps/mobile/e2e", "packages/x/.maestro"]
 
 
 class TestWhatTestsWrittenAccepts:
@@ -400,6 +483,98 @@ class TestWhatTestsWrittenAccepts:
             f"{'PASS' if passed else 'FAIL'}, expected "
             f"{'PASS' if should_pass else 'FAIL'}\n{result.stdout}"
             f"{result.stderr}")
+
+    #: (label, branch files, UI, platform). Each of these has NO asserting
+    #: evidence, so each must FAIL — the unlock and the credit must use one
+    #: set. Guarding the unlock on `flows` (every state) while everything
+    #: downstream counted `asserting` printed
+    #: `PASS: 0 test file(s) with real assertions:` two lines below its own
+    #: "was not counted" note, on a blocking gate. Measured on a `UI: false`,
+    #: `Platform: mobile` issue — which is what ISSUE-146 itself is.
+    ZERO_EVIDENCE = [
+        ("a launch-only flow on a UI: false issue",
+         {"e2e/open.yaml": FLOW_LAUNCH_ONLY}, "false", "mobile"),
+        ("a launch-only flow on a UI: true issue",
+         {"e2e/open.yaml": FLOW_LAUNCH_ONLY}, "true", "mobile"),
+        ("a block-scalar flow alone",
+         {"e2e/open.yaml": FLOW_BLOCK_SCALAR}, "false", "mobile"),
+        ("an appId-only flow",
+         {"e2e/open.yaml": "appId: com.example.app\n"}, "false", "mobile"),
+    ]
+
+    @pytest.mark.parametrize("label,files,ui,platform", ZERO_EVIDENCE)
+    def test_it_never_passes_on_zero_counted_evidence(self, tmp_path, label,
+                                                      files, ui, platform):
+        root, _ = _project(tmp_path, files, ui=ui, platform=platform)
+        result = _tests_written(root)
+        assert result.returncode != 0, (
+            f"{label} PASSED with nothing counted:\n{result.stdout}")
+        assert "PASS: 0 test file(s)" not in result.stdout, (
+            f"a blocking gate printed a pass over an empty set:\n"
+            f"{result.stdout}")
+        assert "no assertion" in result.stdout, result.stdout
+
+    def test_an_unreadable_flow_alone_also_fails_with_its_own_cause(self,
+                                                                    tmp_path):
+        root, wt = _project(tmp_path, {"e2e/open.yaml": FLOW}, ui="false")
+        target = wt / "e2e" / "open.yaml"
+        target.chmod(0o000)
+        try:
+            result = _tests_written(root)
+        finally:
+            target.chmod(stat.S_IRUSR | stat.S_IWUSR)
+        assert result.returncode != 0, result.stdout
+        assert "could not be read" in result.stdout, result.stdout
+        assert "PASS: 0 test file(s)" not in result.stdout, result.stdout
+
+    @pytest.mark.parametrize("relative", ["e2e/chat.yaml",
+                                          ".maestro/chat.yaml"])
+    def test_a_symlink_out_of_the_tree_is_not_this_projects_flow(
+            self, tmp_path, relative):
+        """`is_excluded` is lexical and `read_flow` follows symlinks, so a link
+        to a file OUTSIDE the repository satisfied the blocking UI gate with
+        content that is in no other checkout and that `maestro test e2e` would
+        not find in CI. A link into `node_modules/` reaches the same place the
+        exclusion exists to block."""
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "real.yaml").write_text(FLOW, encoding="utf-8")
+        # A real test file too, so the branch has SOMETHING to commit and the
+        # refusal below is about the symlink rather than about an empty delta.
+        root, wt = _project(tmp_path, {"src/chat.test.ts": DETOX_TS},
+                            ui="true")
+        target = wt / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(outside / "real.yaml")
+        subprocess.run(["git", "add", "-A"], cwd=str(wt), check=True,
+                       capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "link"], cwd=str(wt),
+                       check=True, capture_output=True)
+        result = _tests_written(root)
+        assert result.returncode != 0, (
+            f"a flow outside the repository satisfied the blocking gate:\n"
+            f"{result.stdout}")
+        assert mobile_e2e.flows_among([relative], wt) == []
+        assert mobile_e2e.flows_under(wt) == []
+
+    def test_a_flows_string_argument_survives_stripping(self, tmp_path):
+        """Unanchored, the strip removed command names from the flow's own
+        STRING ARGUMENTS: `- tapOn: "Go back to the message list"` became
+        `-  : "Go   to the message list"`, and an AC about tapping the back
+        control then had no coverage from the flow that taps it."""
+        flow = ('appId: com.example.app\n---\n'
+                '- tapOn: "Go back to the message list"\n'
+                '- assertVisible: "the message list"\n')
+        assert "Go back to the message list" in \
+            mobile_e2e.strip_commands(flow)
+        root, _ = _project(
+            tmp_path, {"e2e/chat.yaml": flow},
+            acs=["Given the chat, when the user taps back, then the message "
+                 "list appears",
+                 "Given the chat, when it settles, then the message list "
+                 "renders"])
+        assert _tests_written(root).returncode == 0, (
+            "a flow whose own text covers the AC was reported as uncovered")
 
     def test_a_passing_flow_is_listed_under_e2e(self, tmp_path):
         root, _ = _project(tmp_path, {"e2e/chat.yaml": FLOW})
@@ -623,15 +798,29 @@ class TestTheGateOffCase:
     #: non-affirmative value to False, so an empty cell, `maybe`, or a stray
     #: row from an unrelated table relaxed a BLOCKING checkpoint while the
     #: WARN asserted the project had disabled it.
+    #: (label, the Enabled cell as written, expected exit). The rule is
+    #: FOLLOW THE RUNNER: `read_gate_config` is the parse
+    #: `run_applicable_gates` itself uses, so whatever it calls disabled is
+    #: what will not run — and demanding an artefact nothing will execute is
+    #: the block Option B exists to remove. Keying on a second, WIDER
+    #: yes-vocabulary put the two into disagreement: measured,
+    #: `| e2e-mobile | on | no |` made the runner skip the gate while the
+    #: checkpoint BLOCKED, with no WARN because `on` was on the checkpoint's
+    #: recognised-yes list and not the runner's.
     ENABLED_CELLS = [
         ("explicit no", "no", 0),
         ("explicit false", "false", 0),
         ("explicit off", "off", 0),
-        ("empty", "", 1),
-        ("garbage", "maybe", 1),
-        ("TBD", "TBD", 1),
         ("explicit yes", "yes", 1),
         ("explicit true", "true", 1),
+        ("1", "1", 1),
+        # Everything else is DISABLED to the runner, so the requirement is
+        # relaxed — and said so, because `[yes/no]` left unfilled reads as off.
+        ("empty", "", 0),
+        ("garbage", "maybe", 0),
+        ("TBD", "TBD", 0),
+        ("on — a yes to a human, a no to read_gate_config", "on", 0),
+        ("enabled — likewise", "enabled", 0),
     ]
 
     @pytest.mark.parametrize("label,cell,expected", ENABLED_CELLS)
@@ -646,15 +835,18 @@ class TestTheGateOffCase:
             f"Enabled={cell!r} ({label}) -> exit {result.returncode}, "
             f"expected {expected}:\n{result.stdout}")
 
-    def test_an_unrecognised_cell_says_so(self, tmp_path):
-        """Failing closed SILENTLY is how the stray row went unnoticed."""
+    @pytest.mark.parametrize("cell", ["", "maybe", "TBD", "on", "enabled"])
+    def test_an_unrecognised_cell_says_which_you_meant(self, tmp_path, cell):
+        """Relaxing SILENTLY on a value nobody wrote as a negative is how
+        `[yes/no]` left unfilled would turn a gate off without anyone
+        noticing."""
         plan = GATE_OFF.replace("| e2e-mobile | no | no |",
-                                "| e2e-mobile | maybe | no |")
+                                f"| e2e-mobile | {cell} | no |")
         root, _ = _project(tmp_path, {"src/chat.test.ts": DETOX_TS},
                            test_plan=plan)
         out = _tests_written(root).stdout
-        assert "neither an explicit yes nor an explicit no" in out, out
-        assert "Write `no` to disable it" in out, out
+        assert "reads as DISABLED" in out, out
+        assert "Write `yes` or `no` to say which you meant" in out, out
 
     def test_a_disabled_gate_warns_instead_of_blocking(self, tmp_path):
         root, _ = _project(tmp_path, {"src/chat.test.ts": DETOX_TS},
@@ -732,6 +924,72 @@ class TestTheGateOffCase:
         assert verify_checkpoint._e2e_gate_disabled("ios", tmp_path) is None
 
 
+class TestThePlatformField:
+    def test_it_defaults_to_web_when_absent(self, tmp_path):
+        """The conservative default. 142 of this repository's 147 issues carry
+        the field explicitly (141 of them `web`); the 5 that do not are non-UI
+        platform work, so a `mobile` default would relax them silently."""
+        verify_checkpoint = _load("verify_checkpoint")
+        (tmp_path / "issues.md").write_text(
+            "### ISSUE-001: x\n- UI: true\n- Priority: P1\n",
+            encoding="utf-8")
+        with patch.object(verify_checkpoint, "_repo_root",
+                          return_value=tmp_path):
+            assert verify_checkpoint._issue_platform("ISSUE-001") == "web"
+
+    @pytest.mark.parametrize("written,expected", [
+        ("mobile", "mobile"), ("Mobile", "mobile"), ("  MOBILE  ", "mobile"),
+        ("mobile (React Native/Expo)", "mobile"), ("`mobile`", "mobile"),
+        ("web", "web"), ("desktop", "desktop"),
+        ("mobile, web", "mobile"), ("", "web"),
+    ])
+    def test_it_is_read_as_its_first_token(self, tmp_path, written, expected):
+        verify_checkpoint = _load("verify_checkpoint")
+        (tmp_path / "issues.md").write_text(
+            f"### ISSUE-001: x\n- UI: true\n- Platform: {written}\n",
+            encoding="utf-8")
+        with patch.object(verify_checkpoint, "_repo_root",
+                          return_value=tmp_path):
+            assert verify_checkpoint._issue_platform("ISSUE-001") == expected
+
+
+class TestTheKitsOwnTemplateDoesNotDisableTheGates:
+    """`templates/test_plan.md` shipped `[yes/no]` for five gates.
+
+    `read_gate_config` reads anything that is not an explicit yes as DISABLED,
+    so every project that copied the template and did not fill it in had
+    `integration`, `e2e-web`, `e2e-mobile`, `api` and `load` turned off — and
+    after ISSUE-146 the checkpoint follows that parse, so it also relaxed the
+    e2e requirement and printed the "which did you mean" WARN on a fresh
+    project. A template that ships a control in the off position is worse than
+    one that ships no control.
+    """
+
+    def test_no_enabled_cell_is_an_unfilled_placeholder(self):
+        import re as _re  # noqa: PLC0415
+
+        text = (KIT_ROOT / "templates" / "test_plan.md").read_text(
+            encoding="utf-8")
+        section = text.split("### Gate Overrides", 1)
+        assert len(section) == 2, "the Gate Overrides table moved"
+        rows = [line for line in section[1].splitlines()
+                if line.startswith("|") and not _re.match(r"^\|[-| ]+\|$",
+                                                          line)]
+        verify_gates = _load("verify_gates")
+        for row in rows[1:]:
+            cells = [c.strip() for c in row.split("|")]
+            gate, enabled = cells[1], cells[2]
+            if gate.lower() in ("gate", ""):
+                continue
+            assert enabled.lower() in ("yes", "true", "1"), (
+                f"`{gate}` ships Enabled={enabled!r}, which "
+                f"`read_gate_config` reads as DISABLED — the template would "
+                f"turn the gate off in every project that copies it")
+            assert gate in verify_gates.GATE_REGISTRY, (
+                f"the template names `{gate}`, which is not a gate — a row "
+                f"for a gate the kit does not have configures nothing")
+
+
 class TestThePlatformsWithNoGate:
     """`GATE_REGISTRY` has `e2e-web` and `e2e-mobile`. There is no
     `e2e-desktop`, so a desktop UI issue was blocked on an artefact ZERO gates
@@ -745,7 +1003,16 @@ class TestThePlatformsWithNoGate:
         assert result.returncode == 0, (
             f"a desktop UI issue was blocked on an e2e artefact no gate "
             f"executes:\n{result.stdout}")
-        assert "no e2e gate exists" in result.stdout, result.stdout
+        assert "no e2e gate for `Platform: desktop` at all" \
+            in result.stdout, result.stdout
+        assert "is disabled in docs/test_plan.md" not in result.stdout, (
+            f"the desktop path asserts a file said something it did not — the "
+            f"first version returned the SENTENCE 'no e2e gate exists for "
+            f"Platform: desktop' into the slot the caller interpolates as a "
+            f"gate name: {result.stdout}")
+        assert "re-enable" not in result.stdout, (
+            f"'re-enable `no e2e gate exists …`' is unactionable: "
+            f"{result.stdout}")
 
     def test_the_relabel_advice_is_gone_because_it_was_wrong(self, tmp_path):
         """A desktop issue whose only change is a Maestro flow still FAILS —
@@ -762,14 +1029,21 @@ class TestThePlatformsWithNoGate:
                            platform="desktop")
         result = _tests_written(root)
         assert result.returncode != 0, result.stdout
-        assert "Set that field if it should" not in result.stdout, (
-            f"the engine still advises relabelling the platform: "
-            f"{result.stdout}")
+        # SHAPE, not one wording. The advice was removed from one site and
+        # survived at another with different words, which a substring check
+        # misses. What must never appear is an instruction to SET the field.
+        import re as _re  # noqa: PLC0415
+        advice = _re.search(
+            r"(?i)\b(set|change|switch|use)\b[^\n]{0,40}`?Platform",
+            result.stdout)
+        assert advice is None, (
+            f"the engine advises relabelling the platform "
+            f"({advice.group(0)!r}): {result.stdout}")
         assert "Platform: desktop" in result.stdout, (
             f"the refusal must still say which platform it read: "
             f"{result.stdout}")
 
-    def test_relabelling_the_platform_no_longer_rescues_that_branch(
+    def test_relabelling_the_platform_DOES_rescue_that_branch(
             self, tmp_path):
         """Replay the deleted advice. Even if an author tries it, the flow is
         the only change — so `tests-written` now has to judge it as a mobile
@@ -781,6 +1055,33 @@ class TestThePlatformsWithNoGate:
         assert _tests_written(root).returncode == 0, (
             "relabelled to mobile the branch passes — which is exactly what "
             "made the old advice an instruction to mislabel")
+
+    def test_a_web_ui_issue_with_other_tests_gets_no_relabel_advice(self,
+                                                                   tmp_path):
+        """The RIGHT WINDOW for the surviving advice.
+
+        `test_the_relabel_advice_is_gone_because_it_was_wrong` uses
+        `Platform: desktop` with only a flow, which falls into the
+        no-test-files branch and never reaches the e2e-evidence branch where
+        the second copy of the advice lived. This fixture has a real unit test,
+        so `all_test_files` is non-empty and the refusal comes from the branch
+        that actually carried it.
+        """
+        root, _ = _project(tmp_path, {"src/chat.test.ts": DETOX_TS,
+                                      "e2e/chat.yaml": FLOW},
+                           platform="web")
+        result = _tests_written(root)
+        assert result.returncode != 0, result.stdout
+        import re as _re  # noqa: PLC0415
+        advice = _re.search(
+            r"(?i)\b(set|change|switch|use)\b[^\n]{0,40}`?Platform",
+            result.stdout)
+        assert advice is None, (
+            f"the engine advises relabelling the platform "
+            f"({advice.group(0)!r}): {result.stdout}")
+        assert "`Platform: web`" in result.stdout, (
+            f"the refusal must still name the platform it read: "
+            f"{result.stdout}")
 
     def test_there_really_is_no_e2e_desktop_gate(self):
         verify_gates = _load("verify_gates")

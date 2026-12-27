@@ -70,10 +70,23 @@ _FLOW_DIR_RE = re.compile(
 #: a flow, and calling it one would hand the gate the wrong runner.
 FLOW_SUFFIXES: tuple[str, ...] = (".yaml", ".yml")
 
-#: Maestro requires `appId:` in every flow. A YAML document under `e2e/` without
-#: it is a fixture, a config, a compose file or a CI workflow — not something
-#: `maestro test` can run.
-_APP_ID_RE = re.compile(r"^appId:\s*\S", re.M)
+#: Maestro requires `appId:` in every flow's HEADER — the document before the
+#: first `---`. A YAML document under `e2e/` without it is a fixture, a config,
+#: a compose file or a CI workflow, not something `maestro test` can run.
+#:
+#: The spelling is YAML's, not one fixed form. `appId : com.x` and
+#: `"appId": com.x` are valid YAML that Maestro's own parser accepts, and the
+#: first version of this pattern rejected both — measured, `e2e-mobile` went
+#: from RUN on `main` to SKIP for a real project written that way, and a
+#: skipped gate is a pass. Up to three leading spaces, optional quotes, and
+#: space before the colon are all allowed.
+_APP_ID_RE = re.compile(
+    r"""^[ ]{0,3}(?P<q>["']?)appId(?P=q)[ \t]*:[ \t]*\S""", re.M)
+
+#: Everything before the first `---` line. Searching the whole file let an
+#: `appId:` in a SECOND document pass as a header, which Maestro does not
+#: accept.
+_DOC_SEPARATOR_RE = re.compile(r"^---[ \t]*$", re.M)
 
 #: Maestro commands that make an observable claim. A flow built only from
 #: navigation commands (`launchApp`, `tapOn`, `inputText`, `scroll`) asserts
@@ -87,6 +100,8 @@ ASSERTION_COMMANDS: tuple[str, ...] = (
     "assertVisible",
     "assertNotVisible",
     "assertTrue",
+    "assertNoDefectsInScreenshot",
+    "assertWithAI",
     "extendedWaitUntil",
 )
 
@@ -98,17 +113,25 @@ DELEGATION_COMMANDS: tuple[str, ...] = ("runFlow", "runScript")
 
 
 def _command_re(commands: tuple[str, ...]) -> re.Pattern[str]:
-    """A command at the TOP level of the flow's command list.
+    """A command ITEM anywhere in the flow — a `- ` at any indentation.
 
-    The dash is anchored at column 0. A deeper-indented occurrence is either a
-    block-scalar continuation (`- inputText: |` followed by indented text that
-    merely contains the word) or a line in some other YAML document whose
-    commands are nested under a key — measured, an `e2e/ci.yaml` shaped like a
-    GitHub Actions workflow and containing `      - assertVisible: x` passed
-    the first version of this rule with no flow in the project at all.
+    The dash is what matters, not the column. Maestro nests commands under
+    `repeat:`, `retry:` and `when:`, so a flow whose only assertion is inside
+    one of those blocks was reported as "built only from navigation commands
+    (launchApp, tapOn, inputText, scroll)" — advice to add an assertion that was
+    already there, the same wrong-cause class the `unreadable` state exists to
+    avoid.
+
+    Anchoring at column 0 was over-correction for an `e2e/ci.yaml` shaped like a
+    GitHub Actions workflow whose `      - assertVisible: x` passed. That case
+    is already closed by `is_flow`: a CI workflow declares no `appId:` header,
+    so it is not a flow and never reaches here. What the dash still excludes is
+    a block-scalar continuation (`- inputText: |` followed by indented text that
+    merely contains the word), because those lines carry no `- `.
     """
     return re.compile(
-        r"^-\s*(?:" + "|".join(re.escape(c) for c in commands) + r")\b",
+        r"^[ \t]*-[ \t]*(?:" + "|".join(re.escape(c) for c in commands)
+        + r")\b",
         re.M,
     )
 
@@ -125,6 +148,9 @@ ALL_COMMANDS: tuple[str, ...] = ASSERTION_COMMANDS + DELEGATION_COMMANDS + (
     "clearState", "stopApp", "takeScreenshot", "repeat", "waitForAnimationToEnd",
     "copyTextFrom", "eraseText", "hideKeyboard", "openLink", "pressKey",
     "setLocation", "travel", "evalScript", "startRecording", "stopRecording",
+    "doubleTapOn", "longPressOn", "inputRandomText", "inputRandomEmail",
+    "inputRandomNumber", "inputRandomPersonName", "killApp", "addMedia",
+    "retry", "scrollUntilVisible", "waitForAnimationToEnd",
 )
 
 #: Only the camelCase COMPOUNDS are stripped. `assertVisible` contains
@@ -137,8 +163,16 @@ ALL_COMMANDS: tuple[str, ...] = ASSERTION_COMMANDS + DELEGATION_COMMANDS + (
 _STRIPPED_COMMANDS: tuple[str, ...] = tuple(
     c for c in ALL_COMMANDS if re.search(r"[a-z][A-Z]", c))
 
+#: At command position only. Unanchored, this removed command names from the
+#: flow's own STRING ARGUMENTS: measured,
+#: `- tapOn: "Go back to the message list"` became `-  : "Go   to the message
+#: list"`, and an AC about tapping the back control then had no coverage from
+#: the flow that taps it. The flow's content is the only real evidence it
+#: carries, which is exactly what this function's own test says it must not eat.
 _ALL_COMMANDS_RE = re.compile(
-    r"\b(?:" + "|".join(re.escape(c) for c in _STRIPPED_COMMANDS) + r")\b")
+    r"^(?P<lead>[ \t]*-[ \t]*)(?:"
+    + "|".join(re.escape(c) for c in _STRIPPED_COMMANDS) + r")\b",
+    re.M)
 
 
 def is_excluded(path: str) -> bool:
@@ -161,8 +195,10 @@ def is_flow_path(path: str) -> bool:
 
 
 def is_flow(text: str) -> bool:
-    """Whether the document declares `appId:`, as Maestro requires of a flow."""
-    return bool(_APP_ID_RE.search(text))
+    """Whether the document's HEADER declares `appId:`, as Maestro requires."""
+    separator = _DOC_SEPARATOR_RE.search(text)
+    head = text[: separator.start()] if separator else text
+    return bool(_APP_ID_RE.search(head))
 
 
 def assertion_state(text: str) -> str:
@@ -202,7 +238,7 @@ def strip_commands(text: str) -> str:
     Only camelCase compounds go — see `_STRIPPED_COMMANDS`. Stripping the single
     lowercase commands was an over-fire: those ARE the English words they name.
     """
-    return _ALL_COMMANDS_RE.sub(" ", text)
+    return _ALL_COMMANDS_RE.sub(lambda m: m.group("lead"), text)
 
 
 def read_flow(path: Path) -> tuple[str, str]:
@@ -225,6 +261,29 @@ def read_flow(path: Path) -> tuple[str, str]:
     return assertion_state(text), text
 
 
+def _within(project_root: Path, relative: str) -> bool:
+    """Whether `relative` resolves to a file INSIDE the project.
+
+    `is_excluded` is lexical and `read_flow` follows symlinks, so
+    `e2e/chat.yaml` pointing at a file outside the repository satisfied the
+    blocking UI gate with content that is in no other checkout and that
+    `maestro test e2e` would not find in CI. A symlink into `node_modules/`
+    reaches the same place the exclusion exists to block.
+    """
+    try:
+        target = (project_root / relative).resolve()
+        return target.is_relative_to(project_root.resolve())
+    except (OSError, ValueError, RuntimeError):
+        # `RuntimeError` is not defensive padding: `Path.resolve()` raises it
+        # for a symlink LOOP on Python 3.12 and returns the path on 3.13
+        # (measured on both). Catching only `OSError`/`ValueError` let that
+        # propagate out of a BLOCKING checkpoint, so `tests-written` crashed on
+        # 3.12 for a tree 3.13 merely reports as unreadable — a verdict that
+        # differs by interpreter, which this project forbids. `ValueError` is
+        # reachable too: a path carrying a NUL byte raises it from `lstat`.
+        return False
+
+
 def flows_among(paths, project_root: Path) -> list[str]:
     """The repo-relative paths in `paths` that are Maestro flows.
 
@@ -236,6 +295,8 @@ def flows_among(paths, project_root: Path) -> list[str]:
     for raw in paths:
         candidate = str(raw)
         if not is_flow_path(candidate):
+            continue
+        if not _within(project_root, candidate):
             continue
         state, _ = read_flow(project_root / candidate)
         if state != "not-a-flow":
@@ -267,7 +328,10 @@ def flows_under(project_path: Path) -> list[Path]:
         relative_dir = here.relative_to(project_path)
         dirnames[:] = [d for d in dirnames if d not in EXCLUDED_PARTS]
         for name in filenames:
-            if not is_flow_path(str(relative_dir / name)):
+            relative = str(relative_dir / name)
+            if not is_flow_path(relative):
+                continue
+            if not _within(project_path, relative):
                 continue
             state, _ = read_flow(here / name)
             if state != "not-a-flow":
@@ -283,6 +347,15 @@ def flow_roots(project_path: Path) -> list[str]:
     SKIP into a blocking FAIL — the runner was told to test a directory that
     does not exist, in a layout the kit's own failure message recommends.
     """
-    roots = {str(flow.relative_to(project_path)).split("/")[0]
-             for flow in flows_under(project_path)}
+    roots = set()
+    for flow in flows_under(project_path):
+        parts = flow.relative_to(project_path).parts
+        # The flow DIRECTORY, not the first path segment. `split("/")[0]`
+        # returned `src` for `src/e2e/a.yaml`, so `maestro test src` would have
+        # been handed a directory full of application code. Unreachable while
+        # the walk missed nested trees; live the moment it stopped.
+        for index, part in enumerate(parts):
+            if part in FLOW_DIRS:
+                roots.add("/".join(parts[: index + 1]))
+                break
     return sorted(roots)

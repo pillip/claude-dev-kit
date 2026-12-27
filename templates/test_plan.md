@@ -101,11 +101,11 @@
 | Gate | Enabled | Blocking | Notes |
 |------|---------|----------|-------|
 | unit | yes | yes | Always enabled |
-| integration | [yes/no] | yes | |
-| e2e-web | [yes/no] | yes | |
-| e2e-mobile | [yes/no] | no | |
-| api | [yes/no] | yes | |
-| load | [yes/no] | no | Non-blocking by default |
+| integration | yes | yes | |
+| e2e-web | yes | yes | |
+| e2e-mobile | yes | no | |
+| api | yes | yes | |
+| load | yes | no | Non-blocking by default |
 
 ## Release Checklist (Smoke)
 - [ ] [Critical path 1 — one sentence]

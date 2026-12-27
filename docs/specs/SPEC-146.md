@@ -58,7 +58,7 @@ has to end.
   as a side effect. Relaxing a shared contract for a new caller must be a
   decision, not a side effect — it is called out in Open Questions below.
 - **`verify_checkpoint.py` reads neither of the two fields this decision needs.**
-  Measured: `'Platform' in source` is `False`, and it never calls
+  Measured on `main`: `'Platform' in source` is `False`, and it never calls
   `read_gate_config` nor mentions `Gate Overrides`. So *any* platform-aware or
   gate-aware rule here is new input, not a new branch over input it already has.
 - **`verify_implement_tests_written` has 8 conditionals today.** Every option
@@ -70,7 +70,12 @@ has to end.
   the SPEC says so rather than inventing a figure.
 - `Platform: mobile` is already in `templates/issues.md` and is now emitted by
   the planner (ISSUE-145), so the field this decision keys on will be present
-  on new issues. It will be **absent** on the 147 existing ones.
+  on new issues. **Correction, measured after the first review:** it is also
+  present on nearly all existing ones — of 147 `### ISSUE-` blocks, 142 carry
+  `- Platform:` (141 `web`, 1 `mobile`), and only 5 lack it. The conclusion the
+  `web` default rests on survives and is in fact stronger: those 141 say `web`
+  explicitly, so the default changes nothing for them. The original claim that
+  the field was absent was wrong.
 
 ## Options
 
@@ -201,9 +206,11 @@ depends on can be measured. That measurement is named in Open Questions.
 - `verify_checkpoint.py` gains a dependency on `verify_gates.py`. Accepted over
   a second Gate Overrides parser: two parsers of one table is the drift this
   issue exists to fix, one module up.
-- The 147 existing issues carry no `Platform` field. A `UI: true` issue with no
-  `Platform` is treated as **web**, i.e. the current rule, so this change cannot
-  relax anything retroactively. That is deliberately the conservative default.
+- A `UI: true` issue with no `Platform` is treated as **web**, i.e. the current
+  rule, so this change cannot relax anything retroactively. That is deliberately
+  the conservative default. (Measured after the first review: 142 of 147
+  existing issues DO carry the field — 141 of them `web` — so the default
+  applies to 5 issues, all of them non-UI platform work.)
 - A Maestro flow's assertion check is a **command-name** check
   (`assertVisible`, `assertNotVisible`, `assertTrue`, `extendedWaitUntil`), not
   semantic validation. A flow asserting something always true passes, exactly as

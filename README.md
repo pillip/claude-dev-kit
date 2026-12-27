@@ -642,9 +642,11 @@ definition of "a Maestro flow":
 
 - A flow is a `*.yaml` / `*.yml` under an `e2e/` or `.maestro/` directory
   **anywhere in the project** — including a monorepo's `apps/mobile/e2e/` —
-  **that declares `appId:`** as Maestro requires, and **not** under
-  `node_modules/`, `vendor/`, `.venv/`, `dist/` or another non-project
-  directory. The content check is what keeps `.maestro/config.yaml`,
+  whose **header declares `appId:`** as Maestro requires (the document before
+  the first `---`; `appId : x` and `"appId": x` count, a comment does not), and
+  **not** under `node_modules/`, `vendor/`, `.venv/`, `dist/` or another
+  non-project directory, and **not** a symlink pointing outside the
+  repository. The content check is what keeps `.maestro/config.yaml`,
   `e2e/fixtures/*.yaml`, `e2e/docker-compose.yaml` and a CI workflow out; the
   exclusion is what stops a dependency's own flow from satisfying the
   checkpoint. `_detect_mobile_framework` previously globbed `e2e/*.yaml` at the
@@ -659,7 +661,8 @@ definition of "a Maestro flow":
   exactly as `expect(true).toBe(true)` does in TypeScript today (ISSUE-149).
 - A flow that only `runFlow:`s into a subflow counts: its assertions live in
   a file that may already be on the base branch, which this checkpoint cannot
-  see.
+  see. An assertion nested under `repeat:`, `retry:` or `when:` counts too — any
+  `- assertVisible:` command item does, at any indentation.
 - A non-asserting flow is a FAILURE only when a flow is the evidence being
   relied on. A branch that also carries a real Playwright spec, a Detox test or
   a Python test is not blocked because it happened to touch `e2e/`; the
@@ -671,9 +674,13 @@ definition of "a Maestro flow":
 - When `docs/test_plan.md`'s Gate Overrides disable the issue's platform e2e
   gate, the e2e requirement becomes a **WARN** naming that override — demanding
   a file no gate will execute is blocking work nothing can verify. The WARN
-  states that the screen is unverified. Only an **explicit** negative
-  (`no`, `false`, `off`) disables it: an empty or unrecognised Enabled cell
-  keeps the requirement in force and says so. The override is read from the
+  states that the screen is unverified. The rule is **follow the runner**:
+  whatever `read_gate_config` reads as disabled is what will not run, so the
+  checkpoint relaxes for exactly those values — `no`, `false`, `off`, and also
+  anything that is not an explicit `yes`/`true`/`1`, because that is how the
+  gate runner itself reads them. An unrecognised cell (an unfilled `[yes/no]`,
+  or `on`, which reads as *yes* to a human and *no* to the parser) relaxes the
+  rule **and says which you meant**, so it is visible rather than silent. The override is read from the
   **worktree's** `docs/test_plan.md`, which is the copy the gate itself is run
   against. Every uncertain case (unparseable `test_plan.md`, an override for a
   gate the kit does not have, `verify_gates` unavailable) keeps the requirement
