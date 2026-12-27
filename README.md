@@ -652,21 +652,33 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 not change it to get a tool. Where the kit holds to that, and where it does not,
 stated rather than implied:
 
-- The `load` and `api` gates run **no package-manager install**. When the tool
-  is missing they skip naming the install command — `brew install k6`,
-  `uv tool install locust`, `uv tool install schemathesis` — for you to run.
-  `uv add --dev …` would write `pyproject.toml` and `uv.lock` on your issue
-  branch, and that is not a gate's to do (ISSUE-147).
+- The `load` and `api` gates run **no package-manager install**. `uv add --dev
+  …` would write `pyproject.toml` and `uv.lock` on your issue branch, and that
+  is not a gate's to do (ISSUE-147). What they do instead differs, and the
+  difference matters:
+  - `load` **skips**, naming `brew install k6` or `uv tool install locust`.
+  - `api` **falls through to `pytest -m api`** when schemathesis is missing and
+    the project has api tests — that run produces the verdict, and the skip
+    message names `uv tool install schemathesis`. It skips only when there is
+    no api suite either, because then nothing can reach a verdict at all.
 - **`load` looks before it probes.** With no `*.k6.js` and no root
   `locustfile.py` it returns without calling `shutil.which` at all. The walk is
-  pruned, not filtered: `node_modules/`, `.worktrees/`, `.venv/`, `venv/`,
-  `site-packages/` and `__pycache__/` are never entered at any depth, and a
-  root `env/`, `.tox/`, `.nox/`, `dist/`, `build/`, `.next/`, `.cache/` is
-  never entered either. An earlier version used `Path.rglob`, which descends
+  pruned, not filtered: `.git/`, `node_modules/`, `.worktrees/`, `.venv/`,
+  `venv/`, `site-packages/` and `__pycache__/` are never entered at any depth,
+  and a root `env/`, `.tox/`, `.nox/`, `dist/`, `build/`, `.next/`, `.cache/`
+  is never entered either. The skip is REPORTED when no script was found
+  anywhere else — except for `.git/` and `__pycache__/`, which are in every
+  repository and would bury the directory that might matter. A directory the
+  walk could not read is reported separately, because this gate genuinely does
+  not know what is in it. An earlier version used `Path.rglob`, which descends
   into all of them and discards the results. Measured on this repository's own
-  root: **698 ms** unpruned against **19 ms** pruned, and the gate runs on every
-  checkpoint of every project. **`api` does not look first** — see the next
-  point.
+  root (min of 5, warm): **~350 ms** unpruned against **~5 ms** pruned, and the
+  gate runs on every checkpoint of every project. The win is the pruning, not
+  the walker: on a tree with nothing prunable, `os.walk` plus a per-file match
+  is about **3× slower** than `rglob`, so a project with ~160k authored files
+  outside the pruned directories would be slower than before. No such project
+  has been measured; the bound its own test asserts is 1 second.
+  **`api` does not look first** — see the next point.
 - **The `api` gate still creates `.venv/`, before it knows it has anything to
   do.** Not through an installer of its own: it calls `resolve_interpreter`
   and runs `pytest --collect-only -m api` *before* the no-subject check, and

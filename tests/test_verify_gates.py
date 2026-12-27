@@ -1926,10 +1926,29 @@ class TestTheLoadGateLooksBeforeItInstalls:
                 f"installer run with cwd set to the project under test"
             )
 
-        with patch.object(vg, "_run") as run, \
+        # Every way a process can be started, not just `_ensure_tool`. A
+        # GLOBAL installer — `brew install k6`, `pip3 install locust`, which is
+        # what ISSUE-147 removed from the k6 path — writes nothing into the
+        # project, so `git status --porcelain` is structurally blind to it, as
+        # is `uv pip install` (which writes only into `.venv/`, whose
+        # `.gitignore` contains `*`). The argv's head is what these pin.
+        started: list[list[str]] = []
+
+        def _record(argv, *args, **kwargs):
+            started.append([str(a) for a in argv]
+                           if isinstance(argv, (list, tuple)) else [str(argv)])
+            return _mock_run(0)
+
+        with patch.object(vg, "_run", side_effect=_record) as run, \
              patch.object(vg, "_ensure_tool", side_effect=_forbidden), \
+             patch("subprocess.run", side_effect=_record), \
+             patch("os.system", side_effect=AssertionError("os.system")), \
              patch.object(vg.shutil, "which", return_value=None):
             result = vg.run_gate_load(project)
+        for argv in started:
+            assert argv and argv[0] not in self.PACKAGE_MANAGERS, (
+                f"the gate started {argv} — a package manager, which no "
+                f"`git status` check can see when it installs globally")
         assert result.status == "skip"
         assert "locust is not installed" in result.output
         assert "uv tool install locust" in result.output, (
@@ -2034,7 +2053,19 @@ class TestTheLoadGateLooksBeforeItInstalls:
             f"path=(k6={k6_on_path}, locust={locust_on_path}): the gate "
             f"invoked {invoked!r}, expected {expected!r} — output: "
             f"{result.output}")
-        assert result.status == ("skip" if expected is None else "pass")
+        # `warn`, not `pass`, when a script was handed over and not run —
+        # the consumer prints output only on fail/skip/warn, so a `pass` would
+        # bury the `NOT RUN:` note. `load` is non-blocking in every phase.
+        unrun = (has_k6_script and not k6_on_path) or (
+            has_locustfile and not locust_on_path)
+        if expected is None:
+            assert result.status == "skip", result.output
+        elif unrun:
+            assert result.status == "warn", (
+                f"a partial run reported {result.status!r}: {result.output}")
+            assert "NOT RUN" in result.output, result.output
+        else:
+            assert result.status == "pass", result.output
 
     #: Directories that ARE the project's own source. Excluding one DROPS a
     #: runnable load test and reports the project as having none.
@@ -2128,9 +2159,12 @@ class TestTheLoadGateLooksBeforeItInstalls:
         `perf/smoke.k6.js`, and the caller runs `[0]` — so the gate
         deterministically preferred a build output. Shallowest first."""
         # The deep path must sort BEFORE the shallow one as a plain string,
-        # or `sort(key=str)` picks the same file and the fixture cannot see the
-        # rule it is named for. `aaa/...` < `perf` lexically, and is deeper.
-        for where in ("perf", "aaa/examples/deeply/nested"):
+        # or `sort(key=str)` picks the same file. It must ALSO be created
+        # first, or an unsorted `glob` returns the shallow one by filesystem
+        # order and the fixture cannot distinguish shallowest-first from no
+        # ordering at all — which is how it came to pass against `main`, whose
+        # `glob(...)[0]` has no sort.
+        for where in ("aaa/examples/deeply/nested", "perf"):
             (project / where).mkdir(parents=True, exist_ok=True)
             (project / where / "smoke.k6.js").write_text(
                 "export default () => {};\n", encoding="utf-8")
@@ -2185,6 +2219,51 @@ class TestTheLoadGateLooksBeforeItInstalls:
         assert "not scanned" in result.output, result.output
         assert shown in result.output, (
             f"the message does not name {shown}: {result.output}")
+
+    def test_an_unrun_script_is_reported_when_the_other_tool_ran(self,
+                                                                 project):
+        """`missing` was built and discarded whenever ONE tool was present, so
+        the gate reported `pass` while silently not running a load test the
+        project handed it. Round 2 appended the note to a `pass`, which no
+        consumer prints; round 3 deleted it, removing it from `warn` too, where
+        round 2's own consumer change had made it reach the operator. `warn` is
+        the honest status for a partial run, and `load` is non-blocking in every
+        phase."""
+        (project / "smoke.k6.js").write_text("export default () => {};\n",
+                                             encoding="utf-8")
+        (project / "locustfile.py").write_text("# flows\n", encoding="utf-8")
+        with patch.object(vg, "_run", return_value=_mock_run(0, "k6 ok")) \
+                as run, \
+             patch.object(vg.shutil, "which",
+                          side_effect=lambda n: "/opt/k6" if n == "k6"
+                          else None):
+            result = vg.run_gate_load(project)
+        assert run.call_args_list[0].args[0][0] == "k6"
+        assert result.status == "warn", (
+            f"a partial run reported {result.status!r}, and the consumer "
+            f"prints output only on fail/skip/warn — so the note would reach "
+            f"nobody: {result.output}")
+        assert "NOT RUN" in result.output, result.output
+        assert "locust is not installed" in result.output, result.output
+
+    def test_an_unreadable_directory_is_reported_not_swallowed(self, project):
+        """`os.walk`'s default swallows permission errors, so a directory the
+        walk could not read was neither scanned nor named — and the caller then
+        printed "No load test scripts found" unqualified, which its own
+        docstring says reads as "this project has no load test"."""
+        secret = project / "secret"
+        secret.mkdir()
+        (secret / "a.k6.js").write_text("x\n", encoding="utf-8")
+        secret.chmod(0o000)
+        try:
+            with patch.object(vg, "_run"), \
+                 patch.object(vg.shutil, "which", return_value=None):
+                result = vg.run_gate_load(project)
+        finally:
+            secret.chmod(0o755)
+        assert result.status == "skip"
+        assert "could not be read" in result.output, result.output
+        assert "secret/" in result.output, result.output
 
     def test_a_long_exclusion_list_states_what_it_dropped(self, project):
         """No silent cap. The first version showed four directories and dropped
@@ -2297,6 +2376,36 @@ class TestTheApiGateDoesNotEditTheProjectEither:
         assert result.status == "pass", result.output
         assert "schemathesis is not installed" in result.output
 
+    def test_a_spec_with_NO_api_suite_and_no_schemathesis_SKIPS(self,
+                                                                 tmp_path):
+        """Round 4's Critical. Nothing can produce a verdict in this state: the
+        spec cannot be fuzzed and there is no suite to fall back to.
+
+        `main` reached it too whenever `_ensure_tool` failed to install — its
+        `which` then returned None and the same `else:` ran `pytest -m api`
+        against nothing. Removing the installer made every machine that case:
+        measured, an Express project with `openapi.yaml` went from `pass` on
+        `main` (install succeeded, schemathesis fuzzed the spec) to a BLOCKING
+        `fail` here, with a note asserting a verdict "from `pytest -m api`" on a
+        run where nothing ran.
+        """
+        (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n",
+                                               encoding="utf-8")
+
+        def _nothing(argv, **kwargs):
+            return _mock_run(5, stdout="no tests ran")
+
+        with patch.object(vg, "_run", side_effect=_nothing), \
+             patch.object(vg, "resolve_interpreter",
+                          return_value=self._interp()), \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_api(tmp_path)
+        assert result.status == "skip", (
+            f"nothing could produce a verdict and the gate reported "
+            f"{result.status!r}: {result.output}")
+        assert "uv tool install schemathesis" in result.output, result.output
+        assert "no way to reach a verdict" in result.output, result.output
+
     def test_the_collect_predicate_is_UNCHANGED_from_main(self):
         """ISSUE-150's subject, pinned so it cannot be "fixed" by accident.
 
@@ -2310,18 +2419,33 @@ class TestTheApiGateDoesNotEditTheProjectEither:
         inside ISSUE-147 each shipped a Critical. It needs a SPEC, which
         ISSUE-150 carries.
         """
-        source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
-            encoding="utf-8")
-        expected = (
-            "    has_api_tests = (\n"
-            "        not interp.refusal\n"
-            "        and collect.returncode == 0\n"
-            '        and "no tests" not in collect.stdout.lower()\n'
-            "    )\n")
-        assert expected in source, (
-            "the collect predicate changed. If that is deliberate it belongs "
-            "in ISSUE-150 with a SPEC behind it — two attempts to change it "
-            "here each shipped a Critical.")
+        # AST over the ASSIGNMENT, not a substring of the file. `expected in
+        # source` named the whole file as its window, so moving the five pinned
+        # lines into a module-level string and deleting `not interp.refusal`
+        # from the live predicate left all 209 tests passing — and re-opened the
+        # ISSUE-118 over-refusal the surrounding comment calls unlicensable.
+        import ast  # noqa: PLC0415
+
+        tree = ast.parse(
+            (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+                encoding="utf-8"))
+        api = next(node for node in ast.walk(tree)
+                   if isinstance(node, ast.FunctionDef)
+                   and node.name == "run_gate_api")
+        assignments = [node for node in ast.walk(api)
+                       if isinstance(node, ast.Assign)
+                       and any(getattr(t, "id", None) == "has_api_tests"
+                               for t in node.targets)]
+        assert len(assignments) == 1, (
+            f"{len(assignments)} assignments to `has_api_tests` — a second one "
+            f"can change the value while the first still reads as `main`'s")
+        assert ast.unparse(assignments[0].value) == (
+            "not interp.refusal and collect.returncode == 0 and "
+            "('no tests' not in collect.stdout.lower())"), (
+            f"the collect predicate changed to "
+            f"{ast.unparse(assignments[0].value)!r}. If that is deliberate it "
+            f"belongs in ISSUE-150 with a SPEC behind it — two attempts to "
+            f"change it here each shipped a Critical.")
 
     #: Anything that installs. Checked against the HEAD of every list literal
     #: in the two gates.

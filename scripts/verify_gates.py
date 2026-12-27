@@ -1420,6 +1420,38 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
     # learning the tool is missing.
     notes: list[str] = []
     if has_openapi and not shutil.which("schemathesis"):
+        if not has_api_tests:
+            # NOTHING can produce a verdict here: the spec cannot be fuzzed and
+            # there is no `pytest -m api` suite to fall back to. `main` reached
+            # this state too whenever `_ensure_tool` failed to install — its
+            # `which` then returned None and the same `else:` ran `pytest -m
+            # api` against nothing. Without this skip, removing the installer
+            # turned every machine into that case: measured, an Express project
+            # with `openapi.yaml` went from `pass` on `main` (install succeeded,
+            # schemathesis fuzzed the spec) to a BLOCKING `fail` here, with a
+            # note asserting a verdict "from `pytest -m api`" on a run where
+            # nothing ran. A control may never block legitimate work.
+            #
+            # `not has_api_tests` is this predicate's known conflation — it is
+            # False both when there are no api tests and when they could not be
+            # collected, so an uncollectable suite skips instead of reporting
+            # its collection error. That is `main`'s behaviour on the
+            # install-failed path, not a hole opened here, and it is ISSUE-150's
+            # subject. Two attempts to fix it inside this issue each shipped a
+            # Critical.
+            return GateResult(
+                gate="api",
+                status="skip",
+                blocking=True,
+                output=(
+                    "schemathesis is not installed and this project has no "
+                    "`pytest -m api` tests, so there is no way to reach a "
+                    "verdict on the OpenAPI spec. Install it yourself with "
+                    "`uv tool install schemathesis` or `pipx install "
+                    "schemathesis` — this gate will not run `uv add`, which "
+                    "would edit the project's pyproject.toml and uv.lock."),
+                duration_s=time.monotonic() - start,
+            )
         notes.append(
             "schemathesis is not installed, so the OpenAPI spec was not "
             "fuzzed; this gate reached its verdict from `pytest -m api` "
@@ -1527,7 +1559,21 @@ def _load_scripts(project_path: Path,
     out: list[Path] = []
     excluded: list[tuple[str, str]] = []
     root = str(project_path)
-    for current, dirnames, filenames in os.walk(root):
+
+    def _unreadable(error: OSError) -> None:
+        # `os.walk`'s default swallows these, so a directory the walk could not
+        # read was neither scanned nor named — and the caller then printed "No
+        # load test scripts found" unqualified, which its own docstring says
+        # reads as "this project has no load test". Adding a report over a
+        # previously silent path converts silence into an affirmative claim, so
+        # the claim has to account for what it could not see.
+        try:
+            relative = Path(error.filename).relative_to(project_path)
+        except (TypeError, ValueError):  # pragma: no cover - odd filename
+            relative = Path(str(error.filename))
+        excluded.append((str(relative), "unreadable"))
+
+    for current, dirnames, filenames in os.walk(root, onerror=_unreadable):
         here = Path(current)
         relative_dir = here.relative_to(project_path)
         depth = len(relative_dir.parts)
@@ -1601,12 +1647,22 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
             # `.venv/` and `build/` and not about `node_modules/` — and the
             # reader had no way to know anything was missing. If the list is
             # long, the count is stated.
-            directories = sorted({f"{path}/" for path, _ in k6_excluded})
-            shown = ", ".join(directories[:4])
-            if len(directories) > 4:
-                shown += f" and {len(directories) - 4} more"
-            excluded_note = (f" — not scanned, because they are not this "
+            skipped = sorted({f"{path}/" for path, reason in k6_excluded
+                              if reason != "unreadable"})
+            unreadable = sorted({f"{path}/" for path, reason in k6_excluded
+                                 if reason == "unreadable"})
+            parts = []
+            if skipped:
+                shown = ", ".join(skipped[:4])
+                if len(skipped) > 4:
+                    shown += f" and {len(skipped) - 4} more"
+                parts.append(f"not scanned, because they are not this "
                              f"project's own source: {shown}")
+            if unreadable:
+                parts.append(f"could not be read, so this gate cannot say "
+                             f"whether a script is in them: "
+                             f"{', '.join(unreadable[:4])}")
+            excluded_note = " — " + "; ".join(parts) if parts else ""
         return GateResult(
             gate="load",
             status="skip",
@@ -1679,6 +1735,19 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
 
     output = _tail(result.stdout + "\n" + result.stderr)
     status = "pass" if result.returncode == 0 else "warn"
+    if missing:
+        # A script the project handed this gate was NOT run. `missing` is
+        # non-empty here only when one tool is present and the other is not, and
+        # the two previous attempts both lost the information: round 2 appended
+        # it to a `pass`, which neither consumer prints, and round 3 deleted it
+        # on the grounds that it reached nobody — removing it on `warn`, where
+        # round 2's own consumer change had made it reach the operator.
+        #
+        # `warn` is the honest status for a partial run, and `load` is
+        # non-blocking in every phase, so it costs nothing but the sentence. The
+        # consumer prints output on `warn`.
+        status = "warn"
+        output = output + "\n\nNOT RUN: " + " ".join(missing)
     return GateResult(
         gate="load",
         status=status,
