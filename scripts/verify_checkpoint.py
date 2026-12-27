@@ -1080,12 +1080,20 @@ def _issue_platform(issue_id: str) -> str:
     return token[0] if token else "web"
 
 
-#: An override turns a gate OFF only by saying so. `read_gate_config` computes
-#: `enabled = raw in ("yes","true","1")`, so ANY other cell — empty, `maybe`,
-#: `TBD`, a stray row from an unrelated table that happens to start with
-#: `e2e-mobile` — becomes False. Measured, each of those relaxed a BLOCKING
-#: checkpoint and the WARN then asserted the gate "is disabled in
-#: docs/test_plan.md's Gate Overrides" about a document that said no such thing.
+#: The cells a human wrote as a NEGATIVE. This set no longer decides whether
+#: the rule relaxes — `read_gate_config`'s own answer does, because whatever it
+#: reads as disabled is what will not run. What this set decides is whether the
+#: relaxation is SILENT: `read_gate_config` computes
+#: `enabled = raw in ("yes","true","1")`, so an empty cell, `maybe`, `TBD`, an
+#: unfilled `[yes/no]` or `on` all turn the gate off, and an author who wrote
+#: one of those probably did not mean to. Those get a sentence naming the cell
+#: and asking which they meant; an explicit `no` does not need one.
+#:
+#: An earlier version of this comment said "an override turns a gate OFF only
+#: by saying so", which was the rule BEFORE the checkpoint was made to follow
+#: the runner — keying on a second, wider yes-vocabulary put the two into
+#: disagreement, and `| e2e-mobile | on | no |` made the gate skip while the
+#: checkpoint blocked, with no WARN at all.
 _EXPLICIT_OFF = frozenset({"no", "false", "0", "off", "disabled"})
 
 #: Platforms with no e2e gate at all. `GATE_REGISTRY` has `e2e-web` and
@@ -2149,13 +2157,17 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
             print(f"  Add one of: {', '.join(mobile_e2e.ASSERTION_COMMANDS)}, "
                   f"or delegate with "
                   f"{' / '.join(mobile_e2e.DELEGATION_COMMANDS)}.")
-            return False
         if unreadable:
             print(f"FAIL: Maestro flow(s) could not be read: "
                   f"{', '.join(unreadable)}")
             print("  Check the file's permissions and encoding. This gate "
                   "cannot tell whether an unreadable flow asserts anything, "
                   "and will not assume it does.")
+        if launch_only or unreadable:
+            # BOTH causes, then return. The first version returned after the
+            # launch-only branch, so a branch carrying one of each named only
+            # the launch-only file and the author paid two round trips. The
+            # sibling site below already printed both.
             return False
         print("FAIL: no test files were created or modified.")
         print("  Every new behavior must have at least one test.")

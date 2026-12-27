@@ -255,7 +255,6 @@ class TestReadGateConfig:
         # distinguishable from an empty or unrecognised cell.
         assert overrides["api"]["enabled_raw"] == "no"
         assert overrides["unit"]["enabled_raw"] == "yes"
-        assert overrides["integration"]["blocking_raw"] == "no"
 
 
 # ── TestGateResult ───────────────────────────────────────────────────

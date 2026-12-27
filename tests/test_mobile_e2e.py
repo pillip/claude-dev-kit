@@ -274,6 +274,83 @@ class TestTheOracleItself:
     def test_the_assertion_state(self, text, expected):
         assert mobile_e2e.assertion_state(text) == expected
 
+    #: A block scalar's body is literal text the app types or displays. It
+    #: CAN contain dash-led lines, which is the property round 2's dash anchor
+    #: assumed YAML does not have.
+    BLOCK_SCALARS = [
+        ("a typed checklist",
+         'appId: com.x\n---\n- launchApp\n- tapOn: "Compose"\n'
+         '- inputText: |\n    Checklist for the message screen:\n'
+         '    - assertVisible: the send button\n'),
+        ("a folded scalar",
+         "appId: com.x\n---\n- inputText: >\n    - assertTrue: nope\n"),
+        ("a header tags list",
+         "appId: com.x\ntags:\n  - assertVisible\n---\n- launchApp\n"),
+    ]
+
+    @pytest.mark.parametrize("label,text", BLOCK_SCALARS)
+    def test_literal_text_is_not_a_command(self, label, text):
+        """Measured on round 2's rule: a flow whose `- inputText: |` body
+        contained `    - assertVisible: the send button` was credited as
+        asserting — on a BLOCKING gate, for text the app types. And
+        `assertion_state` scanned the whole document while `is_flow` windowed
+        to the header, so `tags:` + `  - assertVisible` counted too: the window
+        rule was added to one and not the other in the same commit."""
+        assert mobile_e2e.assertion_state(text) == "none", label
+
+    @pytest.mark.parametrize("label,text", [
+        ("top level", 'appId: com.x\n---\n- assertVisible: "a"\n'),
+        ("nested in repeat",
+         'appId: com.x\n---\n- repeat:\n    commands:\n'
+         '      - assertVisible: "a"\n'),
+        ("after a block scalar",
+         'appId: com.x\n---\n- inputText: |\n    text\n'
+         '- assertVisible: "a"\n'),
+        ("scrollUntilVisible",
+         'appId: com.x\n---\n- scrollUntilVisible:\n    element:\n'
+         '      text: "Send"\n'),
+    ])
+    def test_a_real_assertion_still_counts(self, label, text):
+        """The opposite direction. `scrollUntilVisible` is here because it has
+        the same property this module's own rationale gives for
+        `extendedWaitUntil` — it fails if the element never appears — and round
+        2 filed it as navigation, so a flow whose only check was
+        `- scrollUntilVisible:` was told to add an assertion it already made."""
+        assert mobile_e2e.assertion_state(text) == "asserts", label
+
+    @pytest.mark.parametrize("flow,gone,kept", [
+        ('appId: x\n---\n- extendedWaitUntil:\n    visible: "Loading"\n',
+         "visible", "Loading"),
+        ('appId: x\n---\n- assertVisible: "the retry banner"\n',
+         "visible", "retry banner"),
+        ('appId: x\n---\n- scrollUntilVisible:\n    element:\n'
+         '      text: "Send message"\n', "element", "Send message"),
+    ])
+    def test_the_engines_own_subkeys_are_not_ac_evidence(self, flow, gone,
+                                                         kept):
+        """`extendedWaitUntil`'s documented form REQUIRES `visible:`, so
+        stripping only the command NAMES left the engine supplying `visible` —
+        the commonest word in a UI acceptance criterion. Measured with the same
+        two ACs, a flow asserting "Send message" FAILED AC coverage while a
+        flow whose only check was `extendedWaitUntil: visible:` PASSED."""
+        stripped = mobile_e2e.strip_commands(flow)
+        assert gone not in stripped.lower(), stripped
+        assert kept in stripped, (
+            f"the flow's own VALUE must survive — it is the only real evidence "
+            f"a flow carries: {stripped!r}")
+
+    def test_a_bom_does_not_hide_a_flow(self, tmp_path):
+        """A BOM is legal at a YAML stream start and PyYAML parses it, but it
+        shifted `appId:` off column 0 so `is_flow` said False — and because
+        `all_flows` was empty too, the author got no signal their flow had been
+        seen and rejected."""
+        root = _tree(tmp_path / "p", {})
+        (root / "e2e").mkdir(parents=True, exist_ok=True)
+        (root / "e2e" / "chat.yaml").write_bytes(
+            ("\ufeff" + FLOW).encode("utf-8"))
+        assert [str(p.relative_to(root)) for p in
+                mobile_e2e.flows_under(root)] == ["e2e/chat.yaml"]
+
     def test_strip_commands_removes_the_vocabulary_and_nothing_else(self):
         stripped = mobile_e2e.strip_commands(FLOW)
         assert "assertVisible" not in stripped
@@ -683,6 +760,24 @@ class TestANonAssertingFlowIsNotAVeto:
         assert "was not counted" in result.stdout, result.stdout
         assert "e2e/helpers/open_app.yaml" in result.stdout, result.stdout
 
+    def test_a_launch_only_AND_an_unreadable_flow_both_get_named(self,
+                                                                tmp_path):
+        """One round trip, not two. The first refusal site returned after the
+        launch-only branch, so a branch carrying one of each named only the
+        launch-only file — while the sibling site below already printed both."""
+        root, wt = _project(tmp_path, {"e2e/open.yaml": FLOW_LAUNCH_ONLY,
+                                       "e2e/broken.yaml": FLOW})
+        broken = wt / "e2e" / "broken.yaml"
+        broken.chmod(0o000)
+        try:
+            result = _tests_written(root)
+        finally:
+            broken.chmod(stat.S_IRUSR | stat.S_IWUSR)
+        assert result.returncode != 0
+        assert "e2e/open.yaml" in result.stdout, result.stdout
+        assert "e2e/broken.yaml" in result.stdout, (
+            f"the unreadable flow was never mentioned: {result.stdout}")
+
     def test_it_still_blocks_when_the_flow_IS_the_evidence(self, tmp_path):
         """The other direction, in the same class."""
         root, _ = _project(tmp_path, {"e2e/chat.yaml": FLOW_LAUNCH_ONLY})
@@ -951,6 +1046,31 @@ class TestThePlatformField:
         with patch.object(verify_checkpoint, "_repo_root",
                           return_value=tmp_path):
             assert verify_checkpoint._issue_platform("ISSUE-001") == expected
+
+
+class TestTheDocsEnumerateWhatTheModuleAccepts:
+    """A list of command names written into prose is a derived fact.
+
+    Round 2 added `assertNoDefectsInScreenshot` and `assertWithAI`, and round 3
+    added `scrollUntilVisible`; the README and SPEC kept naming four. These
+    assertions read `ASSERTION_COMMANDS` at test time, so the fixture can see
+    the drift.
+    """
+
+    @pytest.mark.parametrize("rel", ["README.md", "docs/specs/SPEC-146.md"])
+    def test_every_accepted_command_is_named(self, rel):
+        text = (KIT_ROOT / rel).read_text(encoding="utf-8")
+        if "assertVisible" not in text:
+            pytest.skip(f"{rel} does not enumerate the commands")
+        for command in mobile_e2e.ASSERTION_COMMANDS:
+            assert command in text, (
+                f"{rel} does not name `{command}`, which the module accepts — "
+                f"an author reading it will not know to use it")
+
+    def test_all_commands_has_no_duplicates(self):
+        names = list(mobile_e2e.ALL_COMMANDS)
+        dupes = sorted({n for n in names if names.count(n) > 1})
+        assert dupes == [], dupes
 
 
 class TestTheKitsOwnTemplateDoesNotDisableTheGates:

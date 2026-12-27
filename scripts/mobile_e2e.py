@@ -103,6 +103,12 @@ ASSERTION_COMMANDS: tuple[str, ...] = (
     "assertNoDefectsInScreenshot",
     "assertWithAI",
     "extendedWaitUntil",
+    # Same property as `extendedWaitUntil`, by this module's own stated
+    # criterion: a flow that scrolls until an element appears and fails if it
+    # never does has made a claim. Round 2 added it to `ALL_COMMANDS` as
+    # navigation in the same commit, so a flow whose only check was
+    # `- scrollUntilVisible:` was told to add an assertion it already made.
+    "scrollUntilVisible",
 )
 
 #: Commands that hand the assertion to another file. A flow of nothing but
@@ -110,6 +116,40 @@ ASSERTION_COMMANDS: tuple[str, ...] = (
 #: live in the subflow — which may already be on the base branch, so this
 #: checkpoint would never see it. Refusing those was measured as a false block.
 DELEGATION_COMMANDS: tuple[str, ...] = ("runFlow", "runScript")
+
+
+#: Lines that open a block scalar. Everything indented under one is literal
+#: text the app types or displays, not a command — and it CAN contain dash-led
+#: lines. Measured: a flow whose `- inputText: |` body contained
+#: `    - assertVisible: the send button` was credited as asserting, on a
+#: blocking gate, for text the app types. Round 2 traded the column-0 anchor for
+#: a property of YAML it does not have.
+_BLOCK_SCALAR_RE = re.compile(
+    r"^(?P<indent>[ \t]*)-?[ \t]*\S[^\n]*:[ \t]*[|>][-+0-9]*[ \t]*$")
+
+
+def _command_lines(text: str) -> str:
+    """`text` with every block-scalar body blanked out.
+
+    The body is whatever is indented deeper than the line that opened it, which
+    is the one rule YAML gives for finding it without a parser. Blanked rather
+    than deleted, so line numbers survive for the refusals that quote them.
+    """
+    out: list[str] = []
+    body_indent: int | None = None
+    for line in text.split("\n"):
+        if body_indent is not None:
+            bare = line.lstrip()
+            if bare and (len(line) - len(bare)) <= body_indent:
+                body_indent = None
+            else:
+                out.append("")
+                continue
+        opening = _BLOCK_SCALAR_RE.match(line)
+        if opening:
+            body_indent = len(opening.group("indent"))
+        out.append(line)
+    return "\n".join(out)
 
 
 def _command_re(commands: tuple[str, ...]) -> re.Pattern[str]:
@@ -125,9 +165,11 @@ def _command_re(commands: tuple[str, ...]) -> re.Pattern[str]:
     Anchoring at column 0 was over-correction for an `e2e/ci.yaml` shaped like a
     GitHub Actions workflow whose `      - assertVisible: x` passed. That case
     is already closed by `is_flow`: a CI workflow declares no `appId:` header,
-    so it is not a flow and never reaches here. What the dash still excludes is
-    a block-scalar continuation (`- inputText: |` followed by indented text that
-    merely contains the word), because those lines carry no `- `.
+    so it is not a flow and never reaches here. A block-scalar body is excluded by
+    `_command_lines`, which blanks it — NOT by the dash, because a block scalar
+    CAN contain dash-led lines, and a flow typing
+    `    - assertVisible: the send button` was credited as asserting on a
+    blocking gate.
     """
     return re.compile(
         r"^[ \t]*-[ \t]*(?:" + "|".join(re.escape(c) for c in commands)
@@ -150,7 +192,20 @@ ALL_COMMANDS: tuple[str, ...] = ASSERTION_COMMANDS + DELEGATION_COMMANDS + (
     "setLocation", "travel", "evalScript", "startRecording", "stopRecording",
     "doubleTapOn", "longPressOn", "inputRandomText", "inputRandomEmail",
     "inputRandomNumber", "inputRandomPersonName", "killApp", "addMedia",
-    "retry", "scrollUntilVisible", "waitForAnimationToEnd",
+    "retry",
+)
+
+#: Maestro's sub-keys. `extendedWaitUntil`'s documented form REQUIRES
+#: `visible:`/`notVisible:`, and `scrollUntilVisible` nests `element:`/`text:`
+#: — so stripping only the command NAMES left the engine's own vocabulary
+#: supplying `visible`, the commonest word in a UI acceptance criterion.
+#: Measured, same two ACs ("…the retry banner is visible", "…the receipt is
+#: visible"): a flow asserting `"Send message"` FAILED AC coverage, and a flow
+#: whose only check was `- extendedWaitUntil:` + `    visible: "Loading"`
+#: PASSED — covered by the engine's own key.
+_SUB_KEYS: tuple[str, ...] = (
+    "visible", "notVisible", "element", "timeout", "speed", "direction",
+    "centerElement", "label", "optional", "retryTapIfNoChange",
 )
 
 #: Only the camelCase COMPOUNDS are stripped. `assertVisible` contains
@@ -172,6 +227,13 @@ _STRIPPED_COMMANDS: tuple[str, ...] = tuple(
 _ALL_COMMANDS_RE = re.compile(
     r"^(?P<lead>[ \t]*-[ \t]*)(?:"
     + "|".join(re.escape(c) for c in _STRIPPED_COMMANDS) + r")\b",
+    re.M)
+
+#: A sub-key at the START of its line, so the flow's own VALUES survive:
+#: `visible: "Send message"` loses `visible` and keeps `Send message`.
+_SUB_KEY_RE = re.compile(
+    r"^(?P<lead>[ \t]*-?[ \t]*)(?:"
+    + "|".join(re.escape(k) for k in _SUB_KEYS) + r")[ \t]*:",
     re.M)
 
 
@@ -201,6 +263,19 @@ def is_flow(text: str) -> bool:
     return bool(_APP_ID_RE.search(head))
 
 
+def _commands_only(text: str) -> str:
+    """The flow's command list: after the first `---`, block scalars blanked.
+
+    `is_flow` windows to the header (before the first `---`) and
+    `assertion_state` scanned the WHOLE document, so `tags:` followed by
+    `  - assertVisible` in the header counted as an assertion. The window rule
+    was added to one and not the other in the same commit.
+    """
+    separator = _DOC_SEPARATOR_RE.search(text)
+    body = text[separator.end():] if separator else text
+    return _command_lines(body)
+
+
 def assertion_state(text: str) -> str:
     """``"asserts"`` | ``"delegates"`` | ``"none"`` for a flow's text.
 
@@ -208,9 +283,10 @@ def assertion_state(text: str) -> str:
     an author who wrote `- runFlow: shared/assert_home.yaml` that their flow
     "asserts nothing" is false, and the remedy it offers is wrong.
     """
-    if _ASSERTION_RE.search(text):
+    commands = _commands_only(text)
+    if _ASSERTION_RE.search(commands):
         return "asserts"
-    if _DELEGATION_RE.search(text):
+    if _DELEGATION_RE.search(commands):
         return "delegates"
     return "none"
 
@@ -238,7 +314,8 @@ def strip_commands(text: str) -> str:
     Only camelCase compounds go — see `_STRIPPED_COMMANDS`. Stripping the single
     lowercase commands was an over-fire: those ARE the English words they name.
     """
-    return _ALL_COMMANDS_RE.sub(lambda m: m.group("lead"), text)
+    stripped = _ALL_COMMANDS_RE.sub(lambda m: m.group("lead"), text)
+    return _SUB_KEY_RE.sub(lambda m: m.group("lead"), stripped)
 
 
 def read_flow(path: Path) -> tuple[str, str]:
@@ -253,7 +330,12 @@ def read_flow(path: Path) -> tuple[str, str]:
     mention that the file could not be read.
     """
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        # `utf-8-sig`: a BOM is legal at a YAML stream start and PyYAML
+        # parses it, but it shifted `appId:` off column 0 so `is_flow`
+        # said False — and because `all_flows` was then empty too, the
+        # author got no signal at all that their flow had been seen and
+        # rejected.
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         return "unreadable", ""
     if not is_flow(text):

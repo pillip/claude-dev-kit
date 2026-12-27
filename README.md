@@ -654,8 +654,7 @@ definition of "a Maestro flow":
   detected at all, and `maestro test` was pointed at the literal `e2e/` — both
   now come from the oracle.
 - For a `Platform: mobile`, `UI: true` issue, a flow satisfies `tests-written`
-  — but only if it carries an assertion command (`assertVisible`,
-  `assertNotVisible`, `assertTrue`, `extendedWaitUntil`). A launch-only flow
+  — but only if it carries an assertion command (`assertVisible`, `assertNotVisible`, `assertTrue`, `assertNoDefectsInScreenshot`, `assertWithAI`, `extendedWaitUntil`, `scrollUntilVisible`). A launch-only flow
   fails like a test function with no `expect`. This is a command-NAME check,
   not semantic validation: a flow asserting something always true passes,
   exactly as `expect(true).toBe(true)` does in TypeScript today (ISSUE-149).

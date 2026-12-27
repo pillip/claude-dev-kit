@@ -854,7 +854,6 @@ def read_gate_config(project_path: Path) -> dict:
                 # `verify_checkpoint._e2e_gate_disabled` needs the difference
                 # between `no` and an empty or unrecognised cell (ISSUE-146).
                 "enabled_raw": enabled_raw,
-                "blocking_raw": blocking_raw,
             }
     config["gate_overrides"] = overrides
 

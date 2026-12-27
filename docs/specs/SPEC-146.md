@@ -61,8 +61,20 @@ has to end.
   Measured on `main`: `'Platform' in source` is `False`, and it never calls
   `read_gate_config` nor mentions `Gate Overrides`. So *any* platform-aware or
   gate-aware rule here is new input, not a new branch over input it already has.
-- **`verify_implement_tests_written` has 8 conditionals today.** Every option
-  below adds to that count; the number is the budget this decision spends.
+- **`verify_implement_tests_written` has 8 conditionals today** (`ast.If`
+  inside the function, measured on `main`). Every option below adds to that
+  count; the number is the budget this decision spends.
+
+  **Correction, measured after the third review:** Option B's trade-off line
+  below says `8 -> 12 (+4)`, and the shipped implementation has **20**.
+  The estimate was wrong by a factor of three, and it was wrong in the
+  direction that matters: conditionals are what this SPEC calls its budget, and
+  the budget was overrun without the overrun being noticed until a reviewer
+  re-derived it. Most of the excess is not Option B — it is the ten refusal and
+  reporting branches five review rounds added (the block-scalar window, the
+  sub-key strip, the three flow states, the two WARN paths, the both-causes
+  refusal). Recorded rather than re-estimated: a number stated as a budget and
+  then not checked is the defect, not the number.
 - **`References:` has only just acquired a producer** (ISSUE-145, in flight).
   On this repository's own registry — 147 issues — **0** are `UI: true`, so
   there is no corpus here from which to measure how often a `References:` entry
@@ -212,7 +224,7 @@ depends on can be measured. That measurement is named in Open Questions.
   existing issues DO carry the field — 141 of them `web` — so the default
   applies to 5 issues, all of them non-UI platform work.)
 - A Maestro flow's assertion check is a **command-name** check
-  (`assertVisible`, `assertNotVisible`, `assertTrue`, `extendedWaitUntil`), not
+  (`assertVisible`, `assertNotVisible`, `assertTrue`, `assertNoDefectsInScreenshot`, `assertWithAI`, `extendedWaitUntil`, `scrollUntilVisible`), not
   semantic validation. A flow asserting something always true passes, exactly as
   `expect(true).toBe(true)` does today in TypeScript. This option does not close
   that; it closes the *launch-only* flow.
