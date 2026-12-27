@@ -101,14 +101,15 @@
 - [x] ISSUE-128: Lift the sprint's `Scope:` into the `## Meta` schema — the practice invented the field and the schema never caught up _(track: platform, P1, 0.5d — measured 2026-12-19: 8 of 12 historical sprints declare a `- Scope:` line, and every one of the last 9 does, while `templates/sprint_state.md` has no such field. It is unvalidated prose, so nothing can tell a drifted scope from a correct one. REPORT ONLY — the 4 sprints with no Scope all completed 100%, so refusing an absent one would block work that succeeded; depends on none)_ **SHIPPED 2026-12-20 — PR #172.** Reviewed REWORK on two Highs. The echoed scope could FORGE a bracketed sentinel into `reason` ahead of the genuine one (reproduced at the real CLI) because the parser was mirrored and `_truncate_value` — which exists for exactly this and names the attack in its own docstring — was not. And the no-refusal evidence rested on UNTRACKED archives, so it was red in CI; measured, every tracked archive declares a Scope, so there was no tracked real input at all. Both fixed, plus the sibling parser's line-separator refusal and a DISCLOSED+pinned fence residual.
 - [x] ISSUE-129: Require a VERDICT on the sprint's declared scope at close — `Status: completed` currently means the loop ended, not that anything was achieved _(track: platform, P1, 1d — the durable carrier for the theme-level closure gap: ISSUE-081 is `Status: drop` and still left 5 live obligations, ~72% of open issues were spawned by other issues, and 10 issues have >=3 dependents, so `Depends-On` is acting as a de-facto epic with no way to close one. Needs ISSUE-127 first: a verdict on work the sprint cannot see it skipped would be false by construction; depends on ISSUE-127, ISSUE-128)_
 - [x] ISSUE-130: Copy `.worktreeinclude` files into worktrees the kit creates _(track: platform, P1, 0.5d — `cmd_create` runs `git worktree add` and nothing else, so gitignored run-time files (`.env`, `.env.local`) are absent from `.worktrees/<branch>/`; checkpoints already install `node_modules` there (verify_checkpoint.py:1988), so the gap is env files specifically. Follows Claude Code's `.worktreeinclude` convention — 0 mentions in this repo today — instead of inventing a kit-specific one; depends on none)_
-- [x] ISSUE-131: Fail fast when `npm test` is a watch-mode command _(track: platform, P1, 0.5d — the npm leg runs `npm test -- [--passWithNoTests] <scope>` (the `cmd =` assignment in `verify_implement_red`'s npm branch; the flag per-runner since ISSUE-122); a watch-mode `scripts.test` may never exit, and the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`s with a timeout that does not name the cause. EXTENDS ISSUE-122's preflight rather than adding a second one; depends on ISSUE-122)_
+- [ ] ISSUE-131: Fail fast when `npm test` is a watch-mode command _(track: platform, P1, 0.5d — the npm leg runs `npm test -- [--passWithNoTests] <scope>` (the `cmd =` assignment in `verify_implement_red`'s npm branch; the flag per-runner since ISSUE-122); a watch-mode `scripts.test` may never exit, and the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`s with a timeout that does not name the cause. EXTENDS ISSUE-122's preflight rather than adding a second one; depends on ISSUE-122)_
 - [x] ISSUE-132: Resolve section-style `PRD-Ref`s and pass the cited PRD sections verbatim to /implement and /review _(track: platform, P1, 1d — `/implement` step 2b reads the derived docs and never the PRD, and `PRD-Ref` is only warned about when empty (validate_issues.py:140). Measured blast radius (re-measured 2026-12-27, the first figure was wrong): 137 `PRD-Ref` fields, **0** section-style, 0 empty — so promoting section-style refs to error touches nothing that exists today. The original "128 fields, 7 section-style" counted `PRD-Ref` lines containing a `#`, every one of which is a PR number inside a `none (kit self-development; … PR #92)` rationale; depends on none)_
+- [ ] ISSUE-141: `verify_implement_test_plan`'s Risk Matrix check matches ACROSS LINES, so an unrelated two-column table anywhere in the document satisfies it _(track: platform, P2, 0.5d — measured 2026-12-27 while writing ISSUE-134's tests: the pattern `^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|` uses `[^|]+`, which matches NEWLINES, so two three-column rows read as one five-column row. Reproduced in both directions: a `test_plan.md` whose Risk Matrix is EMPTY (header and separator only) plus an unrelated `| key | value |` table elsewhere PASSES the blocking `implement/test-plan` gate, and a document with no Risk Matrix section at all passes on any two-row table; meanwhile a correct three-column matrix with ONE data row FAILS. Found because SPEC-134's measurement table recorded this gate as passing on a fixture whose matrix was malformed — the row was right about the mode and right for the wrong reason; depends on none)_
 - [ ] ISSUE-133: `References:` issue field — local design reference files for /implement and /review _(track: platform, P2, 1d — UI context for implement/review is limited to kit-generated docs, prototypes or Figma URLs; a project whose design exists as local PNGs or static HTML has no first-class way to make the developer and `ui-reviewer` consult them. ISSUE-011 made references image-grounded for `/uiux` only; depends on ISSUE-132)_
 - [ ] ISSUE-134: `/kickoff --issues-only` — plan from a detailed PRD without regenerating the derived docs _(track: platform, P2, 1.5d — `/kickoff` always runs six subagents and re-running overwrites every output, so a PRD that is already a full spec gets paraphrased into four derived docs that can drift from it. Mode-aware checkpoints are the risk: the mode marker lives in author-writable `STATUS.md`; depends on ISSUE-132)_
 - [ ] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
 - [ ] ISSUE-136: The GREEN leg and the post-merge ship smoke still inject `--passWithNoTests` unconditionally, and a `node -e` test script exits 9 on it _(track: platform, P1, 0.5d — ISSUE-122 made only the RED leg per-runner; the `npm test` calls inside `_run_js_tests_in_worktree` and `verify_ship_smoke` are unchanged (named, not line-cited: three rounds re-derived these numbers and all three were stale when read). Measured: `"test": "node -e \"process.exit(0)\""` exits 0 bare and **9** with the flag — `node: bad option`. This is the BLOCKING direction, which the governing rule never licenses, unlike the RED leg's false-pass direction; depends on ISSUE-122)_
 - [ ] ISSUE-137: A compound `scripts.test` misdelivers the gate's scope, and a pipeline replaces the runner's exit status _(track: platform, P1, 1d — measured at npm 11.5.2 during ISSUE-122's reviews: npm appends the forwarded argv to the END of the script string, so for `./runner.sh | ./formatter.sh` the formatter receives the scope and **the runner receives nothing**, running its full default suite; and `npm test` exits with the pipeline's last status, so a runner exiting 1 reads as exit 0 and every genuine RED in such a project is REFUSED — the blocking direction. A trailing `&` or `;` exits 127 and a subshell exits 2, both because the appended argv becomes its own command. ISSUE-122 reads the LAST RUNNER NAMED to decide one FLAG — it does not parse the script; nothing acts on the scope being misdelivered. Pre-existing and flag-independent; depends on none)_
-- [ ] ISSUE-140: A fresh worktree's `.venv` lacks the dev extras, so three tests fail for environmental reasons and read as a regression _(track: platform, P2, 0.5d — measured 2026-12-27 while writing SPEC-133/134: a worktree created by `scripts/worktree.sh create` got a `.venv` WITHOUT `pytest-cov`, and `tests/test_red_gate_scoping.py` reported 3 failures whose messages name coverage behaviour, while the same three passed on `main`. `uv sync --all-extras` in the worktree took it to 243 passed. `worktree.sh` contains zero `uv sync` calls, so every fresh worktree starts in this state and the first full-suite run of any new issue looks like it broke something. This repo already has a lesson that numbers must be generated from the canonical dev-extras environment; this is the same hazard one step earlier, at attribution rather than at measurement; depends on none)_
+- [ ] ISSUE-142: `/uiux`, `/mobile-uiux` and `/desktop-uiux` list `docs/requirements.md` and `docs/architecture.md` as REQUIRED Phase 1 reading, and `/kickoff --issues-only` does not produce them _(track: platform, P2, 0.5d — measured 2026-12-27 during ISSUE-134's review: all three skills' Phase 1 says "Read kickoff outputs (required)" and names `docs/ux_spec.md`, `docs/requirements.md` and `docs/architecture.md`, while their hard stop keys on `ux_spec.md` ALONE — so nothing blocks, and the skills run with two of three "required" inputs permanently absent with no instruction saying they are absent by design. Their remedy for missing kickoff outputs is "guide the user to run /kickoff", whose default re-run overwrites everything and resets issue Status/GH-Issue/PR. Changing those skills was stated Out of ISSUE-134's scope, which licenses the gap but not the silence; depends on ISSUE-134)_
 - [ ] ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky — it pins cleanup the signal path cannot guarantee _(track: platform, P2, 0.5d — observed 2026-12-27 while verifying ISSUE-132: FAILED once in a full-suite run (`Left contains one more item: 'wti.lCcKue'`), then passed 5/5 in isolation, 3/3 in-class, 2/2 in-file and on a second full-suite run. Its last assertion requires the temp directory to be gone after SIGTERM, but ISSUE-130 deliberately traps EXIT only — whether bash finishes the trap's `rm -rf` before dying depends on where the signal lands, so the assertion is timing-dependent by construction. The test's SUBJECT (SIGTERM is not swallowed) is pinned by the `-signal.SIGTERM` assertion above it and is not at risk; depends on none)_
 - [ ] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-006's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-006's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (17 violations when this was filed; the script prints the current count, which is why the number is not relied on elsewhere). Decide which of the remaining checks enforce, and what happens to them. Note that a caller reading the exit code ALREADY exists — `.github/workflows/ci.yml` runs the script with no `|| true` — so this issue does not need to add one; depends on none)_
 
@@ -9345,11 +9346,11 @@ the README and troubleshooting as a bound.
 - PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project, where a `jest-expo` setup is a plausible source of a watch-mode `test` script)
 - Priority: P1
 - Estimate: 0.5d
-- Status: done
+- Status: backlog
 - Owner:
 - Branch:
 - GH-Issue:
-- PR: #182 (squash ebc36f8); #178 superseded by a rebase
+- PR:
 - Depends-On: ISSUE-122
 
 #### Goal
@@ -9568,6 +9569,79 @@ unreadable, because the grammar only ever added an accepted form.
 
 ---
 
+### ISSUE-141: The Risk Matrix check matches across lines
+
+- Status: todo
+- Track: platform
+- Priority: P2
+- Estimate: 0.5d
+- Depends-On: none
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; measured while writing ISSUE-134's tests)
+
+#### Goal
+
+`implement/test-plan` passes only when `docs/test_plan.md` actually has a
+filled Risk Matrix, and fails only when it does not.
+
+#### Measured 2026-12-27
+
+`verify_implement_test_plan` finds rows with
+
+```
+^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|
+```
+
+`[^|]+` matches a NEWLINE, so the pattern spans line boundaries and two
+three-column rows satisfy it as one five-column row. Both directions
+reproduce:
+
+| `docs/test_plan.md` | gate |
+|---|---|
+| Risk Matrix header + separator only, plus an unrelated `\| key \| value \|` table elsewhere | **PASS** |
+| no Risk Matrix section at all, any two-row table | **PASS** |
+| a three-column Risk Matrix with ONE data row | **FAIL** |
+| the kit template's five-column matrix, one row | PASS |
+
+The false-pass direction is the serious one: this is a BLOCKING gate whose
+subject is "the developer knows which flows are high-risk", and it is satisfied
+by pipe characters in an appendix.
+
+Found while writing ISSUE-134's AC-3 regression test. SPEC-134's measurement
+table records `implement/test-plan` as passing with and without the four derived
+documents — which is TRUE of the mode, and was obtained on a fixture whose Risk
+Matrix had three columns, i.e. right for the wrong reason. The mode conclusion
+does not depend on it (the gate reads only `docs/test_plan.md`), but the row was
+not evidence of what it looked like evidence of.
+
+#### Scope
+
+**In**
+- Anchor the row pattern to a single line (`[^|\n]+`, or match per line), and
+  decide whether the Risk Matrix section must be LOCATED before rows are counted
+  rather than scanning the whole document.
+- Both directions pinned as tests: the three false-pass fixtures above, and a
+  correct matrix of each column count the kit actually emits.
+
+**Out**
+- Changing the template's column set.
+- The other `_require_doc_terms` checks; this is about the one hand-rolled
+  table parser.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a `test_plan.md` whose Risk Matrix is empty and which contains an unrelated table, when `implement/test-plan` runs, then it FAILS and says the Risk Matrix is empty.
+- [ ] Given a `test_plan.md` with no Risk Matrix section at all, when the gate runs, then it FAILS naming the missing section rather than the empty matrix.
+- [ ] Given the kit template's five-column matrix with one data row, when the gate runs, then it passes — unchanged from today.
+- [ ] Given a filled matrix with a different column count than the template, when the gate runs, then the verdict is stated in this issue rather than left to the regex.
+
+#### Rollback
+
+`git revert`. The check returns to its current pattern, which passes on
+unrelated tables.
+
+---
+
 ### ISSUE-133: `References:` issue field — local design reference files for /implement and /review
 
 > UI context for `/implement` and `/review` is limited to kit-generated docs and
@@ -9586,7 +9660,7 @@ unreadable, because the grammar only ever added an accepted form.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: docs/specs/SPEC-133.md
+- Spec: none
 - PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project whose design exists as local reference files)
 - Priority: P2
 - Estimate: 1d
@@ -9656,54 +9730,36 @@ issues are unaffected because the field was optional.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: docs/specs/SPEC-134.md
+- Spec: none
 - PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project whose PRD is already the detailed spec)
 - Priority: P2
 - Estimate: 1.5d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-134-kickoff-issues-only
 - GH-Issue:
 - PR:
 - Depends-On: ISSUE-132
 
 #### Goal
-A detailed PRD can be planned into issues and a test plan without
-`docs/requirements.md`, `docs/architecture.md` and `docs/data_model.md` being
-created or overwritten.
-
-**AMENDED by SPEC-134.** The original second clause — "and every checkpoint
-downstream knows they are absent by design rather than missing by accident" — is
-withdrawn. Under the chosen design NO checkpoint knows anything about the mode,
-deliberately: any local record of it is author-writable, so a gate that relaxed
-on one would be defeated by editing a line. The three skipped checkpoints keep
-their exact current meaning and a project in this mode simply never claims to
-have passed them. Amending the Goal alongside AC-4 rather than leaving it
-standing is the point: an unmet requirement left in place reads as a defect
-later.
+A detailed PRD can be planned into issues and a test plan without the four
+derived documents being created or overwritten, and every checkpoint downstream
+knows they are absent by design rather than missing by accident.
 
 #### Scope (In/Out)
 - In: an explicit flag (name settled in the SPEC; working name `--issues-only`)
   that runs Phase 1, Phase 1.5, then `planner` and `qa-designer` in parallel with
-  the full PRD and the digest, skipping **three** of the other four subagents;
-  never creating or overwriting **those three** derived docs.
-  **AMENDED 2026-12-27 — it was four.** `ux-designer` is NOT skipped:
-  `docs/ux_spec.md` is read by three BLOCKING gates outside `/kickoff`
-  (`uiux/context`, `mobile-uiux/context`, `desktop-uiux/context`, measured by
-  `scripts/measure_derived_doc_readers.py` over all 63 registry entries), and
-  Phase 4 step 8 of `/kickoff` ends by suggesting those very skills — so skipping
-  it would hand a mobile project, this issue's own motivating case, a pipeline
-  whose next step is guaranteed to fail. The first version measured nine
-  checkpoints chosen by hand and wrote the result up as a total; passing them as context when they already
+  the full PRD and the digest, skipping the other four subagents; never creating
+  or overwriting the four derived docs; passing them as context when they already
   exist; section-style `PRD-Ref`s from the planner; mode-aware checkpoints and
   Phase 4; the mode recorded in `STATUS.md`.
 - Out: auto-detecting a "detailed" PRD; changes to `/uiux` and `/mobile-uiux`.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a fixture PRD and the flag, when `/kickoff` runs, then only the digest, `issues.md`, `docs/test_plan.md`, `STATUS.md` and `docs/README.md` are written, and any pre-existing derived doc is byte-identical afterwards.
+- [ ] Given a fixture PRD and the flag, when `/kickoff` runs, then only the digest, `issues.md`, `docs/test_plan.md`, `STATUS.md`, `docs/README.md` **and `docs/ux_spec.md`** are written, and any pre-existing `docs/requirements.md`, `docs/architecture.md` or `docs/data_model.md` is byte-identical afterwards. **AMENDED 2026-12-27 — it listed five.** `ux-designer` is not skipped (see Scope), so `docs/ux_spec.md` is an output of this mode; leaving it off this list is what let Phase 4 step 7 stop requiring it, and Error Handling's "skip with a warning and continue" then made a `ux-designer` failure report success with the file absent.
 - [ ] Given the flag, when the planner emits issues, then every `PRD-Ref` is section-style, resolves, and `validate_issues.py` passes.
-- [ ] Given an issue produced in this mode, when `/implement` runs with the four derived docs absent, then its `test-plan` checkpoint passes and the phase completes.
-- [ ] Given the mode marker in `STATUS.md` is **absent or unreadable**, when a mode-aware checkpoint runs, then it requires the full default set and says which marker it could not read — it must not silently relax, because `STATUS.md` is author-writable state and a gate that relaxes on unreadable input is defeated by editing it.
+- [x] Given an issue produced in this mode, when `/implement` runs with the four derived docs absent, then its `test-plan` checkpoint passes and the phase completes. **Already true before this change** (SPEC-134 measured every `implement/*` phase returning the same verdict with and without the four), so it ships as a REGRESSION PIN rather than as work — `TestImplementRunsWithoutTheFourDocuments`, driving the real checkpoints.
+- [x] ~~Given the mode marker in `STATUS.md` is **absent or unreadable**, when a mode-aware checkpoint runs, then it requires the full default set and says which marker it could not read~~ — **AMENDED by SPEC-134, not met.** There are no mode-aware checkpoints: the reasoning this AC itself gives (`STATUS.md` is author-writable) applies just as well to a PRESENT, well-formed marker, which failing closed on absence does not address. Replaced by: given `verify_checkpoint.py`, `verify_gates.py` and `checkpoint.sh`, when the suite runs, then NONE of them mentions the mode or reads `STATUS.md` — asserted by `TestNoGateReadsTheMode`, so a later change cannot quietly introduce one.
 - [ ] Given no flag, when `/kickoff` runs, then default-mode fixtures are unchanged, `gen_skills.py --dry-run` is clean and `python3 -m pytest` is green.
 
 #### Implementation Notes
@@ -10039,100 +10095,71 @@ different command.
 
 ---
 
-### ISSUE-140: A fresh worktree's `.venv` lacks the dev extras
+### ISSUE-142: The `*-uiux` skills require two documents `--issues-only` does not produce
 
 - Status: todo
 - Track: platform
 - Priority: P2
 - Estimate: 0.5d
-- Depends-On: none
+- Depends-On: ISSUE-134
 - Spec-Required: false
 - Spec: none
-- PRD-Ref: none (kit self-development; measured while writing SPEC-133/134)
+- References: none
+- PRD-Ref: none (kit self-development; measured during ISSUE-134's review)
 
 #### Goal
 
-A newly created worktree runs the suite with the same verdict as `main`, or says
-plainly that its environment is not yet provisioned — instead of reporting three
-failures whose messages read as a code defect.
+A project planned with `/kickoff --issues-only` can run `/uiux`,
+`/mobile-uiux` or `/desktop-uiux` and be told plainly which inputs are absent by
+design, instead of reading "required" against two files that will never exist.
 
 #### Measured 2026-12-27
 
-`scripts/worktree.sh create issue/ISSUE-134-spec` then
-`uv run pytest tests/test_red_gate_scoping.py -q`:
+All three skills share the same Phase 1:
 
 ```
-3 failed, 240 passed
-  TestRedAttributionRequired::test_nothing_blamed_coverage_threshold_real_consumer
-  TestNoSummaryProjectIsNotRefused::test_the_two_header_absent_cases_are_told_apart
-  TestScopeEnforcementFrameForAddopts::…[cov-ISSUE-905-reported no test failure at all]
+1) Read kickoff outputs (required):
+   - `docs/ux_spec.md` — extract screen inventory, IA, flows
+   - `docs/requirements.md` — identify UI elements from functional requirements
+   - `docs/architecture.md` — confirm tech stack, API endpoints
 ```
 
-The same three pass on `main`. Cause:
-`.worktrees/issue-ISSUE-134-spec/.venv` had no `pytest_cov` while `main/.venv`
-had 7.1.0, so the probe projects' coverage routes exited 4 (nothing collected /
-usage error) instead of running. `uv sync --all-extras` in the worktree → 243
-passed.
+and the same fallback: *"If kickoff outputs are missing, guide the user to run
+`/kickoff`"* — whose DEFAULT re-run regenerates all six documents and resets
+issue `Status`/`GH-Issue`/`PR`.
 
-`grep -c "uv sync" scripts/worktree.sh` returns **0**, so no create path
-provisions the environment. Every fresh worktree starts here, which means the
-first full-suite run of every new issue shows three failures that look like the
-issue broke them.
+Their hard stop keys on `docs/ux_spec.md` alone, which `--issues-only` DOES
+generate (that is why `ux-designer` is not skipped), so the blocking
+`*-uiux/context` gate passes. Nothing is broken; two of three "required" inputs
+are simply absent, permanently, with nothing saying so.
 
-**A detector for this already exists and CANNOT FIRE.**
-`tests/test_red_gate_scoping.py:953-957` opens with
-
-```python
-if "--cov" in out and "unrecognized arguments" in out:
-    pytest.fail("pytest-cov is absent from the child runner, …")
-```
-
-which is exactly AC-1's message. It never runs, because the `no_run_codes`
-branch of `verify_implement_red` prints only its two summary lines and never
-quotes the child's stderr — contrast the exit-127 route, which does, via
-`_quote_child_stderr`. So the child's `unrecognized arguments: --cov` never
-reaches `out`, the guard is skipped, and the test falls through to a plain
-`"1 passed" in out` assertion that fails with the gate's own wording instead.
-Measured: the failure is reported at line 965, not 954.
-
-That makes the fix a REPAIR of an existing detector — add
-`_quote_child_stderr(result.stderr)` to the `no_run_codes` branch — rather than
-a new one. Adding a parallel detector would leave this one dead, which is the
-class this repository forbids outright.
-
-The cost is misattribution, not a broken gate: the failure messages talk about
-coverage thresholds and refusal framing, so the natural first read is "my change
-did this". This session spent a round on exactly that shape with `NODE_OPTIONS`.
+ISSUE-134's Scope states changes to these skills as **Out**, which licenses the
+gap. It does not license the silence: `/kickoff --issues-only` tells the user to
+run these skills, so the skills are where the absence has to be explained.
 
 #### Scope
 
 **In**
-- Repair the dead detector at `tests/test_red_gate_scoping.py:953-957` by making
-  the `no_run_codes` branch of `verify_implement_red` quote the child's stderr,
-  the way the exit-127 route already does.
-- Decide whether `worktree.sh create` provisions the environment, or whether the
-  suite detects an unprovisioned one and says so. Note that `worktree.sh:252` — "a
-  mid-size `.venv` is 5k-30k files" — is a COST observation inside a comment
-  about the `.worktreeinclude` copy pipeline, not a decision by the create path
-  not to copy `.venv`; cite it as the cost argument it is. Copying is still not
-  the answer, for that cost.
-- Whichever is chosen, the signal must distinguish "this environment cannot run
-  these tests" from "these tests fail".
+- Qualify Phase 1's "required" list in all three skills: name which inputs are
+  optional, and what to use instead when they are absent (the PRD, the digest).
+- Make the "run `/kickoff`" remedy mode-aware, or at least warn that the default
+  re-run overwrites and resets.
 
 **Out**
-- Changing what the three tests assert — they are correct on a provisioned
-  environment.
-- Copying `.venv` into worktrees.
+- Changing the `*-uiux/context` gate. It keys on `ux_spec.md` and that is
+  correct; ISSUE-134 kept `ux-designer` precisely so it keeps passing.
+- `/implement` 2b, `/spec` 6 and `/testgen` 2, which already say "skip silently
+  if absent" and are unaffected (verified).
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a worktree created by `scripts/worktree.sh create` and no manual sync, when the suite runs, then either it passes or it reports that the environment is unprovisioned and names the missing package — asserted by creating a real worktree, not by mocking.
-- [ ] Given a provisioned worktree, when the suite runs, then the verdict is identical to `main`'s.
-- [ ] Given the fix, when `worktree.sh create` runs, then it does not copy `.venv` and does not block the caller on a multi-minute install without saying so.
+- [ ] Given a project planned with `/kickoff --issues-only`, when `/uiux` runs, then its Phase 1 names `docs/requirements.md` and `docs/architecture.md` as optional and states the fallback source — asserted against the GENERATED `SKILL.md`, not the template.
+- [ ] Given the same project, when any of the three skills reaches its missing-outputs fallback, then the text does not recommend a bare `/kickoff` without saying what a default re-run overwrites.
+- [ ] Given no change to the gate, when `*-uiux/context` runs on that project, then it still passes — unchanged from today.
 
 #### Rollback
 
-`git revert`. Worktrees return to needing a manual `uv sync --all-extras`, which
-is the current state.
+`git revert`. The three skills return to listing three required inputs, which is
+the current state.
 
 ---
 

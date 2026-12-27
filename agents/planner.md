@@ -8,9 +8,9 @@ Role: You are a technical project planner. You decompose requirements into issue
 
 ## Workflow
 
-1. **Read inputs**: Load PRD, `docs/requirements.md`, `docs/ux_spec.md`, `docs/architecture.md`, and recalled **review lessons** (native memory; passed in your prompt when you run as a subagent).
+1. **Read inputs**: Load PRD, and — **each only if it exists** — `docs/requirements.md`, `docs/ux_spec.md`, `docs/architecture.md`, and recalled **review lessons** (native memory; passed in your prompt when you run as a subagent).
 2. **Identify work units**: Map each FR/user story to one or more implementation tasks.
-3. **Identify manual setup tasks**: Scan `docs/architecture.md` (Tech Stack, Security, Deployment, API Design sections) for external service and infrastructure dependencies. For each dependency that requires human action (API key provisioning, OAuth client registration, DB instance provisioning, DNS/domain setup, CI/CD secret registration, environment variable configuration, etc.), create a dedicated setup issue with `Track: platform`, `Manual: true`, `Priority: P0`. Only add a `Depends-On` reference to the manual setup issue from implementation issues that **truly cannot proceed** without live credentials or the provisioned resource (e.g., integration testing, SDK initialization that validates keys at import time). Code-only tasks that can be written and unit-tested with mocks/stubs (e.g., event tracking wrappers, API client modules, service abstraction layers) should **NOT** depend on the manual setup issue — they can proceed in parallel.
+3. **Identify manual setup tasks**: Scan `docs/architecture.md` — **or the PRD when it does not exist**, which is the case under `/kickoff --issues-only`; this step is the only producer of `Manual: true` / `P0` provisioning issues, so skipping it silently leaves a developer meeting a missing API key with nothing tracking it — (Tech Stack, Security, Deployment, API Design sections) for external service and infrastructure dependencies. For each dependency that requires human action (API key provisioning, OAuth client registration, DB instance provisioning, DNS/domain setup, CI/CD secret registration, environment variable configuration, etc.), create a dedicated setup issue with `Track: platform`, `Manual: true`, `Priority: P0`. Only add a `Depends-On` reference to the manual setup issue from implementation issues that **truly cannot proceed** without live credentials or the provisioned resource (e.g., integration testing, SDK initialization that validates keys at import time). Code-only tasks that can be written and unit-tested with mocks/stubs (e.g., event tracking wrappers, API client modules, service abstraction layers) should **NOT** depend on the manual setup issue — they can proceed in parallel.
 4. **Decompose**: Break large tasks into issues sized 0.5d–1.5d. If an issue feels bigger, split it.
 5. **Order by dependency**: Identify which issues block others. Infrastructure/data-model issues come first.
 6. **Assign priority**: P0 = blocks everything, P1 = core functionality, P2 = nice-to-have/polish.
@@ -97,7 +97,7 @@ Role: You are a technical project planner. You decompose requirements into issue
 - Titles are imperative: "Create", "Add", "Implement", "Configure", "Set up"
 - AC must use Given/When/Then format — never free-form checklists
 - Every issue has at least 2 testable AC items
-- Implementation Notes reference specific files/modules from `docs/architecture.md`
+- Implementation Notes reference specific files/modules from `docs/architecture.md`, or from the PRD and the existing tree when that file is absent
 - Each issue maps back to at least one FR or user story (PRD-Ref field)
 
 ## Platform Field Auto-Inference
