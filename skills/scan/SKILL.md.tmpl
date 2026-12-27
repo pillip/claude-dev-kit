@@ -95,6 +95,29 @@ The five domain agents below are the shared /kickoff agents running in **evidenc
 
 **Step 6: planner (evidence mode) → `issues.md`**
 - Task prompt MUST contain the literal line `Mode: evidence` plus "You are the planner agent"
+- Paste the issue block's fields into the prompt verbatim — every one, in this
+  order, none added and none dropped — plus the two evidence-mode fields named
+  below it. The list is generated from `templates/issues.md`; the agent carries
+  no copy of its own, by design (ISSUE-145).
+
+```markdown
+{{ISSUE_FIELDS}}
+```
+
+  Evidence mode adds exactly two fields, which the template does not carry
+  because they exist only for audit-derived issues:
+
+  ```markdown
+  - Type: fix | test | refactor | security | performance
+  - Evidence: [source file:line or document section where observation was made]
+  ```
+- `References:` on a `UI: true` issue: the design files already in the
+  repository for that screen, repo-relative and confirmed to exist, or `none`.
+  In evidence mode there is no PRD to name them, so `none` is the common and
+  correct answer: confirm each path by listing it and **never invent** one. An
+  invented path is an **ERROR** from `validate_issues.py` in Phase 4, and this
+  planner's whole contract is that nothing is written without an observation
+  behind it.
 - Context to pass: scan_context + `docs/prd_digest.md` + `docs/requirements.md` + `docs/architecture.md` + `docs/data_model.md` (if exists) + `docs/test_plan.md`
 - Agent produces: Improvement issues derived from scan observations (test gaps, tech debt, schema issues, risk items)
 - Must run after the qa-designer step (uses Coverage Gaps and Risk Matrix from test_plan.md)

@@ -116,6 +116,7 @@
 - [ ] ISSUE-145: `References:` has five consumers and no producer: `agents/planner.md`'s output format omits it _(track: platform, P1, 1d — measured 2026-12-27: the template's detail block has Spec-Required, Spec and References; `agents/planner.md` omits all three, and neither `skills/kickoff/SKILL.md` nor `skills/issue/SKILL.md` mentions References at all. So every UI issue from `/kickoff` ships without design references and ISSUE-133's delivery path is unused unless a person edits `issues.md` by hand; depends on ISSUE-133)_
 - [ ] ISSUE-146: `tests-written` rejects the Maestro flow its own failure message recommends, so the cheapest way past a blocking gate is a hollow `.test.ts` _(track: platform, P1, 1d — measured 2026-12-27 on an Expo project: `e2e/chat.yaml` with an `assertVisible` FAILS, `e2e/chat.test.ts` containing only `expect(true).toBe(true)` PASSES. The checkpoint picks test files by name (`_TEST_NAME_RE`, no yaml) while `verify_gates.py`'s `_detect_mobile_framework` reads `e2e/*.yaml` as Maestro — the two disagree about what a mobile e2e test is, and no shared helper exists; depends on none)_
 - [ ] ISSUE-147: `run_gate_load` installs k6 and locust BEFORE checking whether the project has any load script, and the locust path runs `uv add --dev locust` inside the project _(track: platform, P1, 0.5d — measured 2026-12-27: one `verify_gates.py` run on a project with no load scripts installed locust 2.48.0 into the system Python (5.2s) and then reported `SKIP: load`. Read in the code: `brew install k6` first on macOS, and `_ensure_tool(..., project_path=pp)` runs `uv add --dev locust` with `cwd` set to the project, so a gate edits the issue branch's `pyproject.toml` and `uv.lock`; depends on none)_
+- [ ] ISSUE-148: `agents/issue-writer.md` cites `templates/issues.md`, a path that does not exist in a plugin install _(track: platform, P2, 0.5d — measured 2026-12-27: the file says "Follow the template format from `templates/issues.md` exactly" (`:23`) and "must exactly match `templates/issues.md` conventions" (`:93`). The path is relative to the project under test; the plugin cache ships `templates/` at the KIT root and nothing in this repository copies it into a project, so in a plugin install the agent is pointed at nothing and has no field list at all. ISSUE-145 solved this for the planner by inlining the list into the brief via `{{ISSUE_FIELDS}}`; the same token is already in `/issue` 7a, so the remaining work is deleting the two dead citations; depends on ISSUE-145)_
 - [ ] ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky — it pins cleanup the signal path cannot guarantee _(track: platform, P2, 0.5d — observed 2026-12-27 while verifying ISSUE-132: FAILED once in a full-suite run (`Left contains one more item: 'wti.lCcKue'`), then passed 5/5 in isolation, 3/3 in-class, 2/2 in-file and on a second full-suite run. Its last assertion requires the temp directory to be gone after SIGTERM, but ISSUE-130 deliberately traps EXIT only — whether bash finishes the trap's `rm -rf` before dying depends on where the signal lands, so the assertion is timing-dependent by construction. The test's SUBJECT (SIGTERM is not swallowed) is pinned by the `-signal.SIGTERM` assertion above it and is not at risk; depends on none)_
 - [ ] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-006's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-006's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (17 violations when this was filed; the script prints the current count, which is why the number is not relied on elsewhere). Decide which of the remaining checks enforce, and what happens to them. Note that a caller reading the exit code ALREADY exists — `.github/workflows/ci.yml` runs the script with no `|| true` — so this issue does not need to add one; depends on none)_
 
@@ -10460,9 +10461,9 @@ full slug.
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-145-references-producer
 - GH-Issue:
 - PR:
 - Depends-On: ISSUE-133
@@ -10529,6 +10530,54 @@ reaches. Check it once by hand with `/kickoff --issues-only` on a PRD that names
 design files, and record the observed result in the PR — a claim about an
 agent's behaviour with no observation behind it is the defect class this
 repository keeps finding.
+
+#### Decision 2026-12-27 — neither option in Scope; the list is GENERATED
+
+The issue offered two shapes: duplicate the template's field list in
+`agents/planner.md` with a test keeping the two copies in step, or point the
+agent at `templates/issues.md` the way `issue-writer.md` does. Measured, both
+are wrong:
+
+- **Duplicate + lint** is a lint over a derived fact, which this project has
+  already decided against: derived facts are generated or not written.
+- **Point at the template** is a DEAD POINTER in a plugin install. Nothing in
+  this repository copies `templates/` into the project under test, and the path
+  is relative to that project — so `issue-writer.md`'s two citations (`:23`,
+  `:93`) resolve to nothing there. Filed as ISSUE-148.
+
+Chosen: a third shape. `{{ISSUE_FIELDS}}` reads `templates/issues.md` at
+generation time and is INLINED into the briefs that invoke an issue-authoring
+agent (`/kickoff` step 5, `/issue` 7a and 7b, `/scan` step 6). One source, no
+second copy to drift, and the list reaches the agent in every layout because it
+is in the generated `SKILL.md` itself. `agents/planner.md` now carries no field
+list at all.
+
+AC 1 is satisfied mechanically rather than by a bespoke check: adding a field to
+`templates/issues.md` without regenerating fails `gen_skills.py --dry-run`
+(already CI step `.github/workflows/ci.yml:31`) and
+`test_the_brief_carries_the_list_verbatim`, which reads the template at test
+time so the fixture can see the drift.
+
+Two invariants moved with the list rather than being dropped:
+`- Type:`/`- Evidence:` are evidence-mode-only and absent from the template, so
+they are stated in `/scan`'s brief and
+`test_planner_evidence_field_in_issue_schema` was re-pointed at the generated
+brief. `agents/planner.md` keeps the Evidence RULE in prose — that is the
+obligation, which no brief replaces.
+
+Rejected along the way: making `gen_skills.py` indentation-aware so an indented
+`{{TOKEN}}` indents its continuation lines. Measured, it changed 126 lines of
+`skills/mobile-uiux/SKILL.md` and 102 of `skills/uiux/SKILL.md`, because
+`{{PILOT_GATE}}` and `{{DESIGN_PHILOSOPHY}}` already bake their indentation in.
+Multi-line tokens go at column 0 instead; the reason is recorded in
+`process_template`.
+
+Not reached: whether the planner actually FILLS `References:` is LLM behaviour,
+and `/kickoff --issues-only` has not been run against a PRD naming design files.
+`--ui-without-references` is the deterministic observation of it and is shown in
+`/kickoff` Phase 4 and `/issue` step 9 as information, never as a gate — `none`
+is correct whenever the PRD names no design file, so refusing on it would block
+legitimate work.
 
 #### Rollback
 
@@ -10885,5 +10934,79 @@ matters.
 - ISSUE-132's `validate_errors()` is the seam. It takes the same issues list and
   returns only errors, so a check moves between classes by moving between the
   two functions rather than by growing a flag.
+
+---
+
+### ISSUE-148: Delete `agents/issue-writer.md`'s citation of `templates/issues.md`
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; found while implementing ISSUE-145)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-145
+
+#### Goal
+
+No agent file points at a path that does not exist in the layout it runs in.
+
+#### Measured 2026-12-27
+
+`agents/issue-writer.md` cites `templates/issues.md` twice:
+
+```
+:23  3. **Write issue**: Follow the template format from `templates/issues.md` exactly:
+:93  - The issue output format must exactly match `templates/issues.md` conventions.
+```
+
+That path is relative to the project under test. The plugin cache ships
+`templates/` at the KIT root (`~/.claude/plugins/cache/claude-dev-kit/
+claude-dev-kit/<version>/templates/`), no skill references it, and nothing in
+this repository copies it into a project — verified by grepping every script and
+skill template. So in a plugin install the citation resolves to nothing and the
+agent is left with no field list.
+
+This did not surface as drift, which is why ISSUE-145's report called this file
+clean: a pointer cannot drift. It fails in the other direction — it points at
+nothing.
+
+#### Scope (In/Out)
+
+- In: deleting or rewriting the two citations, so the authoritative field list
+  is the one `/issue` step 7a already pastes into the brief via
+  `{{ISSUE_FIELDS}}` (ISSUE-145); a test asserting no `agents/*.md` cites a
+  `templates/` path.
+- Out: adding a `templates/` copy step to any skill; changing what the template
+  contains.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given `agents/issue-writer.md`, when the suite runs, then it carries no reference to a `templates/` path.
+- [ ] Given every file under `agents/`, when the suite runs, then none cites a `templates/` path, and a reintroduced citation fails the suite.
+- [ ] Given `/issue` single-issue mode, when the generated `skills/issue/SKILL.md` is read, then the field list is present in the 7a brief — so removing the citation removes nothing the agent needs.
+
+#### Implementation Notes
+
+The brief already carries the list (ISSUE-145), so this is a deletion plus a
+guard. Check the other `agents/*.md` files in the same pass rather than filing a
+sibling issue: applying a rule to one caller and leaving the identical pattern
+in its siblings is a failure this repository keeps re-learning.
+
+#### Tests
+- [ ] A parametrised test over every `agents/*.md` asserting no `templates/` citation.
+
+#### Rollback
+
+`git revert`. The citations return, still resolving to nothing in a plugin
+install.
 
 ---

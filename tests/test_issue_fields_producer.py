@@ -1,0 +1,391 @@
+"""ISSUE-145 — `References:` gets a producer, and the field list gets ONE source.
+
+`References:` (ISSUE-133) shipped with five consumers and no producer: the only
+field list the issue-authoring agents were briefed with lived in
+`agents/planner.md`, where it had drifted — greenfield mode omitted
+`Spec-Required`, `Spec` and `References`; evidence mode omitted `Platform` too.
+
+Two things are pinned here, and they are different kinds of claim:
+
+* **Mechanical** — the briefs carry the template's field list verbatim, built by
+  reading `templates/issues.md` at test time, and `agents/planner.md` carries no
+  list of its own. A field added to the template that is not regenerated into
+  the briefs fails these tests and `gen_skills.py --dry-run` alike.
+* **Textual** — each brief carries the `References:` INSTRUCTION, asserted
+  inside a named window and against the GENERATED `SKILL.md`, which is the file
+  the agent reads. Every window here excludes the field list itself: that list
+  contains the line `- References: none | …`, so any assertion that merely looks
+  for `References` in the same file is satisfied by the list and proves nothing
+  about the instruction. That is the substring-satisfaction failure this
+  repository has hit repeatedly.
+
+Whether an agent then FILLS the field is LLM behaviour no test reaches. The
+deterministic observation of it is `--ui-without-references`, pinned below.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+KIT_ROOT = Path(__file__).resolve().parents[1]
+TEMPLATE = KIT_ROOT / "templates" / "issues.md"
+VALIDATE = KIT_ROOT / "scripts" / "validate_issues.py"
+
+sys.path.insert(0, str(KIT_ROOT / "scripts"))
+from fragments import issue_field_names, issue_fields_fragment  # noqa: E402
+from gen_skills import RESOLVERS  # noqa: E402
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(
+        name, KIT_ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _generated(skill: str) -> str:
+    return (KIT_ROOT / "skills" / skill / "SKILL.md").read_text(
+        encoding="utf-8")
+
+
+def _window(text: str, start: str, end_pattern: str) -> str:
+    """The slice from `start` to the next line matching `end_pattern`.
+
+    Raises rather than returning the whole file: a window that silently became
+    "everything" is how an assertion stops testing what it names.
+    """
+    assert text.count(start) == 1, f"window start {start!r} is not unique"
+    body = text.split(start, 1)[1]
+    match = re.search(end_pattern, body, re.M)
+    assert match is not None, f"window end {end_pattern!r} never matched"
+    return body[: match.start()]
+
+
+#: Each window is the brief block that invokes an issue-authoring agent, in the
+#: GENERATED skill. The end anchors were read off the generated files.
+WINDOWS: dict[str, tuple[str, str, str]] = {
+    "kickoff/planner": (
+        "kickoff", "**planner → `issues.md`**",
+        r"^\*\*qa-designer → "),
+    "issue/issue-writer": (
+        "issue", "7a) Invoke the `issue-writer` agent",
+        r"^\*\*Batch mode:\*\*"),
+    "issue/planner-append": (
+        "issue", "7b) Invoke the `planner` agent in **append mode**",
+        r"^7c\) \*\*Commit"),
+    "scan/planner-evidence": (
+        "scan", "**Step 6: planner (evidence mode) → `issues.md`**",
+        r"^> \*\*CHECKPOINT"),
+}
+
+
+class TestTheFieldListHasOneSource:
+    def test_the_fragment_is_the_templates_own_lines(self):
+        """Read the template here, so the fixture can see drift."""
+        body = TEMPLATE.read_text(encoding="utf-8")
+        head = "### ISSUE-<NNN>: [imperative verb + object]"
+        after = body.split(head, 1)[1].split("\n")[1:]
+        expected = []
+        for line in after:
+            if not re.match(r"^- [A-Za-z][A-Za-z-]*:", line):
+                break
+            expected.append(line)
+        assert issue_fields_fragment() == "\n".join(expected)
+        assert len(expected) >= 10, "the template's detail block lost its fields"
+
+    def test_every_template_field_is_named(self):
+        names = issue_field_names()
+        assert names == list(dict.fromkeys(names)), "a field name repeats"
+        for required in ("References", "Spec-Required", "Spec", "Platform"):
+            assert required in names, (
+                f"{required} is in templates/issues.md but not in the fragment")
+
+    def test_the_token_is_registered(self):
+        assert RESOLVERS["ISSUE_FIELDS"] is issue_fields_fragment
+
+    @staticmethod
+    def _fragment_over(tmp_path: Path, template_body: str):
+        """`issue_fields_fragment` reading a template this test wrote."""
+        fake = tmp_path / "scripts" / "fragments.py"
+        fake.parent.mkdir()
+        fake.write_text(
+            (KIT_ROOT / "scripts" / "fragments.py").read_text(
+                encoding="utf-8"), encoding="utf-8")
+        (tmp_path / "templates").mkdir()
+        (tmp_path / "templates" / "issues.md").write_text(
+            template_body, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("fragments_fake", fake)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.issue_fields_fragment
+
+    #: (what is wrong with the template, its body, text the refusal must carry).
+    #: Rows 1 and 3 exercise the heading-count branch at 0 and 2; row 2 is the
+    #: field-count branch, which NEITHER of the others can reach — they raise
+    #: before the fields are examined. Until row 2 existed, deleting the field
+    #: count check entirely left the suite green (measured: that mutant was the
+    #: single survivor of the ISSUE-145 run).
+    BROKEN_TEMPLATES = [
+        ("no detail block at all",
+         "# Issues\n\n## Board\n- [ ] ISSUE-001: a\n",
+         "expected exactly one"),
+        ("a detail block with no field lines",
+         "# Issues\n\n## Issue Detail (copy & fill)\n\n"
+         "### ISSUE-<NNN>: [imperative verb + object]\n\n#### Goal\n[x]\n",
+         "field line"),
+        ("two detail blocks",
+         "# Issues\n\n### ISSUE-<NNN>: [imperative verb + object]\n"
+         "- Track: a\n- Depends-On: none\n\n"
+         "### ISSUE-<NNN>: [imperative verb + object]\n- Track: b\n",
+         "expected exactly one"),
+    ]
+
+    @pytest.mark.parametrize("label,body,subject", BROKEN_TEMPLATES)
+    def test_a_template_it_cannot_harvest_from_refuses(self, tmp_path, label,
+                                                       body, subject):
+        """A brief silently missing its field list is the defect, not the fix.
+
+        Returning a short or empty list would put a brief in front of an agent
+        with no field list in it, and the issues it then writes would be missing
+        fields that five consumers read — the silent non-action this project
+        treats as a defect class. Each refusal names WHY, because "the template
+        is broken" covering three different causes tells the author nothing
+        about which one.
+        """
+        fragment = self._fragment_over(tmp_path, body)
+        with pytest.raises(ValueError, match=subject):
+            fragment()
+
+    @pytest.mark.parametrize("key", sorted(WINDOWS))
+    def test_the_brief_carries_the_list_verbatim(self, key):
+        skill, start, end = WINDOWS[key]
+        window = _window(_generated(skill), start, end)
+        assert issue_fields_fragment() in window, (
+            f"{skill}/SKILL.md's {key} brief does not carry the template's "
+            f"field list — regenerate with scripts/gen_skills.py")
+
+    def test_the_planner_agent_carries_no_field_list_of_its_own(self):
+        """The drift this issue is about was a SECOND copy, not a wrong one."""
+        text = (KIT_ROOT / "agents" / "planner.md").read_text(encoding="utf-8")
+        # Only the TEMPLATE's field names, not every `- Word:` bullet: this file
+        # legitimately writes prose bullets like `- In:` and `- Ordering:`, and
+        # a pattern that caught those would fail for a reason unrelated to the
+        # duplication it exists to forbid.
+        fields = set(issue_field_names()) | {"Type", "Evidence"}
+        found = sorted({
+            name for name in re.findall(r"^- ([A-Za-z][A-Za-z-]*): ", text,
+                                        re.M)
+            if name in fields})
+        assert found == [], (
+            f"agents/planner.md lists issue fields again: {found}. The brief "
+            f"carries the list; a second copy is what drifted (ISSUE-145).")
+
+
+class TestTheReferencesInstructionReachesTheAgent:
+    """Asserted against the GENERATED SKILL.md, inside a named window."""
+
+    @pytest.mark.parametrize("key", sorted(WINDOWS))
+    def test_the_window_instructs_setting_references_on_ui_issues(self, key):
+        skill, start, end = WINDOWS[key]
+        window = _window(_generated(skill), start, end)
+        # The field list inside this window contains `- References: none | …`.
+        # Strip it first, so what remains can only satisfy the assertion with
+        # prose the instruction is made of.
+        prose = window.replace(issue_fields_fragment(), "")
+        instruction = [
+            line for line in prose.splitlines()
+            if "`References:`" in line or "set `References:`" in line
+        ]
+        assert instruction, (
+            f"{skill}/SKILL.md's {key} brief carries no References instruction "
+            f"outside the field list")
+        assert "UI: true" in prose, (
+            f"{skill}/SKILL.md's {key} brief names References but not the "
+            f"`UI: true` issues it applies to")
+
+    @pytest.mark.parametrize("key", sorted(WINDOWS))
+    def test_the_window_forbids_inventing_a_path(self, key):
+        skill, start, end = WINDOWS[key]
+        prose = _window(_generated(skill), start, end).replace(
+            issue_fields_fragment(), "")
+        assert "never invent" in prose, (
+            f"{skill}/SKILL.md's {key} brief does not forbid inventing a "
+            f"design-file path — an invented entry is an ERROR from "
+            f"validate_issues.py, so the agent must be told not to guess")
+        assert "exist" in prose, (
+            f"{skill}/SKILL.md's {key} brief does not require the path to exist")
+
+    def test_kickoff_passes_the_anchor_listing_the_planner_cannot_produce(self):
+        window = _window(_generated("kickoff"), "**planner → `issues.md`**",
+                         r"^\*\*qa-designer → ")
+        assert "prd_section.py --anchors" in window, (
+            "the planner holds no Bash and cannot run --anchors itself; "
+            "without the listing pasted in, it guesses PRD slugs (ISSUE-144)")
+
+
+class TestTheListingIsInformationNotAGate:
+    """`--ui-without-references`: the one deterministic observation of whether
+    the instruction above was followed."""
+
+    @staticmethod
+    def _issues_md(root: Path) -> Path:
+        (root / "design").mkdir()
+        (root / "design" / "home.png").write_bytes(b"x")
+        block = (
+            "### ISSUE-{n}: {title}\n"
+            "- UI: {ui}\n- References: {refs}\n- Priority: P1\n"
+            "- Estimate: 1d\n- Status: backlog\n- PRD-Ref: none\n"
+            "- Depends-On: none\n\n#### Acceptance Criteria (DoD)\n"
+            "- [ ] Given a, when b, then c\n"
+            "- [ ] Given d, when e, then f\n\n")
+        body = "# Issues\n\n## Board\n"
+        rows = [("001", "Build the home screen", "true", "none"),
+                ("002", "Build the board screen", "true", "design/home.png"),
+                ("003", "Add the rate limiter", "false", "none"),
+                ("004", "Build the settings screen", "true",
+                 "none (no design files yet)")]
+        for num, title, _ui, _refs in rows:
+            body += f"- [ ] ISSUE-{num}: {title}\n"
+        body += "\n## Issue Detail\n\n"
+        for num, title, ui, refs in rows:
+            body += block.format(n=num, title=title, ui=ui, refs=refs)
+        path = root / "issues.md"
+        path.write_text(body, encoding="utf-8")
+        return path
+
+    def _run(self, root: Path, *flags: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(VALIDATE), *flags, "issues.md"],
+            cwd=str(root), capture_output=True, text=True)
+
+    def test_it_lists_exactly_the_ui_issues_missing_references(self, tmp_path):
+        self._issues_md(tmp_path)
+        result = self._run(tmp_path, "--ui-without-references")
+        assert result.returncode == 0, result.stderr
+        listed = set(re.findall(r"ISSUE-\d+", result.stdout))
+        assert listed == {"ISSUE-001", "ISSUE-004"}, (
+            f"listed {sorted(listed)}: 002 carries a reference, 003 is not a "
+            f"UI issue, and 004's `none (reason)` is unset in "
+            f"reference_paths.entries()'s own vocabulary")
+
+    def test_a_decorated_none_counts_as_unset(self, tmp_path):
+        """`none (no design files yet)` is `reference_paths`'s own concession."""
+        reference_paths = _load("reference_paths")
+        assert reference_paths.entries("none (no design files yet)") == []
+        validate_issues = _load("validate_issues")
+        issues = validate_issues.parse_issues(
+            self._issues_md(tmp_path).read_text(encoding="utf-8"))
+        ids = [i for i, _ in validate_issues.ui_without_references(issues)]
+        assert ids == ["ISSUE-001", "ISSUE-004"]
+
+    def test_it_returns_zero_even_when_it_lists_nothing(self, tmp_path):
+        """Silence is not the answer: it states that nothing is missing."""
+        root = tmp_path
+        self._issues_md(root)
+        text = (root / "issues.md").read_text(encoding="utf-8")
+        text = text.replace("- References: none\n",
+                            "- References: design/home.png\n")
+        text = text.replace("- References: none (no design files yet)\n",
+                            "- References: design/home.png\n")
+        (root / "issues.md").write_text(text, encoding="utf-8")
+        result = self._run(root, "--ui-without-references")
+        assert result.returncode == 0
+        assert not re.search(r"ISSUE-\d+", result.stdout)
+        assert "All 3 UI: true issue(s) carry a References: entry." \
+            in result.stdout, (
+                f"an empty listing must SAY so, and say over HOW MANY — an "
+                f"absence of output reads identically to the control not "
+                f"having run: {result.stdout}")
+
+    def test_no_ui_issues_at_all_is_a_DIFFERENT_answer_from_satisfied(
+            self, tmp_path):
+        """A computed subject that is EMPTY is not a computed subject that is
+        SATISFIED.
+
+        Measured on this repository's own registry: 147 issues, 0 of them
+        `UI: true`, and the first version of this listing printed "Every
+        UI: true issue carries a References: entry." — confirmation of a check
+        it never performed, in `/kickoff` Phase 4 output a human reads.
+        """
+        self._issues_md(tmp_path)
+        text = (tmp_path / "issues.md").read_text(encoding="utf-8")
+        (tmp_path / "issues.md").write_text(
+            text.replace("- UI: true\n", "- UI: false\n"), encoding="utf-8")
+        result = self._run(tmp_path, "--ui-without-references")
+        assert result.returncode == 0
+        assert "No UI: true issues in these 4" in result.stdout, result.stdout
+        assert "carry a References" not in result.stdout, (
+            f"the empty case must not reuse the satisfied case's sentence: "
+            f"{result.stdout}")
+
+    def test_the_listing_does_not_change_the_validators_exit_status(
+            self, tmp_path):
+        """A UI issue with `References: none` is not an error, and listing it
+        must not make it one."""
+        self._issues_md(tmp_path)
+        plain = self._run(tmp_path)
+        assert plain.returncode == 0, (
+            f"a UI issue with `References: none` became an ERROR:\n"
+            f"{plain.stdout}{plain.stderr}")
+        assert self._run(tmp_path, "--ui-without-references").returncode == 0
+
+    def test_a_missing_file_still_reports_usage_not_a_listing(self, tmp_path):
+        result = self._run(tmp_path, "--ui-without-references")
+        assert result.returncode == 2
+        assert "not found" in result.stderr
+
+    def test_the_flag_in_either_position_is_accepted(self, tmp_path):
+        self._issues_md(tmp_path)
+        trailing = subprocess.run(
+            [sys.executable, str(VALIDATE), "issues.md",
+             "--ui-without-references"],
+            cwd=str(tmp_path), capture_output=True, text=True)
+        assert trailing.returncode == 0
+        assert "ISSUE-001" in trailing.stdout
+
+
+class TestTheAddedFieldsAreAccepted:
+    def test_a_block_carrying_every_template_field_validates_clean(
+            self, tmp_path):
+        """AC: the three fields the planner used to drop are accepted."""
+        validate_issues = _load("validate_issues")
+        values = {
+            "Track": "platform", "UI": "false", "Platform": "web",
+            "Manual": "false", "Spec-Required": "false", "Spec": "none",
+            "PRD-Ref": "none", "References": "none", "Priority": "P1",
+            "Estimate": "1d", "Status": "backlog", "Owner": "", "Branch": "",
+            "GH-Issue": "", "PR": "", "Depends-On": "none",
+        }
+        names = issue_field_names()
+        unknown = [n for n in names if n not in values]
+        assert not unknown, (
+            f"templates/issues.md grew {unknown}; this fixture builds its "
+            f"input from the template's own field names, so give the new "
+            f"field a value here rather than letting it fall out")
+        lines = "\n".join(f"- {n}: {values[n]}".rstrip() for n in names)
+        body = (f"# Issues\n\n## Board\n- [ ] ISSUE-001: Add a thing\n\n"
+                f"## Issue Detail\n\n### ISSUE-001: Add a thing\n{lines}\n\n"
+                f"#### Acceptance Criteria (DoD)\n"
+                f"- [ ] Given a, when b, then c\n"
+                f"- [ ] Given d, when e, then f\n")
+        path = tmp_path / "issues.md"
+        path.write_text(body, encoding="utf-8")
+        issues = validate_issues.parse_issues(body)
+        assert len(issues) == 1
+        assert issues[0]["references"] == "none"
+        assert issues[0]["ui"] == "false"
+        assert validate_issues.validate_errors(issues, tmp_path) == []
+
+    def test_parse_issues_carries_the_ui_field(self):
+        validate_issues = _load("validate_issues")
+        issues = validate_issues.parse_issues(
+            "### ISSUE-001: x\n- UI: TRUE\n- References: none\n")
+        assert issues[0]["ui"] == "true", "UI is compared lowercase"

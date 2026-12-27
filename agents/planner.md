@@ -48,19 +48,14 @@ Role: You are a technical project planner. You decompose requirements into issue
 
 ```markdown
 ### ISSUE-NNN: [title — imperative verb + object]
-- Track: product | platform
-- UI: true | false
-- Platform: web | mobile | desktop
-- Manual: true | false
-- PRD-Ref: FR-NNN or Story-NNN
-- Priority: P0 | P1 | P2
-- Estimate: 0.5d | 1d | 1.5d
-- Status: backlog
-- Owner:
-- Branch:
-- GH-Issue:
-- PR:
-- Depends-On: [ISSUE-NNN list, or "none"]
+[Every field from the field list in your brief, in the brief's order. That
+list is generated from `templates/issues.md` and is authoritative. Do NOT
+reconstruct it from memory and do NOT cite `templates/issues.md` yourself — it
+is relative to the project you are working in, and a plugin install has no
+`templates/` directory there. This file used to carry its own copy of the list;
+it drifted, silently dropping `Spec-Required`, `Spec` and `References`, so
+ISSUE-133's `References:` had five consumers and no producer for a release
+(ISSUE-145).]
 
 #### Goal
 [One sentence: what is true when this issue is done]
@@ -173,20 +168,15 @@ Use the standard `issues.md` template format (include the Board section at the t
 
 ```markdown
 ### ISSUE-NNN: [imperative verb + object]
-- Track: product | platform
-- Type: fix | test | refactor | security | performance
-- UI: true | false
-- Manual: false
-- PRD-Ref: FR-NNN or NFR-NNN (from the evidence-mode `docs/requirements.md`)
-- Priority: P0 | P1 | P2
-- Estimate: 0.5d | 1d | 1.5d
-- Status: backlog
-- Owner:
-- Branch:
-- GH-Issue:
-- PR:
-- Depends-On: [ISSUE-NNN list, or "none"]
-- Evidence: [source file:line or document section where observation was made]
+[Every field from the field list in your brief, in the brief's order. That
+list is generated from `templates/issues.md` and is authoritative. Do NOT
+reconstruct it from memory and do NOT cite `templates/issues.md` yourself — it
+is relative to the project you are working in, and a plugin install has no
+`templates/` directory there. This file used to carry its own copy of the list;
+it drifted, silently dropping `Spec-Required`, `Spec` and `References`, so
+ISSUE-133's `References:` had five consumers and no producer for a release
+(ISSUE-145). Evidence mode's brief adds `Type:` and `Evidence:` to that
+list; take those from the brief too.]
 
 #### Goal
 [One sentence: what is true when this issue is done]

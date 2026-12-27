@@ -81,6 +81,7 @@ def parse_issues(text: str) -> list[dict]:
         status = _extract_field(part, "Status").lower()
         spec_required = _extract_field(part, "Spec-Required").lower()
         spec_path = _extract_field(part, "Spec")
+        ui = _extract_field(part, "UI").lower()
 
         # Extract AC items
         ac_section = _extract_section(part, "Acceptance Criteria")
@@ -99,6 +100,7 @@ def parse_issues(text: str) -> list[dict]:
                 "status": status,
                 "spec_required": spec_required,
                 "spec_path": spec_path,
+                "ui": ui,
             }
         )
 
@@ -383,6 +385,37 @@ def validate(issues: list[dict], issues_md_dir: Path | None = None) -> list[str]
     return warnings
 
 
+def ui_without_references(issues: list[dict]) -> list[tuple[str, str]]:
+    """`(id, title)` for every `UI: true` issue whose `References:` is unset.
+
+    ISSUE-133 gave `References:` five consumers; ISSUE-145 gave it a producer
+    that is an LLM instruction, and no test reaches whether an agent actually
+    filled the field. This is the observation that closes that gap: it is
+    deterministic, it runs in `/kickoff` Phase 4 and `/issue` step 9, and it is
+    shown as INFORMATION.
+
+    Deliberately not a gate. `none` is a correct answer whenever the PRD names
+    no design file for a screen — which is most of them on a PRD without a
+    design appendix — so failing on it would block legitimate work, and a
+    control may never do that. What it must not do instead is stay silent: an
+    empty listing is printed as such, so "no UI issue is missing references" is
+    an affirmative statement rather than an absence of output.
+
+    "Unset" is `reference_paths.entries()`'s own answer, not a second opinion:
+    that module already concedes `none (no design files yet)` is unset, and a
+    narrower predicate here would report an issue as missing references that
+    its consumers read as deliberately empty.
+    """
+    module = _reference_paths_module()
+    out: list[tuple[str, str]] = []
+    for issue in issues:
+        if issue.get("ui", "") != "true":
+            continue
+        if not module.entries(issue.get("references", "")):
+            out.append((issue["id"], issue["title"]))
+    return out
+
+
 def _parse_depends_on(depends_on: str) -> list[str]:
     """Parse Depends-On field into a list of issue IDs.
 
@@ -467,6 +500,11 @@ def main(argv: list[str] | None = None) -> int:
       `prd_section.py` missing, so it cannot be checked at all), and a
       `References:` entry that does not resolve to a file inside the
       project.
+    `--ui-without-references` switches to a LISTING: it prints the `UI: true`
+    issues whose `References:` is unset and returns **0** whether or not it
+    listed any. It is information for `/kickoff` Phase 4 and `/issue` step 9,
+    not a gate — see :func:`ui_without_references`.
+
     * **2** — this script could not run: no argument, or the file named does
       not exist. Separated from 1 because the four skills were told that
       "exit 1 means an ERROR in issues.md", and a usage mistake reported under
@@ -478,8 +516,11 @@ def main(argv: list[str] | None = None) -> int:
     the nearest statement of the contract to the code was the false one.
     """
     args = argv if argv is not None else sys.argv[1:]
+    listing_only = "--ui-without-references" in args
+    args = [a for a in args if a != "--ui-without-references"]
     if not args:
-        print("Usage: validate_issues.py <issues.md>", file=sys.stderr)
+        print("Usage: validate_issues.py [--ui-without-references] <issues.md>",
+              file=sys.stderr)
         return 2
 
     path = Path(args[0])
@@ -492,6 +533,31 @@ def main(argv: list[str] | None = None) -> int:
 
     if not issues:
         print("Warning: no issues found in file")
+        return 0
+
+    if listing_only:
+        missing = ui_without_references(issues)
+        ui_total = sum(1 for issue in issues if issue.get("ui", "") == "true")
+        if missing:
+            print(f"{len(missing)} of {ui_total} UI issue(s) have no "
+                  f"References:")
+            for iid, title in missing:
+                print(f"  - {iid}: {title}")
+        elif ui_total:
+            print(f"All {ui_total} UI: true issue(s) carry a References: "
+                  f"entry.")
+        else:
+            # "Every UI issue carries references" over an EMPTY set reads as
+            # confirmation. Measured on this repository's own registry: 147
+            # issues, 0 of them `UI: true`, and the sentence above printed
+            # anyway. A computed subject that is empty is a different answer
+            # from a computed subject that is satisfied, and conflating them is
+            # how a check reports a pass it never performed.
+            print(f"No UI: true issues in these {len(issues)} — nothing for "
+                  f"this listing to check. (`References:` applies only to "
+                  f"`UI: true` issues.)")
+        # 0 in all three cases. See ui_without_references: `none` is a correct
+        # answer, so this listing informs and never blocks.
         return 0
 
     issues_md_dir = path.resolve().parent

@@ -40,6 +40,9 @@ files in the same commit, then regenerate skills via
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 UIUX_SKILLS: tuple[str, ...] = ("uiux", "mobile-uiux", "desktop-uiux")
 
 UIUX_AGENT_FILES: tuple[str, ...] = (
@@ -717,6 +720,72 @@ def design_sweeps_fragment(skill_name: str) -> str:
     """
     _require_uiux_skill(skill_name)
     return _DESIGN_SWEEPS_TEMPLATE.format(**_DESIGN_SWEEPS_PLATFORM[skill_name])
+
+
+# ---------------------------------------------------------------------------
+# The issue block's field list (ISSUE-145)
+# ---------------------------------------------------------------------------
+
+#: The heading that opens the copy-and-fill block in `templates/issues.md`.
+#: Matched exactly once; the Board section above it also contains `- ` lines,
+#: and harvesting from the wrong one is the substring-satisfaction failure this
+#: repository keeps re-finding.
+_ISSUE_DETAIL_HEADING = "### ISSUE-<NNN>: [imperative verb + object]"
+
+_FIELD_LINE_RE = re.compile(r"^- (?P<name>[A-Za-z][A-Za-z-]*): ?(?P<rest>.*)$")
+
+
+def issue_field_names() -> list[str]:
+    """The field names of the `templates/issues.md` detail block, in order."""
+    return [_FIELD_LINE_RE.match(line)["name"]
+            for line in issue_fields_fragment().split("\n")]
+
+
+def issue_fields_fragment(_skill_name: str = "") -> str:
+    """The detail block's field lines from `templates/issues.md`, verbatim.
+
+    ``References:`` (ISSUE-133) shipped with five consumers — `/implement`
+    step 2b, `/review` 3.11, `ui-reviewer`, `validate_issues.py` and the
+    blocking `implement/references` checkpoint — and **no producer**.
+    `agents/planner.md` carried its own copy of this list, which had drifted:
+    greenfield mode omitted `Spec-Required`, `Spec` and `References`, and
+    evidence mode omitted `Platform` on top of those. A test holding two copies
+    in step would be a lint over a derived fact; this reads the template, so
+    there is one copy and nothing to drift. `gen_skills.py --dry-run` — already
+    CI step `.github/workflows/ci.yml:31` — then fails the moment a field is
+    added to the template without regenerating.
+
+    The list is INLINED into each brief rather than cited as
+    `templates/issues.md`, because that path is relative to the project under
+    test and a plugin install puts no `templates/` directory there — nothing in
+    this repository copies one. `agents/issue-writer.md` cites it twice
+    (`:23`, `:93`) and in that layout resolves to nothing; filed as ISSUE-148
+    rather than widened into here.
+
+    Refuses rather than returning a short list: a brief silently missing its
+    field list produces issues missing fields, which is the silent non-action
+    this repository treats as a defect class.
+    """
+    template = Path(__file__).resolve().parents[1] / "templates" / "issues.md"
+    text = template.read_text(encoding="utf-8")
+    if text.count(_ISSUE_DETAIL_HEADING) != 1:
+        raise ValueError(
+            f"{template}: expected exactly one {_ISSUE_DETAIL_HEADING!r}, "
+            f"found {text.count(_ISSUE_DETAIL_HEADING)}"
+        )
+    after = text.split(_ISSUE_DETAIL_HEADING, 1)[1].split("\n")[1:]
+    fields: list[str] = []
+    for line in after:
+        if not _FIELD_LINE_RE.match(line):
+            break
+        fields.append(line)
+    if len(fields) < 2:
+        raise ValueError(
+            f"{template}: the detail block under {_ISSUE_DETAIL_HEADING!r} "
+            f"yielded {len(fields)} field line(s); the field list a brief "
+            f"carries cannot be built from it"
+        )
+    return "\n".join(fields)
 
 
 # ---------------------------------------------------------------------------

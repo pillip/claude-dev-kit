@@ -378,7 +378,14 @@ ISSUES_MD_MENTION_COUNTS = {
     "developer.md": 2,
     "figma-converter.md": 1,
     "issue-writer.md": 4,
-    "planner.md": 8,
+    # 8 -> 12 (ISSUE-145): the four new lines are the two copies of the
+    # pointer that replaced this agent's duplicated field list, each
+    # naming `templates/issues.md` twice. Classified: FORMAT REFERENCE,
+    # read-only — the lines tell the agent where the authoritative field
+    # list comes from and explicitly tell it NOT to read that path
+    # itself. No actor writes `issues.md` because of them, so no
+    # whitelist entry.
+    "planner.md": 12,
     "qa-designer.md": 1,
     "team-lead.md": 9,
 }

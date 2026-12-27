@@ -93,6 +93,35 @@ If none of the planning docs exist, warn the user but proceed with `issues.md` +
    - Full content of each planning doc marked for update
    - Full content of each design doc marked for update (if `has_design_docs` and user approved)
    - Full content of `docs/prd_digest.md` (for PRD-Ref mapping)
+   - The issue block's fields, verbatim — every one, in this order, none added
+     and none dropped. Paste the list rather than citing `templates/issues.md`:
+     that path is relative to the project and a plugin install has none, so the
+     citation `agents/issue-writer.md` already carries resolves to nothing
+     there (ISSUE-148).
+
+```markdown
+- Track: product | platform
+- UI: true | false
+- Platform: web | mobile | desktop
+- Manual: true | false
+- Spec-Required: true | false
+- Spec: docs/specs/SPEC-<NNN>.md | none
+- PRD-Ref: FR-NNN or Story-NNN
+- References: none | design/home.png, design/board.html
+- Priority: P0 | P1 | P2
+- Estimate: 0.5d | 1d | 1.5d
+- Status: backlog | doing | waiting | done | drop
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: [ISSUE-NNN list, or "none"]
+```
+   - Instruction: when `UI: true`, set `References:` to the design files the
+     PRD names for that screen — repo-relative, comma separated, `none` when it
+     names none. Confirm each path exists before writing it; never invent one.
+     ISSUE-133's consumers read this field, and an entry that does not resolve
+     is an **ERROR** from `validate_issues.py` in step 8, not a warning.
    - Instruction: use `flock_edit.sh` for `issues.md` and `STATUS.md`
 
 **Batch mode:**
@@ -108,7 +137,29 @@ If none of the planning docs exist, warn the user but proceed with `issues.md` +
    - Full content of each design doc marked for update (if `has_design_docs` and user approved)
    - Full content of `docs/prd_digest.md` (for PRD-Ref mapping)
    - Instruction: you hold **no `Bash`**, so do NOT attempt `flock_edit.sh` / `registry_edit.sh` yourself and never fall back to `Edit` on `issues.md`. Per your Append Mode step 5, return an **idempotent apply script** — line-anchored on `^### ISSUE-NNN:`, body in a quoted heredoc — and this skill commits it under the lock in step 7c. Prepare a `STATUS.md` summary only if the project already carries that file.
-   - Instruction: create 3–8 issues sized 0.5d–1.5d, with dependencies, following the standard issue template
+   - Instruction: create 3–8 issues sized 0.5d–1.5d, with dependencies, emitting every field below in this order, none added and none dropped:
+
+```markdown
+- Track: product | platform
+- UI: true | false
+- Platform: web | mobile | desktop
+- Manual: true | false
+- Spec-Required: true | false
+- Spec: docs/specs/SPEC-<NNN>.md | none
+- PRD-Ref: FR-NNN or Story-NNN
+- References: none | design/home.png, design/board.html
+- Priority: P0 | P1 | P2
+- Estimate: 0.5d | 1d | 1.5d
+- Status: backlog | doing | waiting | done | drop
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: [ISSUE-NNN list, or "none"]
+```
+   - Instruction: when `UI: true`, set `References:` to the design files the
+     PRD names for that screen — repo-relative, comma separated, `none` when it
+     names none. Confirm each path exists before writing it; never invent one.
    - Instruction: update all specified docs incrementally (append-only, never modify existing entries)
 
 7c) **Commit the planner's prepared registry edit** (batch mode only). The planner authors `issues.md` content but cannot take the lock — `agents/planner.md` carries no `Bash` — so this skill is the committing actor and the write must not be left to the agent:
@@ -122,6 +173,14 @@ If none of the planning docs exist, warn the user but proceed with `issues.md` +
    - If violations are found: re-invoke the agent (issue-writer or planner, matching Phase 3) once with the violation list to fix them. Then re-validate.
    - Exit 1 means at least one **ERROR** (today: a section-style `PRD-Ref` that cannot be resolved to one PRD section). STOP and report it — `/implement` quotes that section to a developer as authoritative, so there is nothing to proceed with.
    - Exit 0 with violations printed means WARNINGS only: if they remain after retry, log them and proceed.
+
+8.5) **Design references — information, not a gate.** Run
+   `python3 scripts/validate_issues.py --ui-without-references issues.md` and
+   report what it prints. It returns 0 whether or not it lists anything, and
+   `none` is a correct answer when the PRD names no design file for that
+   screen — so do not retry the agent over it and do not log it as a violation.
+   It is the one deterministic observation of whether the `References:`
+   instruction in step 7a/7b was actually followed.
 
 9) **Cross-document validation** (when design docs were updated):
    - New wireframe screens (`### Screen:` in `wireframes.md`) have matching entries in `docs/ux_spec.md`

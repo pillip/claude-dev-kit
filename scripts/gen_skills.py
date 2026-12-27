@@ -37,6 +37,7 @@ from fragments import (  # noqa: E402
     design_philosophy_checkpoint,
     design_philosophy_fragment,
     design_sweeps_fragment,
+    issue_fields_fragment,
     pilot_gate_fragment,
     slop_calibration_fragment,
 )
@@ -90,6 +91,10 @@ RESOLVERS: dict[str, Callable[[str], str]] = {
     "PILOT_GATE": pilot_gate_fragment,
     "AI_TELLS": ai_tells_fragment,
     "DESIGN_SWEEPS": design_sweeps_fragment,
+    # The issue block's field list, read from templates/issues.md (ISSUE-145).
+    # Inlined into the briefs that author issues so `References:` has a
+    # producer; see issue_fields_fragment for why it is not a citation.
+    "ISSUE_FIELDS": issue_fields_fragment,
     "CHECKPOINT_CMD": _resolve_checkpoint_cmd,
     "WORKTREE_SETUP": _resolve_worktree_setup,
     "WORKTREE_CLEANUP": _resolve_worktree_cleanup,
@@ -117,7 +122,7 @@ def process_template(tmpl_path: Path) -> str:
     skill_name = extract_skill_name(tmpl_path)
 
     def replace_fn(match: re.Match) -> str:
-        token = match.group(1)
+        token = match.group("token")
         resolver = RESOLVERS.get(token)
         if resolver is None:
             try:
@@ -129,7 +134,15 @@ def process_template(tmpl_path: Path) -> str:
             )
         return resolver(skill_name)
 
-    resolved = re.sub(r"\{\{(\w+)\}\}", replace_fn, content)
+    # NOT indentation-aware on purpose. A multi-line fragment pasted into an
+    # INDENTED placeholder lands with only its first line indented — but the
+    # existing multi-line fragments ({{PILOT_GATE}}, {{DESIGN_PHILOSOPHY}}) are
+    # authored with their own indentation already baked in to match their call
+    # site, so indenting continuation lines here double-indents them. Measured:
+    # adding it changed 126 lines of skills/mobile-uiux/SKILL.md and 102 of
+    # skills/uiux/SKILL.md. A multi-line token therefore goes at column 0 in the
+    # template, or bakes in its indent the way those two do (ISSUE-145).
+    resolved = re.sub(r"\{\{(?P<token>\w+)\}\}", replace_fn, content)
 
     # Validate no unresolved placeholders remain
     remaining = re.findall(r"\{\{(\w+)\}\}", resolved)
