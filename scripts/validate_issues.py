@@ -152,13 +152,17 @@ def _prd_section_module():
       why it is recorded as cleanliness rather than performance.
 
     Raises `FileNotFoundError` with the path, for callers to turn into a
-    verdict.
+    verdict. There is deliberately NO explicit `is_file()` check in front
+    of `exec_module`: mutation showed it to be redundant — the loader
+    already raises `FileNotFoundError` naming the path, the caller already
+    catches it, and the only thing the check changed was the message's
+    wording. A branch whose removal no test can see is the dead-guard class
+    this repository forbids, and ISSUE-132's first fix had the GRACEFUL
+    path dead for exactly the same reason, one layer up.
     """
     global _PRD_SECTION
     if _PRD_SECTION is None:
         script = Path(__file__).resolve().parent / "prd_section.py"
-        if not script.is_file():
-            raise FileNotFoundError(f"{script} is missing")
         spec = importlib.util.spec_from_file_location("_prd_section", script)
         if spec is None or spec.loader is None:  # pragma: no cover
             raise FileNotFoundError(f"cannot load {script}")

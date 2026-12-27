@@ -31,7 +31,7 @@ import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 # ── data types ───────────────────────────────────────────────────────
@@ -444,6 +444,171 @@ def _interpreter_refusal_output(interp: Interpreter) -> str:
     )
 
 
+#: MEASUREMENT. Every row is a `scripts.test` string run through `npm test` at
+#: jest 29.7.0 / vitest 3.2.7 under the checkpoint's own subprocess shape —
+#: captured pipes, no TTY — inside a git repository, which is the condition
+#: every kit caller runs in because it runs in a worktree.
+#:
+#: The rows themselves live in `tests/test_verify_gates.py` as the executable
+#: lists `TestWatchModeToken.HANGS`, `.EXITS` and `.UNREFUSED_RESIDUAL`, and
+#: they are NOT restated here: the first version wrote them out as prose
+#: alongside the lists with nothing keeping the two in sync, which is the
+#: duplicated-record defect this repository keeps finding in its own commits.
+#:
+#: Four results decided the SHAPE of the check, and three of them refuted an
+#: assumption ISSUE-131 was filed on:
+#:
+#: * `CI=1` does NOT rescue a watch flag, for either runner. The usual advice to
+#:   "just set CI" is not a remedy, so the refusal cannot be conditioned on it.
+#: * **Bare `vitest` does not hang.** ISSUE-131 listed it among the shapes to
+#:   refuse; vitest 3 runs once when stdin is not a TTY. Refusing it would have
+#:   blocked every ordinary vitest project.
+#: * `jest -w` is `--maxWorkers`, not a watch alias, and `--watchman` toggles
+#:   the file watcher used BY watch mode rather than watch mode itself.
+#: * A watch flag inside a QUOTED argument does not reach the runner as a flag,
+#:   so this tokenises rather than scanning text.
+#: A watch flag, in every spelling jest and vitest accept.
+_WATCH_FLAG_RE = re.compile(r"^--watch(All)?(=(true|false))?$")
+
+#: Tokens that end one command and begin another. The token LIST is split on
+#: these, which is NOT the string-regex split that review broke four times in
+#: ISSUE-122: `shlex` has already consumed the quoting, so
+#: `jest --grep 'a;b'` yields no `;` token at all.
+_COMMAND_SEPARATORS = frozenset({"&&", "||", "|", ";", "&"})
+
+#: The runners measured to watch. A segment that names none of them is not a
+#: segment whose watch flag reaches a watcher — see `watch_mode_token`.
+_WATCHING_RUNNERS = frozenset({"jest", "vitest"})
+
+
+def watch_mode_token(test_script: str) -> str | None:
+    """The watch-mode flag that will actually take effect, or None.
+
+    THE definition — `verify_checkpoint.py` imports this rather than re-typing
+    it, for the same reason the interpreter resolver is imported: a duplicated
+    oracle drifts, and this one decides a BLOCKING refusal.
+
+    Three rules, each measured at jest 29.7.0 / vitest 3.2.7 under the
+    checkpoint's own subprocess shape:
+
+    **The LAST watch flag in a command decides.** The first version refused on
+    ANY watch token, which refused the very remedy this module's own message
+    tells the operator to apply: measured, `jest --watchAll --watchAll=false`
+    exits 0 in 1.1s and was refused, with the message naming `--watchAll` as
+    "the offending token" and then repeating the advice just applied. A dead
+    end. Reversed, `jest --watchAll=false --watchAll` HANGS and is refused, so
+    the rule is positional rather than a blocklist of the `=false` spellings.
+    The defect was visible in round 1's own measurement — the row was there and
+    was excluded from the detector's validation as "a remedy, not a
+    counterexample", which is what hid it.
+
+    **Only a segment that NAMES a watching runner counts.** Measured,
+    `jest --ci || echo '--watch'` exits 0 in 0.8s: that `--watch` is an argument
+    to `echo`. Refusing it blocks a project whose tests run, which this
+    repository's rule never licenses. `echo pre && jest --watch` still HANGS
+    and is still refused, so this is not "only the first command" — every
+    segment is examined and the first one naming a runner decides.
+
+    **`comments=True`.** `jest --ci # run --watch locally` exits 0; without it
+    `shlex` scanned the comment as argv and refused.
+
+    Returns None when the string cannot be tokenised: an unbalanced quote means
+    this function cannot establish what npm will run, and guessing in the
+    refusing direction blocks.
+
+    STATED RESIDUAL — a watch flag reaching a runner this cannot see is NOT
+    refused, in two shapes:
+
+    * indirection: `npm run test:unit` where `scripts["test:unit"]` is
+      `jest --watch`. Measured: HANGS, allowed.
+    * a wrapper: `react-scripts test`, `craco test`, `nx run-many -t test`.
+      These watch by DEFAULT and name no runner here.
+
+    Both are the direction this gate already had before it existed — the run
+    consumes `_test_timeout()` and reports a timeout — so the residual is the
+    pre-existing behaviour, not a new false pass, and it is strictly narrower
+    than the over-refusal it replaced. It is the same "the gate cannot see
+    which runner actually runs" family ISSUE-135 carries.
+    """
+    try:
+        tokens = shlex.split(test_script, comments=True)
+    except ValueError:
+        return None
+
+    segments: list[list[str]] = [[]]
+    for token in tokens:
+        if token in _COMMAND_SEPARATORS:
+            segments.append([])
+        else:
+            segments[-1].append(token)
+
+    for segment in segments:
+        if not any(PurePosixPath(token).name in _WATCHING_RUNNERS
+                   for token in segment):
+            continue
+        last = None
+        for token in segment:
+            if _WATCH_FLAG_RE.match(token):
+                last = token
+        if last is not None and not last.endswith("=false"):
+            return last
+    return None
+
+
+def npm_watch_mode_refusal(project: Path) -> str | None:
+    """A refusal message when `npm test` would watch instead of exiting.
+
+    None means "nothing to refuse", which covers no `package.json`, a
+    `package.json` that cannot be parsed, and no `test` script — every caller
+    already treats those as "not a JS project to test here", and changing that
+    is not this check's subject.
+
+    The message names the file, the offending token, and a remedy that was
+    MEASURED rather than assumed: appending `--watchAll=false` after the watch
+    flag does make jest exit 0, which is why "disable the watch flag" is stated
+    as a real option beside moving the watcher to another script name. The kit
+    does not append it for you — injecting runner-specific flags is what
+    ISSUE-122 spent five rounds establishing the gate must not guess at.
+    """
+    package_json = project / "package.json"
+    try:
+        # utf-8-sig: npm accepts a BOM and this repo reads one elsewhere for
+        # exactly that reason.
+        # `errors="replace"` and `ValueError`, both copied from the sibling
+        # this function was modelled on (`_npm_accepts_pass_with_no_tests`).
+        # The first version copied the encoding and DROPPED both: a cp949
+        # `package.json` with a non-ASCII `author` raised `UnicodeDecodeError`,
+        # which is a `ValueError` and NOT a `JSONDecodeError`, so it escaped —
+        # a traceback at the three `verify_checkpoint` call sites, and at
+        # `run_gate_unit` the consumer's blanket handler turned it into
+        # "verify_gates raised an error" and DROPPED EVERY GATE while the
+        # non-blocking path still returned True. That is the exact class
+        # ISSUE-118 exists to prevent, recorded at the top of this module.
+        data = json.loads(package_json.read_text(encoding="utf-8-sig",
+                                                 errors="replace"))
+        script = data.get("scripts", {}).get("test", "")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(script, str):
+        return None
+
+    token = watch_mode_token(script)
+    if token is None:
+        return None
+    return (
+        f"`npm test` is a WATCH command and would never exit: "
+        f"package.json scripts.test is {_tail(repr(script), 400)}, which "
+        f"carries {token!r}.\n"
+        f"  Measured at jest 29.7.0 and vitest 3.2.7 with no TTY: this shape "
+        f"does not exit, and CI=1 does not change that.\n"
+        f"  Remedy: make `npm test` a single-run command — `jest --ci`, "
+        f"`vitest run`, or append `--watchAll=false` AFTER the watch flag "
+        f"(measured: the last watch flag wins, so "
+        f"`jest --watchAll --watchAll=false` exits 0) — and keep the watcher "
+        f"under another script name such as `test:watch`."
+    )
+
+
 _DEFAULT_TEST_TIMEOUT = 600  # seconds — default for test-phase subprocess runs
 
 
@@ -747,6 +912,18 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
         )
         provenance = interp.provenance
     elif pkg_json.exists():
+        # Before spawning, not after timing out: a watch command consumes the
+        # full `_test_timeout()` and then reports a timeout that does not name
+        # the cause.
+        watch_refusal = npm_watch_mode_refusal(pp)
+        if watch_refusal is not None:
+            return GateResult(
+                gate="unit",
+                status="fail",
+                blocking=True,
+                output=watch_refusal,
+                duration_s=time.monotonic() - start,
+            )
         result = _run(["npm", "test"], timeout=_test_timeout(), cwd=str(pp))
         provenance = ""
     else:
