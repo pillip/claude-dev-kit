@@ -266,6 +266,27 @@ class TestTheOracleItself:
             "stripping must not eat the flow's own content — that content is "
             "the only real AC evidence a flow carries")
 
+    @pytest.mark.parametrize("word", ["scroll", "swipe", "back", "repeat",
+                                      "travel"])
+    def test_a_plain_command_word_survives_stripping(self, word):
+        """Only camelCase compounds contain a word they do not mean.
+
+        `assertVisible` contains `visible`; `scroll` IS scroll. Stripping the
+        single lowercase commands too was an over-fire of this fix — measured,
+        `strip_commands("then the user can scroll the list")` returned
+        `"then the user can   the list"`, so an AC about scrolling became
+        uncovered by a flow that scrolls.
+        """
+        text = f"then the user can {word} the list"
+        assert mobile_e2e.strip_commands(text) == text
+
+    @pytest.mark.parametrize("command", [
+        "assertVisible", "assertNotVisible", "extendedWaitUntil", "launchApp",
+        "inputText", "takeScreenshot", "waitForAnimationToEnd", "runFlow",
+    ])
+    def test_every_camelcase_command_is_stripped(self, command):
+        assert command not in mobile_e2e.strip_commands(f"- {command}: x")
+
     @pytest.mark.parametrize("state,body", [
         ("asserts", FLOW),
         ("none", FLOW_LAUNCH_ONLY),
@@ -307,6 +328,13 @@ class TestTheOracleItself:
             ".maestro/config.yaml": MAESTRO_CONFIG,
             "e2e/flows/deep.yaml": FLOW,
             "e2e/docker-compose.yaml": DOCKER_COMPOSE,
+            # A MONOREPO. Round 1's fix put the exclusion in both halves but
+            # left `flows_under` globbing `project_path / "e2e"` only, so this
+            # file satisfied the blocking checkpoint while the gate returned
+            # nothing — the same Critical, pointing the other way. Without this
+            # row the fixture cannot see it.
+            "apps/mobile/e2e/login.yaml": FLOW,
+            "packages/app/.maestro/smoke.yml": FLOW,
         }
         root = _tree(tmp_path / "proj", files)
         under = {str(p.relative_to(root)) for p in
@@ -316,7 +344,9 @@ class TestTheOracleItself:
             f"the two halves disagree: only in flows_under "
             f"{sorted(under - among)}, only in flows_among "
             f"{sorted(among - under)}")
-        assert under == {"e2e/chat.yaml", "e2e/flows/deep.yaml"}
+        assert under == {"e2e/chat.yaml", "e2e/flows/deep.yaml",
+                         "apps/mobile/e2e/login.yaml",
+                         "packages/app/.maestro/smoke.yml"}, sorted(under)
 
     def test_flow_roots_names_the_directories_the_runner_must_test(self,
                                                                    tmp_path):
@@ -545,6 +575,10 @@ class TestBothCallersShareOneDefinition:
         ({"e2e/docker-compose.yaml": DOCKER_COMPOSE}, ""),
         ({"e2e/ci.yaml": CI_WORKFLOW}, ""),
         ({"node_modules/p/e2e/smoke.yaml": FLOW}, ""),
+        # A monorepo. The gate globbed only the two top-level directories, so
+        # it answered "no framework" for a project the checkpoint accepted.
+        ({"apps/mobile/e2e/login.yaml": FLOW}, "maestro"),
+        ({"packages/app/.maestro/smoke.yml": FLOW}, "maestro"),
     ])
     def test_the_gates_detection_matrix(self, tmp_path, files, expected):
         verify_gates = _load("verify_gates")

@@ -640,7 +640,8 @@ runner from the flows in the project, and `implement/tests-written` accepts the
 same files — both go through `scripts/mobile_e2e.py`, which is the single
 definition of "a Maestro flow":
 
-- A flow is a `*.yaml` / `*.yml` under `e2e/` or `.maestro/`, **at any depth**,
+- A flow is a `*.yaml` / `*.yml` under an `e2e/` or `.maestro/` directory
+  **anywhere in the project** — including a monorepo's `apps/mobile/e2e/` —
   **that declares `appId:`** as Maestro requires, and **not** under
   `node_modules/`, `vendor/`, `.venv/`, `dist/` or another non-project
   directory. The content check is what keeps `.maestro/config.yaml`,

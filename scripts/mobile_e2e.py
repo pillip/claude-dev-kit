@@ -36,6 +36,7 @@ here is a deterministic line match.
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -122,10 +123,22 @@ _DELEGATION_RE = _command_re(DELEGATION_COMMANDS)
 ALL_COMMANDS: tuple[str, ...] = ASSERTION_COMMANDS + DELEGATION_COMMANDS + (
     "launchApp", "tapOn", "inputText", "scroll", "swipe", "back",
     "clearState", "stopApp", "takeScreenshot", "repeat", "waitForAnimationToEnd",
+    "copyTextFrom", "eraseText", "hideKeyboard", "openLink", "pressKey",
+    "setLocation", "travel", "evalScript", "startRecording", "stopRecording",
 )
 
+#: Only the camelCase COMPOUNDS are stripped. `assertVisible` contains
+#: `visible`, a word it does not mean, and that substring was granting AC
+#: coverage. A single lowercase command (`scroll`, `swipe`, `back`, `repeat`,
+#: `travel`) IS the English word it names, so a flow that scrolls is legitimate
+#: evidence for an AC about scrolling — stripping those too was an over-fire of
+#: this fix, measured: `strip_commands("then the user can scroll the list")`
+#: returned `"then the user can   the list"`.
+_STRIPPED_COMMANDS: tuple[str, ...] = tuple(
+    c for c in ALL_COMMANDS if re.search(r"[a-z][A-Z]", c))
+
 _ALL_COMMANDS_RE = re.compile(
-    r"\b(?:" + "|".join(re.escape(c) for c in ALL_COMMANDS) + r")\b")
+    r"\b(?:" + "|".join(re.escape(c) for c in _STRIPPED_COMMANDS) + r")\b")
 
 
 def is_excluded(path: str) -> bool:
@@ -185,6 +198,9 @@ def strip_commands(text: str) -> str:
     "then the retry banner is visible" was scored as covered by a flow that
     asserts something else entirely — the command name was the evidence, not the
     flow.
+
+    Only camelCase compounds go — see `_STRIPPED_COMMANDS`. Stripping the single
+    lowercase commands was an over-fire: those ARE the English words they name.
     """
     return _ALL_COMMANDS_RE.sub(" ", text)
 
@@ -230,29 +246,32 @@ def flows_among(paths, project_root: Path) -> list[str]:
 def flows_under(project_path: Path) -> list[Path]:
     """Every Maestro flow in the project tree, sorted.
 
-    Applies the SAME path exclusion and the SAME content check as
-    `flows_among`. The first version globbed two top-level directories here and
-    applied no exclusion in the path predicate, so the gate and the checkpoint
-    answered differently for `node_modules/some-pkg/e2e/smoke.yaml`.
+    Calls `is_flow_path` on every candidate, so the two halves cannot diverge
+    by construction. Two earlier versions diverged in OPPOSITE directions:
+
+    * the first globbed two top-level directories here and excluded nothing in
+      the path predicate, so `node_modules/some-pkg/e2e/smoke.yaml` satisfied
+      the blocking checkpoint while this returned nothing;
+    * the second added the exclusion to both but still globbed only
+      `project_path / "e2e"` and `project_path / ".maestro"`, so a monorepo's
+      `apps/mobile/e2e/login.yaml` satisfied the checkpoint and this returned
+      nothing — the same Critical, pointing the other way.
+
+    Sharing the predicate is what closes it. The walk is pruned on
+    `EXCLUDED_PARTS` so a dependency tree is never entered, which is an
+    optimisation, not the rule: `is_flow_path` rejects those paths anyway.
     """
     out: list[Path] = []
-    for directory in FLOW_DIRS:
-        root = project_path / directory
-        if not root.is_dir():
-            continue
-        for suffix in FLOW_SUFFIXES:
-            for path in root.rglob(f"*{suffix}"):
-                if not path.is_file():
-                    continue
-                try:
-                    relative = path.relative_to(project_path)
-                except ValueError:  # pragma: no cover - rglob descends only
-                    continue
-                if is_excluded(str(relative)):
-                    continue
-                state, _ = read_flow(path)
-                if state != "not-a-flow":
-                    out.append(path)
+    for current, dirnames, filenames in os.walk(project_path):
+        here = Path(current)
+        relative_dir = here.relative_to(project_path)
+        dirnames[:] = [d for d in dirnames if d not in EXCLUDED_PARTS]
+        for name in filenames:
+            if not is_flow_path(str(relative_dir / name)):
+                continue
+            state, _ = read_flow(here / name)
+            if state != "not-a-flow":
+                out.append(here / name)
     return sorted(set(out))
 
 
