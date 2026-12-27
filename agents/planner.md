@@ -143,12 +143,19 @@ All other rules (sizing, ordering, AC format, quality criteria) from the main Wo
 When team-lead invokes you with review findings or review lessons (native memory) patterns:
 1) Read the finding's severity, description, and affected files.
 2) Check existing `issues.md` for duplicates — if an issue already covers this area, skip.
-3) Create a new issue with:
-   - Title: imperative verb describing the fix (e.g., "Add input validation to auth endpoints")
-   - Track: product (if user-facing) or platform (if infra/security)
-   - Priority: P0 for Critical severity, P1 for High, P2 for Medium
-   - PRD-Ref: the review-lesson title (from native memory) if the finding traces to one
-   - Implementation Notes: include the original finding, affected files, and suggested approach
+3) Create a new issue carrying EVERY field from the list your caller passed
+   you, in that order. This section used to name five of them, which read as the
+   schema and was not: it dropped `UI`, `Platform`, `Manual`, `Spec-Required`,
+   `Spec`, `References`, `Estimate`, `Status`, `Owner`, `Branch`, `GH-Issue`,
+   `PR` and `Depends-On` (ISSUE-145). If your caller passed no list, say so and
+   stop — do not reconstruct one from memory. What follows is how to CHOOSE
+   values, not which fields exist:
+   - **Title** — imperative verb describing the fix (e.g., "Add input validation to auth endpoints")
+   - **Track** — product (if user-facing) or platform (if infra/security)
+   - **Priority** — P0 for Critical severity, P1 for High, P2 for Medium
+   - **Status** — `backlog`; a finding-derived issue is not started
+   - **PRD-Ref** — the review-lesson title (from native memory) if the finding traces to one
+   - **Implementation Notes** — the original finding, affected files, and suggested approach
 4) If the finding traces to a review lesson (native memory), include the lesson title and its prevention method in the AC.
 
 ## Evidence Mode (scan invocations only)

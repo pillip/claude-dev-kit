@@ -61,9 +61,13 @@ If `issues.md` exists in the project root, register this work in the sprint ecos
    ```bash
    bash scripts/registry_edit.sh issues.md -- bash -c '<append issue entry>'
    ```
-   Issue fields:
+   Issue fields (a RETROSPECTIVE record of work already shipped, so these are
+   fixed values rather than the authoring schema `{{ISSUE_FIELDS}}` describes):
    - Title: same as GH Issue title
    - Track: platform
+   - UI: false — without this field `validate_issues.py
+     --ui-without-references` cannot see the issue at all, and an issue missing
+     from a listing reads as an issue that satisfied it (ISSUE-145)
    - Priority: P2
    - Status: done (PR already created)
    - GH-Issue: `<number>`

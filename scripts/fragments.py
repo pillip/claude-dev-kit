@@ -41,6 +41,7 @@ files in the same commit, then regenerate skills via
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 UIUX_SKILLS: tuple[str, ...] = ("uiux", "mobile-uiux", "desktop-uiux")
@@ -732,13 +733,45 @@ def design_sweeps_fragment(skill_name: str) -> str:
 #: repository keeps re-finding.
 _ISSUE_DETAIL_HEADING = "### ISSUE-<NNN>: [imperative verb + object]"
 
-_FIELD_LINE_RE = re.compile(r"^- (?P<name>[A-Za-z][A-Za-z-]*): ?(?P<rest>.*)$")
+#: A digit in a field name (`Figma2`) and a leading space were both silently
+#: UNMATCHED by the first version of this pattern, and the loop below simply
+#: stopped there — so adding such a field produced a brief carrying a PARTIAL
+#: list while `gen_skills.py --dry-run` reported "fresh". Digits are allowed
+#: here, and anything still unmatched is a refusal rather than a stop.
+_FIELD_LINE_RE = re.compile(
+    r"^- (?P<name>[A-Za-z][A-Za-z0-9-]*): ?(?P<rest>.*)$")
+
+#: The detail block's field list ends at its first `####` sub-heading. Reading
+#: to there — instead of stopping at the first unmatched line — is what makes a
+#: truncation visible: every non-blank line in between must be a field.
+_DETAIL_BODY_END_RE = re.compile(r"^#{2,6}\s")
 
 
 def issue_field_names() -> list[str]:
     """The field names of the `templates/issues.md` detail block, in order."""
     return [_FIELD_LINE_RE.match(line)["name"]
             for line in issue_fields_fragment().split("\n")]
+
+
+def _main(argv: list[str]) -> int:
+    """`--issue-fields` prints the list, for actors a brief cannot reach.
+
+    `{{ISSUE_FIELDS}}` reaches the four skill briefs, but `agents/*.md` are
+    hand-written — `gen_skills.py` globs `skills/*/SKILL.md.tmpl` only — and
+    `agents/team-lead.md` invokes the planner at six sites to author follow-up,
+    dropped and re-sequenced issues. Deleting the planner's own copy of the
+    list without giving THOSE paths a source made sprint mode strictly worse
+    than the drift it fixed: an instruction reading "every field from the list
+    in your brief" pointed at an input that did not exist.
+
+    Team-lead holds `Bash`, so it can run this and paste the result. Same
+    reason the planner cannot: it holds none.
+    """
+    if len(argv) == 2 and argv[1] == "--issue-fields":
+        print(issue_fields_fragment())
+        return 0
+    print("Usage: fragments.py --issue-fields", file=sys.stderr)
+    return 2
 
 
 def issue_fields_fragment(_skill_name: str = "") -> str:
@@ -775,9 +808,39 @@ def issue_fields_fragment(_skill_name: str = "") -> str:
         )
     after = text.split(_ISSUE_DETAIL_HEADING, 1)[1].split("\n")[1:]
     fields: list[str] = []
-    for line in after:
-        if not _FIELD_LINE_RE.match(line):
+    # Read to the first `####`, not to the first unmatched line. Stopping early
+    # is what let one blank line between `- Estimate:` and `- Status:` ship a
+    # brief carrying 10 of 16 fields — `Status`, `Owner`, `Branch`, `GH-Issue`,
+    # `PR` and `Depends-On` gone from every brief — while
+    # `gen_skills.py --dry-run` reported "fresh" and the whole suite passed.
+    # `Status` and `Depends-On` are what `sprint_queue` reads to dispatch and
+    # what `validate_issues.py` checks for dangling refs.
+    #
+    # A TRAILING blank run before the sub-heading is the template's own
+    # separator and is fine; a blank line with more fields after it is a gap.
+    pending_blank = False
+    for index, line in enumerate(after):
+        if _DETAIL_BODY_END_RE.match(line):
             break
+        if not line.strip():
+            pending_blank = True
+            continue
+        if not _FIELD_LINE_RE.match(line):
+            raise ValueError(
+                f"{template}: line {index + 1} after "
+                f"{_ISSUE_DETAIL_HEADING!r} is {line!r}, which sits inside the "
+                f"field list but is not a `- Field: value` line. Field names "
+                f"are letters, digits and hyphens, start with a letter, and "
+                f"the dash is at column 0. Fix the line, or move it below the "
+                f"first `####` heading."
+            )
+        if pending_blank and fields:
+            raise ValueError(
+                f"{template}: a blank line separates {fields[-1]!r} from "
+                f"{line!r} inside the detail block's field list. Remove it: a "
+                f"brief carrying a PARTIAL list is worse than one carrying "
+                f"none, and nothing downstream can tell the two apart."
+            )
         fields.append(line)
     if len(fields) < 2:
         raise ValueError(
@@ -878,3 +941,7 @@ def find_out_of_sync_fragments(
         for name, frag in fragments.items()
         if _normalize(frag) not in haystack
     ]
+
+
+if __name__ == "__main__":
+    sys.exit(_main(sys.argv))

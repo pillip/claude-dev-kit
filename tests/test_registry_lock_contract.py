@@ -387,7 +387,15 @@ ISSUES_MD_MENTION_COUNTS = {
     # whitelist entry.
     "planner.md": 12,
     "qa-designer.md": 1,
-    "team-lead.md": 9,
+    # 9 -> 10 (ISSUE-145): one line, in the rule telling team-lead to run
+    # `scripts/fragments.py --issue-fields` before each planner
+    # invocation. It names `templates/issues.md` as the source the
+    # deleted planner copy had drifted from. Classified: FORMAT
+    # REFERENCE, read-only — team-lead is told to run a script that
+    # PRINTS the list, not to read or write that file. The registry
+    # write it governs is the pre-existing `registry_edit.sh` entry
+    # immediately below it, which is already whitelisted.
+    "team-lead.md": 10,
 }
 
 _DRIFT_FIX = (

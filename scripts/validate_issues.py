@@ -391,7 +391,7 @@ def ui_without_references(issues: list[dict]) -> list[tuple[str, str]]:
     ISSUE-133 gave `References:` five consumers; ISSUE-145 gave it a producer
     that is an LLM instruction, and no test reaches whether an agent actually
     filled the field. This is the observation that closes that gap: it is
-    deterministic, it runs in `/kickoff` Phase 4 and `/issue` step 9, and it is
+    deterministic, it runs in `/kickoff` Phase 4 and `/issue` step 8.5, and it is
     shown as INFORMATION.
 
     Deliberately not a gate. `none` is a correct answer whenever the PRD names
@@ -502,7 +502,7 @@ def main(argv: list[str] | None = None) -> int:
       project.
     `--ui-without-references` switches to a LISTING: it prints the `UI: true`
     issues whose `References:` is unset and returns **0** whether or not it
-    listed any. It is information for `/kickoff` Phase 4 and `/issue` step 9,
+    listed any. It is information for `/kickoff` Phase 4 and `/issue` step 8.5,
     not a gate — see :func:`ui_without_references`.
 
     * **2** — this script could not run: no argument, or the file named does
@@ -528,7 +528,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: {path} not found", file=sys.stderr)
         return 2
 
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        # Exit 2, not 1. A raw traceback here exited 1 — the code four skills
+        # read as "at least one ERROR in issues.md", which an agent acts on by
+        # editing the issue text. The file could not be read at all, which is
+        # the class exit 2 exists for.
+        print(f"Error: cannot read {path} ({exc})", file=sys.stderr)
+        return 2
     issues = parse_issues(text)
 
     if not issues:

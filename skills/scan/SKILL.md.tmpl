@@ -111,6 +111,18 @@ The five domain agents below are the shared /kickoff agents running in **evidenc
   - Type: fix | test | refactor | security | performance
   - Evidence: [source file:line or document section where observation was made]
   ```
+
+  Evidence mode also OVERRIDES three of the shared list's values, because the
+  shared list is written for greenfield issues. State these in the prompt — the
+  copy of the list that used to live in `agents/planner.md` pinned them, and
+  deleting it dropped them (ISSUE-145):
+
+  - `Manual: false` always. An audit-derived issue is machine-dispatchable;
+    `Manual: true` makes it un-dispatchable in `sprint_queue`.
+  - `PRD-Ref: FR-NNN or NFR-NNN`, from the evidence-mode
+    `docs/requirements.md`. The shared line says `Story-NNN`, which evidence
+    mode does not produce.
+  - `Status: backlog`, with `Owner`, `Branch`, `GH-Issue` and `PR` empty.
 - `References:` on a `UI: true` issue: the design files already in the
   repository for that screen, repo-relative and confirmed to exist, or `none`.
   In evidence mode there is no PRD to name them, so `none` is the common and

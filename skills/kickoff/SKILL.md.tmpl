@@ -147,6 +147,11 @@ Both agents depend on requirements but NOT on each other. Run them in parallel t
 {{ISSUE_FIELDS}}
 ```
 - Instruct the planner to set the `UI` field on each issue: `true` if the issue involves UI/frontend work (screens, components, styling, user-facing interactions), `false` otherwise.
+- Every new issue starts at `Status: backlog` with `Owner`, `Branch`,
+  `GH-Issue` and `PR` empty. The schema line above lists the whole status
+  vocabulary, so the DEFAULT has to be stated separately — nothing validates it
+  (`validate_issues.py` has no status-vocabulary check), and `agents/planner.md`
+  used to pin it in the copy this list replaced.
 - Instruct the planner to set `References:` on every `UI: true` issue to the
   design files the PRD names for that screen — repo-relative paths, comma
   separated, and `none` when the PRD names none for it. The planner holds
@@ -157,12 +162,6 @@ Both agents depend on requirements but NOT on each other. Run them in parallel t
   `implement/references` checkpoint proves they resolve — so an entry that does
   not resolve is an **ERROR** from `validate_issues.py` in Phase 4, not a
   warning. `none` is always a valid answer; a guess is not.
-- **In `--issues-only`**, before the Task call run
-  `python3 scripts/prd_section.py --anchors <PRD>` and paste its output into
-  the prompt. Every anchor it prints resolves. The planner cannot run it (no
-  `Bash`), and without the listing it guesses slugs — a heading like
-  ``### 9-1. `POST /api/chat` `` slugs to `9-1-post-apichat`, which no writer
-  guesses (ISSUE-144).
 
 **qa-designer → `docs/test_plan.md`**
 - Context to pass: PRD + `docs/prd_digest.md` + `docs/requirements.md` + `docs/ux_spec.md` + `docs/architecture.md` + `docs/data_model.md`

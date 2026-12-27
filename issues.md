@@ -10545,6 +10545,32 @@ are wrong:
   is relative to that project — so `issue-writer.md`'s two citations (`:23`,
   `:93`) resolve to nothing there. Filed as ISSUE-148.
 
+**Corrections to this block, from the PR #187 review.** Two claims written here
+were wrong and are kept rather than quietly edited away:
+
+- *"`agents/planner.md` now carries no field list at all"* was false. The
+  **Finding-to-Issue Creation** section (the team-lead path) still listed five
+  fields in `- Name: value` form, invisible to a guard anchored at column 0.
+  Fixed; the guard now matches any indentation, and value GUIDANCE takes the
+  bold `- **Track** — …` form `agents/issue-writer.md` already uses, so a
+  `- Name:` line anywhere in that file is unambiguously a schema line.
+- *"`agents/issue-writer.md` … keeps no field list of its own"* was also false.
+  It carries a seven-field list with semantics (`Track`, `UI`, `Manual`,
+  `PRD-Ref`, `Depends-On`, `Estimate`, `Priority`) and its `PRD-Ref` rule
+  ("set to `Ad-hoc`") now contradicts the `{{ISSUE_FIELDS}}` block this change
+  added to `/issue` 7a. Out of scope here and folded into ISSUE-148, which was
+  already filed for that file.
+- **"ONE source" is scoped**, not universal: `skills/diagnose`,
+  `skills/refactor` and `skills/testgen` each hard-code a seven-field
+  retrospective record for work already shipped. Those are fixed VALUES, not a
+  schema, so they do not take `{{ISSUE_FIELDS}}` — but they omitted `UI`
+  entirely, which made `--ui-without-references` structurally blind to every
+  issue they create. `- UI: false` added to all three.
+- **`--anchors` was removed from this change.** `scripts/prd_section.py` on this
+  branch has no such mode — it ships in ISSUE-144 — so the brief instructed a
+  command that exits 2 with empty stdout, with no fallback. The wiring moves to
+  ISSUE-144's PR, where the implementation is, so the two land together.
+
 Chosen: a third shape. `{{ISSUE_FIELDS}}` reads `templates/issues.md` at
 generation time and is INLINED into the briefs that invoke an issue-authoring
 agent (`/kickoff` step 5, `/issue` 7a and 7b, `/scan` step 6). One source, no
@@ -10574,6 +10600,10 @@ Multi-line tokens go at column 0 instead; the reason is recorded in
 
 Not reached: whether the planner actually FILLS `References:` is LLM behaviour,
 and `/kickoff --issues-only` has not been run against a PRD naming design files.
+The Implementation Notes above required that observation and it has not been
+made — stated here rather than implied by its absence. It is also the step that
+would have caught the `--anchors` defect, since `--issues-only` is the mode that
+carried the command.
 `--ui-without-references` is the deterministic observation of it and is shown in
 `/kickoff` Phase 4 and `/issue` step 9 as information, never as a gate — `none`
 is correct whenever the PRD names no design file, so refusing on it would block

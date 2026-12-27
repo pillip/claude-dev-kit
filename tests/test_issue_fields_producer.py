@@ -51,6 +51,12 @@ def _load(name: str):
     return module
 
 
+def _FIELD_LINE_RE_NAME(line: str) -> str:
+    """The field name, read with the module's OWN pattern — not a second one."""
+    import fragments  # noqa: PLC0415
+    return fragments._FIELD_LINE_RE.match(line)["name"]
+
+
 def _generated(skill: str) -> str:
     return (KIT_ROOT / "skills" / skill / "SKILL.md").read_text(
         encoding="utf-8")
@@ -133,6 +139,86 @@ class TestTheFieldListHasOneSource:
     #: before the fields are examined. Until row 2 existed, deleting the field
     #: count check entirely left the suite green (measured: that mutant was the
     #: single survivor of the ISSUE-145 run).
+    #: The detail block, as the real template writes it, so a row below can
+    #: change ONE thing about it.
+    GOOD_BLOCK = (
+        "# Issues\n\n## Issue Detail (copy & fill)\n\n"
+        "### ISSUE-<NNN>: [imperative verb + object]\n"
+        "- Track: product | platform\n"
+        "- UI: true | false\n"
+        "- Estimate: 0.5d | 1d | 1.5d\n"
+        "- Status: backlog | doing\n"
+        "- Depends-On: none\n"
+        "\n#### Goal\n[x]\n")
+
+    def test_the_reference_block_harvests_cleanly(self, tmp_path):
+        """The control for the rows below: this one must NOT refuse, or a row
+        that refuses proves nothing about the thing it changed."""
+        harvested = self._fragment_over(tmp_path, self.GOOD_BLOCK)()
+        assert harvested.splitlines() == [
+            "- Track: product | platform",
+            "- UI: true | false",
+            "- Estimate: 0.5d | 1d | 1.5d",
+            "- Status: backlog | doing",
+            "- Depends-On: none",
+        ], harvested
+
+    #: (what changes, the edit, text the refusal must carry). Each row is the
+    #: reference block with ONE thing different.
+    SILENT_TRUNCATIONS = [
+        ("a blank line between two fields",
+         ("- UI: true | false\n", "- UI: true | false\n\n"),
+         "blank line separates"),
+        ("an indented field line",
+         ("- Depends-On: none\n",
+          "- Depends-On: none\n  - Indented-Field: x | y\n"),
+         "not a `- Field: value` line"),
+        ("a two-line field value",
+         ("- Estimate: 0.5d | 1d | 1.5d\n",
+          "- Estimate: 0.5d | 1d | 1.5d\n  (> 1.5d must be split)\n"),
+         "not a `- Field: value` line"),
+        ("an HTML comment inside the list",
+         ("- Status: backlog | doing\n",
+          "<!-- the status vocabulary -->\n- Status: backlog | doing\n"),
+         "not a `- Field: value` line"),
+    ]
+
+    @pytest.mark.parametrize("label,edit,subject", SILENT_TRUNCATIONS)
+    def test_a_partial_harvest_refuses_instead_of_truncating(
+            self, tmp_path, label, edit, subject):
+        """Measured on the first version: ONE blank line between `- Estimate:`
+        and `- Status:` in `templates/issues.md` made the harvest return 10 of
+        16 fields — `Status`, `Owner`, `Branch`, `GH-Issue`, `PR` and
+        `Depends-On` gone from every brief — and then
+        `gen_skills.py --dry-run` reported "All 20 SKILL.md files are fresh",
+        the whole suite passed, and `len(fields) < 2` never fired. `Status` and
+        `Depends-On` are what `sprint_queue` reads to dispatch and what
+        `validate_issues.py` checks for dangling refs.
+        """
+        before, after = edit
+        assert self.GOOD_BLOCK.count(before) == 1, "the edit anchor drifted"
+        fragment = self._fragment_over(
+            tmp_path, self.GOOD_BLOCK.replace(before, after, 1))
+        with pytest.raises(ValueError, match=re.escape(subject)):
+            fragment()
+
+    #: Field shapes that must be HARVESTED, not quietly skipped. A name with a
+    #: digit and an empty value were both unmatched by the first pattern.
+    @pytest.mark.parametrize("line,name", [
+        ("- Figma2: url | none", "Figma2"),
+        ("- Owner-Team: platform | product", "Owner-Team"),
+        ("- Reviewer:", "Reviewer"),
+        ("- A1-b2: x", "A1-b2"),
+    ])
+    def test_an_unusual_but_valid_field_is_harvested(self, tmp_path, line,
+                                                     name):
+        body = self.GOOD_BLOCK.replace("- Depends-On: none\n",
+                                       f"- Depends-On: none\n{line}\n", 1)
+        harvested = self._fragment_over(tmp_path, body)()
+        assert harvested.splitlines()[-1] == line, harvested
+        assert name in [_FIELD_LINE_RE_NAME(l)
+                        for l in harvested.splitlines()]
+
     BROKEN_TEMPLATES = [
         ("no detail block at all",
          "# Issues\n\n## Board\n- [ ] ISSUE-001: a\n",
@@ -166,11 +252,26 @@ class TestTheFieldListHasOneSource:
 
     @pytest.mark.parametrize("key", sorted(WINDOWS))
     def test_the_brief_carries_the_list_verbatim(self, key):
+        """The brief's fenced block must EQUAL the fragment, not contain it.
+
+        `fragment in window` is a substring test: deleting the template's last
+        field and not regenerating left it passing, because a tail-truncated
+        list is still contained in the longer one. Only `--dry-run` caught that,
+        while this test's own failure message advertised itself as the guard.
+        """
         skill, start, end = WINDOWS[key]
         window = _window(_generated(skill), start, end)
-        assert issue_fields_fragment() in window, (
-            f"{skill}/SKILL.md's {key} brief does not carry the template's "
-            f"field list — regenerate with scripts/gen_skills.py")
+        blocks = re.findall(r"^```markdown\n(.*?)^```$", window,
+                            re.M | re.S)
+        assert blocks, (
+            f"{skill}/SKILL.md's {key} brief has no ```markdown block — the "
+            f"field list is not there at all")
+        expected = issue_fields_fragment()
+        assert any(block.rstrip("\n") == expected for block in blocks), (
+            f"{skill}/SKILL.md's {key} brief carries no block EQUAL to the "
+            f"template's field list (found {[len(b.splitlines()) for b in blocks]} "
+            f"line(s) vs {len(expected.splitlines())}) — regenerate with "
+            f"scripts/gen_skills.py")
 
     def test_the_planner_agent_carries_no_field_list_of_its_own(self):
         """The drift this issue is about was a SECOND copy, not a wrong one."""
@@ -180,9 +281,15 @@ class TestTheFieldListHasOneSource:
         # a pattern that caught those would fail for a reason unrelated to the
         # duplication it exists to forbid.
         fields = set(issue_field_names()) | {"Type", "Evidence"}
+        # `^\s*- Name:` — ANY indentation. The first version anchored the dash
+        # at column 0, so re-adding the entire drifted list (References and
+        # Status included) at three-space indent left 142 tests passing. The
+        # file writes value GUIDANCE in the bold form `- **Track** — …`, which
+        # `agents/issue-writer.md` already uses, so a `- Name:` line at any
+        # indentation is unambiguously a schema line.
         found = sorted({
-            name for name in re.findall(r"^- ([A-Za-z][A-Za-z-]*): ", text,
-                                        re.M)
+            name for name in re.findall(
+                r"^\s*- ([A-Za-z][A-Za-z0-9-]*): ", text, re.M)
             if name in fields})
         assert found == [], (
             f"agents/planner.md lists issue fields again: {found}. The brief "
@@ -220,15 +327,22 @@ class TestTheReferencesInstructionReachesTheAgent:
             f"{skill}/SKILL.md's {key} brief does not forbid inventing a "
             f"design-file path — an invented entry is an ERROR from "
             f"validate_issues.py, so the agent must be told not to guess")
-        assert "exist" in prose, (
-            f"{skill}/SKILL.md's {key} brief does not require the path to exist")
-
-    def test_kickoff_passes_the_anchor_listing_the_planner_cannot_produce(self):
-        window = _window(_generated("kickoff"), "**planner → `issues.md`**",
-                         r"^\*\*qa-designer → ")
-        assert "prd_section.py --anchors" in window, (
-            "the planner holds no Bash and cannot run --anchors itself; "
-            "without the listing pasted in, it guesses PRD slugs (ISSUE-144)")
+        # NOT `"exist" in prose`: every window already contains that substring
+        # for unrelated reasons — "docs that already exist", "existing issue
+        # context", "max existing + 1", "(if exists)". Measured: deleting the
+        # existence obligation from all three templates left 29 tests passing.
+        # The obligation is a sentence about CONFIRMING a path, so the pin is
+        # the verb next to the path.
+        obligation = [
+            line for line in prose.splitlines()
+            if ("confirm" in line.lower() or "confirmed" in line.lower())
+            and ("exist" in line.lower() or "listing it" in line.lower())
+        ]
+        assert obligation, (
+            f"{skill}/SKILL.md's {key} brief does not tell the agent to CONFIRM "
+            f"the path exists before writing it — 'exist' appears in these "
+            f"windows for four unrelated reasons, so its presence proves "
+            f"nothing:\n{prose}")
 
 
 class TestTheListingIsInformationNotAGate:
@@ -337,6 +451,25 @@ class TestTheListingIsInformationNotAGate:
             f"{plain.stdout}{plain.stderr}")
         assert self._run(tmp_path, "--ui-without-references").returncode == 0
 
+    def test_an_unreadable_file_exits_2_not_1(self, tmp_path):
+        """Exit 1 is the documented "at least one ERROR in issues.md" class,
+        which four skills branch on and an agent acts on by EDITING the issue
+        text. A file that cannot be decoded at all is not that — it is the
+        could-not-run class, which is exit 2. Before this it was a raw
+        `UnicodeDecodeError` traceback under exit 1, so the agent was handed a
+        specific, wrong diagnosis."""
+        path = tmp_path / "issues.md"
+        path.write_bytes(
+            b"# Issues\n\n### ISSUE-001: caf\xe9\n- UI: true\n")
+        result = self._run(tmp_path, "--ui-without-references")
+        assert result.returncode == 2, (
+            f"exit {result.returncode}: {result.stdout}{result.stderr}")
+        assert "cannot read" in result.stderr, result.stderr
+        plain = self._run(tmp_path)
+        assert plain.returncode == 2, (
+            f"the plain run must agree: exit {plain.returncode}")
+        assert "Traceback" not in plain.stderr, plain.stderr
+
     def test_a_missing_file_still_reports_usage_not_a_listing(self, tmp_path):
         result = self._run(tmp_path, "--ui-without-references")
         assert result.returncode == 2
@@ -389,3 +522,50 @@ class TestTheAddedFieldsAreAccepted:
         issues = validate_issues.parse_issues(
             "### ISSUE-001: x\n- UI: TRUE\n- References: none\n")
         assert issues[0]["ui"] == "true", "UI is compared lowercase"
+
+
+class TestTheFieldListReachesActorsNoBriefCovers:
+    """`agents/*.md` are hand-written; `gen_skills.py` globs
+    `skills/*/SKILL.md.tmpl` only. `agents/team-lead.md` invokes the planner at
+    six sites to author follow-up, dropped and re-sequenced issues, so deleting
+    the planner's copy without giving THOSE paths a source made sprint mode
+    strictly worse than the drift it fixed: the instruction "every field from
+    the list in your brief" pointed at an input that did not exist."""
+
+    def test_the_cli_prints_the_same_list_the_token_resolves_to(self):
+        result = subprocess.run(
+            [sys.executable, str(KIT_ROOT / "scripts" / "fragments.py"),
+             "--issue-fields"], capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.rstrip("\n") == issue_fields_fragment(), (
+            "the CLI and the token must be the same list, or there are two "
+            "sources again")
+
+    def test_the_cli_refuses_anything_else(self):
+        for args in ([], ["--nope"], ["--issue-fields", "extra"]):
+            result = subprocess.run(
+                [sys.executable, str(KIT_ROOT / "scripts" / "fragments.py"),
+                 *args], capture_output=True, text=True)
+            assert result.returncode == 2, (args, result.returncode)
+            assert "--issue-fields" in result.stderr
+
+    def test_team_lead_is_told_to_run_it_before_invoking_the_planner(self):
+        text = (KIT_ROOT / "agents" / "team-lead.md").read_text(
+            encoding="utf-8")
+        assert "python3 scripts/fragments.py --issue-fields" in text, (
+            "agents/team-lead.md invokes the planner and carries no way to "
+            "give it the field list — `{{ISSUE_FIELDS}}` cannot reach a "
+            "hand-written agent file")
+        # The instruction must sit BEFORE the first planner invocation it
+        # governs, not in a trailing appendix the reader reaches afterwards.
+        assert text.index("fragments.py --issue-fields") < text.index(
+            "**Registry write contract.**"), (
+            "the field-list rule must precede the registry write contract it "
+            "is part of")
+
+    def test_the_planner_is_told_what_to_do_when_the_brief_has_no_list(self):
+        text = (KIT_ROOT / "agents" / "planner.md").read_text(
+            encoding="utf-8")
+        assert "do not reconstruct one from memory" in text.lower(), (
+            "the planner must refuse rather than invent a list — inventing one "
+            "is exactly the drift this change deleted")
