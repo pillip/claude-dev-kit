@@ -652,28 +652,38 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 not change it to get a tool. Where the kit holds to that, and where it does not,
 stated rather than implied:
 
-- The `load` and `api` gates run **no package-manager install**. They look for a
-  subject first (`*.k6.js` outside `node_modules/`/`.worktrees/`/`.venv/`,
-  `locustfile.py`, an OpenAPI spec), skip when there is none without even
-  probing `PATH`, and when the tool itself is missing they skip naming the
-  install command — `brew install k6`, `uv tool install locust`,
-  `uv tool install schemathesis` — for you to run. `uv add --dev …` would write
-  `pyproject.toml` and `uv.lock` on your issue branch, and that is not a gate's
-  to do (ISSUE-147).
-- **The `api` gate still creates `.venv/`.** Not through an installer of its
-  own: `resolve_interpreter` probes `uv run python`, and that probe creates the
-  virtualenv and installs the project's declared dev dependencies into it.
-  Measured on a `pyproject.toml` + `uv.lock` project: 7 packages, 693 files. It
-  is invisible to `git status` because `uv venv` writes `.venv/.gitignore`
-  containing `*`, so the `git status --porcelain` check that proves the load
-  gate's cleanliness **cannot** see this one. The `unit` and `integration` gates
-  reach the same probe. Known and unfixed; `resolve_interpreter` is shared by
-  four gates and changing it is not ISSUE-147's scope.
-- **The `e2e` gates do install**, by design and unchanged: Playwright browsers,
-  `brew install maestro`, and `npm install -D @playwright/test` / `detox` —
-  the last two with `cwd` set to your project, so they write `package.json` and
-  its lockfile. `KIT_ALLOW_BROWSER_INSTALL` gates the browser download; the npm
-  installs are not opt-in.
+- The `load` and `api` gates run **no package-manager install**. When the tool
+  is missing they skip naming the install command — `brew install k6`,
+  `uv tool install locust`, `uv tool install schemathesis` — for you to run.
+  `uv add --dev …` would write `pyproject.toml` and `uv.lock` on your issue
+  branch, and that is not a gate's to do (ISSUE-147).
+- **`load` looks before it probes.** With no `*.k6.js` (outside
+  `node_modules/`, `.worktrees/`, `.venv/`, `site-packages/`, and a root
+  `env/`, `.tox/`, `dist/`, `build/`) and no `locustfile.py`, it returns in
+  about a millisecond without calling `shutil.which` at all. **`api` does
+  not** — see the next point.
+- **The `api` gate still creates `.venv/`, before it knows it has anything to
+  do.** Not through an installer of its own: it calls `resolve_interpreter`
+  and runs `pytest --collect-only -m api` *before* the no-subject check, and
+  the `uv run python` probe creates the virtualenv and installs the project's
+  declared dev dependencies into it. Measured on a `pyproject.toml` + `uv.lock`
+  project with no spec and no api tests: `.venv/` created, 7 packages, 693
+  files, and the gate then reported `skip`. It is invisible to `git status`
+  because `uv venv` writes `.venv/.gitignore` containing `*` — so the
+  `git status --porcelain` check that proves the load gate's cleanliness
+  **cannot** see this one. `run_gate_unit` and `run_gate_integration` reach the
+  same probe (three gate call sites in total, plus the checkpoint's own).
+  Known and unfixed: `resolve_interpreter` is shared, and changing it is not
+  ISSUE-147's scope.
+- **The `e2e` gates do install**, by design and unchanged, and **none of it is
+  opt-in**: `npm install -D @playwright/test`, `npx playwright install
+  --with-deps` (which on Linux also runs a privileged system-package install),
+  `brew install maestro`, and `npm install -D detox`. The two `npm install -D`
+  calls run with `cwd` set to your project, so they write `package.json` and
+  its lockfile. `KIT_ALLOW_BROWSER_INSTALL` does **not** gate these — it is
+  read only by `scripts/verify_visual_diff.py` and
+  `scripts/verify_computed_styles.py` (verified by grep), and an earlier
+  version of this paragraph claimed otherwise.
 
 Server-based gates (e2e-web, api) use
 `scripts/gate_server.sh` to start the app, poll a health endpoint, run

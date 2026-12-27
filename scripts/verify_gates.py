@@ -138,6 +138,13 @@ def _run(cmd: list[str], timeout: int = 120, **kwargs) -> subprocess.CompletedPr
 #     also builds a shell STRING for gate_server.sh, which is quoted with
 #     `shlex.join` rather than space-joined: a venv path can contain a space,
 #     and splitting there would run a different program.
+#   * (ISSUE-147 note) The four auto-install pairs this block recorded in
+#     `api` and `load` — `uv add --dev schemathesis` / `pip3 install
+#     schemathesis`, `uv add --dev locust` / `pip3 install locust` — are GONE.
+#     Both gates now detect first and name the install command instead of
+#     running one. An audit is a claim about a SET, so it is re-derived here
+#     rather than left asserting code that no longer exists; the remaining
+#     installers are enumerated in README.md's "Gates and installing".
 #   * `unit`'s npm branch, `e2e-web` (`npx playwright`), `e2e-mobile`
 #     (`detox` / `maestro` / `xcrun` / `adb` / `emulator`), and the
 #     `docker compose` calls — NOT APPLICABLE. No Python interpreter is
@@ -1336,12 +1343,47 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
         timeout=30,
         cwd=str(pp),
     )
-    has_api_tests = (
-        not interp.refusal
-        and collect.returncode == 0
-        and "no tests" not in collect.stdout.lower()
-    )
+    # THREE states, not two. `has_api_tests = ... and returncode == 0 ...`
+    # collapsed "this project has no `pytest -m api` tests" into the same
+    # answer as "I could not collect them", and every skip downstream then
+    # fired on a project that HAS api tests. Measured: a fixture with
+    # `openapi.yaml` and one failing api test reported `fail`/blocking (exit 1)
+    # when its module imported cleanly, and `skip` (exit 0) when the module
+    # carried `import totally_absent_module_xyz` — a broken API contract
+    # invisible to `/ship`, with a message asserting the project has no api
+    # tests. The state is not exotic: an ambient pytest/pytest-asyncio
+    # incompatibility produced it spontaneously on the author's machine, which
+    # would have silently skipped EVERY api gate run there.
+    #
+    # pytest's exit codes separate the two: 0 = collected, 5 = collected
+    # nothing, 2/3/4 = could not collect. This repository's standing lesson is
+    # that a gate whose subject is COMPUTED must distinguish "computed and
+    # empty" from "could not compute", and the `interp.refusal` comment right
+    # above states the same principle before this predicate discarded it.
+    _PYTEST_NOTHING_COLLECTED = 5
+    # The "no tests" probe comes BEFORE the exit-0 branch: pytest can report
+    # `no tests collected` on a zero exit, and the predicate this replaces read
+    # the two together (`rc == 0 and "no tests" not in stdout`). Putting the
+    # exit check first silently re-classified that as "present" and broke the
+    # pre-existing `test_skips_when_no_openapi_spec`.
+    if interp.refusal:
+        collect_state = "unknown"
+    elif (collect.returncode == _PYTEST_NOTHING_COLLECTED
+          or "no tests" in collect.stdout.lower()):
+        collect_state = "absent"
+    elif collect.returncode == 0:
+        collect_state = "present"
+    else:
+        collect_state = "unknown"
+    has_api_tests = collect_state == "present"
 
+    # `not has_api_tests` here, deliberately — NOT `collect_state == "absent"`.
+    # With no spec there is no subject, and the comment above
+    # `resolve_interpreter` records the decision that a gate with nothing to
+    # test must not be blocked on how it would have run the tests it does not
+    # have. A refusal or an uncollectable suite both land here, exactly as
+    # before. The "could not compute" distinction matters where a subject DOES
+    # exist, which is the branch below.
     if not has_openapi and not has_api_tests:
         return GateResult(
             gate="api",
@@ -1352,7 +1394,25 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
         )
 
     # Subject established — now a declared-but-unusable environment is a real
-    # blocker rather than an answer to a question nobody asked.
+    # blocker rather than an answer to a question nobody asked. The same is now
+    # true of a collection this gate could not perform: downstream of here a
+    # subject exists, so "I do not know whether this project has api tests" is
+    # a blocker and not an answer. Reported as `fail` with the collector's own
+    # output, by the same reasoning as the refusal below — a skip here is the
+    # silent non-action this project treats as a defect class.
+    if has_openapi and collect_state == "unknown" and not interp.refusal:
+        return GateResult(
+            gate="api",
+            status="fail",
+            blocking=True,
+            output=(f"could not collect `pytest -m api` (exit "
+                    f"{collect.returncode}), so this gate cannot tell whether "
+                    f"the project has api tests:\n"
+                    f"{_tail(collect.stdout + chr(10) + collect.stderr)}"),
+            duration_s=time.monotonic() - start,
+            interpreter=interp.provenance,
+        )
+
     if interp.refusal:
         return GateResult(
             gate="api",
@@ -1373,18 +1433,18 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
     # together. The e2e gates' install behaviour is explicitly out of that
     # issue's scope and is untouched.
     #
-    # `not has_api_tests` is the whole correctness of this branch. Without it,
-    # a project with an OpenAPI spec AND failing `pytest -m api` tests returned
-    # `skip` with `blocking=False`, and `main()`'s `has_blocking_failure` counts
-    # only `status == "fail"` — so a broken API contract exited 0 and `/ship`
-    # could not see it. Measured on a fixture with `openapi.yaml`, the `api`
-    # marker registered and one failing test: main reported
-    # `FAIL: api [blocking]`, exit 1; the first version of this fix reported
-    # `SKIP: api`, exit 0. The function had already paid for a real
-    # `pytest --collect-only` subprocess to learn `has_api_tests` and then threw
-    # the answer away. Closing an over-fire (the installer) opened an under-fire
-    # in the same edit; both directions are pinned in tests now.
-    if (has_openapi and not has_api_tests
+    # `collect_state == "absent"` is the whole correctness of this branch, and
+    # it took two tries. Version one skipped on `has_openapi and not
+    # which("schemathesis")` alone, so a project with a spec AND failing
+    # `pytest -m api` tests went from `FAIL: api [blocking]` (exit 1) to
+    # `SKIP: api` (exit 0) — `main()`'s `has_blocking_failure` counts only
+    # `status == "fail"`, so a broken API contract became invisible to `/ship`.
+    # Version two added `not has_api_tests`, which was the same bug one level
+    # down: that flag was False both when the project had no api tests and when
+    # they could not be collected, so an import error in a test module produced
+    # the identical exit-0 skip. Only "known to be absent" licenses skipping
+    # here; "unknown" is a blocker and returns `fail` above.
+    if (has_openapi and collect_state == "absent"
             and not shutil.which("schemathesis")):
         return GateResult(
             gate="api",
@@ -1447,21 +1507,27 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
     )
 
 
-#: Directories that NEVER hold the project's own source, at any depth.
+#: Directories that never hold the project's own source, matched at ANY depth.
 #: `pp.glob("**/*.k6.js")` walked `node_modules/` and `.worktrees/`, so a
 #: dependency's bundled k6 example — or another issue's checkout — was taken for
-#: this project's load script.
-#:
-#: Every entry here must be a directory a developer cannot plausibly keep a load
-#: script in, because excluding one DROPS a runnable test. The first version of
-#: this set also carried `dist`, `build`, `env`, `.next` and `.tox`, which are
-#: ordinary project-owned directories: measured, `tests/env/smoke.k6.js` and
-#: `src/build/smoke.k6.js` were both discarded, and the gate then reported "No
-#: load test scripts found" — a gate silently not running the test it was given.
-#: `node_modules` and `.venv` nest (`packages/a/node_modules/…`), so the match is
-#: at any depth by design; the narrowness of the SET is what keeps that safe.
+#: this project's load script. These names nest (`packages/a/node_modules/…`,
+#: `.tox/py311/lib/python3.11/site-packages/…`) and none of them is ever a place
+#: a developer writes one.
 _LOAD_SCAN_SKIP = frozenset({
     ".git", "node_modules", ".worktrees", ".venv", "venv", "__pycache__",
+    "site-packages",
+})
+
+#: Directories that are only NOT project source when they sit at the project
+#: ROOT. `env/` at the root is the conventional virtualenv — measured,
+#: `env/lib/python3.11/site-packages/k6demo/example.k6.js` made the gate run k6
+#: on a dependency's example — while `tests/env/` is an ordinary fixture
+#: directory. The first narrowing of this module dropped these names entirely
+#: and re-opened the over-fire the set exists for; the one before it matched
+#: them at any depth and dropped `tests/env/smoke.k6.js`, a runnable test. Depth
+#: is what separates the two cases, so depth is what this encodes.
+_LOAD_SCAN_SKIP_AT_ROOT = frozenset({
+    "env", ".tox", ".nox", "dist", "build", ".next", ".cache",
 })
 
 
@@ -1474,14 +1540,27 @@ def _load_scripts(project_path: Path, pattern: str) -> tuple[list[Path], int]:
     project that has no load test.
     """
     out: list[Path] = []
-    excluded = 0
+    excluded: list[tuple[str, str]] = []
     for path in project_path.rglob(pattern):
         relative = path.relative_to(project_path)
-        if any(part in _LOAD_SCAN_SKIP for part in relative.parts[:-1]):
-            excluded += 1
+        directories = relative.parts[:-1]
+        reason = next(
+            (part for part in directories if part in _LOAD_SCAN_SKIP),
+            None)
+        if reason is None and directories and \
+                directories[0] in _LOAD_SCAN_SKIP_AT_ROOT:
+            reason = directories[0]
+        if reason is not None:
+            excluded.append((str(relative), reason))
             continue
         out.append(path)
-    return sorted(out), excluded
+    # Shallowest first, then alphabetical. The caller runs `out[0]`, and plain
+    # `sorted()` put `build/perf/smoke.k6.js` and `.tox/…/smoke.k6.js` AHEAD of
+    # `perf/smoke.k6.js`, so the gate deterministically preferred a build output
+    # or an installed copy over the project's own script. `main`'s unsorted
+    # `glob(...)[0]` was arbitrary; sorting made it arbitrary in one direction.
+    out.sort(key=lambda p: (len(p.relative_to(project_path).parts), str(p)))
+    return out, excluded
 
 
 def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> GateResult:
@@ -1503,17 +1582,26 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
     # gate"), which is fine — it is this function's job to be cheap when there
     # is nothing to run.
     k6_scripts, k6_excluded = _load_scripts(pp, "*.k6.js")
+    locust_candidates, locust_excluded = _load_scripts(pp, "locustfile.py")
     locustfile = pp / "locustfile.py"
     has_locustfile = locustfile.is_file()
     if not k6_scripts and not has_locustfile:
         excluded_note = ""
-        if k6_excluded:
-            # Say what was dropped. "No load test scripts found" when the walk
-            # found one and excluded it reads as "this project has no load
-            # test", which is a different and false statement.
-            excluded_note = (f" ({k6_excluded} *.k6.js file(s) were found only "
-                             f"under {sorted(_LOAD_SCAN_SKIP)} and are not "
-                             f"treated as this project's own)")
+        dropped = k6_excluded + locust_excluded
+        if dropped:
+            # Name the PATH and the directory that matched. Interpolating the
+            # whole policy set instead said "were found only under [six
+            # directories]" when one matched, never named the file, and made
+            # the assertion that checks this message satisfiable by the
+            # constant rather than by the exclusion — changing a fixture from
+            # `node_modules/` to `.venv/lib/` left `assert "node_modules" in
+            # output` passing.
+            shown = "; ".join(f"{path} (under {reason}/)"
+                              for path, reason in dropped[:3])
+            more = f" and {len(dropped) - 3} more" if len(dropped) > 3 else ""
+            excluded_note = (f" — {len(dropped)} candidate(s) were found but "
+                             f"are not this project's own source: {shown}"
+                             f"{more}")
         return GateResult(
             gate="load",
             status="skip",
@@ -1579,6 +1667,13 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
         )
 
     output = _tail(result.stdout + "\n" + result.stderr)
+    # Say what was NOT run. With both scripts present and one tool missing, the
+    # other tool's message was appended to `missing` and then unreachable — the
+    # gate reported `pass` and said nothing about the script it skipped. A
+    # computed value that provably cannot be read is the dead code this
+    # repository forbids, and the silence is the defect it causes.
+    if missing:
+        output = output + "\n\nNOT RUN: " + " ".join(missing)
     status = "pass" if result.returncode == 0 else "warn"
     return GateResult(
         gate="load",
