@@ -1839,6 +1839,22 @@ class TestTheRefusalMessageIsBounded:
                        for line in message.split("\n")), message
 
 
+#: Anything that installs. Checked against the HEAD of every argv a gate
+#: starts. MODULE level: this lived on `TestTheApiGateDoesNotEditTheProjectEither`
+#: while `TestTheLoadGateLooksBeforeItInstalls` referenced it as
+#: `PACKAGE_MANAGERS`. In the green state the loop body never runs, so the
+#: name was never looked up and the suite stayed green — injecting one innocent
+#: `_run(["/usr/bin/true"])` raised `AttributeError: … has no attribute
+#: 'PACKAGE_MANAGERS'` instead of asserting anything. The control named in its
+#: own docstring as "the one that actually carries the weight" could not tell
+#: `/usr/bin/true` from `pip3 install`.
+PACKAGE_MANAGERS = frozenset({
+    "uv", "pip", "pip3", "pipx", "poetry", "pdm", "conda",
+    "npm", "npx", "pnpm", "yarn", "bun",
+    "brew", "apt", "apt-get", "gem", "cargo", "go", "asdf",
+})
+
+
 class TestTheLoadGateLooksBeforeItInstalls:
     """ISSUE-147. `run_gate_load` called `shutil.which`, then auto-installed
     BOTH tools, and only then looked for a script — so a project with no load
@@ -1954,10 +1970,18 @@ class TestTheLoadGateLooksBeforeItInstalls:
              patch("os.spawnvp", side_effect=AssertionError("os.spawnvp")), \
              patch("os.spawnv", side_effect=AssertionError("os.spawnv")), \
              patch("os.execvp", side_effect=AssertionError("os.execvp")), \
+             patch("os.execv", side_effect=AssertionError("os.execv")), \
+             patch("os.execve", side_effect=AssertionError("os.execve")), \
+             patch("os.execlp", side_effect=AssertionError("os.execlp")), \
+             patch("os.posix_spawn",
+                   side_effect=AssertionError("os.posix_spawn")), \
+             patch("os.posix_spawnp",
+                   side_effect=AssertionError("os.posix_spawnp")), \
+             patch("os.fork", side_effect=AssertionError("os.fork")), \
              patch.object(vg.shutil, "which", return_value=None):
             result = vg.run_gate_load(project)
         for argv in started:
-            assert argv and argv[0] not in self.PACKAGE_MANAGERS, (
+            assert argv and argv[0] not in PACKAGE_MANAGERS, (
                 f"the gate started {argv} — a package manager, which no "
                 f"`git status` check can see when it installs globally")
         assert result.status == "skip"
@@ -2410,14 +2434,15 @@ class TestTheApiGateDoesNotEditTheProjectEither:
         import ast  # noqa: PLC0415
         import subprocess  # noqa: PLC0415
 
-        # CI checks out a shallow clone with no local `main`, so `git show
-        # main:` exits 128 and this pin CRASHED there rather than checking
-        # anything. Try the remote-tracking ref, then skip with the reason — a
-        # pin that crashes in CI tells nobody anything, and one that silently
-        # passes is worse. The local run is the one that matters: a change to
-        # this function cannot be committed without seeing it.
+        # `origin/main` FIRST. Keyed on the local `main` first, the oracle was
+        # a ref the author can move: `git branch -f main HEAD` followed by
+        # deleting the `_ensure_tool` block kept all 226 tests green. A
+        # remote-tracking ref only moves on a fetch, so it is the one not
+        # written by the commit under test. (The repo's own rule: the identity
+        # a guard computes against must not be author-writable local state.)
+        import os as _os  # noqa: PLC0415
         main_src = ""
-        for ref in ("main", "origin/main"):
+        for ref in ("origin/main", "main"):
             probe = subprocess.run(
                 ["git", "show", f"{ref}:scripts/verify_gates.py"],
                 cwd=str(REPO_ROOT), capture_output=True, text=True)
@@ -2425,10 +2450,23 @@ class TestTheApiGateDoesNotEditTheProjectEither:
                 main_src = probe.stdout
                 break
         if not main_src:
-            pytest.skip(
-                "no `main` or `origin/main` ref in this checkout — this pin "
-                "needs one to compare against. It runs locally and in a full "
-                "clone.")
+            # In CI this is a FAILURE, not a skip. `actions/checkout@v4` with
+            # no `fetch-depth` leaves neither ref, so the pin skipped on every
+            # CI run — and `uv run pytest -q` passes no `-ra` and
+            # `pyproject.toml` sets no `addopts`, so the reason never printed:
+            # it read as one more skip beside three pre-existing ones.
+            # Measured: with the pin skipped, HEAD's whole test suite against
+            # HEAD~2's `scripts/` fails ONE test — this one — so in CI the PR
+            # was test-indistinguishable from the round-4 state reviewers
+            # called Critical. The workflow now fetches the ref; if that ever
+            # regresses, this fails loudly instead of disappearing.
+            message = (
+                "no `origin/main` or `main` ref in this checkout — this pin "
+                "needs one to compare against. CI must check out with "
+                "`fetch-depth: 0` so that `origin/main` exists.")
+            if _os.environ.get("CI"):
+                raise AssertionError(message)
+            pytest.skip(message)
         here = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
             encoding="utf-8")
 
@@ -2444,13 +2482,6 @@ class TestTheApiGateDoesNotEditTheProjectEither:
             "belongs in ISSUE-150 with a SPEC behind it — five attempts to "
             "change it here each shipped a Critical.")
 
-    #: Anything that installs. Checked against the HEAD of every list literal
-    #: in the two gates.
-    PACKAGE_MANAGERS = frozenset({
-        "uv", "pip", "pip3", "pipx", "poetry", "pdm", "conda",
-        "npm", "npx", "pnpm", "yarn", "bun",
-        "brew", "apt", "apt-get", "gem", "cargo", "go", "asdf",
-    })
 
     def test_the_load_gate_invokes_no_package_manager(self):
         """A CHEAP structural check, and nothing more. Read its limits.
@@ -2499,7 +2530,7 @@ class TestTheApiGateDoesNotEditTheProjectEither:
                 if not (isinstance(head, ast.Constant)
                         and isinstance(head.value, str)):
                     continue
-                assert head.value not in self.PACKAGE_MANAGERS, (
+                assert head.value not in PACKAGE_MANAGERS, (
                     f"{name} builds an argv starting with {head.value!r} — a "
                     f"package manager invoked from inside a gate, which is "
                     f"what ISSUE-147 removed. If this is deliberate, it needs "
@@ -2540,7 +2571,7 @@ class TestTheApiGateDoesNotEditTheProjectEither:
                      if isinstance(node, ast.List) and node.elts
                      and isinstance(node.elts[0], ast.Constant)
                      and isinstance(node.elts[0].value, str)]
-            assert not (set(heads) & self.PACKAGE_MANAGERS), (
+            assert not (set(heads) & PACKAGE_MANAGERS), (
                 f"{fragment!r} is now classified by the ARGV rule — the "
                 f"docstring above says it is not, so one of them is wrong")
         for fragment in caught:
@@ -2549,7 +2580,7 @@ class TestTheApiGateDoesNotEditTheProjectEither:
                      if isinstance(node, ast.List) and node.elts
                      and isinstance(node.elts[0], ast.Constant)
                      and isinstance(node.elts[0].value, str)]
-            assert set(heads) & self.PACKAGE_MANAGERS, (
+            assert set(heads) & PACKAGE_MANAGERS, (
                 f"the argv rule does not classify {fragment!r} as an install — "
                 f"it would get past the guard exactly as the last one did")
 
@@ -2631,3 +2662,135 @@ class TestTheApiGateDoesNotEditTheProjectEither:
                 f"the same change")
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         assert "The `e2e` gates do install" in readme
+
+
+class TestRound6Findings:
+    """Each row is a defect a round-6 review measured on the committed PR."""
+
+    def test_the_audit_does_not_claim_the_api_installer_is_gone(self):
+        """The module audit said the four auto-install pairs "are GONE" while
+        `run_gate_api` — reverted to `main` by this very issue — still calls
+        `_ensure_tool` with `uv add --dev schemathesis` and `pip3 install
+        schemathesis`. The block opens by declaring itself the durable carrier
+        for exactly this question, so the answer it gave was the wrong one.
+        Measured: `_ensure_tool` fires in 3 of the 12 api cells, identically on
+        HEAD and on `main`.
+
+        Prose a fix writes about itself is what its own tests cannot cover,
+        unless the prose is pinned to the code it describes. This pins it in
+        the one direction that matters: while the installer is live, the audit
+        may not say it is gone.
+        """
+        import ast  # noqa: PLC0415
+        source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+        api = next(node for node in ast.walk(ast.parse(source))
+                   if isinstance(node, ast.FunctionDef)
+                   and node.name == "run_gate_api")
+        installs = [node for node in ast.walk(api)
+                    if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "_ensure_tool"]
+        if not installs:
+            pytest.skip("`run_gate_api` no longer installs — see ISSUE-150")
+
+        # The audit block, bounded by the ISSUE-147 note it belongs to.
+        at = source.index("(ISSUE-147 note)")
+        # Strip the comment prefixes before joining: the block is a `#`
+        # comment, so a needle that spans a wrapped line reads as
+        # "`pip3 # install schemathesis`" and `in` is not a verbatim pin.
+        note = " ".join(source[at:at + 1600].replace("#", " ").split())
+        assert "are GONE" not in note, (
+            f"`run_gate_api` still calls `_ensure_tool`, and the audit says "
+            f"the installs are GONE: {note[:300]}")
+        assert "still here and still run" in note, (
+            "the audit must state that the api installer is live, because it "
+            "is the block a maintainer reads to answer that question")
+        assert "pip3 install schemathesis" in note, (
+            "the `pip3` fallback is the global mutation; naming only the "
+            "`uv add` half discloses the smaller of the two")
+
+    def test_a_partial_run_gives_one_reason_per_unrun_script(self, tmp_path):
+        """Both scripts handed over, k6 installed, locust absent. The gate
+        appended BOTH "locust is not installed, so locustfile.py was not run"
+        and "locustfile.py was not run: … the k6 script took precedence" — two
+        mutually exclusive reasons for one file, the second false. The state
+        matrix exercised this cell and passed, because its assertion was
+        `other in result.output.lower()`, which both sentences satisfy."""
+        project = tmp_path / "proj"
+        project.mkdir()
+        (project / "smoke.k6.js").write_text("export default function(){}\n",
+                                             encoding="utf-8")
+        (project / "locustfile.py").write_text("# locust\n", encoding="utf-8")
+
+        def _which(tool):
+            return "/usr/local/bin/k6" if tool == "k6" else None
+
+        with patch.object(vg, "_run", return_value=_mock_run(0)), \
+             patch.object(vg.shutil, "which", side_effect=_which):
+            result = vg.run_gate_load(project)
+
+        assert result.status == "warn", result
+        assert "locust is not installed" in result.output, result.output
+        assert "took precedence" not in result.output, (
+            f"two reasons for one unrun file, the second of them false: "
+            f"{result.output}")
+        assert result.output.count("locustfile.py was not run") == 1, (
+            result.output)
+
+    def test_an_unreadable_project_root_is_reported_not_raised(self, tmp_path):
+        """`Path.is_file()` does not swallow `EACCES`. A root without the `x`
+        bit made `run_gate_load` raise before any `which` call — and
+        `verify_checkpoint.py`'s `except Exception` turns that into "WARN:
+        verify_gates raised an error" plus `not blocking`, so during
+        `/implement` every OTHER gate's verdict is discarded with it and the
+        checkpoint passes. `main` reached this only when locust happened to be
+        on PATH, so detect-first crashed in strictly more states."""
+        project = tmp_path / "proj"
+        project.mkdir()
+        project.chmod(0o444)
+        try:
+            with patch.object(vg.shutil, "which", return_value=None):
+                result = vg.run_gate_load(project)
+        finally:
+            project.chmod(0o755)
+
+        assert result.gate == "load"
+        assert result.status == "skip", result
+        assert result.blocking is False
+        assert "could not be read" in result.output, (
+            f"an unreadable root is a thing this gate cannot look into, which "
+            f"is a state it models — not an error: {result.output!r}")
+
+    def test_the_unreadable_sentinel_cannot_collide_with_a_directory(self):
+        """The `reason` half of an exclusion otherwise holds the directory name
+        that excluded the path, so a plain `"unreadable"` string shared one
+        field with author-controlled data: a directory named `unreadable/`
+        would have been relabelled from "pruned" to "could not be read"."""
+        assert "\x00" in vg._UNREADABLE, vg._UNREADABLE
+        assert vg._UNREADABLE not in (vg._LOAD_SCAN_SKIP
+                                      | vg._LOAD_SCAN_SKIP_AT_ROOT)
+        for name in vg._LOAD_SCAN_SKIP | vg._LOAD_SCAN_SKIP_AT_ROOT:
+            assert "\x00" not in name, name
+
+    def test_the_api_pin_prefers_the_remote_ref(self):
+        """Keyed on the local `main` first, the pin's oracle was a ref the
+        author can move: `git branch -f main HEAD` plus deleting the installer
+        kept all 226 tests green. And a checkout with neither ref SKIPPED,
+        which in CI — `actions/checkout@v4` with no `fetch-depth`, `pytest -q`
+        with no `-ra` — printed no reason at all."""
+        source = (REPO_ROOT / "tests" / "test_verify_gates.py").read_text(
+            encoding="utf-8")
+        at = source.index("def test_run_gate_api_is_BYTE_IDENTICAL_to_main")
+        body = source[at:at + 6000]
+        assert 'for ref in ("origin/main", "main")' in body, (
+            "the local `main` is author-writable; the remote-tracking ref is "
+            "the one a commit cannot move")
+        assert 'environ.get("CI")' in body and "AssertionError" in body, (
+            "a missing ref must FAIL in CI, not skip: the skip reason is not "
+            "printed there")
+
+        workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8")
+        assert "fetch-depth: 0" in workflow, (
+            "the pin needs `origin/main` to exist in CI")

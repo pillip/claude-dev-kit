@@ -659,7 +659,12 @@ stated rather than implied:
   first, so a project that ships both a `*.k6.js` and a `locustfile.py` gets a
   **warn** naming the one that did not run — `load` is non-blocking in every
   phase, so the warn costs nothing but the sentence.
-- The **`api`** gate still runs `uv add --dev schemathesis` with `cwd` set to
+- The **`api`** gate still runs `uv add --dev schemathesis` **and, if that
+  fails, `pip3 install schemathesis`** — `_ensure_tool` tries every command
+  it is given. The `pip3` fallback installs into whatever `python3` is on
+  PATH, so it is a global mutation of the machine, not of the project; a
+  reviewer running this gate really did upgrade their system `pytest` that
+  way. Both run with `cwd` set to
   your project. Removing it cannot be done without deciding what the gate
   reports when it cannot establish whether the project has `pytest -m api`
   tests at all: its `has_api_tests` flag is False both when there are none and
@@ -680,12 +685,13 @@ stated rather than implied:
   walk could not read is reported separately, because this gate genuinely does
   not know what is in it. An earlier version used `Path.rglob`, which descends
   into all of them and discards the results. Measured on this repository's own
-  root (min of 5, warm): **~350 ms** unpruned against **~5 ms** pruned, and the
-  gate runs on every checkpoint of every project. The win is the pruning, not
-  the walker: on a tree with nothing prunable, `os.walk` plus a per-file match
-  is about **3× slower** than `rglob`, so a project with ~160k authored files
-  outside the pruned directories would be slower than before. No such project
-  has been measured; the bound its own test asserts is 1 second.
+  root, the pruned walk is one to two orders of magnitude faster, and the gate
+  runs on every checkpoint of every project. No figure is quoted: three sets
+  have been written here and none reproduced, each measured on a root the
+  sentence did not name. What is pinned instead is the bound — a test fails if
+  a no-script project takes more than 1 second to scan. The win is the
+  pruning, not the walker: `rglob` descends into `node_modules/`, `.venv/` and
+  `.git/` and throws the results away.
   **`api` does not look first** — see the next point.
 - **The `api` gate still creates `.venv/`, before it knows it has anything to
   do.** Not through an installer of its own: it calls `resolve_interpreter`

@@ -2547,7 +2547,7 @@ def _run_verify_gates(project_path: str, blocking: bool = False) -> bool:
         # Print the output on every status that CARRIES one, not just `fail`.
         # ISSUE-147 made the load and api gates skip with the install command
         # in the message — `brew install k6`, `uv tool install locust`,
-        # `uv tool install schemathesis` — and this loop printed `GATE SKIP:
+        # (the api gate still installs; ISSUE-150) — and this loop printed `GATE SKIP:
         # load (0.0s)` while the GateResult held 367 characters of remediation
         # the operator never saw. That is the same mistake the comment above
         # records about `verify_gates.main()`: this is the consumer the kit

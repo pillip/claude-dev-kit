@@ -138,11 +138,22 @@ def _run(cmd: list[str], timeout: int = 120, **kwargs) -> subprocess.CompletedPr
 #     also builds a shell STRING for gate_server.sh, which is quoted with
 #     `shlex.join` rather than space-joined: a venv path can contain a space,
 #     and splitting there would run a different program.
-#   * (ISSUE-147 note) The four auto-install pairs this block recorded in
-#     `api` and `load` — `uv add --dev schemathesis` / `pip3 install
-#     schemathesis`, `uv add --dev locust` / `pip3 install locust` — are GONE.
-#     Both gates now detect first and name the install command instead of
-#     running one. An audit is a claim about a SET, so it is re-derived here
+#   * (ISSUE-147 note) Of the four auto-install pairs this block recorded, the
+#     TWO in `load` — `uv add --dev locust` / `pip3 install locust` — are gone:
+#     that gate now detects first and names the install command instead of
+#     running one. The two in `api` — `uv add --dev schemathesis` / `pip3
+#     install schemathesis` — **are still here and still run**, inside a
+#     `blocking=True` gate, and the `pip3` fallback mutates the machine
+#     globally. See `run_gate_api`, which this issue reverted to `main`
+#     byte-for-byte. Removing them needs a decision this issue does not carry;
+#     ISSUE-150 owns it with `Spec-Required: true`.
+#
+#     An earlier draft of this note said all four were GONE. This block opens
+#     by declaring itself the durable carrier, so a maintainer reading it to
+#     answer "does this module still install anything?" was told "no" about a
+#     live `pip3 install` — while lines further down still read "RECORDED, NOT
+#     FIXED" for the same pair. `test_the_audit_does_not_claim_the_api_installer_is_gone`
+#     fails if the prose and the code disagree again. An audit is a claim about a SET, so it is re-derived here
 #     rather than left asserting code that no longer exists; the remaining
 #     installers are enumerated in README.md's "Gates and installing".
 #   * `unit`'s npm branch, `e2e-web` (`npx playwright`), `e2e-mobile`
@@ -1458,6 +1469,14 @@ _LOAD_SCAN_SKIP_AT_ROOT = frozenset({
 #: noise the reader has to skip every time.
 _LOAD_SCAN_SILENT = frozenset({".git", "__pycache__"})
 
+#: The `reason` half of an exclusion otherwise holds the DIRECTORY NAME that
+#: excluded the path, so a plain `"unreadable"` sentinel shared one field with
+#: author-controlled data: a directory actually named `unreadable/` would have
+#: been relabelled from "pruned" to "could not be read", and the test asserting
+#: the two skip sets are disjoint could not see it. A NUL cannot appear in a
+#: path component on any supported platform, so this collides with nothing.
+_UNREADABLE = "\x00unreadable"
+
 def _load_scripts(project_path: Path,
                   pattern: str) -> tuple[list[Path], list[tuple[str, str]]]:
     """`(project-owned matches, [(path, the directory that excluded it)])`.
@@ -1470,11 +1489,26 @@ def _load_scripts(project_path: Path,
     The walk is PRUNED, not filtered afterwards. `Path.rglob` descends into
     `node_modules/`, `.venv/` and `.git/` and throws the results away, and this
     gate is scheduled on every checkpoint of every project. Measured on this
-    repository's own root (44 925 files, min of 5, warm): **~350 ms** unpruned
-    against **~5 ms** pruned. The win is the pruning, not the walker — on a tree
-    with nothing prunable, `os.walk` plus a per-file match is about 2.9× slower
-    than `rglob`, so a project with roughly 145 000 authored files outside the
-    pruned directories would reach the 1-second bound its own test asserts.
+    repository's own root, the pruned walk is one to two orders of magnitude
+    faster than the unpruned one, and this gate is scheduled on every
+    checkpoint of every project.
+
+    No figure is quoted here. Three sets have now been written into this
+    docstring and none reproduced: 812/146/958 ms, then ~350/~5 ms, each
+    measured on a root the sentence did not name (this repository's own root
+    and a worktree of it differ by ~18× in file count, and the gate walks the
+    worktree). A number copied into prose that the reader cannot regenerate is
+    the defect this repo already recorded — and re-deriving the "nothing
+    prunable" ratio gave 1.87×, not the 2.9× the previous draft asserted, so
+    the crossover estimate built on it was wrong too.
+
+    What is PINNED, rather than asserted in prose, is one bound:
+    `test_no_script_returns_in_under_a_second` fails if scanning a project with
+    no load script takes more than 1 second. It runs against a small fixture
+    project, not against this repository's own root, so no claim is made about
+    that root here. The direction — pruning beats filtering — is structural:
+    `rglob` descends into `node_modules/`, `.venv/` and `.git/` and discards
+    the results.
     Earlier versions of this docstring quoted 812 ms + 146 ms = 958 ms, which
     described a two-walk shape that no longer exists and did not reproduce.
     """
@@ -1493,7 +1527,7 @@ def _load_scripts(project_path: Path,
             relative = Path(error.filename).relative_to(project_path)
         except (TypeError, ValueError):  # pragma: no cover - odd filename
             relative = Path(str(error.filename))
-        excluded.append((str(relative), "unreadable"))
+        excluded.append((str(relative), _UNREADABLE))
 
     for current, dirnames, filenames in os.walk(root, onerror=_unreadable):
         here = Path(current)
@@ -1549,7 +1583,24 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
     # that none was found.
     k6_scripts, k6_excluded = _load_scripts(pp, "*.k6.js")
     locustfile = pp / "locustfile.py"
-    has_locustfile = locustfile.is_file()
+    try:
+        has_locustfile = locustfile.is_file()
+    except OSError as exc:
+        # `Path.is_file()` does NOT swallow `EACCES`: a project root without
+        # the `x` bit (0o444) makes the underlying `stat` raise, measured
+        # identically on 3.11.13, 3.12.3 and 3.13.6. `main` reached this only
+        # when locust happened to be on PATH (`has_locust and (...).exists()`
+        # short-circuited); detect-first evaluates it unconditionally, so this
+        # version crashed in strictly MORE states than the one it replaced.
+        #
+        # The crash is not contained: `verify_checkpoint.py`'s `except
+        # Exception` prints "WARN: verify_gates raised an error" and returns
+        # `not blocking`, so during `/implement` every OTHER gate's verdict is
+        # discarded with it and the checkpoint passes. An unreadable root is a
+        # thing this gate cannot look into — which is the `could not be read`
+        # state it already models, not an error.
+        has_locustfile = False
+        k6_excluded = k6_excluded + [(".", _UNREADABLE)]
     if not k6_scripts and not has_locustfile:
         excluded_note = ""
         if k6_excluded:
@@ -1570,9 +1621,9 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
             # reader had no way to know anything was missing. If the list is
             # long, the count is stated.
             skipped = sorted({f"{path}/" for path, reason in k6_excluded
-                              if reason != "unreadable"})
+                              if reason != _UNREADABLE})
             unreadable = sorted({f"{path}/" for path, reason in k6_excluded
-                                 if reason == "unreadable"})
+                                 if reason == _UNREADABLE})
             parts = []
             if skipped:
                 shown = ", ".join(skipped[:4])
@@ -1653,7 +1704,17 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
         # the same fact reportable or not depending on why, which is the
         # inconsistency a reader cannot predict. `main` was silent for both;
         # reporting one and not the other is worse than reporting neither.
-        if has_locustfile:
+        # ONLY when locust is installed. With locust absent, the
+        # `has_locustfile and not has_locust` guard above has already appended
+        # "locust is not installed, so locustfile.py was not run", and
+        # appending this as well produced TWO sentences for one file, the
+        # second of them false: nothing took precedence, locust was simply
+        # missing. Measured on a project with both scripts, k6 installed and
+        # locust absent — a cell the state matrix exercises and passed, because
+        # its assertion was `other in result.output.lower()`, which both
+        # sentences satisfy. This is the same defect the `else` branch below
+        # records; the fix had been applied to that direction only.
+        if has_locustfile and has_locust:
             missing.append(
                 "locustfile.py was not run: this gate runs one tool per "
                 "invocation and the k6 script took precedence.")
@@ -1664,16 +1725,18 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
             cwd=str(pp),
         )
     else:
-        if k6_scripts and has_k6:
-            # `and has_k6`: this branch is only reached when k6 is ABSENT, and
-            # the guard above has then already appended "k6 is not installed,
-            # so … was not run". Appending again produced two sentences for one
-            # file, the second of them false — "locust's script took
-            # precedence" when nothing took precedence, k6 was simply missing.
-            # Reachable only if the preference order ever changes.
-            missing.append(
-                f"{k6_scripts[0].name} was not run: this gate runs one tool "
-                f"per invocation and locust's script took precedence.")
+        # No mirror of the sentence above, deliberately. Reaching here means
+        # locust runs, which means k6 is ABSENT, which means the
+        # `k6_scripts and not has_k6` guard has already said why the k6 script
+        # did not run. A "locust's script took precedence" sentence could only
+        # be correct if k6 were installed and still lost, and k6-first
+        # precedence makes that unreachable: the previous version guarded it
+        # with `if k6_scripts and has_k6:` inside this `else:` of `if has_k6:`,
+        # so `has_k6` was False by construction. An `AssertionError` planted as
+        # its first statement survived 502 gate/checkpoint/delegation tests. A
+        # guard that cannot fire is forbidden here, so it is gone. If the
+        # preference order is ever inverted, the sentence belongs in whichever
+        # branch wins, under the same `has_<other>` condition as its sibling.
         result = _run(
             ["locust", "--headless", "-u", "5", "-r", "5", "-t", "10s", "-f", "locustfile.py"],
             timeout=30,

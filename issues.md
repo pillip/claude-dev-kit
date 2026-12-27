@@ -10968,8 +10968,12 @@ whenever a spec exists, so a project with a spec and no api suite becomes a
 blocking FAIL; and skipping instead — on any predicate available without this
 decision — swallows an uncollectable suite and exits 0. `tests/test_verify_gates.py::
 TestTheApiGateDoesNotEditTheProjectEither::
-test_the_collect_predicate_is_UNCHANGED_from_main` pins that revert, so a third
-attempt cannot land here by accident.
+test_run_gate_api_is_BYTE_IDENTICAL_to_main` pins that revert — it compares the
+whole `ast.dump` of the function against `origin/main` — so a third attempt
+cannot land here by accident. (An earlier draft of this issue cited
+`test_the_collect_predicate_is_UNCHANGED_from_main`, which the round-5 commit
+replaced: the issue that owns this decision was asserting a guarantee from a
+pin that no longer existed.)
 
 #### Scope (In/Out)
 
