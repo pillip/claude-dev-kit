@@ -648,8 +648,14 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 `KIT_CHECKPOINT_TEST_TIMEOUT` env var (seconds). See
 `docs/troubleshooting.md` ("Checkpoint times out") for details.
 
-Missing tools (Playwright browsers, Maestro, Detox) are auto-installed
-before the gate runs. Server-based gates (e2e-web, api) use
+Missing **e2e** tools (Playwright browsers, Maestro, Detox) are auto-installed
+before the gate runs. The `load` and `api` gates install **nothing**: they look
+for a script first (`*.k6.js`, `locustfile.py`, an OpenAPI spec), skip when
+there is none, and when the tool itself is missing they skip with the install
+command in the message. An installer that writes `pyproject.toml` and `uv.lock`
+in the project under test is not a gate's to run (ISSUE-147).
+
+Server-based gates (e2e-web, api) use
 `scripts/gate_server.sh` to start the app, poll a health endpoint, run
 the test command, and clean up the process group on exit.
 

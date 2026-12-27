@@ -10639,9 +10639,9 @@ name-matching test file, including an empty one.
 - References: none
 - Priority: P1
 - Estimate: 0.5d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-147-load-gate-detect-first
 - GH-Issue:
 - PR:
 - Depends-On: none

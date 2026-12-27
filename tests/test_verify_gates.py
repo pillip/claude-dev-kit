@@ -18,6 +18,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import verify_gates as vg
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
 
 # ── helpers ───────────────────────────────────────────────────────────
 
@@ -1835,3 +1837,146 @@ class TestTheRefusalMessageIsBounded:
         # starting its own LINE, which is what an unescaped newline would buy.
         assert not any(line.lstrip().startswith("PASS:")
                        for line in message.split("\n")), message
+
+
+class TestTheLoadGateLooksBeforeItInstalls:
+    """ISSUE-147. `run_gate_load` called `shutil.which`, then auto-installed
+    BOTH tools, and only then looked for a script — so a project with no load
+    tests paid for an install it could not use. Measured by the reporter: one
+    run installed locust 2.48.0 into the system Python (5.2 s) and then reported
+    `SKIP: load`.
+    """
+
+    @pytest.fixture()
+    def project(self, tmp_path):
+        for args in ("init -q -b main", "config user.email p@e",
+                     "config user.name p", "config commit.gpgsign false"):
+            subprocess.run(["git", *args.split()], cwd=str(tmp_path),
+                           check=True, capture_output=True)
+        (tmp_path / "README.md").write_text("# p\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=str(tmp_path), check=True,
+                       capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=str(tmp_path),
+                       check=True, capture_output=True)
+        return tmp_path
+
+    def test_no_script_means_NO_subprocess_at_all(self, project):
+        """The AC is "the `_run` mock is not called", not "it is fast" — an
+        elapsed-time bound could not tell a skipped install from a cached one."""
+        with patch.object(vg, "_run") as run, \
+             patch.object(vg.shutil, "which", return_value=None) as which:
+            result = vg.run_gate_load(project)
+        assert result.status == "skip", result.output
+        assert "No load test scripts found" in result.output
+        assert run.call_count == 0, run.call_args_list
+        assert which.call_count == 0, (
+            "the tool probe ran before the script check: "
+            f"{which.call_args_list}"
+        )
+
+    def test_no_script_returns_in_under_a_second(self, project):
+        import time as _time  # noqa: PLC0415
+
+        with patch.object(vg, "_run") as run:
+            started = _time.monotonic()
+            vg.run_gate_load(project)
+            elapsed = _time.monotonic() - started
+        assert run.call_count == 0
+        assert elapsed < 1.0, elapsed
+
+    def test_a_locustfile_without_locust_does_not_touch_the_project(
+        self, project
+    ):
+        """`uv add --dev locust` ran with `cwd` set to the project, so a gate
+        wrote `pyproject.toml` and `uv.lock` on the issue branch."""
+        (project / "locustfile.py").write_text("# flows\n", encoding="utf-8")
+        with patch.object(vg, "_run") as run, \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_load(project)
+        assert result.status == "skip"
+        assert "locust is not installed" in result.output
+        for call in run.call_args_list:
+            argv = call.args[0] if call.args else []
+            assert "add" not in argv, argv
+        status = subprocess.run(["git", "status", "--porcelain"],
+                                cwd=str(project), capture_output=True,
+                                text=True)
+        tracked = [l for l in status.stdout.splitlines()
+                   if "locustfile.py" not in l]
+        assert tracked == [], f"the gate changed the project: {tracked}"
+
+    def test_a_k6_script_without_k6_names_the_install_command(self, project):
+        (project / "smoke.k6.js").write_text("export default () => {};\n",
+                                             encoding="utf-8")
+        with patch.object(vg, "_run") as run, \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_load(project)
+        assert result.status == "skip"
+        assert "k6 is not installed" in result.output
+        assert "brew install k6" in result.output, result.output
+        assert run.call_count == 0, run.call_args_list
+
+    @pytest.mark.parametrize("where", ["node_modules", ".worktrees/issue-x",
+                                       ".venv/lib"])
+    def test_a_script_outside_the_project_source_does_not_count(
+        self, project, where
+    ):
+        """`pp.glob("**/*.k6.js")` walked `node_modules/` and `.worktrees/`, so
+        a dependency's bundled example — or another issue's checkout — was taken
+        for this project's load script."""
+        nested = project / where
+        nested.mkdir(parents=True)
+        (nested / "bundled.k6.js").write_text("export default () => {};\n",
+                                              encoding="utf-8")
+        with patch.object(vg, "_run") as run:
+            result = vg.run_gate_load(project)
+        assert result.status == "skip"
+        assert "No load test scripts found" in result.output
+        assert run.call_count == 0
+
+    def test_a_real_script_in_the_project_DOES_count(self, project):
+        (project / "perf").mkdir()
+        (project / "perf" / "smoke.k6.js").write_text(
+            "export default () => {};\n", encoding="utf-8")
+        with patch.object(vg, "_run", return_value=_mock_run(0)) as run, \
+             patch.object(vg.shutil, "which", return_value="/usr/bin/k6"):
+            result = vg.run_gate_load(project)
+        assert result.status == "pass", result.output
+        assert run.call_count == 1
+        assert run.call_args_list[0].args[0][0] == "k6"
+
+
+class TestTheApiGateDoesNotEditTheProjectEither:
+    """The identical `uv add --dev schemathesis` call. ISSUE-147 states the rule
+    for the load gate; applying it there and leaving this one is the
+    "apply it to every sibling in the same diff" failure."""
+
+    def test_a_missing_schemathesis_skips_instead_of_installing(self, tmp_path):
+        (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n",
+                                               encoding="utf-8")
+        with patch.object(vg, "_run") as run, \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_api(tmp_path)
+        assert result.status == "skip", result.output
+        assert "schemathesis is not installed" in result.output
+        for call in run.call_args_list:
+            argv = call.args[0] if call.args else []
+            assert "add" not in argv, argv
+
+    def test_neither_gate_contains_a_project_editing_installer(self):
+        """Source-level, because the two call shapes are what drifted. A
+        behavioural test cannot see an installer that is simply never reached in
+        the fixture."""
+        source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+        for name in ("run_gate_load", "run_gate_api"):
+            body = source[source.index(f"def {name}("):]
+            body = body[:body.index("\ndef ", 1)]
+            code = "\n".join(line for line in body.splitlines()
+                             if not line.strip().startswith("#"))
+            for installer in ('["uv", "add"', '"brew", "install"',
+                              '"pip3", "install"'):
+                assert installer not in code, (
+                    f"{name} reaches for {installer} — an installer that "
+                    f"edits the project or the machine"
+                )

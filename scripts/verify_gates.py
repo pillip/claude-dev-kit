@@ -1363,16 +1363,27 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
             interpreter=interp.provenance,
         )
 
-    # Try to install schemathesis if missing
+    # NOT `uv add --dev schemathesis`. This gate detects before installing —
+    # unlike the load gate before ISSUE-147 — but the installer it reached for
+    # wrote `pyproject.toml` and `uv.lock` in the project under test, so a
+    # non-blocking gate left a commit's worth of change on the issue branch.
+    # ISSUE-147 states that rule for the load gate; applying it there and
+    # leaving the identical call here is the "apply it to every sibling in the
+    # same diff" failure this repository keeps re-learning, so both are changed
+    # together. The e2e gates' install behaviour is explicitly out of that
+    # issue's scope and is untouched.
     if has_openapi and not shutil.which("schemathesis"):
-        _ensure_tool(
-            "schemathesis",
-            ["schemathesis", "--version"],
-            [
-                ("uv", ["uv", "add", "--dev", "schemathesis"]),
-                ("pip", ["pip3", "install", "schemathesis"]),
-            ],
-            project_path=pp,
+        return GateResult(
+            gate="api",
+            status="skip",
+            blocking=False,
+            output=("schemathesis is not installed, so the OpenAPI spec was "
+                    "not fuzzed. Install it yourself: "
+                    "`uv tool install schemathesis` or "
+                    "`pipx install schemathesis` — this gate will not run "
+                    "`uv add`, which would edit the project's pyproject.toml "
+                    "and uv.lock."),
+            duration_s=time.monotonic() - start,
         )
 
     # Prefer schemathesis if openapi spec exists and tool is available
@@ -1422,63 +1433,104 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
     )
 
 
+#: Directories whose contents are not the project's own source. `pp.glob` walked
+#: `node_modules/` and `.worktrees/`, so a dependency's bundled k6 example — or
+#: another issue's checkout — was taken for this project's load script.
+_LOAD_SCAN_SKIP = frozenset({
+    ".git", "node_modules", ".worktrees", ".venv", "venv", "env",
+    "__pycache__", "dist", "build", ".next", ".tox",
+})
+
+
+def _load_scripts(project_path: Path, pattern: str) -> list[Path]:
+    """Files matching `pattern` that belong to the project itself."""
+    out = []
+    for path in project_path.rglob(pattern):
+        try:
+            relative = path.relative_to(project_path)
+        except ValueError:  # pragma: no cover - rglob yields descendants
+            continue
+        if any(part in _LOAD_SCAN_SKIP for part in relative.parts[:-1]):
+            continue
+        out.append(path)
+    return sorted(out)
+
+
 def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> GateResult:
     """Run load/performance smoke test (always non-blocking)."""
     start = time.monotonic()
     pp = project_path
     config = config or {}
 
-    has_k6 = shutil.which("k6")
-    has_locust = shutil.which("locust")
-
-    # Auto-install if missing
-    if not has_k6:
-        k6_install: list[tuple[str, list[str]]] = []
-        if sys.platform == "darwin":
-            k6_install.append(("brew", ["brew", "install", "k6"]))
-        if _ensure_tool("k6", ["k6", "version"], k6_install):
-            has_k6 = True
-    if not has_locust:
-        if _ensure_tool(
-            "locust",
-            ["locust", "--version"],
-            [
-                ("uv", ["uv", "add", "--dev", "locust"]),
-                ("pip", ["pip3", "install", "locust"]),
-            ],
-            project_path=pp,
-        ):
-            has_locust = True
-
-    if not has_k6 and not has_locust:
-        return GateResult(
-            gate="load",
-            status="skip",
-            blocking=False,
-            output="Neither k6 nor locust installed and auto-install failed",
-            duration_s=time.monotonic() - start,
-        )
-
-    if has_k6 and list(pp.glob("**/*.k6.js")):
-        k6_script = list(pp.glob("**/*.k6.js"))[0]
-        result = _run(
-            ["k6", "run", "--duration", "10s", "--vus", "5", str(k6_script)],
-            timeout=30,
-            cwd=str(pp),
-        )
-    elif has_locust and (pp / "locustfile.py").exists():
-        result = _run(
-            ["locust", "--headless", "-u", "5", "-r", "5", "-t", "10s", "-f", "locustfile.py"],
-            timeout=30,
-            cwd=str(pp),
-        )
-    else:
+    # DETECT FIRST. This function used to call `shutil.which`, then auto-install
+    # both tools, and only then look for a script — so a project with no load
+    # tests paid for an install it could not use. Measured: one run on such a
+    # project installed locust 2.48.0 into the system Python (5.2 s) and then
+    # reported `SKIP: load`. On macOS the same run first attempts
+    # `brew install k6`, and `_ensure_tool(..., project_path=pp)` runs
+    # `uv add --dev locust` with `cwd` set to the project, so a GATE edited the
+    # issue branch's `pyproject.toml` and `uv.lock`.
+    #
+    # `run_applicable_gates` schedules `load` unconditionally ("Always try load
+    # gate"), which is fine — it is this function's job to be cheap when there
+    # is nothing to run.
+    k6_scripts = _load_scripts(pp, "*.k6.js")
+    locustfile = pp / "locustfile.py"
+    has_locustfile = locustfile.is_file()
+    if not k6_scripts and not has_locustfile:
         return GateResult(
             gate="load",
             status="skip",
             blocking=False,
             output="No load test scripts found (*.k6.js or locustfile.py)",
             duration_s=time.monotonic() - start,
+        )
+
+    # Only now, and only the tool whose script exists.
+    has_k6 = bool(shutil.which("k6")) if k6_scripts else False
+    has_locust = bool(shutil.which("locust")) if has_locustfile else False
+
+    if k6_scripts and not has_k6:
+        # No installer here edits the project. `brew install k6` is a global
+        # mutation of the developer's machine performed by a non-blocking gate,
+        # which is not this gate's to make; the command is named instead.
+        return GateResult(
+            gate="load",
+            status="skip",
+            blocking=False,
+            output=(f"k6 is not installed, so {k6_scripts[0].name} was not "
+                    f"run. Install it yourself: `brew install k6` (macOS) or "
+                    f"see https://k6.io/docs/get-started/installation/"),
+            duration_s=time.monotonic() - start,
+        )
+    if has_locustfile and not has_locust:
+        # NOT `uv add --dev locust`: that writes `pyproject.toml` and
+        # `uv.lock` in the project under test, so a gate would leave a commit's
+        # worth of change on the issue branch.
+        return GateResult(
+            gate="load",
+            status="skip",
+            blocking=False,
+            output=("locust is not installed, so locustfile.py was not run. "
+                    "Install it yourself: `uv tool install locust` or "
+                    "`pipx install locust` — this gate will not run "
+                    "`uv add`, which would edit the project's pyproject.toml "
+                    "and uv.lock."),
+            duration_s=time.monotonic() - start,
+        )
+
+    if has_k6 and k6_scripts:
+        result = _run(
+            ["k6", "run", "--duration", "10s", "--vus", "5",
+             str(k6_scripts[0])],
+            timeout=30,
+            cwd=str(pp),
+        )
+    else:
+        result = _run(
+            ["locust", "--headless", "-u", "5", "-r", "5", "-t", "10s", "-f", "locustfile.py"],
+            timeout=30,
+            cwd=str(pp),
         )
 
     output = _tail(result.stdout + "\n" + result.stderr)
