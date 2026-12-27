@@ -475,24 +475,59 @@ class TestTheOracleItself:
         (root / "e2e" / "b.yaml").symlink_to(root / "e2e" / "a.yaml")
         among = mobile_e2e.flows_among(["e2e/a.yaml"], root)
         under = mobile_e2e.flows_under(root)
+        # `all(...)` over `among` was True on 3.12 because `among` was EMPTY
+        # there — a guard that happily encodes "assert nothing". The list is
+        # asserted first.
+        assert among, "the loop's own entries are inside the project"
         assert all(mobile_e2e.read_flow(root / f)[0] == "unreadable"
                    for f in among), among
-        assert all(mobile_e2e.read_flow(f)[0] == "unreadable"
-                   for f in under), under
+        assert under == [], (
+            f"an unreadable file is not a flow: {under}")
 
-    @pytest.mark.parametrize("raised", [OSError, ValueError, RuntimeError])
-    def test_containment_fails_closed_on_every_resolve_failure(self, tmp_path,
-                                                               raised):
-        """`RuntimeError` is not padding, and this pins it on EVERY runtime.
-
-        `Path.resolve()` raises `RuntimeError` for a symlink loop on Python
-        3.12 and returns the path on 3.13 — measured on both — so a fixture
-        that builds a real loop can only exercise the catch on the interpreter
-        CI happens to run. Patching the call pins the property itself: every
-        failure to resolve fails CLOSED.
-        """
+    @pytest.mark.parametrize("raised", [OSError, ValueError])
+    def test_containment_fails_closed_when_it_cannot_be_established(
+            self, tmp_path, raised):
+        """A dangling target, an unreadable parent or a NUL byte leaves the
+        resolved location UNKNOWN, so the path is excluded."""
         with patch.object(Path, "resolve", side_effect=raised("x")):
             assert mobile_e2e._within(tmp_path, "e2e/chat.yaml") is False
+
+    def test_a_symlink_loop_gives_the_SAME_verdict_on_every_interpreter(
+            self, tmp_path):
+        """Catching `RuntimeError` beside `OSError` did not close the
+        interpreter divergence — it moved it.
+
+        `Path.resolve()` raises `RuntimeError` for a loop on 3.11/3.12 and
+        returns the unresolved path on 3.13. With all three caught and
+        answered `False`, 3.12 gave `flows_under == []` and
+        `_detect_mobile_framework == ''` (the gate SKIPs, and a skipped
+        blocking gate is a pass) while 3.13 gave two flows and ran
+        `maestro test e2e`. The old pin asserted fail-closed and so AGREED
+        with the divergence; and the fixture-based sibling asserted
+        `all(... == "unreadable" for f in among)` over a list that is EMPTY on
+        3.12, which `all([])` reports as True.
+
+        A loop is made of link entries that are themselves inside the project,
+        so containment holds: the answer is `True` on every runtime, and
+        `read_flow` then classifies it `unreadable` — a state that does not
+        vary by interpreter.
+        """
+        with patch.object(Path, "resolve", side_effect=RuntimeError("loop")):
+            assert mobile_e2e._within(tmp_path, "e2e/chat.yaml") is True
+
+        root = tmp_path / "proj"
+        (root / "e2e").mkdir(parents=True)
+        (root / "e2e" / "a.yaml").symlink_to(root / "e2e" / "b.yaml")
+        (root / "e2e" / "b.yaml").symlink_to(root / "e2e" / "a.yaml")
+        # NOT `all(...)` over a possibly-empty list. Both halves must SEE the
+        # files and both must call them unreadable.
+        among = mobile_e2e.flows_among(["e2e/a.yaml", "e2e/b.yaml"], root)
+        assert sorted(among) == ["e2e/a.yaml", "e2e/b.yaml"], among
+        unreadable, _blind = mobile_e2e.unreadable_under(root)
+        assert sorted(f.name for f in unreadable) == ["a.yaml", "b.yaml"], (
+            unreadable)
+        assert mobile_e2e.flows_under(root) == [], (
+            "an unreadable file is not evidence of a flow")
 
     def test_containment_fails_closed_on_a_nul_byte(self, tmp_path):
         """`ValueError` is reachable without patching: `lstat` raises it."""
@@ -1123,8 +1158,17 @@ class TestThePlatformsWithNoGate:
         assert result.returncode == 0, (
             f"a desktop UI issue was blocked on an e2e artefact no gate "
             f"executes:\n{result.stdout}")
-        assert "no e2e gate for `Platform: desktop` at all" \
+        assert "no e2e gate NAMED for `Platform: desktop`" \
             in result.stdout, result.stdout
+        # NOT "so nothing would run one". Gate selection is by PROJECT
+        # DETECTION, not by the issue's `Platform:` field: measured, an
+        # Electron project (`devDependencies.electron` + `dependencies.react`)
+        # has `detect_platforms() == {'web'}` and `e2e-web` IS selected. The
+        # requirement is DROPPED on this premise, so the premise must be one
+        # the code cannot contradict — "a disclosed residual is a CLAIM".
+        assert "nothing would run one" not in result.stdout.split(
+            "is disabled in docs/test_plan.md")[0], result.stdout
+        assert "what the PROJECT detects as" in result.stdout, result.stdout
         assert "is disabled in docs/test_plan.md" not in result.stdout, (
             f"the desktop path asserts a file said something it did not — the "
             f"first version returned the SENTENCE 'no e2e gate exists for "
@@ -1244,3 +1288,468 @@ class TestRedIsUnchanged:
                                                        encoding="utf-8")
         selected = verify_checkpoint._branch_test_files(files, str(tmp_path))
         assert selected == ["src/chat.test.ts"], selected
+
+
+#: The vocabularies, written out HERE. Parametrising over the module's own
+#: tuples is what the first attempt did, and it is hollow: removing an entry
+#: removes its test row, so the suite went 428 -> 427 and stayed green. The
+#: repo's own lesson, verbatim — "a guard whose expected value was CAPTURED
+#: from the file will happily encode 'assert nothing'".
+#:
+#: These literals are an EXTERNAL contract (Maestro's documented commands and
+#: selector keys), not a copy of a derived fact. Adding a command to the module
+#: without adding it here fails `test_the_vocabulary_matches_this_contract`,
+#: which is the review the addition needs.
+MAESTRO_ASSERTIONS = (
+    "assertVisible", "assertNotVisible", "assertTrue",
+    "assertNoDefectsInScreenshot", "assertWithAI", "extendedWaitUntil",
+    "scrollUntilVisible",
+)
+MAESTRO_DELEGATIONS = ("runFlow", "runScript")
+NOT_THE_PROJECTS_SOURCE = (
+    ".git", ".worktrees", "node_modules", ".venv", "venv", "site-packages",
+    "vendor", "dist", "build", ".next", ".expo", "__pycache__",
+)
+MAESTRO_SELECTOR_KEYS = (
+    "visible", "notVisible", "element", "timeout", "speed", "direction",
+    "centerElement", "label", "optional", "retryTapIfNoChange",
+    "text", "id", "index", "point", "enabled", "checked", "focused",
+    "selected", "width", "height", "tolerance", "instance",
+    "childOf", "containsChild", "containsDescendants",
+    "below", "above", "leftOf", "rightOf",
+)
+EXPLICIT_NEGATIVES = ("no", "false", "0", "off", "disabled")
+
+
+class TestTheEnumerationsAreGuardedEntryByEntry:
+    """A round-4 review mutated nineteen single entries out of this module's
+    vocabularies and **thirteen survived the whole suite**. The surviving ones
+    were every entry no fixture happened to use: `assertNoDefectsInScreenshot`,
+    `assertWithAI`, `build`, `.expo`, `__pycache__`, `notVisible`, `timeout`,
+    `label`, `retry`, and both primary members of `_EXPLICIT_OFF`.
+
+    The only membership guard was `test_every_accepted_command_is_named`, which
+    is one-directional (a removal is invisible) AND self-disabling — it opens
+    `if "assertVisible" not in text: pytest.skip(...)`, so deleting the
+    enumeration from the docs turns the guard off instead of failing it.
+
+    These are BEHAVIOURAL and per entry: remove a name and its own row fails.
+    """
+
+    @pytest.mark.parametrize("command", MAESTRO_ASSERTIONS)
+    def test_each_assertion_command_is_credited(self, command):
+        text = f'appId: com.x\n---\n- launchApp\n- {command}: "Send message"\n'
+        assert mobile_e2e.is_flow(text)
+        assert mobile_e2e.assertion_state(text) == "asserts", command
+
+    @pytest.mark.parametrize("command", MAESTRO_DELEGATIONS)
+    def test_each_delegation_command_is_credited(self, command):
+        text = f"appId: com.x\n---\n- launchApp\n- {command}: sub.yaml\n"
+        assert mobile_e2e.assertion_state(text) == "delegates", command
+
+    @pytest.mark.parametrize("command", [
+        "launchApp", "tapOn", "inputText", "scroll", "swipe", "back",
+        "clearState", "stopApp", "takeScreenshot", "repeat", "retry",
+        "waitForAnimationToEnd", "copyTextFrom", "eraseText", "hideKeyboard",
+        "openLink", "pressKey", "setLocation", "travel", "evalScript",
+        "startRecording", "stopRecording", "doubleTapOn", "longPressOn",
+        "inputRandomText", "inputRandomEmail", "inputRandomNumber",
+        "inputRandomPersonName", "killApp", "addMedia",
+    ])
+    def test_no_navigation_command_is_credited_as_an_assertion(self, command):
+        text = f'appId: com.x\n---\n- launchApp\n- {command}: "x"\n'
+        assert mobile_e2e.assertion_state(text) == "none", command
+
+    @pytest.mark.parametrize("part", sorted(NOT_THE_PROJECTS_SOURCE))
+    def test_each_excluded_directory_hides_a_flow(self, part, tmp_path):
+        """`build`, `.expo` and `__pycache__` mutations all survived: no
+        fixture put a flow under any of them."""
+        root = tmp_path / "proj"
+        target = root / part / "pkg" / "e2e"
+        target.mkdir(parents=True)
+        (target / "chat.yaml").write_text(
+            'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
+        assert mobile_e2e.flows_under(root) == [], part
+        assert not mobile_e2e.is_flow_path(f"{part}/pkg/e2e/chat.yaml"), part
+
+    @pytest.mark.parametrize("directory", ["e2e", ".maestro", "maestro"])
+    def test_each_flow_directory_is_found_at_any_depth(self, directory,
+                                                       tmp_path):
+        """`FLOW_DIRS + ("maestro",)` — adding an entry survived, because
+        nothing asserted the set it keeps."""
+        root = tmp_path / "proj"
+        target = root / "apps" / "mobile" / directory
+        target.mkdir(parents=True)
+        (target / "chat.yaml").write_text(
+            'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
+        found = [str(f.relative_to(root)) for f in mobile_e2e.flows_under(root)]
+        assert found == [f"apps/mobile/{directory}/chat.yaml"], (
+            directory, found)
+
+    @pytest.mark.parametrize("key", MAESTRO_SELECTOR_KEYS)
+    def test_each_sub_key_is_stripped_from_flow_text(self, key):
+        """Maestro's own key vocabulary must not be AC evidence. Four
+        single-key mutations survived and an ADDITION of two keys survived,
+        because the fixture used only `visible` and `element`."""
+        text = f'- assertVisible:\n    {key}: "Send message"\n'
+        stripped = mobile_e2e.strip_commands(text)
+        assert key not in stripped, (key, stripped)
+        assert "Send message" in stripped, (
+            "the VALUE is evidence; only the engine's key is not")
+
+    def test_a_selector_key_does_not_cover_an_ac_by_itself(self):
+        """The measured pair: identical ACs, one flow asserting `"Send
+        message"` FAILED coverage while a flow whose only content was
+        `- assertVisible:` + `id:` + `enabled: true` PASSED — covered by the
+        engine's own key."""
+        flow = ('appId: com.x\n---\n- assertVisible:\n'
+                '    id: "nothing-to-do-with-it"\n    enabled: true\n')
+        stripped = mobile_e2e.strip_commands(flow)
+        for word in ("enabled", "visible", "id"):
+            assert word not in stripped, (word, stripped)
+
+    def test_the_vocabulary_matches_this_contract(self):
+        """The module's tuples against the literals above. Without this, a
+        DELETION from either side is invisible: the behavioural rows above are
+        parametrised over the literals, so a name the module dropped simply
+        stops being exercised — unless the two are compared directly."""
+        assert set(mobile_e2e.ASSERTION_COMMANDS) == set(MAESTRO_ASSERTIONS), (
+            sorted(set(mobile_e2e.ASSERTION_COMMANDS)
+                   ^ set(MAESTRO_ASSERTIONS)))
+        assert set(mobile_e2e.DELEGATION_COMMANDS) == set(
+            MAESTRO_DELEGATIONS)
+        assert set(mobile_e2e.EXCLUDED_PARTS) == set(
+            NOT_THE_PROJECTS_SOURCE), (
+            sorted(set(mobile_e2e.EXCLUDED_PARTS)
+                   ^ set(NOT_THE_PROJECTS_SOURCE)))
+        assert set(mobile_e2e._SUB_KEYS) == set(MAESTRO_SELECTOR_KEYS), (
+            sorted(set(mobile_e2e._SUB_KEYS) ^ set(MAESTRO_SELECTOR_KEYS)))
+        assert set(mobile_e2e.FLOW_DIRS) == {"e2e", ".maestro"}
+        # `retry` is a navigation command, not an assertion: a flow that only
+        # retries has asserted nothing. Its removal from `ALL_COMMANDS`
+        # survived the whole suite.
+        assert "retry" in mobile_e2e.ALL_COMMANDS
+        assert set(mobile_e2e.ASSERTION_COMMANDS) <= set(
+            mobile_e2e.ALL_COMMANDS)
+        assert set(mobile_e2e.DELEGATION_COMMANDS) <= set(
+            mobile_e2e.ALL_COMMANDS)
+
+    @pytest.mark.parametrize("cell", EXPLICIT_NEGATIVES)
+    def test_an_explicit_negative_relaxes_WITHOUT_the_nag(self, cell,
+                                                          tmp_path):
+        """The set's whole purpose is deliberate-vs-accidental, and nothing
+        pinned either direction: removing `off` AND removing `no` — its primary
+        member — each left the full suite green. `test_only_an_explicit_negative
+        _relaxes_the_rule` checks the exit code, which the WARN does not change,
+        and the unrecognised-cell test is parametrised only over cells OUTSIDE
+        the set. So an author who wrote `no` could be told to "say which you
+        meant" with no test objecting."""
+        plan = GATE_OFF.replace("| e2e-mobile | no | no |",
+                                f"| e2e-mobile | {cell} | no |")
+        root, _ = _project(tmp_path, {"src/chat.test.ts": DETOX_TS},
+                           test_plan=plan)
+        result = _tests_written(root)
+        assert result.returncode == 0, result.stdout
+        assert "is disabled in docs/test_plan.md" in result.stdout, (
+            result.stdout)
+        assert "which you meant" not in result.stdout, (
+            f"`{cell}` IS an explicit negative; asking the author which they "
+            f"meant is the nag this set exists to prevent: {result.stdout}")
+
+    @pytest.mark.parametrize("cell", ["`no`", "'no'", '"no"', "`off`"])
+    def test_a_backticked_negative_is_not_called_unclear(self, cell,
+                                                         tmp_path):
+        """`| e2e-mobile | `no` | yes |` is how this repository's own prose
+        writes a literal value. It was read as unrecognised, so the author who
+        wrote `no` was told to write `yes` or `no`. This module strips
+        backticks from `Platform:` and accepts a quoted `appId` — it concedes
+        decoration twice and declined it here."""
+        plan = GATE_OFF.replace("| e2e-mobile | no | no |",
+                                f"| e2e-mobile | {cell} | no |")
+        root, _ = _project(tmp_path, {"src/chat.test.ts": DETOX_TS},
+                           test_plan=plan)
+        result = _tests_written(root)
+        assert result.returncode == 0, result.stdout
+        assert "which you meant" not in result.stdout, result.stdout
+
+    def test_a_malformed_override_row_is_reported_not_swallowed(self,
+                                                                tmp_path):
+        """`| e2e-mobile | no |` has two columns, so `len(cols) >= 3` dropped
+        it: the author wrote a negative, the gate ran anyway, the checkpoint
+        blocked, and nothing said the row had been ignored. The row is still
+        NOT honoured — widening what may disable a blocking gate licenses a
+        false pass — but the silence is gone."""
+        plan = GATE_OFF.replace("| e2e-mobile | no | no |",
+                                "| e2e-mobile | no |")
+        root, _ = _project(tmp_path, {"src/chat.test.ts": DETOX_TS},
+                           test_plan=plan)
+        result = _tests_written(root)
+        assert "cannot read and has IGNORED" in result.stdout, result.stdout
+        assert "at least three columns" in result.stdout, result.stdout
+        assert "is disabled in docs/test_plan.md" not in result.stdout, (
+            f"an unreadable row must not disable a blocking gate: "
+            f"{result.stdout}")
+
+
+class TestRound4Findings:
+    """Each row is a defect a round-4 review measured on the committed PR."""
+
+    @pytest.mark.parametrize("opener", [
+        "- inputText: | # the message to type",
+        "- inputText: > # note",
+        "- inputText: |- # trimmed",
+        "- inputText: |2 # indented",
+        "- evalScript: | # compute",
+        "- |",
+        "- >",
+    ])
+    def test_a_comment_on_the_block_header_does_not_re_open_the_body(
+            self, opener):
+        """YAML's `c-b-block-header` permits a comment after the indicator, and
+        the regex required the indicator to be the LAST thing on the line. So
+        appending ` # note` defeated the blanking entirely and a flow whose
+        `- inputText:` body contained `    - assertVisible: the send button`
+        was credited as asserting — on a blocking gate, for text the app types.
+        Byte-for-byte the input the module's own docstring calls out. A keyless
+        sequence-item block scalar (`- |`) was not recognised at all."""
+        text = ("appId: com.example.app\n---\n- launchApp\n"
+                f"{opener}\n"
+                "    Checklist for the message screen:\n"
+                "    - assertVisible: the send button\n")
+        assert mobile_e2e.is_flow(text)
+        assert mobile_e2e.assertion_state(text) == "none", (
+            f"{opener!r} let the block body be read as commands")
+
+    def test_a_comment_line_does_not_blank_a_real_command(self):
+        """`body_indent` is the indent of the DASH, and a column-0 YAML comment
+        ending in `: |` was tested as an opener — so it blanked every command
+        indented deeper. Measured: a `# TODO: |` above a nested
+        `      - assertVisible: "Send message"` produced
+        `FAIL: Maestro flow(s) with no assertion`, advising the author to add
+        an assertion that was already there. A comment can never OPEN a block
+        scalar."""
+        text = ('appId: com.example.app\n---\n- launchApp\n- repeat:\n'
+                '    times: 2\n    commands:\n# TODO: |\n'
+                '      - assertVisible: "Send message"\n')
+        assert mobile_e2e.assertion_state(text) == "asserts", (
+            mobile_e2e._commands_only(text))
+
+    def test_a_leading_document_marker_does_not_hide_the_flow(self):
+        """`---` on line 1 is YAML's explicit document-start marker and legal
+        in a flow. Windowing on the FIRST separator gave an EMPTY header, so
+        `is_flow` was False and the file was dropped by `flows_under` and
+        `flows_among` alike: `tests-written` printed "no test files were
+        created or modified" while the author looked at the flow they had just
+        written, and `_detect_mobile_framework` returned `''` so `e2e-mobile`
+        skipped. Not even `Found Maestro flow(s):` fired."""
+        text = ('---\nappId: com.example.app\n---\n- launchApp\n'
+                '- assertVisible: "Send message"\n')
+        assert mobile_e2e.is_flow(text), mobile_e2e._header(text)
+        assert mobile_e2e.assertion_state(text) == "asserts"
+
+    def test_the_header_and_the_command_window_agree(self):
+        """`is_flow` reads the header and `assertion_state` reads what follows
+        it. If the two disagree about where the header ends, a `tags:` list in
+        the header counts as an assertion or the first command is read as
+        header. Both forms of document must agree."""
+        for text in (
+            'appId: com.x\ntags:\n  - assertVisible\n---\n- launchApp\n',
+            '---\nappId: com.x\ntags:\n  - assertVisible\n---\n- launchApp\n',
+        ):
+            assert mobile_e2e.is_flow(text), text
+            assert mobile_e2e.assertion_state(text) == "none", (
+                f"a header `tags:` entry was credited as a command: {text!r}")
+
+    def test_an_unreadable_flow_does_not_choose_the_runner(self, tmp_path):
+        """`flows_under` kept every state except `not-a-flow`, so `unreadable`
+        counted as a flow: an ordinary Detox project carrying one stale
+        dangling symlink was classified `maestro` and the runner became
+        `maestro test e2e` instead of `npx detox test`, on 3.12 and 3.13
+        alike. A file the kit could not read is not evidence of which
+        framework a project uses."""
+        root = tmp_path / "proj"
+        (root / "e2e").mkdir(parents=True)
+        (root / "e2e" / "chat.test.ts").write_text(
+            "describe('chat', () => { it('works', () => {}) })\n",
+            encoding="utf-8")
+        (root / "e2e" / "old.yaml").symlink_to("deleted.yaml")
+
+        assert mobile_e2e.flows_under(root) == []
+        unreadable, _blind = mobile_e2e.unreadable_under(root)
+        assert [f.name for f in unreadable] == ["old.yaml"]
+        verify_gates = _load("verify_gates")
+        assert verify_gates._detect_mobile_framework(root) == "detox"
+
+    def test_a_symlinked_flow_directory_is_seen_by_both_halves(self,
+                                                               tmp_path):
+        """`os.walk` does not follow directory symlinks and `read_flow` does,
+        so a project keeping its flows behind a symlinked `e2e/` — a normal
+        monorepo pattern, and one `maestro test e2e` follows — had
+        `flows_under == []` while `flows_among(["e2e/x.yaml"])` returned the
+        file. Sharing `is_flow_path` never addressed it: the divergence is in
+        the ENUMERATION, so "cannot diverge by construction" was false."""
+        root = tmp_path / "proj"
+        (root / "shared_flows").mkdir(parents=True)
+        (root / "shared_flows" / "chat.yaml").write_text(
+            'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
+        (root / "e2e").symlink_to(root / "shared_flows")
+
+        under = [str(f.relative_to(root)) for f in mobile_e2e.flows_under(root)]
+        among = mobile_e2e.flows_among(["e2e/chat.yaml"], root)
+        assert under == ["e2e/chat.yaml"], under
+        assert among == ["e2e/chat.yaml"], among
+
+    def test_a_directory_cycle_terminates(self, tmp_path):
+        """`followlinks=True` needs a cycle guard. Deduplicating by realpath
+        was the wrong guard — it treats an ALIAS as a cycle, which is what
+        pruned the symlinked `e2e/` above. The guard tests ANCESTORS."""
+        root = tmp_path / "proj"
+        (root / "e2e").mkdir(parents=True)
+        (root / "e2e" / "self").symlink_to(root / "e2e")
+        (root / "e2e" / "chat.yaml").write_text(
+            'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
+        found = [str(f.relative_to(root)) for f in mobile_e2e.flows_under(root)]
+        assert found == ["e2e/chat.yaml"], found
+
+    def test_a_symlinked_directory_out_of_the_project_is_still_excluded(
+            self, tmp_path):
+        """Following links must not widen the subject past the repository."""
+        (tmp_path / "out").mkdir()
+        (tmp_path / "out" / "chat.yaml").write_text(
+            'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
+        root = tmp_path / "proj"
+        root.mkdir()
+        (root / "e2e").symlink_to(tmp_path / "out")
+        assert mobile_e2e.flows_under(root) == []
+
+    @pytest.mark.parametrize("directory", ["E2E", "maestro"])
+    def test_a_differently_cased_or_undotted_flow_dir_is_found(
+            self, directory, tmp_path):
+        """macOS ships a case-insensitive filesystem, so a project writing
+        `E2E/` runs fine under `maestro test e2e` and was invisible here —
+        `flows_under == []` and `tests-written` printed "no test files were
+        created or modified". `maestro/` without the dot is the name Maestro's
+        own docs use. Both were false REDs."""
+        root = tmp_path / "proj"
+        (root / directory).mkdir(parents=True)
+        (root / directory / "chat.yaml").write_text(
+            'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
+        found = [str(f.relative_to(root)) for f in mobile_e2e.flows_under(root)]
+        assert found == [f"{directory}/chat.yaml"], found
+
+    def test_an_asserting_flow_does_not_unseat_a_sibling_spec(self, tmp_path):
+        """`strip_text_of` was keyed on "does any flow assert" and then applied
+        to EVERY counted file, so the Maestro vocabulary was stripped out of
+        TypeScript sources too — and `_SUB_KEY_RE` is line-initial-key shaped,
+        which is exactly what a TS object literal looks like.
+
+        The measured three-run experiment, same spec containing
+        `  timeout: 30000,` and ACs mentioning "timeout":
+
+            spec alone                  -> exit 0
+            spec + launch-only flow     -> exit 0
+            spec + ASSERTING flow       -> exit 1, "2 AC item(s) have no
+                                           corresponding test coverage"
+
+        The only variable was whether a DIFFERENT file asserted, and the
+        printed cause named the wrong thing entirely. A control may never
+        license blocking legitimate work.
+        """
+        spec = (
+            "describe('chat', () => {\n"
+            "  it('shows the send control within the timeout', async () => {\n"
+            "    await expect(page.getByText('Send message')).toBeVisible({\n"
+            "      timeout: 30000,\n"
+            "    });\n"
+            "  });\n"
+            "  it('renders the message list', async () => {\n"
+            "    await expect(page.getByTestId('message list')).toBeVisible();\n"
+            "  });\n"
+            "});\n"
+        )
+        acs = [
+            "Given the chat screen, when it opens, then the Send message "
+            "control appears within the timeout",
+            "Given the chat screen, when it settles, then the message list "
+            "renders",
+        ]
+        launch_only = "appId: com.x\n---\n- launchApp\n"
+        asserting = ('appId: com.x\n---\n- launchApp\n'
+                     '- assertVisible: "unrelated banner"\n')
+
+        outcomes = {}
+        for label, files in (
+            ("spec alone", {"tests/e2e/chat.spec.ts": spec}),
+            ("spec + launch-only flow",
+             {"tests/e2e/chat.spec.ts": spec, "e2e/smoke.yaml": launch_only}),
+            ("spec + asserting flow",
+             {"tests/e2e/chat.spec.ts": spec, "e2e/smoke.yaml": asserting}),
+        ):
+            base = tmp_path / label.replace(" ", "_").replace("+", "and")
+            base.mkdir(parents=True, exist_ok=True)
+            root, _ = _project(base, files, acs=acs)
+            result = _tests_written(root)
+            outcomes[label] = (result.returncode, result.stdout)
+
+        assert outcomes["spec alone"][0] == 0, outcomes["spec alone"][1]
+        assert outcomes["spec + asserting flow"][0] == 0, (
+            f"adding an assertion to a FLOW made a sibling spec stop covering "
+            f"its ACs:\n{outcomes['spec + asserting flow'][1]}")
+        assert outcomes["spec + launch-only flow"][0] == 0, (
+            outcomes["spec + launch-only flow"][1])
+
+    def test_the_pass_count_matches_the_list_beside_it(self, tmp_path):
+        """Mutating `len(counted)` to `len(flows)` SURVIVED the whole suite.
+        A branch with one unit test and two launch-only flows printed
+        `PASS: 2 test file(s) with real assertions: tests/x.py` — a count that
+        contradicts the list printed next to it.
+        `test_it_never_passes_on_zero_counted_evidence` asserts
+        `"PASS: 0 test file(s)" not in stdout`, but with the unlock guard
+        intact that line is unreachable, so it cannot see the count."""
+        root, _ = _project(
+            tmp_path,
+            {"tests/e2e/chat.spec.ts": (
+                "describe('chat', () => {\n"
+                "  it('shows the Send message control', async () => {\n"
+                "    await expect(page.getByText('Send message'))"
+                ".toBeVisible();\n"
+                "  });\n"
+                "  it('renders the message list', async () => {\n"
+                "    await expect(page.getByTestId('message list'))"
+                ".toBeVisible();\n"
+                "  });\n"
+                "});\n"),
+             "e2e/a.yaml": "appId: com.x\n---\n- launchApp\n",
+             "e2e/b.yaml": "appId: com.x\n---\n- tapOn: \"Send\"\n"})
+        result = _tests_written(root)
+        assert result.returncode == 0, result.stdout
+        line = [ln for ln in result.stdout.splitlines()
+                if ln.startswith("PASS: ")]
+        assert len(line) == 1, result.stdout
+        count = int(line[0].split()[1])
+        listed = line[0].split(": ", 2)[2].split(", ")
+        assert count == len(listed), (
+            f"the count contradicts the list beside it: {line[0]!r}")
+        assert count == 1, line[0]
+
+    def test_an_override_for_a_nonexistent_gate_leaves_the_rule_in_force(
+            self, tmp_path):
+        """The README claimed the kit checks such a row against
+        `GATE_REGISTRY`. It does not — `_e2e_gate_disabled` never reads that
+        registry. The outcome is nonetheless correct, by a different
+        mechanism: the lookup is keyed on the gate name the issue's
+        `Platform:` maps to, so a row for a gate that does not exist is simply
+        absent from it. The README now states the mechanism it has; this pins
+        the behaviour so a future lookup widening cannot quietly honour such a
+        row."""
+        plan = GATE_OFF.replace("| e2e-mobile | no | no |",
+                                "| e2e-desktop | no | no |\n"
+                                "| e2e-native | no | no |")
+        root, _ = _project(tmp_path, {"src/chat.test.ts": DETOX_TS},
+                           test_plan=plan)
+        result = _tests_written(root)
+        assert result.returncode != 0, (
+            f"a `Platform: mobile` issue was relaxed by an override naming a "
+            f"gate this kit does not have:\n{result.stdout}")
+        assert "is disabled in docs/test_plan.md" not in result.stdout, (
+            result.stdout)

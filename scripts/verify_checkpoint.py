@@ -1001,8 +1001,10 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
                 continue
             if strip_text_of is not None:
                 # See the call site: a Maestro command name must not satisfy an
-                # AC keyword by itself.
-                piece = strip_text_of(piece)
+                # AC keyword by itself. The PATH is passed so the caller can
+                # strip per file — applying a Maestro vocabulary to a
+                # TypeScript or Python source blocked legitimate coverage.
+                piece = strip_text_of(piece, tf)
             test_content += piece + "\n"
 
     test_content_lower = test_content.lower()
@@ -1157,6 +1159,16 @@ def _e2e_gate_disabled(platform: str, project_path: str | Path) -> str | None:
         print(f"WARN: could not read Gate Overrides ({exc}) — the e2e "
               f"requirement for {gate} stays in force")
         return None
+    # A row that looks like an override and was not parsed as one. It is NOT
+    # honoured — see `read_gate_config` — but the author who wrote it is told,
+    # because the alternative is a blocking refusal with no mention that their
+    # row was ignored.
+    for row in (config.get("gate_override_malformed") or []):
+        print(f"WARN: docs/test_plan.md's Gate Overrides has a row this kit "
+              f"cannot read and has IGNORED: `{row}`. A row needs at least "
+              f"three columns — `| gate | enabled | blocking |`. The gate's "
+              f"setting is unchanged, so the e2e requirement still applies.")
+
     override = (config.get("gate_overrides") or {}).get(gate) or {}
     if override.get("enabled") is not False:
         return None
@@ -1172,7 +1184,14 @@ def _e2e_gate_disabled(platform: str, project_path: str | Path) -> str | None:
     #
     # An unrecognised cell still gets its own sentence, because `[yes/no]`
     # left unfilled reads as "off" to the runner and the author should know.
-    raw = str(override.get("enabled_raw", "")).strip().lower()
+    # Backticks stripped, like `_issue_platform` already does for `Platform:`
+    # and `_APP_ID_RE` does for a quoted `appId`. `| e2e-mobile | `no` | yes |`
+    # is how this repository's own prose writes a literal value, and it was
+    # read as unrecognised: the author wrote `no`, the gate correctly skipped,
+    # and the checkpoint then told them "Write `yes` or `no` to say which you
+    # meant". A module that concedes decoration twice cannot decline it here
+    # and then blame the author for being unclear.
+    raw = str(override.get("enabled_raw", "")).strip().strip("`'\"").lower()
     if raw not in _EXPLICIT_OFF:
         print(f"WARN: docs/test_plan.md's Gate Overrides row for {gate} has "
               f"Enabled={raw!r}, which `read_gate_config` reads as DISABLED "
@@ -2239,9 +2258,19 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
         disabled_gate = _e2e_gate_disabled(platform, wt_path)
         if disabled_gate == _NO_GATE:
             print(f"WARN: {issue_id} is a UI issue with no e2e test, and this "
-                  f"kit has no e2e gate for `Platform: {platform}` at all — "
-                  f"`GATE_REGISTRY` carries `e2e-web` and `e2e-mobile` only, "
-                  f"so nothing would run one.")
+                  f"kit has no e2e gate NAMED for `Platform: {platform}` — "
+                  f"`GATE_REGISTRY` carries `e2e-web` and `e2e-mobile` only.")
+            # NOT "so nothing would run one". Gate selection is by PROJECT
+            # DETECTION (`run_applicable_gates` -> `detect_platforms`), not by
+            # the issue's `Platform:` field: measured on an Electron project
+            # (`devDependencies.electron` + `dependencies.react`),
+            # `detect_platforms` returns `{'web'}` and `e2e-web` IS selected.
+            # The requirement is dropped here, so the premise it is dropped on
+            # must be one the code cannot contradict.
+            print(f"  A gate may still run based on what the PROJECT detects "
+                  f"as (an Electron app that ships a web bundle selects "
+                  f"`e2e-web`); what this kit does not have is a gate keyed to "
+                  f"`Platform: {platform}`.")
             print("  The e2e requirement is NOT enforced for this issue. The "
                   "screen is unverified: review it by hand.")
         elif disabled_gate:
@@ -2291,9 +2320,22 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
     # ACs reading "then the retry banner is visible" were scored as covered by a
     # flow asserting something else entirely. The command vocabulary must not be
     # its own evidence.
+    # PER FILE, and only for the flows. `strip_text_of` used to be keyed on
+    # "does any flow assert" and then applied to every counted file, so the
+    # Maestro vocabulary was stripped out of TypeScript and Python sources too.
+    # `_SUB_KEY_RE` is line-initial-key shaped, which is exactly what a TS
+    # object literal looks like: measured on one `tests/e2e/chat.spec.ts`
+    # containing `  timeout: 30000,` and ACs mentioning "timeout" — spec alone
+    # exit 0, spec plus a LAUNCH-ONLY flow exit 0, spec plus an ASSERTING flow
+    # **exit 1** with "2 AC item(s) have no corresponding test coverage". The
+    # only variable was whether a different file asserted, and the printed
+    # cause named the wrong thing entirely. A control may never license
+    # blocking legitimate work.
+    flow_set = set(asserting)
     ac_fail = _check_ac_test_coverage(
         issue_id, wt_path, sorted(set(all_test_files + asserting)),
-        strip_text_of=mobile_e2e.strip_commands if asserting else None)
+        strip_text_of=lambda text, _path=None: (
+            mobile_e2e.strip_commands(text) if _path in flow_set else text))
     if ac_fail:
         return False
 

@@ -681,9 +681,14 @@ definition of "a Maestro flow":
   or `on`, which reads as *yes* to a human and *no* to the parser) relaxes the
   rule **and says which you meant**, so it is visible rather than silent. The override is read from the
   **worktree's** `docs/test_plan.md`, which is the copy the gate itself is run
-  against. Every uncertain case (unparseable `test_plan.md`, an override for a
-  gate the kit does not have, `verify_gates` unavailable) keeps the requirement
-  in force.
+  against. Every uncertain case (unparseable `test_plan.md`,
+  `verify_gates` unavailable) keeps the requirement in force. An override
+  naming a gate this kit does not have is never consulted at all: the lookup
+  is by the gate name the issue's `Platform:` maps to, so a
+  `| e2e-desktop | no | no |` row is simply absent from that lookup and the
+  requirement stands. (This paragraph used to say the kit checks such a row
+  against `GATE_REGISTRY`. It does not, and does not need to — the outcome was
+  right and the stated mechanism was not.)
 
 Gate behavior by phase:
 

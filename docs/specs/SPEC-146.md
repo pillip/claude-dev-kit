@@ -66,15 +66,26 @@ has to end.
   count; the number is the budget this decision spends.
 
   **Correction, measured after the third review:** Option B's trade-off line
-  below says `8 -> 12 (+4)`, and the shipped implementation has **20**.
+  below says `8 -> 12 (+4)`, and the shipped implementation has well over
+  twice that (re-derive with `ast`; it has grown again with each review
+  round).
   The estimate was wrong by a factor of three, and it was wrong in the
   direction that matters: conditionals are what this SPEC calls its budget, and
   the budget was overrun without the overrun being noticed until a reviewer
-  re-derived it. Most of the excess is not Option B — it is the ten refusal and
-  reporting branches five review rounds added (the block-scalar window, the
-  sub-key strip, the three flow states, the two WARN paths, the both-causes
-  refusal). Recorded rather than re-estimated: a number stated as a budget and
-  then not checked is the defect, not the number.
+  re-derived it. Most of the excess is not Option B — it is the refusal
+  and reporting branches successive review rounds added. The ones in THIS
+  function are the three flow states, the two WARN paths and the both-causes
+  refusal; the block-scalar window and the sub-key strip live entirely in
+  `scripts/mobile_e2e.py` and contribute nothing to this count.
+
+  An earlier draft of this paragraph said "the ten", then listed six items
+  summing to eight, and attributed two of them to a file the count does not
+  measure — a correction paragraph about unchecked numbers, carrying three
+  unchecked numbers of its own. The count is re-derivable at any time with
+  `ast` over `verify_implement_tests_written`, and this SPEC deliberately does
+  not restate the current figure: restating it is how both errors happened.
+  Recorded rather than re-estimated: a number stated as a budget and then not
+  checked is the defect, not the number.
 - **`References:` has only just acquired a producer** (ISSUE-145, in flight).
   On this repository's own registry — 147 issues — **0** are `UI: true`, so
   there is no corpus here from which to measure how often a `References:` entry

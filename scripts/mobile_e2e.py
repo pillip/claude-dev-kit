@@ -63,8 +63,23 @@ EXCLUDED_PARTS: frozenset[str] = frozenset({
 #: (`e2e/flows/chat.yaml`).
 FLOW_DIRS: tuple[str, ...] = ("e2e", ".maestro")
 
+#: Case-INSENSITIVE, and `maestro/` without the dot is accepted. macOS ships a
+#: case-insensitive filesystem by default, so a project that writes `E2E/` runs
+#: fine under `maestro test e2e` and was invisible here: measured, `flows_under`
+#: returned `[]` and `tests-written` printed "no test files were created or
+#: modified" — a false RED, which this repo's rule never licenses. `maestro/` is
+#: the same directory name Maestro's own docs use without the dot.
+#:
+#: What is NOT accepted, and is stated rather than silently refused: a flow at
+#: the PROJECT ROOT (`smoke.yaml`), and one under a directory this module
+#: excludes by name (`packages/build/e2e/x.yaml` — `build` is excluded at any
+#: depth). Accepting a root-level `*.yaml` would turn this reader's input from
+#: two named directories into a whole-tree glob, which makes every leniency in
+#: the content check reachable from any file in the repository. See
+#: `docs/specs/SPEC-146.md` for the boundary.
 _FLOW_DIR_RE = re.compile(
-    r"(?:^|/)(?:" + "|".join(re.escape(d) for d in FLOW_DIRS) + r")/")
+    r"(?:^|/)(?:" + "|".join(re.escape(d) for d in FLOW_DIRS + ("maestro",))
+    + r")/", re.IGNORECASE)
 
 #: Only these. A `.json` or `.js` under `e2e/` is a Detox test or a fixture, not
 #: a flow, and calling it one would hand the gate the wrong runner.
@@ -124,8 +139,23 @@ DELEGATION_COMMANDS: tuple[str, ...] = ("runFlow", "runScript")
 #: `    - assertVisible: the send button` was credited as asserting, on a
 #: blocking gate, for text the app types. Round 2 traded the column-0 anchor for
 #: a property of YAML it does not have.
+#: YAML's `c-b-block-header` permits a COMMENT after the indicator, and the
+#: first version required the indicator to be the last thing on the line — so
+#: ` # note` appended to `- inputText: |` defeated the blanking entirely and
+#: re-opened the exact input this regex exists to close. A keyless sequence
+#: item (`- |`) is a block scalar too and was not recognised at all, so its
+#: body was credited as commands.
 _BLOCK_SCALAR_RE = re.compile(
-    r"^(?P<indent>[ \t]*)-?[ \t]*\S[^\n]*:[ \t]*[|>][-+0-9]*[ \t]*$")
+    r"^(?P<indent>[ \t]*)-?[ \t]*(?:\S[^\n]*?:)?[ \t]*"
+    r"[|>][-+0-9]*[ \t]*(?:#[^\n]*)?$")
+
+#: A YAML comment line. It can never OPEN a block scalar, and testing it as if
+#: it could erased real commands: a column-0 `# TODO: |` above a nested
+#: `      - assertVisible: "Send message"` blanked that command, and the gate
+#: then advised adding an assertion that was already there — a false RED on a
+#: blocking gate. Comments are skipped before the opener test, not matched by
+#: it.
+_YAML_COMMENT_RE = re.compile(r"^[ \t]*#")
 
 
 def _command_lines(text: str) -> str:
@@ -145,9 +175,10 @@ def _command_lines(text: str) -> str:
             else:
                 out.append("")
                 continue
-        opening = _BLOCK_SCALAR_RE.match(line)
-        if opening:
-            body_indent = len(opening.group("indent"))
+        if not _YAML_COMMENT_RE.match(line):
+            opening = _BLOCK_SCALAR_RE.match(line)
+            if opening:
+                body_indent = len(opening.group("indent"))
         out.append(line)
     return "\n".join(out)
 
@@ -171,9 +202,18 @@ def _command_re(commands: tuple[str, ...]) -> re.Pattern[str]:
     `    - assertVisible: the send button` was credited as asserting on a
     blocking gate.
     """
+    # The key may be QUOTED (`- "assertVisible": "Send"`) and the item may
+    # carry an anchor (`- &check` then `  assertVisible: "Send"`), both valid
+    # YAML. This module already concedes that `appId` can be quoted; declining
+    # the same concession for commands made the two halves inconsistent in a
+    # direction that UNDER-credits a real assertion.
     return re.compile(
-        r"^[ \t]*-[ \t]*(?:" + "|".join(re.escape(c) for c in commands)
-        + r")\b",
+        r"^[ \t]*(?:-[ \t]*(?:&\S+[ \t]*)?)?[\"']?(?:"
+        + "|".join(re.escape(c) for c in commands)
+        # A colon OR end of line: `- assertNoDefectsInScreenshot` takes no
+        # argument, and requiring the colon would have dropped it — an
+        # under-credit is a false RED on a blocking gate.
+        + r")[\"']?[ \t]*(?::|$)",
         re.M,
     )
 
@@ -203,9 +243,28 @@ ALL_COMMANDS: tuple[str, ...] = ASSERTION_COMMANDS + DELEGATION_COMMANDS + (
 #: visible"): a flow asserting `"Send message"` FAILED AC coverage, and a flow
 #: whose only check was `- extendedWaitUntil:` + `    visible: "Loading"`
 #: PASSED — covered by the engine's own key.
+#: Maestro's SELECTOR keys are in here too. The first list held the two keys
+#: its fixture happened to use, so every other key in the engine's own
+#: vocabulary still supplied AC evidence: measured with identical ACs ("…then
+#: the retry banner is **enabled**"), a flow whose only content was
+#: `- assertVisible:` + `    id: "nothing-to-do-with-it"` + `    enabled: true`
+#: PASSED AC coverage while a flow asserting `"Send message"` FAILED. `enabled`,
+#: `checked`, `selected` and `focused` are as AC-shaped as `visible`.
+#:
+#: Stripping this aggressively is safe only because the strip is applied PER
+#: FILE and only to flows (see `verify_checkpoint.py`). Applied to a
+#: TypeScript source, removing `text`/`id`/`index`/`width` would delete
+#: ordinary English from legitimate evidence.
 _SUB_KEYS: tuple[str, ...] = (
+    # assertion / wait sub-keys
     "visible", "notVisible", "element", "timeout", "speed", "direction",
     "centerElement", "label", "optional", "retryTapIfNoChange",
+    # selector keys — `assertVisible`/`tapOn` accept all of these
+    "text", "id", "index", "point", "enabled", "checked", "focused",
+    "selected", "width", "height", "tolerance", "instance",
+    # relative selectors
+    "childOf", "containsChild", "containsDescendants",
+    "below", "above", "leftOf", "rightOf",
 )
 
 #: Only the camelCase COMPOUNDS are stripped. `assertVisible` contains
@@ -256,24 +315,63 @@ def is_flow_path(path: str) -> bool:
             and not is_excluded(normalised))
 
 
+def _header(text: str) -> str:
+    """The document before the first `---` that is not the document START.
+
+    A leading `---` is YAML's explicit document-start marker and is legal in a
+    Maestro flow: it produces the same two-document stream as omitting it. The
+    first version windowed on the FIRST separator unconditionally, so such a
+    flow had an EMPTY header, `is_flow` returned False, and the file was
+    dropped by both halves — `flows_under` and `flows_among` alike. Measured
+    end-to-end: `tests-written` printed "no test files were created or
+    modified. Every new behavior must have at least one test." while the author
+    was looking at the flow they had just written, and `e2e-mobile` skipped
+    because `_detect_mobile_framework` returned `''`.
+
+    This module already concedes that the `appId` KEY is decorated — quoted,
+    spaced, BOM-prefixed. The DOCUMENT can be decorated too.
+    """
+    for separator in _DOC_SEPARATOR_RE.finditer(text):
+        if not text[: separator.start()].strip():
+            # The document-start marker, not a document boundary. Keep looking.
+            continue
+        return text[: separator.start()]
+    # No separator other than a leading marker: the whole remainder is header.
+    first = _DOC_SEPARATOR_RE.search(text)
+    return text[first.end():] if first and not text[:first.start()].strip() \
+        else text
+
+
 def is_flow(text: str) -> bool:
     """Whether the document's HEADER declares `appId:`, as Maestro requires."""
-    separator = _DOC_SEPARATOR_RE.search(text)
-    head = text[: separator.start()] if separator else text
-    return bool(_APP_ID_RE.search(head))
+    return bool(_APP_ID_RE.search(_header(text)))
 
 
 def _commands_only(text: str) -> str:
-    """The flow's command list: after the first `---`, block scalars blanked.
+    """The flow's command list: after the header's `---`, block scalars blanked.
 
     `is_flow` windows to the header (before the first `---`) and
     `assertion_state` scanned the WHOLE document, so `tags:` followed by
     `  - assertVisible` in the header counted as an assertion. The window rule
     was added to one and not the other in the same commit.
+
+    The boundary is `_header`'s, not "the first `---`" — the two must agree, or
+    a flow opening with an explicit document-start marker has its header read
+    as its command list and vice versa.
     """
-    separator = _DOC_SEPARATOR_RE.search(text)
-    body = text[separator.end():] if separator else text
-    return _command_lines(body)
+    head = _header(text)
+    if text.startswith(head) and len(head) < len(text):
+        rest = text[len(head):]
+        separator = _DOC_SEPARATOR_RE.search(rest)
+        return _command_lines(rest[separator.end():] if separator else rest)
+    # `_header` fell through to the leading-marker case: the command list is
+    # whatever follows the header it returned.
+    at = text.find(head)
+    if at >= 0:
+        rest = text[at + len(head):]
+        separator = _DOC_SEPARATOR_RE.search(rest)
+        return _command_lines(rest[separator.end():] if separator else rest)
+    return _command_lines(text)
 
 
 def assertion_state(text: str) -> str:
@@ -355,14 +453,27 @@ def _within(project_root: Path, relative: str) -> bool:
     try:
         target = (project_root / relative).resolve()
         return target.is_relative_to(project_root.resolve())
-    except (OSError, ValueError, RuntimeError):
-        # `RuntimeError` is not defensive padding: `Path.resolve()` raises it
-        # for a symlink LOOP on Python 3.12 and returns the path on 3.13
-        # (measured on both). Catching only `OSError`/`ValueError` let that
-        # propagate out of a BLOCKING checkpoint, so `tests-written` crashed on
-        # 3.12 for a tree 3.13 merely reports as unreadable — a verdict that
-        # differs by interpreter, which this project forbids. `ValueError` is
-        # reachable too: a path carrying a NUL byte raises it from `lstat`.
+    except RuntimeError:
+        # A symlink LOOP. `Path.resolve()` raises here on 3.11/3.12 and returns
+        # the unresolved path on 3.13 (measured on all three), so catching it
+        # alongside `OSError` and returning False merely moved the divergence:
+        # 3.12 answered `flows_under == []` and `_detect_mobile_framework ==
+        # ''` (gate SKIPs) while 3.13 answered `['e2e/a.yaml', 'e2e/b.yaml']`
+        # and ran `maestro test e2e`. The docstring forbidding "a verdict that
+        # differs by interpreter" was written over a divergence it did not
+        # close.
+        #
+        # Returning True is the same answer 3.13 gives, and it is the correct
+        # one: a loop is made of link entries that are THEMSELVES inside the
+        # project, so containment holds. `read_flow` then classifies it
+        # `unreadable`, which is the state built for exactly this — and that
+        # state is identical on every interpreter.
+        return True
+    except (OSError, ValueError):
+        # Containment could not be established — a dangling target, a NUL byte
+        # in the path (`ValueError` out of `lstat`), an unreadable parent. Not
+        # the same as a loop: here the resolved location is unknown, so the
+        # path is excluded rather than admitted as unreadable.
         return False
 
 
@@ -404,9 +515,94 @@ def flows_under(project_path: Path) -> list[Path]:
     `EXCLUDED_PARTS` so a dependency tree is never entered, which is an
     optimisation, not the rule: `is_flow_path` rejects those paths anyway.
     """
-    out: list[Path] = []
-    for current, dirnames, filenames in os.walk(project_path):
+    readable, _unreadable, _blind = _walk_flows(project_path)
+    return readable
+
+
+def unreadable_under(project_path: Path) -> tuple[list[Path], list[str]]:
+    """`(flow-shaped files that could not be READ, directories not ENTERED)`.
+
+    "Computed and empty" and "could not compute" were the same answer. Two
+    measured consequences:
+
+    * `flows_under` kept any state other than `not-a-flow`, so `unreadable`
+      counted as a flow and `_detect_mobile_framework` returned `maestro` for
+      an ordinary Detox project carrying one stale dangling symlink
+      (`e2e/old.yaml -> deleted.yaml`) — the runner became
+      `maestro test e2e` instead of `npx detox test`, on 3.12 and 3.13 alike.
+      A `chmod 000` FIXTURE did the same.
+    * `os.walk` ran with the default `onerror=None`, which swallows every
+      directory error, so `chmod 000 e2e/flows` holding an asserting flow gave
+      `flows_under == []`, `_detect_mobile_framework == ''` and `flow_roots ==
+      []` — the gate SKIPped (a skipped blocking gate is a pass) and
+      `tests-written` printed "no test files were created or modified".
+
+    `read_flow` grew a five-state answer so that an unreadable FILE gets its
+    own sentence. This is the same for the directory, and it is why
+    `flows_under` now returns only what it could actually read.
+    """
+    _readable, unreadable, blind = _walk_flows(project_path)
+    return unreadable, blind
+
+
+def _revisits_an_ancestor(here: Path) -> bool:
+    """Whether `here` resolves to a directory it is already inside.
+
+    That is a cycle. A symlink pointing at a SIBLING resolves to somewhere the
+    walk may also reach by another name, which is an alias and must still be
+    walked — the flows are only reachable under the aliased name.
+    """
+    try:
+        real = os.path.realpath(here)
+    except OSError:
+        return False
+    for parent in here.parents:
+        try:
+            if os.path.realpath(parent) == real:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _walk_flows(project_path: Path) -> tuple[list[Path], list[Path], list[str]]:
+    """One walk, three answers: read, flow-shaped-but-unreadable, not entered."""
+    readable: list[Path] = []
+    unreadable: list[Path] = []
+    blind: list[str] = []
+
+    def _onerror(error: OSError) -> None:
+        name = getattr(error, "filename", None)
+        try:
+            blind.append(str(Path(name).relative_to(project_path)))
+        except (TypeError, ValueError):
+            blind.append(str(name))
+
+    # `followlinks=True`: `os.walk` does not follow directory symlinks and
+    # `read_flow` does, so the two halves answered differently for a project
+    # keeping its flows behind a symlinked `e2e/` — a normal monorepo pattern,
+    # and one `maestro test e2e` follows. Measured: `flows_under` returned `[]`
+    # while `flows_among(["e2e/x.yaml"])` returned the file. Sharing
+    # `is_flow_path` never addressed this: the divergence was in the
+    # ENUMERATION, not the predicate, so "cannot diverge by construction" was
+    # false. Today's practical result is a false RED plus a silent SKIP.
+    #
+    # A cycle guard is what `followlinks=True` requires — a directory loop
+    # would otherwise walk forever — and `_within` still excludes anything
+    # resolving outside the project, so following a link cannot widen the
+    # subject beyond the repository.
+    #
+    # The guard tests ANCESTORS, not a global seen-set. Deduplicating by
+    # realpath treats an ALIAS as a cycle: with `e2e -> shared_flows`, the
+    # target sorts first, so `e2e/` was pruned as "already seen" and its flows
+    # stayed invisible — the very false RED this change exists to close.
+    for current, dirnames, filenames in os.walk(project_path,
+                                                onerror=_onerror,
+                                                followlinks=True):
         here = Path(current)
+        if _revisits_an_ancestor(here):
+            dirnames[:] = []
+            continue
         relative_dir = here.relative_to(project_path)
         dirnames[:] = [d for d in dirnames if d not in EXCLUDED_PARTS]
         for name in filenames:
@@ -416,9 +612,11 @@ def flows_under(project_path: Path) -> list[Path]:
             if not _within(project_path, relative):
                 continue
             state, _ = read_flow(here / name)
-            if state != "not-a-flow":
-                out.append(here / name)
-    return sorted(set(out))
+            if state == "unreadable":
+                unreadable.append(here / name)
+            elif state != "not-a-flow":
+                readable.append(here / name)
+    return sorted(set(readable)), sorted(set(unreadable)), sorted(set(blind))
 
 
 def flow_roots(project_path: Path) -> list[str]:

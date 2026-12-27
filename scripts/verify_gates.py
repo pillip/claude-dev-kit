@@ -834,9 +834,21 @@ def read_gate_config(project_path: Path) -> dict:
 
     # Parse Gate Overrides table
     overrides: dict[str, dict] = {}
+    #: Rows that LOOK like an override and are not parsed as one. `| e2e-mobile
+    #: | no |` has two columns, so `len(cols) >= 3` drops it: the author wrote a
+    #: negative, the gate ran anyway and the checkpoint blocked, with nothing
+    #: anywhere saying the row had been ignored. The row is still NOT honoured —
+    #: widening what may disable a blocking gate is the direction that licenses
+    #: a false pass — but "computed and empty" must not look like "could not
+    #: compute", so it is reported.
+    malformed: list[str] = []
     table_lines = re.findall(r"^\|(.+)\|$", section, re.MULTILINE)
     for line in table_lines:
         cols = [c.strip() for c in line.split("|")]
+        if (len(cols) == 2 and cols[0]
+                and not cols[0].startswith("-")
+                and cols[0].lower() not in ("gate", "---", "----", "")):
+            malformed.append(f"| {' | '.join(cols)} |")
         if len(cols) >= 3 and cols[0].lower() not in ("gate", "---", "----", ""):
             # Skip separator rows
             if cols[0].startswith("-"):
@@ -856,6 +868,7 @@ def read_gate_config(project_path: Path) -> dict:
                 "enabled_raw": enabled_raw,
             }
     config["gate_overrides"] = overrides
+    config["gate_override_malformed"] = malformed
 
     return config
 
@@ -1230,18 +1243,47 @@ def _detect_mobile_framework(
     # `''` for `.maestro/chat.yaml` and for `e2e/flows/chat.yaml` — both
     # ordinary places to keep a flow, and `.maestro/` is Maestro's own default.
     # The shared oracle recognises both, so this gate now detects them too.
+    # READABLE flows only. `flows_under` used to keep every state except
+    # `not-a-flow`, so `unreadable` counted: an ordinary Detox project with one
+    # stale dangling symlink (`e2e/old.yaml -> deleted.yaml`) was classified
+    # `maestro` and the runner became `maestro test e2e` instead of
+    # `npx detox test` — measured on 3.12 and 3.13 alike, and a `chmod 000`
+    # fixture did the same. A file this function could not read is not evidence
+    # of which framework the project uses.
     if mobile_e2e.flows_under(project_path):
         return "maestro"
 
     e2e_dir = project_path / "e2e"
+    detox_tests = _detox_tests(project_path)
+    if detox_tests:
+        return "detox"
     if not e2e_dir.is_dir():
         return ""
 
-    has_test_ts = bool(list(e2e_dir.glob("*.test.ts")) + list(e2e_dir.glob("*.test.js")))
-    if has_test_ts:
-        return "detox"
-
     return ""
+
+
+#: Detox detection, widened to match Maestro's. The Maestro half was widened to
+#: any depth and this one was left at `project_path / "e2e"`, so the SAME
+#: monorepo was RUN for Maestro (`apps/mobile/e2e/x.yaml`) and SKIPped for
+#: Detox (`apps/mobile/e2e/chat.test.ts`) — and a skipped blocking gate is a
+#: pass. The README's new paragraph says detection is "anywhere in the
+#: project"; for one of the two frameworks that was not true.
+_DETOX_SUFFIXES = (".test.ts", ".test.js", ".test.tsx", ".test.jsx")
+
+
+def _detox_tests(project_path: Path) -> list[Path]:
+    """Detox specs under any `e2e/` directory in the project."""
+    out: list[Path] = []
+    for current, dirnames, filenames in os.walk(project_path):
+        here = Path(current)
+        dirnames[:] = [d for d in dirnames
+                       if d not in mobile_e2e.EXCLUDED_PARTS]
+        if here.name != "e2e":
+            continue
+        out.extend(here / name for name in filenames
+                   if name.endswith(_DETOX_SUFFIXES))
+    return sorted(out)
 
 
 def run_gate_e2e_mobile(
@@ -1255,13 +1297,34 @@ def run_gate_e2e_mobile(
     # 1. Detect framework
     framework = _detect_mobile_framework(pp, config)
     if not framework:
+        # "None found" and "could not look" are different answers, and this
+        # gate is BLOCKING — a skip here is a pass. Measured: `chmod 000` on an
+        # `e2e/flows/` holding an asserting flow produced `flows_under == []`
+        # and this message, which reads as "this project has no mobile test".
+        # A flow-shaped file that could not be READ is reported for the same
+        # reason `read_flow` has an `unreadable` state at all.
+        unreadable, blind = mobile_e2e.unreadable_under(pp)
+        qualifier = ""
+        if blind:
+            qualifier += (
+                f" — {len(blind)} director{'y' if len(blind) == 1 else 'ies'} "
+                f"could not be entered, so this gate cannot say whether a flow "
+                f"is in {'it' if len(blind) == 1 else 'them'}: "
+                + ", ".join(f"{d}/" for d in blind[:4])
+                + (f" and {len(blind) - 4} more" if len(blind) > 4 else ""))
+        if unreadable:
+            qualifier += (
+                " — flow-shaped file(s) that could not be read: "
+                + ", ".join(str(f.relative_to(pp)) for f in unreadable[:4])
+                + (f" and {len(unreadable) - 4} more"
+                   if len(unreadable) > 4 else ""))
         return GateResult(
             gate="e2e-mobile",
             status="skip",
             blocking=True,
             output=("No mobile test files found (a Maestro flow declaring "
                     "`appId:` under e2e/ or .maestro/, or e2e/*.test.ts for "
-                    "Detox)"),
+                    "Detox)" + qualifier),
             duration_s=time.monotonic() - start,
         )
 
