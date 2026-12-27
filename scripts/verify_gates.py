@@ -773,6 +773,15 @@ DEFAULT_BLOCKING = {
 }
 
 
+def _undecorate(cell: str) -> str:
+    """A Gate Overrides cell with markdown emphasis stripped, lower-cased.
+
+    `` `no` `` is how this repository's own prose writes a literal value, and
+    both readers must agree about what it means. See the call site.
+    """
+    return cell.strip().strip("`'\"*_").strip().lower()
+
+
 def read_gate_config(project_path: Path) -> dict:
     """Read gate configuration from docs/test_plan.md.
 
@@ -845,17 +854,36 @@ def read_gate_config(project_path: Path) -> dict:
     table_lines = re.findall(r"^\|(.+)\|$", section, re.MULTILINE)
     for line in table_lines:
         cols = [c.strip() for c in line.split("|")]
-        if (len(cols) == 2 and cols[0]
-                and not cols[0].startswith("-")
-                and cols[0].lower() not in ("gate", "---", "----", "")):
+        # Only a row whose first cell NAMES A GATE this kit has. The first
+        # version keyed on "two columns and not a separator", with a skip-list
+        # of `("gate","---","----","")` that no alignment form matches — so
+        # `| :--- | :--- |`, `| Device | Status |` and `| Pixel 7 | ok |` all
+        # produced "a row this kit cannot read and has IGNORED", a false claim
+        # about a GFM separator and about unrelated prose tables that happen to
+        # live in the same section. A 1-column row (`| e2e-mobile |`) was
+        # meanwhile silent in both branches, which is the gap the report exists
+        # to close.
+        if (1 <= len(cols) <= 2 and cols[0].strip().lower() in GATE_REGISTRY
+                and len(cols) < 3):
             malformed.append(f"| {' | '.join(cols)} |")
         if len(cols) >= 3 and cols[0].lower() not in ("gate", "---", "----", ""):
             # Skip separator rows
             if cols[0].startswith("-"):
                 continue
             gate_name = cols[0].lower().strip()
-            enabled_raw = cols[1].lower().strip() if len(cols) > 1 else "yes"
-            blocking_raw = cols[2].lower().strip() if len(cols) > 2 else "yes"
+            # Decoration stripped HERE, in the runner, so both readers agree.
+            # `verify_checkpoint._e2e_gate_disabled` added `.strip("`'\"")` on
+            # its side only, which created the asymmetry that licenses a false
+            # pass: measured, `| e2e-mobile | `yes` | yes |` left the runner's
+            # `enabled` False (gate SKIPS) while the checkpoint read it as an
+            # affirmative and RELAXED the e2e requirement — exit 0 on a UI issue
+            # with no e2e test. Same for `"yes"`, `` `true` `` and `` `1` ``.
+            # The rationale round 5 gave for stripping on the checkpoint side
+            # ("a module that concedes decoration twice cannot decline it here")
+            # applies identically to the affirmative, and declining it there is
+            # the direction that licenses a false pass rather than a nag.
+            enabled_raw = _undecorate(cols[1]) if len(cols) > 1 else "yes"
+            blocking_raw = _undecorate(cols[2]) if len(cols) > 2 else "yes"
             overrides[gate_name] = {
                 "enabled": enabled_raw in ("yes", "true", "1"),
                 "blocking": blocking_raw in ("yes", "true", "1"),
@@ -1253,13 +1281,15 @@ def _detect_mobile_framework(
     if mobile_e2e.flows_under(project_path):
         return "maestro"
 
-    e2e_dir = project_path / "e2e"
-    detox_tests = _detox_tests(project_path)
-    if detox_tests:
+    # No `e2e_dir.is_dir()` check. Round 5 left `if not e2e_dir.is_dir():
+    # return ""` immediately above `return ""` — a guard that cannot change the
+    # answer, which this repo forbids — and it was the ONLY line that raised
+    # out of this blocking gate: `Path.is_dir()` propagates `PermissionError`
+    # on 3.12 and 3.13 alike, so an unreadable project root crashed
+    # `run_gate_e2e_mobile` with a traceback BEFORE the "could not look"
+    # reporting that was added in the same commit could run.
+    if _detox_tests(project_path):
         return "detox"
-    if not e2e_dir.is_dir():
-        return ""
-
     return ""
 
 
@@ -1279,7 +1309,10 @@ def _detox_tests(project_path: Path) -> list[Path]:
         here = Path(current)
         dirnames[:] = [d for d in dirnames
                        if d not in mobile_e2e.EXCLUDED_PARTS]
-        if here.name != "e2e":
+        # Case-folded, like `mobile_e2e._FLOW_DIR_RE`. Matching `"e2e"` exactly
+        # made the SAME monorepo run for Maestro and skip for Detox on the case
+        # axis — and a skipped blocking gate is a pass.
+        if here.name.lower() != "e2e":
             continue
         out.extend(here / name for name in filenames
                    if name.endswith(_DETOX_SUFFIXES))

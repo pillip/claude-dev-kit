@@ -66,9 +66,10 @@ has to end.
   count; the number is the budget this decision spends.
 
   **Correction, measured after the third review:** Option B's trade-off line
-  below says `8 -> 12 (+4)`, and the shipped implementation has well over
-  twice that (re-derive with `ast`; it has grown again with each review
-  round).
+  below says `8 -> 12 (+4)`, and the shipped implementation has **22**
+  (`ast` over `verify_implement_tests_written`; it was 20 for three review
+  rounds and rose to 22 when the malformed-override report and the per-file AC
+  strip landed).
   The estimate was wrong by a factor of three, and it was wrong in the
   direction that matters: conditionals are what this SPEC calls its budget, and
   the budget was overrun without the overrun being noticed until a reviewer
@@ -78,12 +79,16 @@ has to end.
   refusal; the block-scalar window and the sub-key strip live entirely in
   `scripts/mobile_e2e.py` and contribute nothing to this count.
 
-  An earlier draft of this paragraph said "the ten", then listed six items
-  summing to eight, and attributed two of them to a file the count does not
-  measure — a correction paragraph about unchecked numbers, carrying three
-  unchecked numbers of its own. The count is re-derivable at any time with
-  `ast` over `verify_implement_tests_written`, and this SPEC deliberately does
-  not restate the current figure: restating it is how both errors happened.
+  Two earlier drafts of this paragraph were themselves wrong, which is the
+  point it is making. The first said "the ten", listed six items summing to
+  eight, and attributed two of them to a file the count does not measure. The
+  second deleted the figure as unverifiable and replaced it with "well over
+  twice that" — i.e. more than 24, when the measured value was 20 — plus "it
+  has grown again with each review round", which was false: it was unchanged
+  for three rounds. A correction paragraph about unchecked numbers, carrying
+  unchecked numbers, twice. The figure above is re-derivable in one command and
+  is stated rather than hedged, because hedging is what produced the second
+  error.
   Recorded rather than re-estimated: a number stated as a budget and then not
   checked is the defect, not the number.
 - **`References:` has only just acquired a producer** (ISSUE-145, in flight).
@@ -215,6 +220,38 @@ relaxation in the output rather than leaving it to be discovered.
 
 Option C is not rejected on its merits — it is deferred until the fill rate it
 depends on can be measured. That measurement is named in Open Questions.
+
+## Flow Location Boundary (what `is_flow_path` accepts)
+
+A flow is a `*.yaml`/`*.yml` under an `e2e/`, `.maestro/` or `maestro/`
+directory at **any depth**, matched case-insensitively (macOS ships a
+case-insensitive filesystem, so a project writing `E2E/` runs fine under
+`maestro test e2e`). The exclusion vocabulary folds case for the same reason —
+`Build/` and `build/` are one directory there, and an Xcode build output must
+not satisfy a blocking UI gate.
+
+Deliberately **not** accepted, stated here because `scripts/mobile_e2e.py`
+points at this section for it:
+
+- **A flow at the project root** (`smoke.yaml`). `maestro test smoke.yaml` is a
+  valid invocation, but accepting it would turn this reader's input from three
+  named directories into a whole-tree glob over every `*.yaml` in the
+  repository, which makes every leniency in the content check reachable from
+  any file. A project that wants root flows can point the gate at them with
+  `mobile_test_framework` in `docs/test_plan.md`.
+- **A flow under a directory the exclusion vocabulary names**
+  (`packages/build/e2e/x.yaml`). `build` is excluded at any depth. A monorepo
+  package genuinely called `build` is the cost.
+
+**Residual, measured.** A dash-led string inside a nested sequence *value* is
+credited as a command: `- tapOn:` / `    labels:` / `      - assertVisible`
+reports `asserts`. The command check is a regex over lines, so it cannot tell a
+list item that IS a command from a list item that is a command NAME appearing
+as data. Narrowing it defeated four rounds of review in alternating directions;
+a real YAML parse is the fix and `pyyaml` is already a declared dependency, but
+`verify_checkpoint.py` runs under whatever `python3` the agent has, so a
+parser-backed oracle needs a decision about the no-PyYAML path rather than a
+second oracle beside the first. **ISSUE-151** carries it.
 
 ## Trade-offs Accepted
 

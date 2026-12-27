@@ -488,8 +488,13 @@ class TestTheOracleItself:
     def test_containment_fails_closed_when_it_cannot_be_established(
             self, tmp_path, raised):
         """A dangling target, an unreadable parent or a NUL byte leaves the
-        resolved location UNKNOWN, so the path is excluded."""
-        with patch.object(Path, "resolve", side_effect=raised("x")):
+        resolved location UNKNOWN, so the path is excluded.
+
+        Patches `os.path.realpath`, not `Path.resolve`: `resolve()` answers
+        differently per interpreter for a symlink loop, so containment is no
+        longer built on it."""
+        with patch.object(mobile_e2e.os.path, "realpath",
+                          side_effect=raised("x")):
             assert mobile_e2e._within(tmp_path, "e2e/chat.yaml") is False
 
     def test_a_symlink_loop_gives_the_SAME_verdict_on_every_interpreter(
@@ -512,8 +517,23 @@ class TestTheOracleItself:
         `read_flow` then classifies it `unreadable` — a state that does not
         vary by interpreter.
         """
-        with patch.object(Path, "resolve", side_effect=RuntimeError("loop")):
-            assert mobile_e2e._within(tmp_path, "e2e/chat.yaml") is True
+        # No patching of the exception at all now: `os.path.realpath` does not
+        # raise for a loop on ANY supported runtime, which is why containment
+        # was moved onto it. Round 5 answered `True` on `RuntimeError` with the
+        # rationale that "a loop is made of link entries THEMSELVES inside the
+        # project" — a property the code cannot establish, and measured false:
+        # with `e2e/chat.yaml -> /outside/x` and `/outside/x <-> /outside/y`,
+        # 3.12 admitted the path and reported it `unreadable` while 3.13
+        # excluded it. Both runtimes now exclude it.
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "x").symlink_to(outside / "y")
+        (outside / "y").symlink_to(outside / "x")
+        escaped = tmp_path / "escaped"
+        (escaped / "e2e").mkdir(parents=True)
+        (escaped / "e2e" / "chat.yaml").symlink_to(outside / "x")
+        assert mobile_e2e._within(escaped, "e2e/chat.yaml") is False, (
+            "a loop whose entries are OUTSIDE the project is not contained")
 
         root = tmp_path / "proj"
         (root / "e2e").mkdir(parents=True)
@@ -1424,7 +1444,11 @@ class TestTheEnumerationsAreGuardedEntryByEntry:
                    ^ set(NOT_THE_PROJECTS_SOURCE)))
         assert set(mobile_e2e._SUB_KEYS) == set(MAESTRO_SELECTOR_KEYS), (
             sorted(set(mobile_e2e._SUB_KEYS) ^ set(MAESTRO_SELECTOR_KEYS)))
-        assert set(mobile_e2e.FLOW_DIRS) == {"e2e", ".maestro"}
+        # `maestro` is IN the tuple, not bolted onto `_FLOW_DIR_RE` only:
+        # `flow_roots` keys on `FLOW_DIRS`, so a `maestro/`-only project was
+        # DETECTED and then handed `maestro test e2e`, a directory that does
+        # not exist — a blocking FAIL.
+        assert set(mobile_e2e.FLOW_DIRS) == {"e2e", ".maestro", "maestro"}
         # `retry` is a navigation command, not an assertion: a flow that only
         # retries has asserted nothing. Its removal from `ALL_COMMANDS`
         # survived the whole suite.
@@ -1753,3 +1777,233 @@ class TestRound4Findings:
             f"gate this kit does not have:\n{result.stdout}")
         assert "is disabled in docs/test_plan.md" not in result.stdout, (
             result.stdout)
+
+
+class TestRound5Findings:
+    """Each row is a defect a round-5 review measured on the committed PR.
+    Six of the seven were introduced BY round 5, every one of them by widening
+    one half of a pair and not the other."""
+
+    @pytest.mark.parametrize("directory", ["e2e", ".maestro", "maestro",
+                                           "E2E", "apps/mobile/maestro"])
+    def test_every_detected_flow_dir_is_a_runner_target(self, directory,
+                                                        tmp_path):
+        """`maestro` was added to `_FLOW_DIR_RE` only. `flow_roots` keys on
+        `FLOW_DIRS`, so every directory round 5 newly accepted was DETECTED
+        (the gate runs, and it is blocking) and then handed `maestro test e2e`
+        — a directory that does not exist. Measured as a blocking FAIL, which
+        is verbatim the regression `flow_roots`' own docstring claims to have
+        closed."""
+        root = tmp_path / "proj"
+        target = root / directory
+        target.mkdir(parents=True)
+        (target / "chat.yaml").write_text(
+            'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
+
+        assert [str(f.relative_to(root))
+                for f in mobile_e2e.flows_under(root)] == [
+            f"{directory}/chat.yaml"]
+        roots = mobile_e2e.flow_roots(root)
+        assert roots == [directory], roots
+        for named in roots:
+            assert (root / named).is_dir(), (
+                f"the runner would be pointed at {named}, which does not exist")
+
+    @pytest.mark.parametrize("part", ["Build", "Node_Modules", "Dist",
+                                      "Vendor", ".Expo", "NODE_MODULES"])
+    def test_the_exclusion_vocabulary_folds_case_too(self, part, tmp_path):
+        """`_FLOW_DIR_RE` became case-insensitive and `is_excluded` did not.
+        The IGNORECASE was added BECAUSE macOS is case-insensitive — where
+        `Build/` and `build/` are one directory — so an Xcode build output
+        satisfied the blocking UI e2e rule, which is the exact case
+        `EXCLUDED_PARTS` exists to close."""
+        assert mobile_e2e.is_excluded(f"{part}/pkg/e2e/chat.yaml"), part
+        assert not mobile_e2e.is_flow_path(f"{part}/pkg/e2e/chat.yaml"), part
+
+        root = tmp_path / "proj"
+        target = root / part / "pkg" / "e2e"
+        target.mkdir(parents=True)
+        (target / "chat.yaml").write_text(
+            'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
+        assert mobile_e2e.flows_under(root) == [], part
+
+    @pytest.mark.parametrize("shape", ["directory", "file"])
+    def test_a_symlink_into_an_excluded_subtree_is_not_a_flow(self, shape,
+                                                              tmp_path):
+        """`_within` checked containment only, and `node_modules/` is INSIDE
+        the project — so with `followlinks=True` (new in round 5) a
+        `e2e -> node_modules/pkg/e2e` directory link, and a
+        `e2e/vendor.yaml -> ../node_modules/.../smoke.yaml` file link, both
+        satisfied the blocking UI gate with a dependency's own flow.
+        `_within`'s docstring asserted this was blocked; it was not."""
+        root = tmp_path / "proj"
+        inner = root / "node_modules" / "pkg" / "e2e"
+        inner.mkdir(parents=True)
+        (inner / "smoke.yaml").write_text(
+            'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
+        if shape == "directory":
+            (root / "e2e").symlink_to(inner)
+        else:
+            (root / "e2e").mkdir()
+            (root / "e2e" / "vendor.yaml").symlink_to(inner / "smoke.yaml")
+
+        assert mobile_e2e.flows_under(root) == [], shape
+        assert mobile_e2e.flow_roots(root) == [], shape
+
+    def test_the_walk_is_bounded_and_says_when_it_stopped(self, tmp_path):
+        """`followlinks=True` is unbounded without a cap. With each directory
+        holding two symlinks to the next, the walk is O(2^depth): measured,
+        depth 12 found 8191 aliases of ONE physical flow in 33 s, which would
+        then be handed to `maestro test` as 8191 arguments. No silent caps."""
+        root = tmp_path / "proj"
+        (root / "e2e").mkdir(parents=True)
+        current = root / "e2e"
+        for index in range(12):
+            nxt = current / f"d{index}"
+            nxt.mkdir()
+            (current / f"a{index}").symlink_to(nxt)
+            (current / f"b{index}").symlink_to(nxt)
+            current = nxt
+        (current / "chat.yaml").write_text(
+            'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
+
+        found = mobile_e2e.flows_under(root)
+        assert len(found) == 1, (
+            f"one physical file must yield one path, not {len(found)}")
+        _unreadable, blind = mobile_e2e.unreadable_under(root)
+        assert any("scan stopped" in entry for entry in blind), blind
+
+    def test_two_aliases_of_one_flow_run_it_once(self, tmp_path):
+        """Two flow-directory symlinks to one directory returned both names for
+        a single file, so `maestro test .maestro e2e` ran it twice."""
+        root = tmp_path / "proj"
+        real = root / "shared"
+        real.mkdir(parents=True)
+        (real / "chat.yaml").write_text(
+            'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
+        (root / "e2e").symlink_to(real)
+        (root / ".maestro").symlink_to(real)
+        assert len(mobile_e2e.flows_under(root)) == 1
+        assert len(mobile_e2e.flow_roots(root)) == 1
+
+    @pytest.mark.parametrize("separator", ["---", "--- # the commands",
+                                           "---\t# note", "---   "])
+    def test_a_comment_on_the_document_separator_is_allowed(self, separator):
+        """Round 5 conceded `c-b-block-header`'s trailing comment for
+        `_BLOCK_SCALAR_RE` and declined the identical concession for
+        `l-document-start` IN THE SAME COMMIT. With no separator matched,
+        `_header` returned the whole document and the command window came out
+        EMPTY: the gate reported "Maestro flow(s) with no assertion" for a flow
+        whose assertions were right there."""
+        text = (f'appId: com.example.app\n{separator}\n- launchApp\n'
+                f'- assertVisible: "Send message"\n')
+        assert mobile_e2e.is_flow(text), separator
+        assert mobile_e2e.assertion_state(text) == "asserts", (
+            separator, mobile_e2e._commands_only(text))
+
+    @pytest.mark.parametrize("flow,state", [
+        ('- repeat: # note: |\n    times: 2\n    commands:\n'
+         '      - assertVisible: "Done"\n', "asserts"),
+        ('- repeat: "a: |#x"\n- assertVisible: "Done"\n', "asserts"),
+        ('- inputText: | # note\n    - assertVisible: typed\n', "none"),
+    ])
+    def test_a_comment_colon_does_not_open_a_block_scalar(self, flow, state):
+        """The key group `\\S[^\\n]*?:` matched ANY colon, including one inside
+        a trailing comment, so `- repeat: # note: |` was read as an opener and
+        blanked the nested commands under it. That is the erase-a-real-
+        assertion defect the comment allowance was paired with closing,
+        re-opened by the allowance itself."""
+        text = "appId: com.x\n---\n" + flow
+        assert mobile_e2e.assertion_state(text) == state, (
+            mobile_e2e._commands_only(text))
+
+    @pytest.mark.parametrize("flow", [
+        "- inputText:\n    assertVisible\n",
+        '- inputText:\n    "assertVisible"\n',
+        "- tapOn:\n    label: assertVisible\n",
+    ])
+    def test_a_bare_command_name_as_a_VALUE_is_not_an_assertion(self, flow):
+        """Round 5 made the dash fully optional so an anchored item would be
+        credited, and that admitted any line whose text is a bare command
+        name — a plain multi-line scalar the app types, which
+        `_command_lines` does not blank because a plain scalar is not a block
+        scalar. The Critical's own class, through a different door."""
+        text = "appId: com.x\n---\n" + flow
+        assert mobile_e2e.assertion_state(text) == "none", (
+            mobile_e2e._commands_only(text))
+
+    @pytest.mark.parametrize("cell", ["`yes`", '"yes"', "`true`", "`1`",
+                                      "*yes*"])
+    def test_a_decorated_AFFIRMATIVE_keeps_the_gate_on(self, cell, tmp_path):
+        """Round 5 stripped decoration in `verify_checkpoint` only, so
+        `| e2e-mobile | `yes` | yes |` left the runner's `enabled` False (the
+        gate SKIPS) while the checkpoint read it as an affirmative and RELAXED
+        the e2e requirement — exit 0 on a UI issue with no e2e test. Stripping
+        on one side is the asymmetry; the direction it fails in is a false
+        pass, not a nag."""
+        plan = GATE_OFF.replace("| e2e-mobile | no | no |",
+                                f"| e2e-mobile | {cell} | yes |")
+        root, _ = _project(tmp_path, {"src/chat.test.ts": DETOX_TS},
+                           test_plan=plan)
+        result = _tests_written(root)
+        assert result.returncode != 0, (
+            f"a decorated `yes` relaxed the requirement: {result.stdout}")
+        assert "is disabled in docs/test_plan.md" not in result.stdout, (
+            result.stdout)
+
+    @pytest.mark.parametrize("row", ["| :--- | :--- |", "| Device | Status |",
+                                     "| Pixel 7 | ok |"])
+    def test_a_separator_or_prose_row_is_not_called_unreadable(self, row,
+                                                               tmp_path):
+        """The malformed-row report keyed on "two columns and not a separator"
+        with a skip-list no alignment form matches, so a GFM separator and
+        unrelated prose tables in the same section each produced "a row this
+        kit cannot read and has IGNORED" — a false claim, and the sentence that
+        follows it ("the gate's setting is unchanged") is about a gate that was
+        never named."""
+        plan = GATE_OFF + row + "\n"
+        root, _ = _project(tmp_path, {"src/chat.test.ts": DETOX_TS},
+                           test_plan=plan)
+        result = _tests_written(root)
+        assert "cannot read and has IGNORED" not in result.stdout, (
+            result.stdout)
+
+    def test_a_one_column_gate_row_is_reported(self, tmp_path):
+        """`| e2e-mobile |` matched neither branch, so it was silent — the gap
+        the report exists to close."""
+        plan = GATE_OFF.replace("| e2e-mobile | no | no |", "| e2e-mobile |")
+        root, _ = _project(tmp_path, {"src/chat.test.ts": DETOX_TS},
+                           test_plan=plan)
+        result = _tests_written(root)
+        assert "cannot read and has IGNORED" in result.stdout, result.stdout
+
+    def test_an_unreadable_root_is_reported_not_raised(self, tmp_path):
+        """`Path.is_dir()` propagates `PermissionError` on 3.12 and 3.13, and
+        round 5 left it as the only line that raises out of this blocking gate
+        — inside a guard whose two branches both returned `""`, so it could not
+        change the answer either. It crashed BEFORE the "could not look"
+        reporting added in the same commit could run."""
+        verify_gates = _load("verify_gates")
+        root = tmp_path / "proj"
+        root.mkdir()
+        root.chmod(0o444)
+        try:
+            assert verify_gates._detect_mobile_framework(root) == ""
+        finally:
+            root.chmod(0o755)
+
+    @pytest.mark.parametrize("directory", ["e2e", "E2E", "apps/mobile/e2e"])
+    def test_detox_detection_folds_case_like_its_sibling(self, directory,
+                                                         tmp_path):
+        """`_detox_tests` matched `here.name != "e2e"` exactly, so the same
+        monorepo was RUN for Maestro and SKIPped for Detox on the case axis —
+        and a skipped blocking gate is a pass. The commit's own sentence about
+        this asymmetry became untrue on the axis it added."""
+        verify_gates = _load("verify_gates")
+        root = tmp_path / "proj"
+        target = root / directory
+        target.mkdir(parents=True)
+        (target / "chat.test.ts").write_text(
+            "describe('x', () => { it('y', () => {}) })\n", encoding="utf-8")
+        assert verify_gates._detect_mobile_framework(root) == "detox", (
+            directory)

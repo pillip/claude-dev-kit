@@ -61,7 +61,14 @@ EXCLUDED_PARTS: frozenset[str] = frozenset({
 #: (`maestro test .maestro/`). Matched at any depth below the project root,
 #: because a project with more than a handful of flows groups them
 #: (`e2e/flows/chat.yaml`).
-FLOW_DIRS: tuple[str, ...] = ("e2e", ".maestro")
+#: `maestro` is IN the tuple, not bolted onto the regex. Round 5 added it as
+#: `FLOW_DIRS + ("maestro",)` inside `_FLOW_DIR_RE` only, so `flow_roots` —
+#: which keys on `FLOW_DIRS` — never saw it: a `maestro/`-only project was
+#: DETECTED (gate runs, blocking) and then handed `maestro test e2e`, a
+#: directory that does not exist. Measured as a blocking FAIL, which is
+#: verbatim the regression `flow_roots`' own docstring claims to have closed.
+#: One tuple, three readers.
+FLOW_DIRS: tuple[str, ...] = ("e2e", ".maestro", "maestro")
 
 #: Case-INSENSITIVE, and `maestro/` without the dot is accepted. macOS ships a
 #: case-insensitive filesystem by default, so a project that writes `E2E/` runs
@@ -78,8 +85,8 @@ FLOW_DIRS: tuple[str, ...] = ("e2e", ".maestro")
 #: the content check reachable from any file in the repository. See
 #: `docs/specs/SPEC-146.md` for the boundary.
 _FLOW_DIR_RE = re.compile(
-    r"(?:^|/)(?:" + "|".join(re.escape(d) for d in FLOW_DIRS + ("maestro",))
-    + r")/", re.IGNORECASE)
+    r"(?:^|/)(?:" + "|".join(re.escape(d) for d in FLOW_DIRS) + r")/",
+    re.IGNORECASE)
 
 #: Only these. A `.json` or `.js` under `e2e/` is a Detox test or a fixture, not
 #: a flow, and calling it one would hand the gate the wrong runner.
@@ -101,7 +108,14 @@ _APP_ID_RE = re.compile(
 #: Everything before the first `---` line. Searching the whole file let an
 #: `appId:` in a SECOND document pass as a header, which Maestro does not
 #: accept.
-_DOC_SEPARATOR_RE = re.compile(r"^---[ \t]*$", re.M)
+#: A trailing comment is legal on `l-document-start` too. Round 5 conceded
+#: `c-b-block-header`'s comment for `_BLOCK_SCALAR_RE` and declined the
+#: identical concession here IN THE SAME COMMIT, so `--- # the commands` left
+#: no separator matched: `_header` returned the whole document, the command
+#: window came out EMPTY, and the gate reported "Maestro flow(s) with no
+#: assertion" for a flow whose assertions were right there. `yaml.safe_load_all`
+#: confirms the two forms parse to the identical document stream.
+_DOC_SEPARATOR_RE = re.compile(r"^---[ \t]*(?:#[^\n]*)?$", re.M)
 
 #: Maestro commands that make an observable claim. A flow built only from
 #: navigation commands (`launchApp`, `tapOn`, `inputText`, `scroll`) asserts
@@ -145,8 +159,14 @@ DELEGATION_COMMANDS: tuple[str, ...] = ("runFlow", "runScript")
 #: re-opened the exact input this regex exists to close. A keyless sequence
 #: item (`- |`) is a block scalar too and was not recognised at all, so its
 #: body was credited as commands.
+#: `[^#\n]` in the key: the first version's `\S[^\n]*?:` matched any colon,
+#: including one inside a trailing COMMENT, so `- repeat: # note: |` was read
+#: as a block-scalar opener and blanked the nested commands under it —
+#: `- assertVisible: "Done"` disappeared and the gate advised adding it. That
+#: is the same erase-a-real-assertion defect the comment allowance was paired
+#: with closing, re-opened by the allowance itself.
 _BLOCK_SCALAR_RE = re.compile(
-    r"^(?P<indent>[ \t]*)-?[ \t]*(?:\S[^\n]*?:)?[ \t]*"
+    r"^(?P<indent>[ \t]*)-?[ \t]*(?:[^#\n]*?:)?[ \t]*"
     r"[|>][-+0-9]*[ \t]*(?:#[^\n]*)?$")
 
 #: A YAML comment line. It can never OPEN a block scalar, and testing it as if
@@ -207,8 +227,24 @@ def _command_re(commands: tuple[str, ...]) -> re.Pattern[str]:
     # YAML. This module already concedes that `appId` can be quoted; declining
     # the same concession for commands made the two halves inconsistent in a
     # direction that UNDER-credits a real assertion.
+    # The dash is REQUIRED. Round 5 made the whole dash group optional so that
+    # an anchored item (`- &check` / newline / `  assertVisible: "x"`) would be
+    # credited, and that admitted any line whose text is a bare command name:
+    #
+    #     - inputText:
+    #         assertVisible          <- a plain multi-line scalar the app types
+    #     - runFlow:
+    #         labels:
+    #           - assertVisible      <- a sequence VALUE
+    #
+    # both measured as `asserts`. That is the Critical's own class — text the
+    # app types credited as an assertion — reached through a plain scalar,
+    # which `_command_lines` does not blank because a plain scalar is not a
+    # block scalar. The anchored form is the stated loss: it is rare, and an
+    # over-credit on a blocking gate is worse than an under-credit on a shape
+    # almost nobody writes.
     return re.compile(
-        r"^[ \t]*(?:-[ \t]*(?:&\S+[ \t]*)?)?[\"']?(?:"
+        r"^[ \t]*-[ \t]*[\"']?(?:"
         + "|".join(re.escape(c) for c in commands)
         # A colon OR end of line: `- assertNoDefectsInScreenshot` takes no
         # argument, and requiring the colon would have dropped it — an
@@ -296,10 +332,20 @@ _SUB_KEY_RE = re.compile(
     re.M)
 
 
+#: Case-folded, like `_FLOW_DIR_RE`. Folding one and not the other is how
+#: `Build/pkg/e2e/chat.yaml` became a flow: measured, `is_flow_path` said True
+#: and `is_excluded` said False for `Build/`, `Node_Modules/`, `Dist/`,
+#: `Vendor/` and `.Expo/`. The IGNORECASE was added BECAUSE macOS is
+#: case-insensitive — where `Build/` and `build/` are one directory — so an
+#: Xcode build output satisfied the blocking UI e2e rule, which is the exact
+#: case `EXCLUDED_PARTS` exists to close.
+_EXCLUDED_FOLDED = frozenset(part.lower() for part in EXCLUDED_PARTS)
+
+
 def is_excluded(path: str) -> bool:
     """Whether a repo-relative path sits under a non-project directory."""
     parts = str(path).replace("\\", "/").split("/")
-    return any(part in EXCLUDED_PARTS for part in parts[:-1])
+    return any(part.lower() in _EXCLUDED_FOLDED for part in parts[:-1])
 
 
 def is_flow_path(path: str) -> bool:
@@ -450,31 +496,33 @@ def _within(project_root: Path, relative: str) -> bool:
     `maestro test e2e` would not find in CI. A symlink into `node_modules/`
     reaches the same place the exclusion exists to block.
     """
+    # `os.path.realpath`, not `Path.resolve()`. `resolve()` raises
+    # `RuntimeError` for a symlink loop on 3.11/3.12 and returns the unresolved
+    # path on 3.13, so EVERY answer built on it diverged by interpreter. Round
+    # 5 "fixed" that by returning True on `RuntimeError` with the rationale
+    # that "a loop is made of link entries that are THEMSELVES inside the
+    # project" — a property the code cannot establish, and measured false: with
+    # `e2e/chat.yaml -> /outside/x` and `/outside/x <-> /outside/y`, 3.12 raised
+    # (admitted, reported `unreadable`) while 3.13 resolved to `/outside/x`
+    # (excluded). `realpath` never raises and gives one best-effort answer on
+    # every supported runtime, so the verdict stops depending on the
+    # interpreter instead of depending on it differently.
     try:
-        target = (project_root / relative).resolve()
-        return target.is_relative_to(project_root.resolve())
-    except RuntimeError:
-        # A symlink LOOP. `Path.resolve()` raises here on 3.11/3.12 and returns
-        # the unresolved path on 3.13 (measured on all three), so catching it
-        # alongside `OSError` and returning False merely moved the divergence:
-        # 3.12 answered `flows_under == []` and `_detect_mobile_framework ==
-        # ''` (gate SKIPs) while 3.13 answered `['e2e/a.yaml', 'e2e/b.yaml']`
-        # and ran `maestro test e2e`. The docstring forbidding "a verdict that
-        # differs by interpreter" was written over a divergence it did not
-        # close.
-        #
-        # Returning True is the same answer 3.13 gives, and it is the correct
-        # one: a loop is made of link entries that are THEMSELVES inside the
-        # project, so containment holds. `read_flow` then classifies it
-        # `unreadable`, which is the state built for exactly this — and that
-        # state is identical on every interpreter.
-        return True
+        target = Path(os.path.realpath(project_root / relative))
+        root = Path(os.path.realpath(project_root))
     except (OSError, ValueError):
-        # Containment could not be established — a dangling target, a NUL byte
-        # in the path (`ValueError` out of `lstat`), an unreadable parent. Not
-        # the same as a loop: here the resolved location is unknown, so the
-        # path is excluded rather than admitted as unreadable.
+        # A NUL byte in the path raises `ValueError` from `lstat`.
         return False
+    if not target.is_relative_to(root):
+        return False
+    # The RESOLVED path must also not land in a directory the exclusion
+    # vocabulary names. Containment alone is not enough: `node_modules/` is
+    # INSIDE the project, so `e2e -> node_modules/pkg/e2e` (a directory
+    # symlink, newly followed since `followlinks=True`) and
+    # `e2e/vendor.yaml -> ../node_modules/pkg/e2e/smoke.yaml` both satisfied
+    # the blocking UI gate with a dependency's own flow. `_within`'s own
+    # docstring asserted this was blocked; it was not.
+    return not is_excluded(str(target.relative_to(root)) + "/x")
 
 
 def flows_among(paths, project_root: Path) -> list[str]:
@@ -515,7 +563,7 @@ def flows_under(project_path: Path) -> list[Path]:
     `EXCLUDED_PARTS` so a dependency tree is never entered, which is an
     optimisation, not the rule: `is_flow_path` rejects those paths anyway.
     """
-    readable, _unreadable, _blind = _walk_flows(project_path)
+    readable, _unreadable, _blind, _truncated = _walk_flows(project_path)
     return readable
 
 
@@ -541,38 +589,67 @@ def unreadable_under(project_path: Path) -> tuple[list[Path], list[str]]:
     own sentence. This is the same for the directory, and it is why
     `flows_under` now returns only what it could actually read.
     """
-    _readable, unreadable, blind = _walk_flows(project_path)
+    _readable, unreadable, blind, truncated = _walk_flows(project_path)
+    if truncated:
+        blind = blind + [f"<scan stopped after {_WALK_DIR_LIMIT} directories>"]
     return unreadable, blind
 
 
-def _revisits_an_ancestor(here: Path) -> bool:
+def _revisits_an_ancestor(here: Path, seen: dict[str, str]) -> bool:
     """Whether `here` resolves to a directory it is already inside.
 
     That is a cycle. A symlink pointing at a SIBLING resolves to somewhere the
     walk may also reach by another name, which is an alias and must still be
     walked — the flows are only reachable under the aliased name.
+
+    `seen` maps an already-visited directory path to its realpath, so this
+    costs ONE `realpath` syscall per directory and O(depth) dict lookups. The
+    first version called `realpath` once per ancestor per directory: with the
+    walk capped at 20 000 directories that was ~240 000 syscalls, measured at
+    29-50 s on an adversarial fan-out — for a gate that runs on every
+    checkpoint of every project.
     """
     try:
         real = os.path.realpath(here)
-    except OSError:
+    except (OSError, ValueError):
         return False
-    for parent in here.parents:
-        try:
-            if os.path.realpath(parent) == real:
-                return True
-        except OSError:
-            continue
-    return False
+    seen[str(here)] = real
+    return any(seen.get(str(parent)) == real for parent in here.parents)
 
 
-def _walk_flows(project_path: Path) -> tuple[list[Path], list[Path], list[str]]:
-    """One walk, three answers: read, flow-shaped-but-unreadable, not entered."""
+#: Directories this walk will enter before it stops and SAYS it stopped.
+#: `followlinks=True` is unbounded without one: with each directory holding two
+#: symlinks to the next, the walk is O(2^depth) — measured, depth 8 found 511
+#: aliases of one physical flow in 1.1 s and depth 12 found 8191 in 33 s, which
+#: would then be handed to `maestro test` as 8191 arguments. The cap is not a
+#: judgement about real projects; it is the difference between a bounded answer
+#: and no answer. Truncation is REPORTED, never silent.
+#: Measured, not guessed: with the cycle guard costing one `realpath` per
+#: directory, 5 000 directories is ~1 s on this machine — the same order as the
+#: load gate's own stated bound. At 20 000 the adversarial fan-out took 29-50 s,
+#: which a gate that runs on every checkpoint cannot spend.
+_WALK_DIR_LIMIT = 5_000
+
+
+def _walk_flows(
+    project_path: Path,
+) -> tuple[list[Path], list[Path], list[str], bool]:
+    """One walk, four answers: read, unreadable, not entered, truncated."""
     readable: list[Path] = []
     unreadable: list[Path] = []
     blind: list[str] = []
+    visited = 0
+    truncated = False
+    seen_real: dict[str, str] = {}
 
     def _onerror(error: OSError) -> None:
+        # `filename` can be absent. Reporting `str(None)` printed a directory
+        # literally named `None/` as one the gate could not enter, which is a
+        # claim about a path that does not exist.
         name = getattr(error, "filename", None)
+        if not name:
+            blind.append(f"<unnamed: {error.strerror or error}>")
+            return
         try:
             blind.append(str(Path(name).relative_to(project_path)))
         except (TypeError, ValueError):
@@ -600,9 +677,14 @@ def _walk_flows(project_path: Path) -> tuple[list[Path], list[Path], list[str]]:
                                                 onerror=_onerror,
                                                 followlinks=True):
         here = Path(current)
-        if _revisits_an_ancestor(here):
+        if _revisits_an_ancestor(here, seen_real):
             dirnames[:] = []
             continue
+        visited += 1
+        if visited > _WALK_DIR_LIMIT:
+            truncated = True
+            dirnames[:] = []
+            break
         relative_dir = here.relative_to(project_path)
         dirnames[:] = [d for d in dirnames if d not in EXCLUDED_PARTS]
         for name in filenames:
@@ -616,7 +698,25 @@ def _walk_flows(project_path: Path) -> tuple[list[Path], list[Path], list[str]]:
                 unreadable.append(here / name)
             elif state != "not-a-flow":
                 readable.append(here / name)
-    return sorted(set(readable)), sorted(set(unreadable)), sorted(set(blind))
+    # Deduplicated by PHYSICAL file, not by path. Two flow-directory symlinks
+    # to one directory returned `['.maestro/chat.yaml', 'e2e/chat.yaml']` for a
+    # single file, so `flow_roots` named both and `maestro test .maestro e2e`
+    # ran it twice. The shortest path wins, then alphabetical, so the answer is
+    # deterministic.
+    return (_one_path_per_file(readable), _one_path_per_file(unreadable),
+            sorted(set(blind)), truncated)
+
+
+def _one_path_per_file(paths: list[Path]) -> list[Path]:
+    """One path per physical file, chosen deterministically."""
+    best: dict[str, Path] = {}
+    for path in sorted(set(paths), key=lambda p: (len(p.parts), str(p))):
+        try:
+            key = os.path.realpath(path)
+        except (OSError, ValueError):
+            key = str(path)
+        best.setdefault(key, path)
+    return sorted(best.values())
 
 
 def flow_roots(project_path: Path) -> list[str]:
@@ -634,8 +734,9 @@ def flow_roots(project_path: Path) -> list[str]:
         # returned `src` for `src/e2e/a.yaml`, so `maestro test src` would have
         # been handed a directory full of application code. Unreachable while
         # the walk missed nested trees; live the moment it stopped.
+        folded = frozenset(d.lower() for d in FLOW_DIRS)
         for index, part in enumerate(parts):
-            if part in FLOW_DIRS:
+            if part.lower() in folded:
                 roots.add("/".join(parts[: index + 1]))
                 break
     return sorted(roots)

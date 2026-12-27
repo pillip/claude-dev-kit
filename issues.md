@@ -10966,3 +10966,71 @@ Expo project, and report what it newly rejects before choosing.
 `git revert`. A tautological expectation satisfies the gate again.
 
 ---
+
+### ISSUE-151: Decide how a Maestro flow's command list is parsed — a line regex cannot tell a command from data
+
+- Track: platform
+- UI: false
+- Platform: mobile
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; raised by the round-5 review of PR #188)
+- References: none
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-146
+
+#### Goal
+
+`scripts/mobile_e2e.py` decides whether a flow asserts by matching command
+names against LINES. That predicate has now been defeated in four review
+rounds, in alternating directions, and each narrowing opened the opposite
+over- or under-fire.
+
+#### Scope (In/Out)
+
+- In: a decision, recorded as a SPEC, about parsing the command list with
+  `yaml.safe_load_all` instead of a line regex — including what the gate does
+  when PyYAML is unavailable, which is the reason this was not simply done.
+  `pyproject.toml` declares `pyyaml>=6.0`, but `verify_checkpoint.py` runs
+  under whatever `python3` the agent has, so the no-PyYAML path is the whole
+  question.
+- Out: a second oracle beside the first. Two parsers that can disagree is the
+  divergence class SPEC-146 was written to close, and shipping a fallback
+  regex beside a YAML parse re-creates it under a different name.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes with at least two options and a measurable trade-off.
+- [ ] Given a flow whose nested sequence VALUE contains `- assertVisible`, when the rule runs, then that flow is not credited as asserting.
+- [ ] Given a flow whose only assertion is nested under `repeat:`, `retry:` or `when:`, when the rule runs, then it IS credited.
+- [ ] Given a machine whose `python3` cannot import `yaml`, when `tests-written` runs, then the stated behaviour happens and the operator is told which path ran.
+- [ ] Given every flow fixture in this repository's suite, when the new rule runs over it, then the set of flows whose verdict CHANGES is printed and reviewed — a rule that newly rejects a legitimate flow is worse than the residual it closes.
+
+#### Implementation Notes
+
+The measured residual, from the round-5 review of PR #188: a dash-led string
+inside a nested sequence value is credited as a command — `- tapOn:` /
+`    labels:` / `      - assertVisible` reports `asserts`. Stated in
+`docs/specs/SPEC-146.md` under "Flow Location Boundary" rather than closed,
+because closing it with another regex is what the previous four rounds did.
+
+The no-PyYAML path is where the decision actually lives. Measure first: does
+`verify_checkpoint.py` already fail to import anything optional, and what does
+it do then?
+
+#### Tests
+- [ ] A matrix of flow shapes — command item, nested command, sequence value, block scalar body, plain scalar, anchor, quoted key — each labelled credited or not, with the parse that decides it named.
+- [ ] A run with `yaml` made unimportable, asserting the stated behaviour.
+
+#### Rollback
+
+`git revert`. The line regex decides again, with the residual this issue
+records.
+
+---
