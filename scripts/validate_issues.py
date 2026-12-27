@@ -569,14 +569,27 @@ def main(argv: list[str] | None = None) -> int:
     if listing_only:
         missing = ui_without_references(issues)
         ui_total = sum(1 for issue in issues if issue.get("ui", "") == "true")
+        broken = (ui_with_unresolvable_references(issues,
+                                                  path.resolve().parent)
+                  if ui_total else [])
         if missing:
             print(f"{len(missing)} of {ui_total} UI issue(s) have no "
                   f"References:")
             for iid, title in missing:
                 print(f"  - {iid}: {title}")
+            if broken:
+                # The MIXED case. `broken` used to be computed only in the
+                # `elif`, so with one issue unset and another carrying a path
+                # that does not resolve, the listing named the unset one and
+                # said nothing about the broken one — while a plain
+                # `validate_issues.py` run reports that same entry as an
+                # ERROR. An agent told to "report what it prints" then reported
+                # satisfaction about the issue that will fail the gate.
+                print(f"Additionally, {len(broken)} UI issue(s) carry a "
+                      f"References: entry that does NOT resolve: "
+                      f"{', '.join(broken)} — `validate_issues.py` reports "
+                      f"that as an ERROR.")
         elif ui_total:
-            broken = ui_with_unresolvable_references(issues,
-                                                     path.resolve().parent)
             if broken:
                 print(f"All {ui_total} UI: true issue(s) carry a References: "
                       f"entry, but {len(broken)} do(es) not resolve: "

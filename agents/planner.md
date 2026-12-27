@@ -150,9 +150,12 @@ When team-lead invokes you with review findings or review lessons (native memory
    `PR` and `Depends-On` (ISSUE-145). If your caller passed no list, say so in
    your response and return WITHOUT writing an issue — name the missing input
    so the caller can supply it and re-invoke you. Do not reconstruct the list
-   from memory. (Your caller is responsible for retrying with the list;
-   `agents/team-lead.md` carries that obligation, and a sprint that stops here
-   silently is worse than the drift this replaced.) What follows is how to CHOOSE
+   from memory. (Say what is missing and return — do NOT claim your caller
+   will retry. An earlier version of this line said
+   "`agents/team-lead.md` carries that obligation"; it did not — team-lead's
+   text blocks the invocation, it does not re-invoke you, so the sentence
+   delegated a step to an instruction that was never written. Naming the
+   missing input in your response IS the handoff.) What follows is how to CHOOSE
    values, not which fields exist:
    - **Title** — imperative verb describing the fix (e.g., "Add input validation to auth endpoints")
    - **Track** — product (if user-facing) or platform (if infra/security)

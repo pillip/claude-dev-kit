@@ -38,7 +38,17 @@ TEMPLATE = KIT_ROOT / "templates" / "issues.md"
 VALIDATE = KIT_ROOT / "scripts" / "validate_issues.py"
 
 sys.path.insert(0, str(KIT_ROOT / "scripts"))
+import fragments as _fragments  # noqa: E402
 from fragments import issue_field_names, issue_fields_fragment  # noqa: E402
+
+
+def _load_from(path, name):
+    """Load a COPY of a module from an arbitrary root, for attack trees."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
 from gen_skills import RESOLVERS  # noqa: E402
 
 
@@ -634,10 +644,11 @@ class TestTheFieldListReachesActorsNoBriefCovers:
     def test_team_lead_is_told_to_run_it_before_invoking_the_planner(self):
         text = (KIT_ROOT / "agents" / "team-lead.md").read_text(
             encoding="utf-8")
-        assert "scripts/fragments.py\" --issue-fields" in text, (
+        assert "## Issue Field Schema" in text, (
             "agents/team-lead.md invokes the planner and carries no way to "
             "give it the field list — `{{ISSUE_FIELDS}}` cannot reach a "
-            "hand-written agent file")
+            "hand-written agent file, so the list has to arrive in the prompt "
+            "`/sprint` sends it")
         # BEFORE the first invocation it governs. The first version compared
         # against "**Registry write contract.**", a paragraph that is itself
         # downstream of all six `Invoke **planner**` sites — so the rule sat at
@@ -651,16 +662,93 @@ class TestTheFieldListReachesActorsNoBriefCovers:
         assert len(invocations) >= 6, (
             f"{len(invocations)} planner invocations found, expected at least "
             f"6 — re-point this test if they moved")
-        assert "worktree.sh root" in text, (
-            "team-lead must RESOLVE the kit root: a plugin install copies no "
-            "files into the project, so a bare `python3 scripts/fragments.py` "
-            "exits 2 — and the planner is told to return without writing, so a "
-            "sprint REVIEW phase would author no follow-up issue at all")
-        assert "never let the planner proceed without it" in text, (
-            "team-lead must say what to do when the command fails")
-        assert text.index('fragments.py" --issue-fields') < invocations[0], (
+        # NOT `worktree.sh root`. The previous version of this assertion
+        # pinned that command as the required resolution — and it does not
+        # resolve: in a plugin install `scripts/worktree.sh` is not in the
+        # project (exit 127), and where it exists `root` returns
+        # `git rev-parse --show-toplevel` of the CWD, i.e. the project under
+        # test rather than the kit, so `$ROOT/scripts/fragments.py` exits 2.
+        # The test pinned the broken answer, which is why six rounds of review
+        # left it in place.
+        schema_at = text.index("## Issue Field Schema")
+        assert "exit 127" in text and "exits 2" in text, (
+            "team-lead must say why it does not resolve a path itself, or the "
+            "next editor reintroduces the command")
+        assert "never let the planner invent the list" in text.lower(), (
+            "team-lead must say what to do when the block is absent")
+        assert schema_at < invocations[0], (
             "the field-list rule sits AFTER the first planner invocation it "
             "governs; a reader reaches the invocation first")
+
+        # The producing end: `/sprint` must carry the block AND require it in
+        # the prompt, or team-lead's instruction points at nothing. This is the
+        # receiving-instruction half the planner's own text got wrong — a step
+        # delegated to "the caller" is a no-op until the caller is told.
+        sprint = (KIT_ROOT / "skills" / "sprint" / "SKILL.md").read_text(
+            encoding="utf-8")
+        assert "## Issue Field Schema" in sprint, sprint[:200]
+        for name in issue_field_names():
+            assert f"- {name}:" in sprint, (
+                f"/sprint's schema block omits {name}, so team-lead forwards "
+                f"a partial list")
+        prompt_at = sprint.index("You are the team-lead agent.")
+        tail = sprint[prompt_at:prompt_at + 1800]
+        assert "## Issue Field Schema" in tail, (
+            "/sprint carries the block but does not put it in the prompt it "
+            "sends team-lead")
+
+    #: Harvested, not listed. The first version was ONE hard-coded row, so it
+    #: proved nothing about any other call site: a repo-wide audit found
+    #: `bash scripts/worktree.sh root` and `bash scripts/wt_cleanup.sh
+    #: <branch>` ungranted in `/kickoff` — including the very command an
+    #: earlier draft of this PR added to `agents/team-lead.md`.
+    #:
+    #: The command is captured WITH its arguments. Truncating at the script
+    #: name produced 43 false positives, because a grant is `cmd *` and matches
+    #: a command starting with `cmd ` — a test that over-refuses would block
+    #: legitimate work, which this repo's rule never licenses.
+    _BRIEF_COMMAND_RE = re.compile(
+        r"`((?:bash|python3) (?:\$\{CLAUDE_PLUGIN_ROOT\}/)?"
+        r"scripts/[^`\n]+)`")
+
+    @staticmethod
+    def _grant_line(text: str) -> str:
+        head = text.split("---", 2)[1] if text.startswith("---") else ""
+        for line in head.split("\n"):
+            if line.startswith("allowed-tools:"):
+                return line.split(":", 1)[1]
+        return ""
+
+    @classmethod
+    def _ungranted(cls, text: str) -> list[str]:
+        grant_line = cls._grant_line(text)
+        if re.search(r"\bBash\b(?!\()", grant_line):
+            return []          # a bare `Bash` grant covers everything
+        patterns = re.findall(r"Bash\(([^)]*)\)", grant_line)
+        out = []
+        for command in sorted({m.group(1)
+                               for m in cls._BRIEF_COMMAND_RE.finditer(text)}):
+            if not any(
+                    (pattern.endswith("*")
+                     and (command.startswith(pattern[:-1])
+                          or command.rstrip() == pattern[:-1].rstrip()))
+                    or command == pattern
+                    for pattern in patterns):
+                out.append(command)
+        return out
+
+    def test_no_brief_names_a_command_it_is_not_granted(self):
+        """A denied tool call is neither exit 0 nor exit 2 — it is a third
+        state no brief's fallback covers, so the step silently becomes a no-op
+        that still reports success. Every generated skill, every call site."""
+        gaps = {}
+        for path in sorted(KIT_ROOT.glob("skills/*/SKILL.md")):
+            ungranted = self._ungranted(path.read_text(encoding="utf-8"))
+            if ungranted:
+                gaps[path.parent.name] = ungranted
+        assert not gaps, (
+            f"briefs name commands their `allowed-tools` does not grant: "
+            f"{gaps}")
 
     @pytest.mark.parametrize("skill,command", [
         ("kickoff", "python3 scripts/validate_issues.py "
@@ -687,3 +775,79 @@ class TestTheFieldListReachesActorsNoBriefCovers:
         assert "do not reconstruct the list" in text.lower(), (
             "the planner must refuse rather than invent a list — inventing one "
             "is exactly the drift this change deleted")
+
+
+class TestTheCodeDerivedOracle:
+    """The fence told the harvest where the list ENDS. It did not tell it
+    whether a field had LEFT the list, and the check that was supposed to —
+    a scan from the fence's close to the first `#` — had a window the template's
+    author can shrink to nothing. Measured on the committed PR: closing the
+    fence early and adding `#### Tracking fields` shipped 10 of 16 fields,
+    `gen_skills.py --dry-run` reported all 20 skills fresh, and the full suite
+    was byte-identical to baseline. Four position heuristics and then the fence
+    itself: five defeats at the same spot, because every one of them was a
+    CONTENT predicate over the document whose author is the adversary.
+
+    `consumed_field_names()` is not a predicate over that document. It reads
+    the kit's own `_extract_field(<block>, "<Name>")` call sites, and
+    `templates/issues.md` cannot be edited to make `sprint_queue.py` stop
+    reading `Status`.
+    """
+
+    def test_the_oracle_reads_code_not_the_template(self):
+        consumed = issue_fields_fragment  # import guard
+        assert consumed
+        names = _fragments.consumed_field_names()
+        assert names, "the oracle found no consumers at all"
+        # Every name it returns is really read by a file under `scripts/`.
+        for name in sorted(names):
+            hits = [p.name for p in (KIT_ROOT / "scripts").rglob("*.py")
+                    if f'"{name}"' in p.read_text(encoding="utf-8")
+                    and "_extract_field" in p.read_text(encoding="utf-8")]
+            assert hits, f"{name} is claimed as consumed by nothing"
+
+    @pytest.mark.parametrize("field", [
+        "Status", "Depends-On", "PR", "GH-Issue", "UI", "Spec-Required",
+        "References", "PRD-Ref", "Estimate", "Priority", "Track", "Manual",
+        "Spec",
+    ])
+    def test_dropping_a_consumed_field_from_the_fence_refuses(
+            self, field, tmp_path, monkeypatch):
+        """Each of these is read out of an issue block by the kit's own code.
+        A brief that omits one produces issues missing it, and the reader then
+        consumes a field the author was never told to write."""
+        kit = tmp_path / "kit"
+        (kit / "templates").mkdir(parents=True)
+        (kit / "scripts").mkdir()
+        template = KIT_ROOT / "templates" / "issues.md"
+        body = template.read_text(encoding="utf-8")
+        attacked = "\n".join(line for line in body.split("\n")
+                             if not line.startswith(f"- {field}:"))
+        assert attacked != body, f"{field} is not in the fence to begin with"
+        (kit / "templates" / "issues.md").write_text(attacked, encoding="utf-8")
+        (kit / "scripts" / "fragments.py").write_text(
+            (KIT_ROOT / "scripts" / "fragments.py").read_text(encoding="utf-8"),
+            encoding="utf-8")
+        # A consumer that reads the field, so the oracle has a source.
+        (kit / "scripts" / "fake_consumer.py").write_text(
+            f'x = _extract_field(block, "{field}")\n', encoding="utf-8")
+
+        module = _load_from(kit / "scripts" / "fragments.py", "fr_attacked")
+        with pytest.raises(ValueError) as caught:
+            module.issue_fields_fragment()
+        assert field in str(caught.value), str(caught.value)
+
+    def test_the_boundary_is_measured_not_claimed(self):
+        """A disclosed residual is a CLAIM. This names exactly which template
+        fields the oracle does NOT guarantee, so the gap is reviewable instead
+        of implicit — and it narrows by itself the moment code starts reading
+        one of them through `_extract_field`."""
+        in_fence = set(issue_field_names())
+        consumed = _fragments.consumed_field_names()
+        unguarded = sorted(in_fence - consumed)
+        assert unguarded == ["Branch", "Owner", "Platform"], (
+            f"the set of template fields no code reads has changed to "
+            f"{unguarded}. If a field was ADDED here, the oracle's coverage "
+            f"shrank and the docstring's stated boundary is now wrong. If one "
+            f"was REMOVED, coverage grew — update this list.")
+        assert consumed <= in_fence, sorted(consumed - in_fence)

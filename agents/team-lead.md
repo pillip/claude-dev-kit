@@ -25,26 +25,32 @@ list in your brief". `{{ISSUE_FIELDS}}` reaches the four SKILL briefs, but
 `agents/*.md` are hand-written — `gen_skills.py` globs `skills/*/SKILL.md.tmpl`
 only — so on YOUR six planner call sites that instruction would point at an
 input that does not exist, and sprint-mode follow-ups would come back with
-fewer fields than before the fix. Before each invocation run:
+fewer fields than before the fix.
 
-```
-ROOT="$(bash scripts/worktree.sh root)" && python3 "$ROOT/scripts/fragments.py" --issue-fields
-```
+**The list arrives in your own prompt.** `/sprint` carries an
+`## Issue Field Schema` block — generated from `templates/issues.md` at
+skill-build time — and step 4d requires it in the prompt it sends you. Copy
+that block verbatim into every planner invocation. Do not retype it from
+memory: retyping it is the drift this replaced.
 
-and paste its output into the prompt verbatim. You hold `Bash`; the planner
-does not. Do not retype the list from memory — retyping it is the drift this
-replaced.
+**Do not try to resolve a path to it.** An earlier version of this file told
+you to run `ROOT="$(bash scripts/worktree.sh root)" && python3
+"$ROOT/scripts/fragments.py" --issue-fields`. Both halves are wrong outside
+the kit's own repository: in a plugin install `scripts/worktree.sh` is not in
+the project at all (**exit 127**), and where it does exist `root` returns
+`git rev-parse --show-toplevel` of the CWD — the project under test, not the
+kit — so `$ROOT/scripts/fragments.py` **exits 2** with `can't open file`. It
+resolved correctly only in the one layout where the bare relative path already
+worked.
 
-**Resolve the root, do not assume `scripts/` is in the project.** A plugin
-install copies nothing into the project (`README.md`: "no files are copied into
-your project"), so a bare `python3 scripts/fragments.py` exits 2 with
-`can't open file` — and `agents/planner.md` tells the planner to STOP when its
-caller passes no list. In that layout a `/sprint` REVIEW phase that found a
-Critical would author no follow-up issue at all, where the drifted copy this
-change deleted at least authored thirteen fields. The `$ROOT` form is the one
-this file already uses for `registry_edit.sh`. **If the command fails for any
-reason, say so and pass the list from `templates/issues.md` if the project has
-one — never let the planner proceed without it, and never let it invent one.**
+**If your prompt carries no `## Issue Field Schema` block**: say so in your
+response, name it as the missing input, and do not invoke the planner for
+issue authoring. Then report to `/sprint` and stop that phase's authoring
+step — you cannot re-invoke yourself, and the planner returns without writing
+an issue when it has no list, so a silent no-op is worse than the drift this
+replaced. Never let the planner invent the list, and never substitute the
+kit's issue template: its path is relative to the project under test and a
+plugin install puts no `templates/` directory there (ISSUE-148).
 
 ## Phase Execution
 

@@ -768,6 +768,54 @@ _FENCE_OPEN_RE = re.compile(
     re.M)
 
 
+#: `_extract_field(<block>, "<Name>")` is the one seam through which the kit's
+#: own code reads a field out of an issue block. Harvesting it gives a list of
+#: field names derived from CODE — not from `templates/issues.md` — and that is
+#: the point: every position heuristic and then the fence itself was defeated by
+#: a one-line edit to the template, because each was a CONTENT predicate over
+#: the very document whose author is the adversary. An oracle the template's
+#: author does not edit cannot be moved by editing the template.
+_CONSUMED_FIELD_RE = re.compile(
+    r"""_extract_field\([^,()]+,\s*["'](?P<name>[A-Za-z][A-Za-z0-9-]*)["']""")
+
+#: Where that code lives. `hooks/` is included because a hook reads an issue
+#: block too, and a field only a hook consumes is just as load-bearing.
+_CONSUMER_DIRS = ("scripts", "hooks")
+
+
+def consumed_field_names() -> set[str]:
+    """Field names the kit's own code reads out of an issue block.
+
+    Independent of `templates/issues.md` by construction. Measured at the time
+    of writing: 13 of the template's 16 fields are read through
+    `_extract_field` (`Platform`, `Owner` and `Branch` are not), across
+    `validate_issues.py`, `verify_checkpoint.py`, `sprint_queue.py`,
+    `spec_gate.py` and `reference_paths.py`.
+    """
+    root = Path(__file__).resolve().parents[1]
+    names: set[str] = set()
+    for directory in _CONSUMER_DIRS:
+        base = root / directory
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            if not path.is_file() or path.name == Path(__file__).name:
+                continue
+            try:
+                source = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                # A binary or unreadable consumer cannot be scanned. It is
+                # skipped rather than guessed at — and because the check this
+                # feeds only ever ADDS required names, a skipped file can
+                # weaken the guard but never make it refuse a correct
+                # template. That direction is deliberate: this control may not
+                # block legitimate work.
+                continue
+            names.update(match["name"] for match in
+                         _CONSUMED_FIELD_RE.finditer(source))
+    return names
+
+
 def _field_names(lines: list[str]) -> list[str]:
     """The `Name` of each `- Name: value` line, in order."""
     return [_FIELD_LINE_RE.match(line)["name"] for line in lines]
@@ -794,9 +842,6 @@ def _main(argv: list[str]) -> int:
     """
     if len(argv) == 2 and argv[1] == "--issue-fields":
         print(issue_fields_fragment())
-        return 0
-    if len(argv) == 2 and argv[1] == "--issue-field-names":
-        print(" ".join(issue_field_names()))
         return 0
     print("Usage: fragments.py --issue-fields", file=sys.stderr)
     return 2
@@ -854,9 +899,15 @@ def issue_fields_fragment(_skill_name: str = "") -> str:
     # `#### Tracking fields` heading between them looks like — let the harvest
     # read the first and ship 10 of 16, the same shipping defect as every
     # position heuristic before it.
-    if len(_FENCE_OPEN_RE.findall(text)) > 1:
+    # Counted over `body`, the same window the search uses. Counting over the
+    # whole file meant a commented-out example fence, or one in a section ABOVE
+    # `## Issue Detail`, refused with "a second block is a second half of the
+    # list" — factually wrong in both cases, and it blocks a template that
+    # documents its own schema. Unrelated content elsewhere must not flip
+    # harvest into refusal.
+    if len(_FENCE_OPEN_RE.findall(body)) > 1:
         raise ValueError(
-            f"{template}: {len(_FENCE_OPEN_RE.findall(text))} "
+            f"{template}: {len(_FENCE_OPEN_RE.findall(body))} "
             f"```{_FENCE_INFO} fences. There must be exactly one, because the "
             f"harvest reads a block and a second block is a second half of the "
             f"list that no brief will carry."
@@ -891,6 +942,20 @@ def issue_fields_fragment(_skill_name: str = "") -> str:
             )
         fields.append(line)
 
+    # Nothing field-shaped ABOVE the fence either. Between the detail heading
+    # and the opening fence there is only an HTML comment, so this window has
+    # no legitimate field-shaped content — and without the check, inserting
+    # `- Rollout: canary | full` immediately above the fence shipped a 16-field
+    # list with `Rollout` nowhere in it: `grep -rl Rollout skills/` found
+    # nothing and `--dry-run` reported all 20 skills fresh. The symmetric edit
+    # BELOW the close was already caught; only this half was open.
+    for line in body[:opening.start()].split("\n"):
+        if _FIELD_LINE_RE.match(line):
+            raise ValueError(
+                f"{template}: {line!r} sits ABOVE the ```{_FENCE_INFO} fence, "
+                f"so no brief will carry it. Move it inside."
+            )
+
     # Nothing field-shaped between the fence and the first sub-heading. A
     # `- Forgotten: x` there is a field the author wrote and no brief carries;
     # the window is unambiguous because the fence's close is.
@@ -909,11 +974,38 @@ def issue_fields_fragment(_skill_name: str = "") -> str:
             f"yielded {len(fields)} field line(s); the field list a brief "
             f"carries cannot be built from it"
         )
-    # `issue_field_names` is THE name reader, so there is one. Two commits
-    # claimed this function had a production caller while the duplicate check
-    # below built its own list inline — dead production code, which this repo
-    # forbids, and a claim its own tests could not see.
+    # `_field_names` is THE name reader; `issue_field_names` is its public
+    # wrapper, used by the test suite and by nothing else in production — and
+    # that is now simply stated rather than dressed up. Two commits claimed it
+    # had a production caller: the first while the duplicate check built its
+    # own list inline, the second by adding an `--issue-field-names` CLI flag
+    # that no skill, agent, hook, workflow or script ever invoked and the
+    # usage string never mentioned. Manufacturing a caller is not giving a
+    # function one, so the flag is gone.
     names = _field_names(fields)
+    # Every field the kit's code actually READS must be in the fence. This is
+    # the check that closes the class: `templates/issues.md` can be edited to
+    # close the fence early and move six fields under a `#### Tracking fields`
+    # heading — measured, the harvest shipped 10 of 16 silently, `--dry-run`
+    # reported "fresh", and the full suite stayed byte-identical — but it
+    # cannot be edited to make `sprint_queue.py` stop reading `Status`.
+    #
+    # One direction only. A field NO code reads (`Platform`, `Owner`, `Branch`
+    # today) is not required here, so adding a documentation-only field never
+    # refuses; and an unreadable consumer is skipped rather than assumed. The
+    # boundary is therefore STATED: this guarantees that every CONSUMED field
+    # reaches the brief, not that every field in the template does.
+    dropped = sorted(consumed_field_names() - set(names))
+    if dropped:
+        raise ValueError(
+            f"{template}: the ```{_FENCE_INFO} fence does not list "
+            f"{dropped}, and the kit's own code reads "
+            f"{'them' if len(dropped) > 1 else 'it'} out of an issue block via "
+            f"`_extract_field`. A brief that omits a consumed field produces "
+            f"issues missing it, and `sprint_queue`/`validate_issues` then "
+            f"read a field the author was never told to write. Move "
+            f"{'them' if len(dropped) > 1 else 'it'} back inside the fence."
+        )
     folded = [n.lower() for n in names]
     duplicates = sorted({n for n in names if folded.count(n.lower()) > 1})
     if duplicates:
