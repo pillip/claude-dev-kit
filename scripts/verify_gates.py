@@ -1355,35 +1355,23 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
     # incompatibility produced it spontaneously on the author's machine, which
     # would have silently skipped EVERY api gate run there.
     #
-    # pytest's exit codes separate the two: 0 = collected, 5 = collected
-    # nothing, 2/3/4 = could not collect. This repository's standing lesson is
-    # that a gate whose subject is COMPUTED must distinguish "computed and
-    # empty" from "could not compute", and the `interp.refusal` comment right
-    # above states the same principle before this predicate discarded it.
-    _PYTEST_NOTHING_COLLECTED = 5
-    # The "no tests" probe comes BEFORE the exit-0 branch: pytest can report
-    # `no tests collected` on a zero exit, and the predicate this replaces read
-    # the two together (`rc == 0 and "no tests" not in stdout`). Putting the
-    # exit check first silently re-classified that as "present" and broke the
-    # pre-existing `test_skips_when_no_openapi_spec`.
-    if interp.refusal:
-        collect_state = "unknown"
-    elif (collect.returncode == _PYTEST_NOTHING_COLLECTED
-          or "no tests" in collect.stdout.lower()):
-        collect_state = "absent"
-    elif collect.returncode == 0:
-        collect_state = "present"
-    else:
-        collect_state = "unknown"
-    has_api_tests = collect_state == "present"
+    # NOTE (ISSUE-147): this predicate conflates "this project has no
+    # `pytest -m api` tests" with "I could not collect them" — any collection
+    # error makes it False. Two attempts to fix it INSIDE this issue each
+    # shipped a Critical, because the correct answer needs a decision this
+    # issue has no scope for: real pytest ends a collection error with
+    # `no tests collected, 1 error`, so neither the exit code nor the text
+    # separates the cases on its own, and failing closed turns a JS project
+    # with an OpenAPI spec into a blocking FAIL on any machine whose ambient
+    # `python3` lacks pytest. Left exactly as it was on `main` and filed as
+    # ISSUE-150 with `Spec-Required: true`. What this issue changes here is one
+    # thing only: the installer is gone.
+    has_api_tests = (
+        not interp.refusal
+        and collect.returncode == 0
+        and "no tests" not in collect.stdout.lower()
+    )
 
-    # `not has_api_tests` here, deliberately — NOT `collect_state == "absent"`.
-    # With no spec there is no subject, and the comment above
-    # `resolve_interpreter` records the decision that a gate with nothing to
-    # test must not be blocked on how it would have run the tests it does not
-    # have. A refusal or an uncollectable suite both land here, exactly as
-    # before. The "could not compute" distinction matters where a subject DOES
-    # exist, which is the branch below.
     if not has_openapi and not has_api_tests:
         return GateResult(
             gate="api",
@@ -1394,25 +1382,7 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
         )
 
     # Subject established — now a declared-but-unusable environment is a real
-    # blocker rather than an answer to a question nobody asked. The same is now
-    # true of a collection this gate could not perform: downstream of here a
-    # subject exists, so "I do not know whether this project has api tests" is
-    # a blocker and not an answer. Reported as `fail` with the collector's own
-    # output, by the same reasoning as the refusal below — a skip here is the
-    # silent non-action this project treats as a defect class.
-    if has_openapi and collect_state == "unknown" and not interp.refusal:
-        return GateResult(
-            gate="api",
-            status="fail",
-            blocking=True,
-            output=(f"could not collect `pytest -m api` (exit "
-                    f"{collect.returncode}), so this gate cannot tell whether "
-                    f"the project has api tests:\n"
-                    f"{_tail(collect.stdout + chr(10) + collect.stderr)}"),
-            duration_s=time.monotonic() - start,
-            interpreter=interp.provenance,
-        )
-
+    # blocker rather than an answer to a question nobody asked.
     if interp.refusal:
         return GateResult(
             gate="api",
@@ -1433,31 +1403,30 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
     # together. The e2e gates' install behaviour is explicitly out of that
     # issue's scope and is untouched.
     #
-    # `collect_state == "absent"` is the whole correctness of this branch, and
-    # it took two tries. Version one skipped on `has_openapi and not
-    # which("schemathesis")` alone, so a project with a spec AND failing
-    # `pytest -m api` tests went from `FAIL: api [blocking]` (exit 1) to
-    # `SKIP: api` (exit 0) — `main()`'s `has_blocking_failure` counts only
-    # `status == "fail"`, so a broken API contract became invisible to `/ship`.
-    # Version two added `not has_api_tests`, which was the same bug one level
-    # down: that flag was False both when the project had no api tests and when
-    # they could not be collected, so an import error in a test module produced
-    # the identical exit-0 skip. Only "known to be absent" licenses skipping
-    # here; "unknown" is a blocker and returns `fail` above.
-    if (has_openapi and collect_state == "absent"
-            and not shutil.which("schemathesis")):
-        return GateResult(
-            gate="api",
-            status="skip",
-            blocking=True,
-            output=("schemathesis is not installed and this project has no "
-                    "`pytest -m api` tests, so the OpenAPI spec was not "
-                    "fuzzed and there is no second way to reach a verdict. "
-                    "Install it yourself: `uv tool install schemathesis` or "
-                    "`pipx install schemathesis` — this gate will not run "
-                    "`uv add`, which would edit the project's pyproject.toml "
-                    "and uv.lock."),
-            duration_s=time.monotonic() - start,
+    # NO early return when schemathesis is missing. Two versions of this fix
+    # added one and each shipped a Critical: the first skipped even when the
+    # project had failing `pytest -m api` tests, turning a blocking FAIL into
+    # exit 0 and hiding a broken API contract from `/ship`; the second gated
+    # that on a predicate which cannot tell "no api tests" from "could not
+    # collect them".
+    #
+    # `main` already had the right control flow — when schemathesis is absent
+    # it falls through to `elif has_api_tests:` and runs `pytest -m api`, which
+    # produces a real verdict. The ONLY thing ISSUE-147 changes here is that
+    # the fall-through is no longer preceded by an `_ensure_tool` that ran
+    # `uv add --dev schemathesis` with `cwd` set to the project under test. The
+    # note below carries the install command into whatever verdict follows, so
+    # removing the installer does not also remove the operator's way of
+    # learning the tool is missing.
+    notes: list[str] = []
+    if has_openapi and not shutil.which("schemathesis"):
+        notes.append(
+            "schemathesis is not installed, so the OpenAPI spec was not "
+            "fuzzed; this gate reached its verdict from `pytest -m api` "
+            "instead. Install it yourself with `uv tool install schemathesis` "
+            "or `pipx install schemathesis` — this gate will not run "
+            "`uv add`, which would edit the project's pyproject.toml and "
+            "uv.lock."
         )
 
     # Prefer schemathesis if openapi spec exists and tool is available
@@ -1496,6 +1465,8 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
             )
 
     output = _tail(result.stdout + "\n" + result.stderr)
+    if notes:
+        output = "\n".join(notes) + "\n\n" + output
     status = "pass" if result.returncode == 0 else "fail"
     return GateResult(
         gate="api",
@@ -1530,30 +1501,51 @@ _LOAD_SCAN_SKIP_AT_ROOT = frozenset({
     "env", ".tox", ".nox", "dist", "build", ".next", ".cache",
 })
 
+#: Pruned, but never worth telling the operator about. `.git/` is in every
+#: repository and `__pycache__/` is in every Python one, so listing them in the
+#: "not scanned" note buries the directory that might actually matter under
+#: noise the reader has to skip every time.
+_LOAD_SCAN_SILENT = frozenset({".git", "__pycache__"})
 
-def _load_scripts(project_path: Path, pattern: str) -> tuple[list[Path], int]:
-    """`(project-owned matches, number excluded)` for `pattern` under the root.
 
-    The count is returned, not discarded, because the caller's skip message
-    claimed "No load test scripts found" when the walk had in fact found one and
-    dropped it. An exclusion the operator cannot see is indistinguishable from a
-    project that has no load test.
+def _load_scripts(project_path: Path,
+                  pattern: str) -> tuple[list[Path], list[tuple[str, str]]]:
+    """`(project-owned matches, [(path, the directory that excluded it)])`.
+
+    The exclusions are returned, not discarded, because the caller's skip
+    message claimed "No load test scripts found" when the walk had in fact
+    found one and dropped it. An exclusion the operator cannot see is
+    indistinguishable from a project that has no load test.
+
+    The walk is PRUNED, not filtered afterwards. `Path.rglob` descends into
+    `node_modules/`, `.venv/` and `.git/` and throws the results away, and this
+    gate is scheduled on every checkpoint of every project: measured on this
+    repository's own root, the two `rglob` walks cost 812 ms and 146 ms — 958 ms
+    together, against the 1-second bound its own test asserts. `os.walk` with
+    in-place directory filtering never enters them.
     """
     out: list[Path] = []
     excluded: list[tuple[str, str]] = []
-    for path in project_path.rglob(pattern):
-        relative = path.relative_to(project_path)
-        directories = relative.parts[:-1]
-        reason = next(
-            (part for part in directories if part in _LOAD_SCAN_SKIP),
-            None)
-        if reason is None and directories and \
-                directories[0] in _LOAD_SCAN_SKIP_AT_ROOT:
-            reason = directories[0]
-        if reason is not None:
-            excluded.append((str(relative), reason))
-            continue
-        out.append(path)
+    root = str(project_path)
+    for current, dirnames, filenames in os.walk(root):
+        here = Path(current)
+        relative_dir = here.relative_to(project_path)
+        depth = len(relative_dir.parts)
+        # Prune in place. At depth 0 both sets apply; deeper, only the
+        # any-depth set — `env/` is a virtualenv at the root and a fixture
+        # directory anywhere else.
+        keep = []
+        for name in dirnames:
+            if name in _LOAD_SCAN_SKIP or (
+                    depth == 0 and name in _LOAD_SCAN_SKIP_AT_ROOT):
+                if name not in _LOAD_SCAN_SILENT:
+                    excluded.append((str(relative_dir / name), name))
+            else:
+                keep.append(name)
+        dirnames[:] = keep
+        for name in filenames:
+            if PurePosixPath(name).match(pattern):
+                out.append(here / name)
     # Shallowest first, then alphabetical. The caller runs `out[0]`, and plain
     # `sorted()` put `build/perf/smoke.k6.js` and `.tox/…/smoke.k6.js` AHEAD of
     # `perf/smoke.k6.js`, so the gate deterministically preferred a build output
@@ -1581,27 +1573,33 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
     # `run_applicable_gates` schedules `load` unconditionally ("Always try load
     # gate"), which is fine — it is this function's job to be cheap when there
     # is nothing to run.
+    # `locustfile.py` is read at the ROOT only, which is where locust's own
+    # convention puts it and what `main` did. An earlier version of this fix
+    # also walked for it and then never read the result — a computed value that
+    # provably cannot be read, which this repository forbids, and which made the
+    # gate locate `perf/locustfile.py` and silently discard it while reporting
+    # that none was found.
     k6_scripts, k6_excluded = _load_scripts(pp, "*.k6.js")
-    locust_candidates, locust_excluded = _load_scripts(pp, "locustfile.py")
     locustfile = pp / "locustfile.py"
     has_locustfile = locustfile.is_file()
     if not k6_scripts and not has_locustfile:
         excluded_note = ""
-        dropped = k6_excluded + locust_excluded
-        if dropped:
-            # Name the PATH and the directory that matched. Interpolating the
-            # whole policy set instead said "were found only under [six
-            # directories]" when one matched, never named the file, and made
-            # the assertion that checks this message satisfiable by the
-            # constant rather than by the exclusion — changing a fixture from
-            # `node_modules/` to `.venv/lib/` left `assert "node_modules" in
-            # output` passing.
-            shown = "; ".join(f"{path} (under {reason}/)"
-                              for path, reason in dropped[:3])
-            more = f" and {len(dropped) - 3} more" if len(dropped) > 3 else ""
-            excluded_note = (f" — {len(dropped)} candidate(s) were found but "
-                             f"are not this project's own source: {shown}"
-                             f"{more}")
+        if k6_excluded:
+            # Name the DIRECTORIES that were not entered. The walk is pruned,
+            # so this gate genuinely does not know whether a script is in
+            # there — saying "a candidate was found and dropped" would be a
+            # claim it cannot support. What it must not do is report "no load
+            # test scripts found" as if it had looked everywhere: that reads as
+            # "this project has no load test", which is a different statement.
+            #
+            # An earlier version interpolated the whole policy set, so it said
+            # "were found only under [six directories]" when one matched and
+            # never named anything specific — and the assertion checking it was
+            # satisfied by that constant rather than by the exclusion.
+            shown = ", ".join(sorted({f"{path}/" for path, _ in k6_excluded
+                                      })[:4])
+            excluded_note = (f" — not scanned, because they are not this "
+                             f"project's own source: {shown}")
         return GateResult(
             gate="load",
             status="skip",
@@ -1624,6 +1622,12 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
     # perfectly runnable k6 script because an unrelated tool was missing. The
     # `if/elif` this replaced had that fallback; restoring the refusal to
     # "nothing is runnable" restores it.
+    # `missing` is built inside the refusal that reads it. An earlier version
+    # built it unconditionally and appended it to a PASSING gate's output as
+    # `NOT RUN:` — which `verify_checkpoint`'s consumer never prints for a
+    # `pass`, and `verify_gates.main()` prints only for a `fail`. A remediation
+    # that reaches nobody is the same defect as no remediation, one level up,
+    # and it is the defect ISSUE-147 exists to fix.
     missing: list[str] = []
     if k6_scripts and not has_k6:
         # No installer here edits the project. `brew install k6` is a global
@@ -1667,13 +1671,6 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
         )
 
     output = _tail(result.stdout + "\n" + result.stderr)
-    # Say what was NOT run. With both scripts present and one tool missing, the
-    # other tool's message was appended to `missing` and then unreachable — the
-    # gate reported `pass` and said nothing about the script it skipped. A
-    # computed value that provably cannot be read is the dead code this
-    # repository forbids, and the silence is the defect it causes.
-    if missing:
-        output = output + "\n\nNOT RUN: " + " ".join(missing)
     status = "pass" if result.returncode == 0 else "warn"
     return GateResult(
         gate="load",

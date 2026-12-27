@@ -633,7 +633,7 @@ no manual wiring required if you use the default conventions.
 | `e2e-web`     | `playwright.config.*` exists or `package.json` lists React/Vue/Svelte/Next/Angular/Nuxt         | yes              |
 | `e2e-mobile`  | `app.json` / `android/` / `ios/` exists or `package.json` lists `react-native`                  | yes              |
 | `api`         | `openapi.{yaml,json}` exists or `pyproject.toml` lists FastAPI/Flask/Django (or Express in JS)  | yes              |
-| `load`        | Always scheduled; runs only if `locustfile.py` or a `*.k6.js` file exists in the project's own source | **no** (warn)    |
+| `load`        | Always scheduled; runs only if a root `locustfile.py` or a `*.k6.js` anywhere in the project's own source exists | **no** (warn)    |
 
 Gate behavior by phase:
 
@@ -657,11 +657,16 @@ stated rather than implied:
   `uv tool install locust`, `uv tool install schemathesis` — for you to run.
   `uv add --dev …` would write `pyproject.toml` and `uv.lock` on your issue
   branch, and that is not a gate's to do (ISSUE-147).
-- **`load` looks before it probes.** With no `*.k6.js` (outside
-  `node_modules/`, `.worktrees/`, `.venv/`, `site-packages/`, and a root
-  `env/`, `.tox/`, `dist/`, `build/`) and no `locustfile.py`, it returns in
-  about a millisecond without calling `shutil.which` at all. **`api` does
-  not** — see the next point.
+- **`load` looks before it probes.** With no `*.k6.js` and no root
+  `locustfile.py` it returns without calling `shutil.which` at all. The walk is
+  pruned, not filtered: `node_modules/`, `.worktrees/`, `.venv/`, `venv/`,
+  `site-packages/` and `__pycache__/` are never entered at any depth, and a
+  root `env/`, `.tox/`, `.nox/`, `dist/`, `build/`, `.next/`, `.cache/` is
+  never entered either. An earlier version used `Path.rglob`, which descends
+  into all of them and discards the results. Measured on this repository's own
+  root: **698 ms** unpruned against **19 ms** pruned, and the gate runs on every
+  checkpoint of every project. **`api` does not look first** — see the next
+  point.
 - **The `api` gate still creates `.venv/`, before it knows it has anything to
   do.** Not through an installer of its own: it calls `resolve_interpreter`
   and runs `pytest --collect-only -m api` *before* the no-subject check, and

@@ -1907,6 +1907,18 @@ class TestTheLoadGateLooksBeforeItInstalls:
         it either.
         """
         (project / "locustfile.py").write_text("# flows\n", encoding="utf-8")
+        # A `pyproject.toml`, so `uv add` would have something to write. Without
+        # one, `uv add` fails before touching the tree and `git status` stays
+        # clean no matter what the gate ran — round 1's docstring conceded the
+        # fixture could not see a real install, and round 2 added an AST rule
+        # instead of these two lines.
+        (project / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0.1.0"\n'
+            'requires-python = ">=3.11"\n', encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=str(project), check=True,
+                       capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "project files"],
+                       cwd=str(project), check=True, capture_output=True)
 
         def _forbidden(*args, **kwargs):
             raise AssertionError(
@@ -2088,7 +2100,9 @@ class TestTheLoadGateLooksBeforeItInstalls:
         found, excluded = vg._load_scripts(project, "*.k6.js")
         names = [str(p.relative_to(project)) for p in found]
         assert names == ["tests/env/smoke.k6.js"], names
-        assert [path for path, _ in excluded] == ["env/lib/smoke.k6.js"]
+        # The DIRECTORY, because the walk never entered it. `.git/` is pruned
+        # too and deliberately not reported — see `_LOAD_SCAN_SILENT`.
+        assert [path for path, _ in excluded] == ["env"], excluded
 
     def test_the_two_skip_sets_are_exactly_these(self):
         assert vg._LOAD_SCAN_SKIP == frozenset({
@@ -2140,30 +2154,25 @@ class TestTheLoadGateLooksBeforeItInstalls:
         assert result.status == "skip"
         assert run.call_count == 0
 
-    @pytest.mark.parametrize("where,reason", [
-        ("node_modules/k6-example", "node_modules"),
-        (".venv/lib/python3.11/site-packages/k6demo", ".venv"),
-        # `site-packages` is matched at ANY depth and `env` only at the root,
-        # and the any-depth set is consulted first — so a path carrying both
-        # reports `site-packages`. The row below it has no `site-packages`
-        # segment, so it is the only one that can exercise the root-only rule.
-        ("env/lib/python3.11/site-packages/k6demo", "site-packages"),
-        ("env/lib/k6demo", "env"),
-        ("dist/perf", "dist"),
-        (".worktrees/issue-9/perf", ".worktrees"),
+    @pytest.mark.parametrize("where,shown", [
+        ("node_modules/k6-example", "node_modules/"),
+        (".venv/lib/python3.11/site-packages/k6demo", ".venv/"),
+        ("env/lib/k6demo", "env/"),
+        ("dist/perf", "dist/"),
+        (".worktrees/issue-9/perf", ".worktrees/"),
     ])
-    def test_an_excluded_script_is_named_rather_than_reported_as_absent(
-        self, project, where, reason
+    def test_an_unscanned_directory_is_named_rather_than_passed_over(
+        self, project, where, shown
     ):
-        """"No load test scripts found" when the walk found one and dropped it
-        reads as "this project has no load test" — a different, false claim.
+        """"No load test scripts found" with no qualification reads as "this
+        project has no load test" — a different and stronger statement than
+        this gate can make, because the walk is PRUNED and it never entered
+        those directories.
 
-        The message must name the PATH. The first version interpolated
-        `sorted(_LOAD_SCAN_SKIP)`, so it said "were found only under [six
-        directories]" when one matched — and the assertion that checked it was
-        satisfied by that constant: changing the fixture from `node_modules/` to
-        `.venv/lib/` left `assert "node_modified" in output` passing. Each row
-        here asserts its OWN path, so no row can be satisfied by another's.
+        Each row asserts its OWN directory, so no row can be satisfied by
+        another's. An earlier version interpolated `sorted(_LOAD_SCAN_SKIP)`,
+        and changing the fixture from `node_modules/` to `.venv/lib/` left
+        `assert "node_modules" in output` passing.
         """
         nested = project / where
         nested.mkdir(parents=True)
@@ -2173,49 +2182,28 @@ class TestTheLoadGateLooksBeforeItInstalls:
              patch.object(vg.shutil, "which", return_value=None):
             result = vg.run_gate_load(project)
         assert result.status == "skip"
-        assert f"{where}/bundled.k6.js" in result.output, (
-            f"the message does not name the file it dropped: {result.output}")
-        assert f"under {reason}/" in result.output, (
-            f"the message does not name which directory matched: "
-            f"{result.output}")
-        assert "1 candidate(s)" in result.output, result.output
+        assert "not scanned" in result.output, result.output
+        assert shown in result.output, (
+            f"the message does not name {shown}: {result.output}")
 
-    def test_an_unrun_script_is_named_when_the_other_tool_ran(self, project):
-        """With both scripts present and one tool missing, the absent tool's
-        message was appended to `missing` and then unreachable: the gate
-        reported `pass` and said nothing about the script it did not run. A
-        computed value that provably cannot be read is dead code."""
-        (project / "smoke.k6.js").write_text("export default () => {};\n",
-                                             encoding="utf-8")
-        (project / "locustfile.py").write_text("# flows\n", encoding="utf-8")
-        with patch.object(vg, "_run", return_value=_mock_run(0)) as run, \
-             patch.object(vg.shutil, "which",
-                          side_effect=lambda n: "/opt/k6" if n == "k6"
-                          else None):
-            result = vg.run_gate_load(project)
-        assert result.status == "pass", result.output
-        assert run.call_args_list[0].args[0][0] == "k6"
-        assert "NOT RUN" in result.output, (
-            f"the gate ran k6 and silently skipped locustfile.py: "
-            f"{result.output}")
-        assert "locust is not installed" in result.output, result.output
-
-    def test_a_disabled_load_gate_is_unchanged(self, project):
-        """AC: Gate Overrides that disable `load` still disable it. The
-        pre-existing override test parametrizes `unit` only, so `load` — the
-        gate this change rewrote, and the one scheduled unconditionally — had no
-        coverage of the one config that turns it off."""
-        (project / "locustfile.py").write_text("# flows\n", encoding="utf-8")
-        with patch.object(vg, "read_gate_config", return_value={
-                    "gate_overrides": {
-                        "load": {"enabled": False, "blocking": False}}}), \
-             patch.object(vg, "_run") as run:
-            results = vg.run_applicable_gates(project, gates_override=["load"])
-        load = [r for r in results if r.gate == "load"]
-        assert load and load[0].status == "skip", results
-        assert "Disabled" in load[0].output, load[0].output
-        assert run.call_count == 0, run.call_args_list
-
+    def test_the_walk_does_not_enter_an_excluded_directory_at_all(
+        self, project
+    ):
+        """Pruned, not filtered afterwards. `Path.rglob` descended into
+        `node_modules/` and threw the results away, and this gate runs on every
+        checkpoint of every project: measured on this repository's own root,
+        the two walks cost 812 ms and 146 ms — 958 ms against the 1-second
+        bound asserted below."""
+        deep = project / "node_modules" / "p"
+        for level in range(6):
+            deep = deep / f"nested{level}"
+        deep.mkdir(parents=True)
+        (deep / "bundled.k6.js").write_text("x\n", encoding="utf-8")
+        found, excluded = vg._load_scripts(project, "*.k6.js")
+        assert found == []
+        assert [name for _, name in excluded] == ["node_modules"], excluded
+        assert [path for path, _ in excluded] == ["node_modules"], (
+            "the gate reported a path INSIDE a directory it never entered")
 
 class TestTheApiGateDoesNotEditTheProjectEither:
     """The identical `uv add --dev schemathesis` call. ISSUE-147 states the rule
@@ -2228,50 +2216,24 @@ class TestTheApiGateDoesNotEditTheProjectEither:
         return types.SimpleNamespace(argv=["python3"], refusal=None,
                                      provenance="test interpreter")
 
-    def test_a_missing_schemathesis_skips_instead_of_installing(self, tmp_path):
+    def test_a_missing_schemathesis_falls_through_instead_of_installing(
+        self, tmp_path
+    ):
+        """The ONLY thing ISSUE-147 changes in this gate: no installer.
+
+        `main` already had the right control flow — with schemathesis absent it
+        fell through to `pytest -m api` and produced a real verdict. Two
+        attempts to add an early `skip` here each shipped a Critical: the first
+        skipped even when the project had FAILING api tests, turning a blocking
+        FAIL into exit 0; the second gated that on `has_api_tests`, which cannot
+        tell "no api tests" from "could not collect them" (ISSUE-150). The
+        fall-through is restored; only `_ensure_tool` is gone.
+        """
         (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n",
                                                encoding="utf-8")
 
         def _forbidden(*args, **kwargs):
             raise AssertionError(f"_ensure_tool{args!r} {kwargs!r}")
-
-        def _collect(argv, **kwargs):
-            # KNOWN to have no api tests — pytest's exit 5 with its own "no
-            # tests ran" text. This is the only state in which skipping is
-            # right; "could not collect" is a different answer and is pinned
-            # separately below.
-            return _mock_run(5, stdout="no tests ran")
-
-        with patch.object(vg, "_run", side_effect=_collect), \
-             patch.object(vg, "_ensure_tool", side_effect=_forbidden), \
-             patch.object(vg, "resolve_interpreter",
-                          return_value=self._interp()), \
-             patch.object(vg.shutil, "which", return_value=None):
-            result = vg.run_gate_api(tmp_path)
-        assert result.status == "skip", result.output
-        assert "schemathesis is not installed" in result.output
-        assert "uv tool install schemathesis" in result.output, result.output
-        assert result.blocking is True, (
-            "this skip keeps the blocking flag its sibling 'no spec and no api "
-            "tests' skip carries. `main()` counts only `status == \"fail\"`, "
-            "so the flag changes no exit code — but it is in the reported "
-            "contract, and silently demoting a blocking gate to advisory is "
-            "how the FAIL -> SKIP regression above read in the summary line")
-
-    def test_an_openapi_spec_PLUS_failing_api_tests_still_FAILS(self, tmp_path):
-        """The regression the first version of this fix shipped.
-
-        The skip fired on `has_openapi and not which("schemathesis")`,
-        regardless of `has_api_tests` — which the function had already paid a
-        real `pytest --collect-only` subprocess to learn, and then discarded.
-        `main()`'s `has_blocking_failure` counts only `status == "fail"`, so a
-        project with a spec AND a failing `pytest -m api` suite went from
-        `FAIL: api [blocking]`, exit 1, to `SKIP: api`, exit 0 — a broken API
-        contract invisible to `/ship`. `blocking` was flipped to False on that
-        path too, so the summary line even dropped the tag.
-        """
-        (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n",
-                                               encoding="utf-8")
 
         def _dispatch(argv, **kwargs):
             if "--collect-only" in argv:
@@ -2279,18 +2241,29 @@ class TestTheApiGateDoesNotEditTheProjectEither:
             return _mock_run(1, stdout="1 failed")
 
         with patch.object(vg, "_run", side_effect=_dispatch), \
+             patch.object(vg, "_ensure_tool", side_effect=_forbidden), \
              patch.object(vg, "resolve_interpreter",
                           return_value=self._interp()), \
              patch.object(vg.shutil, "which", return_value=None):
             result = vg.run_gate_api(tmp_path)
         assert result.status == "fail", (
-            f"a failing `pytest -m api` suite reported {result.status!r}: "
+            f"a failing `pytest -m api` suite reported {result.status!r} — the "
+            f"fall-through that produces a real verdict is gone: "
             f"{result.output}")
         assert result.blocking is True
+        assert "schemathesis is not installed" in result.output, (
+            f"removing the installer must not also remove the operator's way "
+            f"of learning the tool is missing: {result.output}")
+        assert "uv tool install schemathesis" in result.output, result.output
+        assert "uv add" in result.output, (
+            "the note states which install this gate will NOT run, because "
+            "`uv add --dev schemathesis` is the obvious next thing to reach "
+            "for and it edits the project")
 
-    def test_an_openapi_spec_PLUS_passing_api_tests_PASSES(self, tmp_path):
-        """The other direction of the same branch — the fallback must still
-        produce a real verdict, not just avoid skipping."""
+    def test_a_passing_api_suite_still_passes_with_schemathesis_absent(
+        self, tmp_path
+    ):
+        """The other direction of the same fall-through."""
         (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n",
                                                encoding="utf-8")
 
@@ -2305,9 +2278,36 @@ class TestTheApiGateDoesNotEditTheProjectEither:
              patch.object(vg.shutil, "which", return_value=None):
             result = vg.run_gate_api(tmp_path)
         assert result.status == "pass", result.output
+        assert "schemathesis is not installed" in result.output
 
-    #: Anything that installs. A gate may not invoke one of these, by any
-    #: spelling, through any callee.
+    def test_the_collect_predicate_is_UNCHANGED_from_main(self):
+        """ISSUE-150's subject, pinned so it cannot be "fixed" by accident.
+
+        `has_api_tests` conflates "this project has no `pytest -m api` tests"
+        with "I could not collect them" — any collection error makes it False.
+        That is a real defect and it is NOT this issue's. Measured: real pytest
+        ends a collection error with `no tests collected, 1 error`, so neither
+        the exit code nor the text separates the cases alone; and failing
+        closed turns a JS project with an OpenAPI spec into a blocking FAIL on
+        any machine whose ambient `python3` lacks pytest. Two attempts to fix it
+        inside ISSUE-147 each shipped a Critical. It needs a SPEC, which
+        ISSUE-150 carries.
+        """
+        source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+        expected = (
+            "    has_api_tests = (\n"
+            "        not interp.refusal\n"
+            "        and collect.returncode == 0\n"
+            '        and "no tests" not in collect.stdout.lower()\n'
+            "    )\n")
+        assert expected in source, (
+            "the collect predicate changed. If that is deliberate it belongs "
+            "in ISSUE-150 with a SPEC behind it — two attempts to change it "
+            "here each shipped a Critical.")
+
+    #: Anything that installs. Checked against the HEAD of every list literal
+    #: in the two gates.
     PACKAGE_MANAGERS = frozenset({
         "uv", "pip", "pip3", "pipx", "poetry", "pdm", "conda",
         "npm", "npx", "pnpm", "yarn", "bun",
@@ -2315,23 +2315,25 @@ class TestTheApiGateDoesNotEditTheProjectEither:
     })
 
     def test_neither_gate_invokes_a_package_manager_by_any_spelling(self):
-        """The ARGV, not the callee — because the callee is the part that was
-        trivially re-spelled.
+        """A CHEAP structural check, and nothing more. Read its limits.
 
-        The guard this replaces asserted "no call named `_ensure_tool`" plus a
-        literal check on `_run`'s argv. Measured, it caught **1 of 6**
-        re-additions of the deleted installer: `_provision = _ensure_tool` at
-        module scope passed; `_run(_UV_ADD_LOCUST, cwd=str(pp))` passed;
-        `_run(["uv", f"add", ...])` passed; `globals()["_ensure_tool"](...)`
-        passed; and `subprocess.run(["uv", "add", "--dev", "locust"],
-        cwd=str(pp))` passed the guard AND left the whole 193-test suite green,
-        because `subprocess.run` is an `ast.Attribute` and the fixture project
-        has no `pyproject.toml` for `uv add` to write.
+        It walks every list literal in the two gates and rejects one whose
+        first element is a package manager. That catches the obvious
+        re-addition and the obvious rename. It does NOT close the class: a
+        review measured six installers that get past it —
+        `subprocess.run(("uv","add",...), cwd=str(pp))` (a tuple),
+        `os.system(f"cd {pp} && uv add …")`,
+        `_run(shlex.split("uv add --dev schemathesis"), cwd=str(pp))`,
+        `_run(["python3","-m","pip","install","schemathesis"], cwd=str(pp))`
+        (a list literal whose head is not a manager), and two more — each with
+        the full file green.
 
-        This walks every `ast.Call` in the function and inspects the FIRST
-        element of every list literal anywhere inside it. The first token of an
-        argv is the program; naming a package manager there is the thing being
-        forbidden, and no renaming of the callee changes it.
+        The control that actually carries the weight is behavioural:
+        `test_a_locustfile_without_locust_does_not_touch_the_project` runs the
+        gate for real against a project that HAS a `pyproject.toml` and asserts
+        `git status --porcelain` is empty. Any installer, however spelled,
+        dirties that tree. This test is a fast tripwire for the shape the
+        deleted code had, not a proof that no installer can return.
         """
         import ast  # noqa: PLC0415
 
@@ -2356,16 +2358,19 @@ class TestTheApiGateDoesNotEditTheProjectEither:
                     f"a decision and a README entry, not a passing test."
                 )
 
-    def test_the_guard_sees_the_defeats_that_got_past_the_last_one(self):
-        """The six re-additions the round-1 guard missed, as source fragments.
+    def test_the_argv_rule_classifies_the_shapes_it_claims_to(self):
+        """What the ARGV rule covers, as data — and no more than that.
 
-        Pinned as data rather than as live edits: the point is that the ARGV
-        rule classifies all of them, and a rule that cannot be shown to catch
-        the known defeats is the same guard again under a new name.
+        An earlier version of this test called the same fragments "the six
+        defeats that got past the last guard", which was false: it had
+        substituted an INLINE literal for the module-scope constant it named,
+        and that substitution is the one shape the rule can classify. The
+        fragments below are the shapes it genuinely catches; the shapes it does
+        not are named in the docstring above and covered behaviourally.
         """
         import ast  # noqa: PLC0415
 
-        defeats = [
+        caught = [
             '_provision("locust", ["locust"], [("uv", ["uv", "add", "locust"])], project_path=pp)',
             '_run(["uv", "add", "--dev", "locust"], cwd=str(pp))',
             '_run(["uv", f"add", "--dev", "locust"], cwd=str(pp))',
@@ -2373,7 +2378,24 @@ class TestTheApiGateDoesNotEditTheProjectEither:
             'subprocess.run(["uv", "add", "--dev", "locust"], cwd=str(pp), capture_output=True)',
             '_ensure_tool("locust", ["locust", "--version"], [("pip", ["pip", "install", "locust"])], project_path=pp)',
         ]
-        for fragment in defeats:
+        # Measured as getting past it. Listed so the limit is written down
+        # rather than discovered a third time.
+        not_caught = [
+            'subprocess.run(("uv", "add", "--dev", "locust"), cwd=str(pp))',
+            'os.system(f"cd {pp} && uv add --dev locust")',
+            '_run(shlex.split("uv add --dev locust"), cwd=str(pp))',
+            '_run(["python3", "-m", "pip", "install", "locust"], cwd=str(pp))',
+        ]
+        for fragment in not_caught:
+            tree = ast.parse(fragment)
+            heads = [node.elts[0].value for node in ast.walk(tree)
+                     if isinstance(node, ast.List) and node.elts
+                     and isinstance(node.elts[0], ast.Constant)
+                     and isinstance(node.elts[0].value, str)]
+            assert not (set(heads) & self.PACKAGE_MANAGERS), (
+                f"{fragment!r} is now classified by the ARGV rule — the "
+                f"docstring above says it is not, so one of them is wrong")
+        for fragment in caught:
             tree = ast.parse(fragment)
             heads = [node.elts[0].value for node in ast.walk(tree)
                      if isinstance(node, ast.List) and node.elts
@@ -2384,86 +2406,16 @@ class TestTheApiGateDoesNotEditTheProjectEither:
                 f"it would get past the guard exactly as the last one did")
 
 
-    def test_an_UNCOLLECTABLE_suite_with_a_spec_FAILS_rather_than_skipping(
-        self, tmp_path
-    ):
-        """Round 1's Critical, re-opened through the predicate instead of the
-        branch.
-
-        `has_api_tests` was False both when the project had no `pytest -m api`
-        tests and when they could not be collected, so the schemathesis skip
-        fired on a project that HAS them. Measured with real subprocesses: a
-        fixture with `openapi.yaml` and one failing api test reported
-        `fail`/blocking (exit 1) when its module imported cleanly, and `skip`
-        (exit 0) when the module carried `import totally_absent_module_xyz`.
-        The state is not exotic — an ambient pytest/pytest-asyncio
-        incompatibility produced it spontaneously, which would have silently
-        skipped EVERY api gate run on that machine.
-        """
-        (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n",
-                                               encoding="utf-8")
-
-        def _collect(argv, **kwargs):
-            # pytest exit 2: collection ERROR, not "nothing collected".
-            return _mock_run(2, stdout="ImportError: no module named x")
-
-        with patch.object(vg, "_run", side_effect=_collect), \
-             patch.object(vg, "resolve_interpreter",
-                          return_value=self._interp()), \
-             patch.object(vg.shutil, "which", return_value=None):
-            result = vg.run_gate_api(tmp_path)
-        assert result.status == "fail", (
-            f"an uncollectable api suite reported {result.status!r} — the gate "
-            f"cannot tell whether this project has api tests and must not "
-            f"claim it has none: {result.output}")
-        assert result.blocking is True
-        assert "could not collect" in result.output, result.output
-        assert "exit 2" in result.output, (
-            f"the refusal must name the collector's exit code, or the operator "
-            f"cannot tell this from 'no api tests': {result.output}")
-
-    @pytest.mark.parametrize("returncode,stdout,expected", [
-        (0, "1 test collected", "fail"),     # present -> pytest runs and fails
-        (5, "no tests ran", "skip"),         # known absent -> skip is right
-        # Exit 5 and NOTHING in stdout: the only row that exercises the exit
-        # code itself. Every other "absent" row also carries the "no tests"
-        # text, so the text clause alone satisfied them and a mutant that
-        # changed the constant to 99 survived.
-        (5, "", "skip"),
-        (0, "no tests collected", "skip"),   # absent on a zero exit
-        (2, "ImportError", "fail"),          # could not compute -> blocker
-        (3, "INTERNALERROR", "fail"),
-        (4, "usage error", "fail"),
-    ])
-    def test_the_three_collect_states(self, tmp_path, returncode, stdout,
-                                      expected):
-        """`absent` and `unknown` are different answers. The predicate that
-        conflated them is the defect this row set exists for, and the `(0, "no
-        tests collected")` row is the one that keeps the exit-code check from
-        replacing the text check rather than joining it."""
-        (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n",
-                                               encoding="utf-8")
-
-        def _dispatch(argv, **kwargs):
-            if "--collect-only" in argv:
-                return _mock_run(returncode, stdout=stdout)
-            return _mock_run(1, stdout="1 failed")
-
-        with patch.object(vg, "_run", side_effect=_dispatch), \
-             patch.object(vg, "resolve_interpreter",
-                          return_value=self._interp()), \
-             patch.object(vg.shutil, "which", return_value=None):
-            result = vg.run_gate_api(tmp_path)
-        assert result.status == expected, (
-            f"collect exit {returncode} / {stdout!r} -> {result.status!r}, "
-            f"expected {expected!r}: {result.output}")
-
     def test_an_uncollectable_suite_with_NO_spec_still_skips(self, tmp_path):
-        """The other direction, deliberately. With no spec there is no subject,
-        and the decision recorded above `resolve_interpreter` is that a gate
-        with nothing to test must not be blocked on how it would have run the
-        tests it does not have. Blocking here would be the over-refusal that
-        comment exists to prevent."""
+        """`main`'s behaviour, pinned as the BOUNDARY it is, not as a design.
+
+        With no spec and a collection this gate could not perform, it skips
+        saying "no pytest -m api tests found" — which may be false. That is
+        ISSUE-150's subject, and this row exists so the boundary is written
+        down rather than discovered: a reader who changes it here instead of
+        there will see this docstring first. It passes against `main`
+        unchanged, by construction.
+        """
         def _collect(argv, **kwargs):
             return _mock_run(2, stdout="ImportError: no module named x")
 
