@@ -112,6 +112,10 @@
 - [ ] ISSUE-142: `/uiux`, `/mobile-uiux` and `/desktop-uiux` list `docs/requirements.md` and `docs/architecture.md` as REQUIRED Phase 1 reading, and `/kickoff --issues-only` does not produce them _(track: platform, P2, 0.5d — measured 2026-12-27 during ISSUE-134's review: all three skills' Phase 1 says "Read kickoff outputs (required)" and names `docs/ux_spec.md`, `docs/requirements.md` and `docs/architecture.md`, while their hard stop keys on `ux_spec.md` ALONE — so nothing blocks, and the skills run with two of three "required" inputs permanently absent with no instruction saying they are absent by design. Their remedy for missing kickoff outputs is "guide the user to run /kickoff", whose default re-run overwrites everything and resets issue Status/GH-Issue/PR. Changing those skills was stated Out of ISSUE-134's scope, which licenses the gap but not the silence; depends on ISSUE-134)_
 - [ ] ISSUE-140: A fresh worktree's `.venv` lacks the dev extras, so three tests fail for environmental reasons and read as a regression _(track: platform, P2, 0.5d — measured 2026-12-27 while writing SPEC-133/134: a worktree created by `scripts/worktree.sh create` got a `.venv` WITHOUT `pytest-cov`, and `tests/test_red_gate_scoping.py` reported 3 failures whose messages name coverage behaviour, while the same three passed on `main`. `uv sync --all-extras` in the worktree took it to 243 passed. `worktree.sh` contains zero `uv sync` calls, so every fresh worktree starts in this state and the first full-suite run of any new issue looks like it broke something. This repo already has a lesson that numbers must be generated from the canonical dev-extras environment; this is the same hazard one step earlier, at attribution rather than at measurement; depends on none)_
 - [ ] ISSUE-143: A squash merge from a branch behind `main` silently REVERTS `issues.md` registry work, and nothing detects it _(track: platform, P1, 1d — observed THREE times in one merge sequence on 2026-12-27. PR #183's rebase dropped its own `issues.md` changes, so ISSUE-140 was never filed; PR #181's squash reverted `d811118`'s ISSUE-133/134 `Spec:` fields; PR #184's squash reverted `a4b2dde` wholesale — ISSUE-131 back to `backlog`, ISSUE-140 gone again, ISSUE-134's Goal and Scope amendments gone. Each time the branch did not contain the registry commit, so its diff against the merge base legitimately removed those lines. CI was green every time: `validate_issues.py` checks each issue's SHAPE and cannot know that ISSUE-131 was `done` an hour ago. All three were found by grepping `main` after the merge, never by reading a diff; depends on none)_
+- [ ] ISSUE-144: `_numeric_key` reads only dot-separated numbers, so a PRD that numbers subsections with hyphens cannot be cited by number _(track: platform, P1, 1d — measured 2026-12-27 on a 9-chapter × 5-subsection fixture: 9 of 54 short refs resolve (the chapters), all 45 subsection refs fail, every full slug resolves. `validate_issues.py` then exits 1 and `implement/prd-refs` blocks. Reported from a real 878-line PRD where 17 of 59 short refs resolved; depends on none)_
+- [ ] ISSUE-145: `References:` has five consumers and no producer: `agents/planner.md`'s output format omits it _(track: platform, P1, 1d — measured 2026-12-27: the template's detail block has Spec-Required, Spec and References; `agents/planner.md` omits all three, and neither `skills/kickoff/SKILL.md` nor `skills/issue/SKILL.md` mentions References at all. So every UI issue from `/kickoff` ships without design references and ISSUE-133's delivery path is unused unless a person edits `issues.md` by hand; depends on ISSUE-133)_
+- [ ] ISSUE-146: `tests-written` rejects the Maestro flow its own failure message recommends, so the cheapest way past a blocking gate is a hollow `.test.ts` _(track: platform, P1, 1d — measured 2026-12-27 on an Expo project: `e2e/chat.yaml` with an `assertVisible` FAILS, `e2e/chat.test.ts` containing only `expect(true).toBe(true)` PASSES. The checkpoint picks test files by name (`_TEST_NAME_RE`, no yaml) while `verify_gates.py`'s `_detect_mobile_framework` reads `e2e/*.yaml` as Maestro — the two disagree about what a mobile e2e test is, and no shared helper exists; depends on none)_
+- [ ] ISSUE-147: `run_gate_load` installs k6 and locust BEFORE checking whether the project has any load script, and the locust path runs `uv add --dev locust` inside the project _(track: platform, P1, 0.5d — measured 2026-12-27: one `verify_gates.py` run on a project with no load scripts installed locust 2.48.0 into the system Python (5.2s) and then reported `SKIP: load`. Read in the code: `brew install k6` first on macOS, and `_ensure_tool(..., project_path=pp)` runs `uv add --dev locust` with `cwd` set to the project, so a gate edits the issue branch's `pyproject.toml` and `uv.lock`; depends on none)_
 - [ ] ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky — it pins cleanup the signal path cannot guarantee _(track: platform, P2, 0.5d — observed 2026-12-27 while verifying ISSUE-132: FAILED once in a full-suite run (`Left contains one more item: 'wti.lCcKue'`), then passed 5/5 in isolation, 3/3 in-class, 2/2 in-file and on a second full-suite run. Its last assertion requires the temp directory to be gone after SIGTERM, but ISSUE-130 deliberately traps EXIT only — whether bash finishes the trap's `rm -rf` before dying depends on where the signal lands, so the assertion is timing-dependent by construction. The test's SUBJECT (SIGTERM is not swallowed) is pinned by the `-signal.SIGTERM` assertion above it and is not at risk; depends on none)_
 - [ ] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-006's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-006's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (17 violations when this was filed; the script prints the current count, which is why the number is not relied on elsewhere). Decide which of the remaining checks enforce, and what happens to them. Note that a caller reading the exit code ALREADY exists — `.github/workflows/ci.yml` runs the script with no `|| true` — so this issue does not need to add one; depends on none)_
 
@@ -10345,6 +10349,370 @@ reading a diff, which is the one habit that worked.
 
 `git revert`. Registry state returns to being protected by nothing but the habit
 of grepping after each merge.
+
+---
+
+### ISSUE-144: Section refs: read hyphen-numbered headings (`5-4. Title`) and hand the planner the list of anchors that resolve
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; reported from using 0.11.0 on a real PRD, 2026-12-27)
+- References: none
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+A PRD that numbers its subsections `### 5-4. Chat screen` can be cited as
+`PRD.md#5-4`, and the planner is handed the anchors that resolve instead of
+guessing slugs.
+
+#### Measured 2026-12-27
+
+`_numeric_key` is `re.match(r"^(\d+(?:\.\d+)*)\.?\s", text)` — dots only:
+
+| heading | numeric key | slug |
+|---|---|---|
+| `## 5.4 Copy deck` | `5-4` | `54-copy-deck` |
+| `### 5-4. Chat screen` | **None** | `5-4-chat-screen` |
+| `## 5 Checkout` | `5` | `5-checkout` |
+| `### 9-1. \`POST /api/chat\`` | **None** | `9-1-post-apichat` |
+
+On a 9 × 5 fixture built from that shape: **9 of 54 short refs resolve** — the
+chapter numbers — and **all 45 subsection refs fail**. The reporter measured the
+same thing on a real 878-line PRD: 17 of 59 short refs resolved, all 42
+subsection refs failed, all 60 full slugs resolved.
+
+The heading starts with the exact token the ref names, so the refusal is not a
+typo being caught; it is a numbering style the key does not read.
+
+Two further measurements, both reproduced:
+
+- **The refusal lists at most 12 headings** (`_available`'s `limit = 12`, in
+  document order), so a miss in chapter 9 never shows the anchor that would
+  work. The slug a writer would have to guess — `9-1-post-apichat` — is not
+  guessable.
+- **`_setext_note` fires on a thematic break.** A document whose only dash-only
+  line is a `---` rule after a blank line gets "this file contains SETEXT
+  headings" appended to every refusal. Verified: `SETEXT` appears in the stderr
+  of a refusal against `# Doc\n\nSome paragraph.\n\n---\n\n## 1. One\n`.
+- **`--anchors` does not exist**: `/kickoff --issues-only` tells the planner to
+  write section-style refs and gives it no list of the anchors that resolve.
+
+#### Scope (In/Out)
+
+- In: widen `_numeric_key` to accept `.` or `-` between number groups
+  (`^(\d+(?:[.-]\d+)*)\.?\s`); a `prd_section.py --anchors <file>` mode
+  printing every anchor that resolves (numeric key and slug, document order,
+  duplicates excluded), one heading per line; `/kickoff --issues-only` and
+  `/issue` passing that list to the planner / issue-writer and requiring
+  `PRD-Ref` values to come from it; a refusal that puts prefix matches
+  (`9-1-post` → `9-1-post-apichat`) before the document-order list;
+  `_setext_note` treating a dash line as an underline only when the line above
+  it is paragraph text; the accepted numbering forms stated where the grammar is
+  described.
+- Out: other numbering styles (`5-4)`, roman numerals, "Chapter 5"), reading
+  setext headings, fuzzy matching beyond a prefix.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given `### 5-4. Chat screen`, when `prd_section.py 'PRD.md#5-4'` runs, then it exits 0 and prints that section, and `## 5.4 Copy` still resolves as `#5-4`.
+- [ ] Given a file with both `## 5.4 A` and `## 5-4 B`, when `#5-4` is requested, then it is refused as ambiguous and both line numbers are named.
+- [ ] Given `--anchors PRD.md`, when each printed anchor is passed back as `PRD.md#<anchor>`, then every one exits 0.
+- [ ] Given 30 headings and a requested anchor that prefixes a slug among the last ten, when the ref is refused, then that slug appears in the refusal.
+- [ ] Given a file whose only dash-only line is a thematic break after a blank line, when a ref misses, then the refusal carries no SETEXT note — and a real setext heading still gets the specific note.
+- [ ] Given the change, when `gen_skills.py --dry-run` and `python3 -m pytest` run, then both are clean.
+
+#### Implementation Notes
+
+The widening was tried in a scratch copy by the reporter: 59 of 59 short refs
+resolved on their PRD and `tests/test_prd_section.py` stayed green. Re-measure
+rather than inherit that.
+
+The `--anchors` half and the skill lines can ship as a second PR if the key rule
+is wanted sooner; the two are independent.
+
+#### Rollback
+
+`git revert`. Hyphen-numbered subsections return to being citable only by their
+full slug.
+
+---
+
+### ISSUE-145: Give `References:` a producer — the planner never emits the field ISSUE-133 built consumers for
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; reported from using 0.11.0, 2026-12-27)
+- References: none
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-133
+
+#### Goal
+
+A UI issue produced by `/kickoff` or `/issue` carries the design files the PRD
+names for that screen, so ISSUE-133's delivery path runs without a human editing
+`issues.md`.
+
+#### Measured 2026-12-27
+
+`References:` (ISSUE-133) has consumers — `/implement` step 2b, `/review` 3.11,
+`ui-reviewer`, `validate_issues.py`, the blocking `implement/references`
+checkpoint — and **no producer**:
+
+```
+templates/issues.md detail block:
+  Track, UI, Platform, Manual, Spec-Required, Spec, PRD-Ref, References,
+  Priority, Estimate, Status, Owner, Branch, GH-Issue, PR, Depends-On
+agents/planner.md omits:  Spec-Required, Spec, References
+skills/kickoff/SKILL.md mentions References:  False
+skills/issue/SKILL.md mentions References:    False
+```
+
+**Correction to the original report.** It said `agents/issue-writer.md` has the
+same drift. It does not: that file says *"Follow the template format from
+`templates/issues.md` exactly"* (`:23`, `:93`) and keeps no field list of its
+own, so it cannot drift. The duplication — and therefore the drift — is in
+`agents/planner.md` alone. That changes the fix: the cheapest correct shape may
+be to make `planner.md` POINT at the template the way `issue-writer.md` does,
+rather than to duplicate the list and add a test keeping two copies in step.
+The SPEC-less decision belongs in this issue.
+
+The planner's evidence-mode block also omits `Platform`.
+
+#### Scope (In/Out)
+
+- In: one source for the issue block — either `agents/planner.md` emits the
+  template's field list verbatim (same names, same order) with a test that reads
+  both and fails on any difference, or it references the template as
+  `issue-writer.md` already does; the planner and issue-writer setting
+  `References:` for `UI: true` issues to repo-relative design files the PRD (or
+  an index it points to) names for that screen — files that exist, never
+  invented, `none` otherwise; `/kickoff` step 5 and `/issue` carrying that
+  instruction in the brief; a deterministic listing (for example
+  `validate_issues.py --ui-without-references`) printing the `UI: true` issues
+  whose `References:` is `none` or missing, shown as information in `/kickoff`
+  Phase 4 and `/issue` step 9 and NOT as a gate.
+- Out: making `References:` mandatory; choosing references by looking at image
+  content; Figma URLs, whose handling is unchanged.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given today's `agents/planner.md`, when the field-sync check runs, then it fails; after the change it passes, and adding a field to `templates/issues.md` without the agent makes it fail again.
+- [ ] Given the generated `skills/kickoff/SKILL.md` and `skills/issue/SKILL.md`, when the suite runs, then each is asserted to contain the References instruction for UI issues — against the generated file, not the template.
+- [ ] Given an `issues.md` in which a `UI: true` issue has `References: none`, when the listing runs, then that issue id is printed and the validator's exit status is unchanged.
+- [ ] Given an issue block written from the updated planner format, when `validate_issues.py` runs, then it passes with the three added fields present.
+- [ ] Given the change, when `gen_skills.py --dry-run` and `python3 -m pytest` run, then both are clean.
+
+#### Implementation Notes
+
+Whether the planner actually FILLS the field is LLM behaviour that no test
+reaches. Check it once by hand with `/kickoff --issues-only` on a PRD that names
+design files, and record the observed result in the PR — a claim about an
+agent's behaviour with no observation behind it is the defect class this
+repository keeps finding.
+
+#### Rollback
+
+`git revert`. `References:` returns to having consumers and no producer.
+
+---
+
+### ISSUE-146: `tests-written`: accept Maestro flows as e2e tests for mobile UI issues, and decide the rule when the e2e gate is off
+
+- Track: platform
+- UI: false
+- Platform: mobile
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; reported from using 0.11.0 on an Expo project, 2026-12-27)
+- References: none
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+A mobile UI issue satisfies `tests-written` with the kind of test its own
+failure message recommends, and a flow with no assertion does not satisfy it.
+
+#### Measured 2026-12-27
+
+`verify_implement_tests_written` fails a `UI: true` issue with
+`no e2e test files found … Mobile: e2e/*.yaml or e2e/*.test.ts`. It selects e2e
+files from `_branch_test_files()`, which knows only `_TEST_NAME_RE`
+(`*.test|spec.(ts|tsx|js|jsx)` plus the Python names) and
+`_TEST_SOURCE_SUFFIXES`. **No yaml pattern appears in it.**
+
+On an Expo project:
+
+| branch adds | `tests-written` |
+|---|---|
+| `e2e/chat.yaml` with `assertVisible` | **FAIL** |
+| `e2e/chat.test.ts` containing only `expect(true).toBe(true)` | **PASS** |
+
+`verify_gates.py::_detect_mobile_framework` DOES read `e2e/*.yaml\|yml` as
+Maestro. Verified: the checkpoint and the gate disagree about what a mobile e2e
+test is, no shared helper exists (`_mobile_e2e` appears in neither file), and
+the checkpoint's message recommends the form it rejects.
+
+So the cheapest way through a BLOCKING gate is an empty `.test.ts` under `e2e/`
+— which the project's unit run then collects, and which flips the gate's
+framework detection from Maestro to Detox.
+
+When `docs/test_plan.md` disables the gate (`### Gate Overrides`:
+`e2e-mobile | no`), the checkpoint still demands an e2e file that nothing runs.
+
+#### Scope (In/Out)
+
+- In: one shared definition of "mobile e2e test file", used by
+  `verify_checkpoint.py` and `verify_gates.py`; for `Platform: mobile`, a
+  Maestro flow changed on the branch (`e2e/**/*.yaml|yml`,
+  `.maestro/**/*.yaml|yml`) counts; a flow needs at least one assertion command
+  (`assertVisible`, `assertNotVisible`, `assertTrue`, `extendedWaitUntil`) and a
+  launch-only flow fails like a test with no assertions; a failure message that
+  names only forms the rule accepts.
+- Out: running Maestro; building the app; visual comparison against
+  `References:` (a later mobile-fidelity issue).
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a `UI: true`, `Platform: mobile` issue whose branch adds `e2e/chat.yaml` with an `assertVisible` step, when `tests-written` runs, then it passes and lists the flow under `e2e:`.
+- [ ] Given the same issue with a flow containing only `launchApp`, when it runs, then it fails and names the file as having no assertion.
+- [ ] Given `Platform: web`, when a Maestro flow is the only addition, then the rule is not satisfied.
+- [ ] Given `e2e/chat.yaml`, when both the checkpoint and `_detect_mobile_framework` classify it, then both go through the same helper — asserted by a test that both call it.
+- [ ] Given every pattern named in the failure message, when each is fed back as a branch change, then each satisfies the rule.
+- [ ] Given the change, when `python3 -m pytest` runs, then it is green.
+
+#### Implementation Notes
+
+**SPEC input — the gate-off case.** When the e2e gate for the issue's platform is
+disabled in Gate Overrides, the options are: (1) keep requiring the file, which
+is today's behaviour; (2) downgrade the UI rule to a WARN that says the gate is
+off; (3) require a non-empty `References:` instead, so a UI issue carries either
+a runnable e2e test or a cited design to review against. Measure, per option:
+how often a hollow file would pass, what the reviewer then has to check by hand,
+and how many branches the checkpoint gains.
+
+This changes what a blocking checkpoint accepts, which is why it is
+`Spec-Required: true`.
+
+#### Rollback
+
+`git revert`. Mobile UI issues return to being satisfiable only by a
+name-matching test file, including an empty one.
+
+---
+
+### ISSUE-147: Load gate: look for load scripts before installing anything, and never edit the project to get a tool
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; reported from using 0.11.0, 2026-12-27)
+- References: none
+- Priority: P1
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+A project with no load scripts runs the load gate without installing anything,
+and no gate ever edits the project to obtain a tool.
+
+#### Measured 2026-12-27
+
+`run_applicable_gates` always schedules `load` (`# Always try load gate`), and
+`run_gate_load` installs before it looks:
+
+```python
+has_k6 = shutil.which("k6")
+has_locust = shutil.which("locust")
+
+# Auto-install if missing
+if not has_k6:
+    if sys.platform == "darwin":
+        k6_install.append(("brew", ["brew", "install", "k6"]))
+    ...
+if not has_locust:
+    _ensure_tool("locust", ["locust", "--version"],
+                 [("uv", ["uv", "add", "--dev", "locust"]),
+                  ("pip", ["pip3", "install", "locust"])],
+                 project_path=pp)
+```
+
+Only after that does it look for `**/*.k6.js` or `locustfile.py`.
+
+Reported, measured on a project with no load scripts and neither tool installed:
+**one run installed locust 2.48.0 into the system Python (5.2 s) and then
+reported `SKIP: load`.**
+
+Read in the code and NOT reproduced: on macOS the same run first attempts
+`brew install k6`; and `_ensure_tool` passes `cwd=str(project_path)`, so in a
+uv-managed repository `uv add --dev locust` edits `pyproject.toml` and `uv.lock`
+on the issue branch as a side effect of a gate.
+
+`pp.glob("**/*.k6.js")` also walks `node_modules/` and `.worktrees/` — verified:
+no exclusion appears in the function.
+
+#### Scope (In/Out)
+
+- In: detect scripts FIRST, excluding `.git`, `node_modules`, `.worktrees` and
+  virtualenv directories; no script found → return `skip` ("No load test
+  scripts found") without probing or installing; script found → ensure only the
+  matching tool; never run an installer that edits the project (`uv add`) —
+  install outside it or skip with the exact install command in the message; the
+  README sentence about auto-installed tools updated to match.
+- Out: the install behaviour of the e2e gates; making `load` blocking.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a project with no `*.k6.js` and no `locustfile.py`, when the load gate runs with `k6` and `locust` absent, then the result is `skip`, the `_run` mock is not called at all, and it returns in under one second.
+- [ ] Given `locustfile.py` exists and locust is missing, when the gate runs, then no command containing `uv add` is executed and `git status --porcelain` in the fixture repo is empty afterwards.
+- [ ] Given the only `*.k6.js` is under `node_modules/` or `.worktrees/`, when the gate runs, then it is not taken as the project's load script.
+- [ ] Given Gate Overrides disable `load`, when the gate runs, then behaviour is unchanged.
+- [ ] Given the change, when `python3 -m pytest tests/test_verify_gates.py` runs, then it is green.
+
+#### Implementation Notes
+
+If installs should instead sit behind an opt-in variable — the precedent is
+`KIT_ALLOW_BROWSER_INSTALL` — that changes a contract and needs its own SPEC.
+Detect-before-install needs none.
+
+#### Rollback
+
+`git revert`. The load gate returns to installing two tools before asking
+whether the project has anything for them to run.
 
 ---
 
