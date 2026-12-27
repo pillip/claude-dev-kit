@@ -245,7 +245,7 @@ _NUMERIC_KEY_RE = re.compile(r"^(\d+(?:[.-]\d+)*)\.?(?:\s|$)")
 
 def _numeric_key(text: str) -> str | None:
     """``5.4`` or ``5-4`` from a heading, normalised to ``5-4``, or None."""
-    match = _NUMERIC_KEY_RE.match(text.strip())
+    match = _NUMERIC_KEY_RE.match(text)
     if match is None:
         return None
     return match.group(1).replace(".", "-")
@@ -257,7 +257,62 @@ def _numeric_key(text: str) -> str | None:
 _SETEXT_RE = re.compile(r"^(=+|-+)\s*$")
 
 
-def _is_setext_underline(lines: list[str], index: int) -> bool:
+def _prose_line_indices(lines: list[str]) -> set[int]:
+    """Indices of lines that are ordinary prose — not fenced, not commented.
+
+    `_headings` already tracks fence and HTML-comment state, and
+    `_is_setext_underline` carried none of it: measured, the setext note fired
+    for a `---` inside a ```` ```yaml ```` fence, inside YAML front matter,
+    inside an HTML comment, and under a list item, a table row and a
+    blockquote line — every one of which CommonMark reads as a thematic break
+    or as fenced content. Worse, the line-NAMING branch then emitted
+    remediation an agent acts on: "rewrite it as an ATX heading" pointed at a
+    line inside a ```` ```markdown ```` code example, and at a section the
+    author had deliberately commented out.
+    """
+    out: set[int] = set()
+    fence: str | None = None
+    in_comment = False
+    # YAML front matter. A `---` on the FIRST line opens it, and its closing
+    # `---` underlines the last key, not a paragraph — measured, that closing
+    # line made every refusal in a front-matter PRD claim the file "contains
+    # SETEXT headings".
+    front_matter = bool(lines) and lines[0].strip() == "---"
+    for index, line in enumerate(lines):
+        if front_matter:
+            if index > 0 and line.strip() == "---":
+                front_matter = False
+            continue
+        stripped = line.strip()
+        if fence is not None:
+            if stripped.startswith(fence) and not stripped[len(fence):].strip():
+                fence = None
+            continue
+        if in_comment:
+            if "-->" in line:
+                in_comment = False
+            continue
+        opening = _FENCE_RE.match(line)
+        if opening:
+            fence = opening.group("fence")
+            continue
+        if _COMMENT_OPEN_RE.match(line):
+            if "-->" not in line:
+                in_comment = True
+            continue
+        out.add(index)
+    return out
+
+
+#: A dash line is an underline only when the line above is a PARAGRAPH. These
+#: are the shapes that are not: CommonMark reads a `---` under any of them as a
+#: thematic break, and the docstring's "paragraph text" was implemented as
+#: "non-blank and not ATX", which all of them satisfy.
+_NOT_PARAGRAPH_RE = re.compile(r"^ {0,3}(?:[-*+] |\d+[.)] |> |\||---)")
+
+
+def _is_setext_underline(lines: list[str], index: int,
+                         prose: set[int] | None = None) -> bool:
     """Whether `lines[index]` underlines the line above it.
 
     A dash-only line is a setext underline ONLY when the line above it is
@@ -267,21 +322,28 @@ def _is_setext_underline(lines: list[str], index: int) -> bool:
     one. Measured on `# Doc\\n\\nSome paragraph.\\n\\n---\\n\\n## 1. One\\n`, where the
     note fired and there is no setext heading at all.
     """
-    if index == 0 or index >= len(lines):
+    if index == 0:
         return False
     if not _SETEXT_RE.match(lines[index]):
         return False
-    previous = lines[index - 1].strip()
-    if not previous:
+    if prose is not None and (index not in prose or index - 1 not in prose):
+        # Inside a fence or an HTML comment. Not a heading, and not something
+        # to advise rewriting.
         return False
-    # An ATX heading is not underlined by the line after it.
-    return _HEADING_RE.match(lines[index - 1]) is None
+    previous = lines[index - 1]
+    if not previous.strip():
+        return False
+    # An ATX heading is not underlined by the line after it, and neither is a
+    # list item, a table row, a blockquote or another thematic break.
+    return (_HEADING_RE.match(previous) is None
+            and _NOT_PARAGRAPH_RE.match(previous) is None)
 
 
 def _setext_note(lines: list[str], anchor: str) -> str:
     """A sentence naming the setext underline this module does not read."""
+    prose = _prose_line_indices(lines)
     for index, line in enumerate(lines):
-        if not _is_setext_underline(lines, index):
+        if not _is_setext_underline(lines, index, prose):
             continue
         title = lines[index - 1].strip()
         if not title:
@@ -291,7 +353,7 @@ def _setext_note(lines: list[str], anchor: str) -> str:
                     f"(underlined with {line.strip()[:3]}…), which this script "
                     f"does not read; rewrite it as an ATX heading (`## "
                     f"{title}`) to cite it")
-    if any(_is_setext_underline(lines, index)
+    if any(_is_setext_underline(lines, index, prose)
            for index in range(1, len(lines))):
         return (" — note: this file contains SETEXT headings (underlined with "
                 "=== or ---), which this script does not read; only ATX "
@@ -299,8 +361,7 @@ def _setext_note(lines: list[str], anchor: str) -> str:
     return ""
 
 
-def _available(headings: list[tuple[int, int, str]],
-               wanted: str = "") -> str:
+def _available(headings: list[tuple[int, int, str]], wanted: str) -> str:
     """The anchors that DO resolve, for a refusal to carry.
 
     Three things the first version got wrong, all of which made the list worse
@@ -325,7 +386,15 @@ def _available(headings: list[tuple[int, int, str]],
     """
     seen: dict[str, int] = {}
     for _, _, text in headings:
-        for key in filter(None, (_numeric_key(text), _slug(text))):
+        # `set(...)`, not the bare pair. A heading whose numeric key EQUALS its
+        # own slug — `## 5-4`, `## 7-2`, `## 1-1`, `## 5`, `## 2026-12-28`, any
+        # heading that is ONLY a hyphen-written number — incremented the counter
+        # twice and was then dropped by the `seen[key] == 1` filter as if a
+        # second heading had claimed it. Measured: `P.md#5-4` resolved fine
+        # while `--anchors` omitted it and the refusal's `available:` list lost
+        # it, and the brief says "one it omits is ambiguous" — which was false
+        # for exactly the shape ISSUE-144 made citable.
+        for key in set(filter(None, (_numeric_key(text), _slug(text)))):
             seen[key] = seen.get(key, 0) + 1
 
     #: Roughly a screen of hint. Counted in headings so that `12` and
@@ -345,7 +414,7 @@ def _available(headings: list[tuple[int, int, str]],
                 if key and seen[key] == 1]
         if not keys:
             continue
-        near = bool(wanted) and any(key.startswith(wanted) for key in keys)
+        near = any(key.startswith(wanted) for key in keys)
         groups[0 if near else 1].append(keys)
 
     shown: list[str] = []
@@ -458,7 +527,9 @@ def resolve(ref: str) -> str:
         raise ValueError(
             f"{ref!r}: {anchor!r} matches {len(hits)} headings in {path} "
             f"({at}) — ambiguous, so the section cannot be quoted as "
-            f"authoritative")
+            f"authoritative. Cite one of them by its full slug instead, or run "
+            f"`prd_section.py --anchors {path}` for every anchor that resolves"
+            + _available(headings, wanted))
 
     start, level, _ = hits[0]
     end = len(lines)
@@ -483,7 +554,8 @@ def anchors(path: Path) -> list[tuple[str, list[str]]]:
     headings = _headings(lines)
     seen: dict[str, int] = {}
     for _, _, text in headings:
-        for key in filter(None, (_numeric_key(text), _slug(text))):
+        # See `_available`: counting a self-colliding heading twice dropped it.
+        for key in set(filter(None, (_numeric_key(text), _slug(text)))):
             seen[key] = seen.get(key, 0) + 1
     out = []
     for _, _, text in headings:
@@ -495,8 +567,27 @@ def anchors(path: Path) -> list[tuple[str, list[str]]]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) == 3 and argv[1] == "--anchors":
-        target = Path(argv[2])
+    if argv[1:2] == ["--anchors"]:
+        if len(argv) != 3:
+            # Exit 2, not the ref parser. With `len(argv) == 3` required, a bare
+            # `--anchors` fell through to ref parsing and exited 0 printing
+            # nothing — and the brief's "do NOT paste an empty listing" lives
+            # only in the exit-2 branch, so the agent pasted nothing believing
+            # it had succeeded.
+            print("Usage: prd_section.py --anchors <file.md>",
+                  file=sys.stderr)
+            return 2
+        target, inside = _contained(argv[2])
+        if not inside:
+            # The same boundary `resolve()` carries, for the same reason: this
+            # output is pasted into an agent's prompt by design. Without it,
+            # `--anchors ../OUT.md` and `--anchors /etc/hosts` both printed
+            # anchors — for files whose sections `resolve()` then refuses to
+            # quote.
+            print(f"prd_section.py: {target} resolves outside the project "
+                  f"root {Path.cwd()} — --anchors may only read a file inside "
+                  f"it", file=sys.stderr)
+            return 2
         try:
             listing = anchors(target)
         except (OSError, UnicodeDecodeError) as exc:
@@ -514,8 +605,15 @@ def main(argv: list[str]) -> int:
             print(f"prd_section.py: {target} has no citable ATX heading",
                   file=sys.stderr)
             return 2
-        for heading, keys in listing:
+        #: Roughly a screen, like `_available`'s. The listing is pasted into
+        #: a subagent prompt, and an unbounded paste is how a 1000-heading PRD
+        #: becomes most of the brief. Truncation is STATED, never silent.
+        limit = 60
+        for heading, keys in listing[:limit]:
             print(f"{', '.join(keys)}\t{heading}")
+        if len(listing) > limit:
+            print(f"… and {len(listing) - limit} more heading(s); this listing "
+                  f"is capped at {limit}", file=sys.stderr)
         return 0
     if len(argv) != 2 or argv[1] in ("-h", "--help"):
         print(__doc__, file=sys.stderr)

@@ -862,10 +862,14 @@ class TestTheKickoffWiringIsReplayed:
         prd = tmp_path / "PRD.md"
         prd.write_text("# Product\n\n## 5.4 Copy deck\n\nx\n\n"
                        "### 9-1. `POST /api/chat`\n\ny\n", encoding="utf-8")
-        argv = command.replace("<PRD>", str(prd)).split()
-        result = subprocess.run([_sys.executable, *argv[1:]],
-                                cwd=str(kit_root), capture_output=True,
-                                text=True)
+        # Run FROM the PRD's directory with a relative path: `--anchors` now
+        # refuses a file outside the project root, as `resolve()` always has,
+        # because its output is pasted into a subagent's prompt. An absolute
+        # tmp path is outside any project.
+        argv = command.replace("<PRD>", "PRD.md").split()
+        result = subprocess.run(
+            [_sys.executable, str(kit_root / argv[1]), *argv[2:]],
+            cwd=str(tmp_path), capture_output=True, text=True)
         assert result.returncode == 0, (
             f"the brief tells the agent to run `{command}` and it exited "
             f"{result.returncode}: {result.stderr}")
@@ -955,3 +959,154 @@ class TestAnUndecodableFileRefusesRatherThanCrashing:
         assert "Traceback" not in result.stderr, result.stderr
         assert "cannot read" in (result.stderr + result.stdout), (
             f"the refusal must say what it could not do: {result.stderr}")
+
+
+class TestRound2Findings:
+    """Each row is a defect a round-2 review measured on the committed PR."""
+
+    @staticmethod
+    def _run(root, *args):
+        import subprocess
+        import sys as _sys
+        from pathlib import Path as _Path
+        kit = _Path(__file__).resolve().parents[1]
+        return subprocess.run(
+            [_sys.executable, str(kit / "scripts" / "prd_section.py"), *args],
+            cwd=str(root), capture_output=True, text=True)
+
+    @pytest.mark.parametrize("heading,key", [
+        ("5-4", "5-4"), ("7-2", "7-2"), ("1-1", "1-1"), ("5", "5"),
+        ("007", "007"), ("2026-12-28", "2026-12-28"),
+    ])
+    def test_a_heading_that_is_ONLY_a_number_is_still_offered(self, tmp_path,
+                                                              heading, key):
+        """`seen[key] += 1` ran over the bare `(numeric, slug)` pair, so a
+        heading whose numeric key EQUALS its own slug incremented the counter
+        twice and was dropped as if a second heading had claimed it.
+
+        Measured: `P.md#5-4` resolved fine while `--anchors` omitted it and the
+        refusal's `available:` list lost it — and the brief tells the planner
+        that an omitted anchor is one claimed by two headings. That was false
+        for exactly the shape ISSUE-144 made citable.
+        """
+        (tmp_path / "P.md").write_text(
+            f"# Product\n\n## {heading}\n\nbody\n\n## 9. Done\n\nx\n",
+            encoding="utf-8")
+        listing = self._run(tmp_path, "--anchors", "P.md")
+        assert listing.returncode == 0, listing.stderr
+        keys = {k.strip() for line in listing.stdout.splitlines()
+                for k in line.split("\t")[0].split(",")}
+        assert key in keys, f"--anchors dropped {key!r}: {listing.stdout!r}"
+        refusal = self._run(tmp_path, "P.md#nope")
+        assert key in (refusal.stderr + refusal.stdout), (
+            f"the available: list dropped {key!r}")
+        assert self._run(tmp_path, f"P.md#{key}").returncode == 0, (
+            "the anchor it dropped resolves")
+
+    #: Shapes CommonMark reads as a thematic break or as fenced content. The
+    #: docstring said "paragraph text" and the code tested "non-blank and not
+    #: ATX", which every one of these satisfies.
+    NOT_SETEXT = {
+        "yaml front matter": "---\ntitle: X\n---\n\n# P\n\n## 1. A\n\nx\n",
+        "--- inside a yaml fence":
+            "# P\n\n```yaml\na: 1\n---\nb: 2\n```\n\n## 1. A\n\nx\n",
+        "a setext example inside a markdown fence":
+            "# P\n\n```markdown\nTitle\n-----\n```\n\n## 1. A\n\nx\n",
+        "--- inside an HTML comment":
+            "# P\n\n<!--\nOld\n---\n-->\n\n## 1. A\n\nx\n",
+        "--- under a list item": "# P\n\n- item\n---\n\n## 1. A\n\nx\n",
+        "--- under a table row": "# P\n\n| a | b |\n---\n\n## 1. A\n\nx\n",
+        "--- under a blockquote": "# P\n\n> quoted\n---\n\n## 1. A\n\nx\n",
+    }
+
+    @pytest.mark.parametrize("label", sorted(NOT_SETEXT))
+    def test_the_setext_note_does_not_fire_on_a_thematic_break(self, tmp_path,
+                                                               label):
+        """And the line-NAMING branch is the dangerous half: it told the author
+        to "rewrite it as an ATX heading" pointing at a line inside a
+        ```markdown code example, and at a section deliberately commented
+        out. Remediation an agent replays is executable."""
+        (tmp_path / "S.md").write_text(self.NOT_SETEXT[label],
+                                       encoding="utf-8")
+        result = self._run(tmp_path, "S.md#nope")
+        assert "SETEXT" not in (result.stderr + result.stdout), (
+            f"{label}: {result.stderr}{result.stdout}")
+
+    def test_a_real_setext_heading_is_still_noted(self, tmp_path):
+        """The opposite direction, in the same class."""
+        (tmp_path / "T.md").write_text(
+            "# P\n\nSome paragraph.\n\n5-4. Chat screen\n"
+            "----------------\n\nx\n", encoding="utf-8")
+        result = self._run(tmp_path, "T.md#5-4")
+        assert "SETEXT" in (result.stderr + result.stdout), result.stderr
+
+    def test_the_ambiguity_refusal_offers_a_way_forward(self, tmp_path):
+        """ISSUE-144 enlarges the ambiguous population — `## 3.5 Timeline` and
+        `## 3-5 days` now collide — and that refusal was the one branch with no
+        `available:` list and no mention of the discovery tool this PR adds."""
+        (tmp_path / "A.md").write_text(
+            "# P\n\n## 3.5 Timeline\n\na\n\n## 3-5 days\n\nb\n",
+            encoding="utf-8")
+        result = self._run(tmp_path, "A.md#3-5")
+        message = result.stderr + result.stdout
+        assert result.returncode == 2
+        assert "--anchors" in message, message
+        assert "available:" in message, message
+
+    @pytest.mark.parametrize("where", ["outside", "absolute"])
+    def test_anchors_refuses_a_file_outside_the_project(self, tmp_path, where):
+        """`resolve()` carries `_contained` because its output is pasted into an
+        agent's context. `--anchors` output is pasted into the PLANNER's prompt
+        by design and carried nothing — and the check added for it compared a
+        TUPLE for truthiness, which is always True."""
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "OUT.md").write_text("# P\n\n## 1. Scope\n\nx\n",
+                                        encoding="utf-8")
+        root = tmp_path / "proj"
+        root.mkdir()
+        target = ("../outside/OUT.md" if where == "outside"
+                  else str(outside / "OUT.md"))
+        result = self._run(root, "--anchors", target)
+        assert result.returncode == 2, (
+            f"{target} was read: {result.stdout!r}")
+        assert "outside the project root" in result.stderr, result.stderr
+
+    def test_anchors_caps_its_listing_and_says_so(self, tmp_path):
+        """Pasted into a subagent prompt — an unbounded paste is how a
+        1000-heading PRD becomes most of the brief. `_available` caps at 12;
+        this carried no bound at all."""
+        body = ["# P", ""]
+        for i in range(1, 101):
+            body += [f"## {i}. Chapter {i}", "", "x", ""]
+        (tmp_path / "B.md").write_text("\n".join(body), encoding="utf-8")
+        result = self._run(tmp_path, "--anchors", "B.md")
+        assert result.returncode == 0
+        assert len(result.stdout.strip().splitlines()) <= 60
+        assert "more heading(s)" in result.stderr, (
+            f"a bounded listing must say what it dropped: {result.stderr!r}")
+
+    def test_a_bare_anchors_flag_exits_2(self, tmp_path):
+        """`len(argv) == 3` meant a bare `--anchors` fell through to ref
+        parsing and exited 0 printing nothing — and the brief's "do NOT paste
+        an empty listing" lives only in the exit-2 branch, so the agent pasted
+        nothing believing it had succeeded."""
+        result = self._run(tmp_path, "--anchors")
+        assert result.returncode == 2
+        assert "Usage:" in result.stderr
+
+    def test_the_brief_grants_the_command_it_tells_the_agent_to_run(self):
+        """`allowed-tools` covered `${CLAUDE_PLUGIN_ROOT}/scripts/*`, and the
+        brief uses the RELATIVE form. A denied tool call is neither exit 0 nor
+        exit 2 — the only two states the brief's fallback covers."""
+        from pathlib import Path as _Path
+        kit = _Path(__file__).resolve().parents[1]
+        text = (kit / "skills" / "kickoff" / "SKILL.md").read_text(
+            encoding="utf-8")
+        grants = next(l for l in text.splitlines()
+                      if l.startswith("allowed-tools:"))
+        assert "Bash(python3 scripts/prd_section.py *)" in grants, (
+            f"the brief runs `python3 scripts/prd_section.py --anchors` and no "
+            f"grant matches it: {grants}")
+        assert "not permitted in this session" in text, (
+            "the brief must say what to do when the call is denied")
