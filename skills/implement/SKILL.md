@@ -165,6 +165,9 @@ The script reads `issues.md`, detects sprint mode via `KIT_SPRINT_MODE=1`, scans
 
 > **CHECKPOINT — MANDATORY — NEVER SKIP**
 > Run: `bash scripts/checkpoint.sh --skill implement --phase prd-refs --issue $ARGUMENTS`
+> Run: `bash scripts/checkpoint.sh --skill implement --phase references --issue $ARGUMENTS`
+> Auto-passes when the issue cites no `References:`. Fails when an entry does not resolve to a FILE inside the project — step 2b pastes those files in as the design the implementation must match, so an entry that names nothing has nothing to put there, and an entry that resolves OUTSIDE the project is the containment case SPEC-133 exists for.
+> If exit code ≠ 0: STOP immediately and report the failure. Do NOT proceed.
 > Auto-passes when the issue cites no `<file>.md#<anchor>` PRD-Ref. Fails when one
 > cannot be resolved to exactly one section — step 2b pastes that section in as
 > AUTHORITATIVE, so there is nothing to put there if it does not resolve.
@@ -172,6 +175,16 @@ The script reads `issues.md`, detects sprint mode via `KIT_SPRINT_MODE=1`, scans
 
 2b) Gather context — read the following docs (if they exist, skip silently if not).
    **Read all applicable documents via parallel Read tool calls in a single message. Do NOT read them sequentially.**
+   - **Design references — the design to MATCH.** If the issue's `References:`
+     field is set, run `python3 scripts/reference_paths.py '<the References value>'`
+     and read every path it prints. **Images as images** (open them with Read, which
+     renders them) and **HTML/CSS as text**, so exact values — a hex colour, a
+     pixel radius, a copy string — are quotable rather than estimated from a
+     rendering. The `references` checkpoint above has already proved these resolve,
+     so a non-zero exit here means a file moved under you; stop and report it.
+     These are the design the implementation must match; they do NOT replace Figma
+     where Figma data exists, and a reference that contradicts the Figma data is a
+     **finding for the PR body**, not something to reconcile silently.
    - **Cited PRD sections — AUTHORITATIVE, read FIRST.** If the issue's `PRD-Ref`
      contains any `<file>.md#<anchor>` entry, run
      `python3 scripts/prd_section.py '<the PRD-Ref value>'` and read its output
@@ -400,6 +413,7 @@ The script reads `issues.md`, detects sprint mode via `KIT_SPRINT_MODE=1`, scans
    - Body begins with `Closes #<issue_number>`
 
 > **CHECKPOINT — ADVISORY (report & continue)**
+> **If the issue cites `References:`**, the PR body MUST carry a `## References` heading listing each resolved path and, per path, what the implementation took from it. This is how a reviewer knows which files the work was judged against; the `pr` checkpoint checks for the heading and is ADVISORY, because a missing heading is a documentation gap and blocking on it would stop correct work.
 > Run: `bash scripts/checkpoint.sh --skill implement --phase pr --issue $ARGUMENTS`
 > Advisory: exits 0 even on failure, printing an `ADVISORY:` line — report the gap, self-correct, then continue.
 

@@ -77,6 +77,15 @@ If any of these files are missing (e.g., `/uiux` was not run), **do not fail sil
 - Missing components are listed with their expected location and props.
 - **Do NOT** evaluate whether the component is *defined* in `design_system.md` — that's design-auditor's category.
 
+## Reference conformance (only when the issue cites `References:`)
+
+When the caller passes resolved `References:` paths, add a **Reference conformance** subsection to the notes with one entry per reference:
+
+- Read images as images and HTML/CSS as text — an exact hex, radius or copy string must be quoted from the file, not estimated from a rendering.
+- Per reference, name the deviations that are establishable **from the code**: a token that differs, a copy string that differs, a state present in the reference and absent in the implementation.
+- State explicitly that **no screenshot of the implementation was taken**, so the subsection claims code-versus-reference and nothing more. Writing "the implementation matches the reference" asserts a comparison that was not performed.
+- Where Figma data also exists, Figma remains the source of truth and a reference that contradicts it is a finding rather than an override.
+
 ## Output
 
 Write `docs/ui_review_notes.md`:

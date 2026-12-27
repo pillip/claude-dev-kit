@@ -73,6 +73,7 @@ def parse_issues(text: str) -> list[dict]:
         # Extract metadata fields
         estimate = _extract_field(part, "Estimate")
         prd_ref = _extract_field(part, "PRD-Ref")
+        references = _extract_field(part, "References")
         depends_on = _extract_field(part, "Depends-On")
         status = _extract_field(part, "Status").lower()
         spec_required = _extract_field(part, "Spec-Required").lower()
@@ -89,6 +90,7 @@ def parse_issues(text: str) -> list[dict]:
                 "title": title,
                 "estimate": estimate,
                 "prd_ref": prd_ref,
+                "references": references,
                 "depends_on": depends_on,
                 "ac_items": ac_items,
                 "status": status,
@@ -179,6 +181,38 @@ def _is_section_ref(part: str) -> bool:
     return _prd_section_module().is_section_ref(part)
 
 
+_REFERENCE_PATHS = None
+
+
+def _reference_paths_module():
+    """The `reference_paths` module, loaded once by path.
+
+    Same shape and same reason as `_prd_section_module` above: these scripts run
+    standalone so `scripts/` is not a package, and a second copy of the
+    containment rule would drift. ISSUE-132 shipped three copies of a grammar
+    with a comment claiming they were "kept identical" and nothing enforcing it;
+    `test_one_reference_rule` is this change's version of the test that closed
+    that.
+    """
+    global _REFERENCE_PATHS
+    if _REFERENCE_PATHS is None:
+        script = Path(__file__).resolve().parent / "reference_paths.py"
+        spec = importlib.util.spec_from_file_location("_reference_paths",
+                                                      script)
+        if spec is None or spec.loader is None:  # pragma: no cover
+            raise FileNotFoundError(f"cannot load {script}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _REFERENCE_PATHS = module
+    return _REFERENCE_PATHS
+
+
+def _reference_problems(value: str, issues_md_dir: Path) -> list[str]:
+    """Why this issue's `References:` entries cannot be used, if any."""
+    _, problems = _reference_paths_module().resolve_all(value, issues_md_dir)
+    return problems
+
+
 def _section_refs(prd_ref: str) -> list[str]:
     """The section-style refs in a `PRD-Ref` value, if any.
 
@@ -238,6 +272,17 @@ def validate_errors(issues: list[dict], issues_md_dir: Path) -> list[str]:
             problem = _section_ref_problem(ref, issues_md_dir)
             if problem is not None:
                 errors.append(f"{iid}: {problem}")
+
+        # References — ERROR, for the same reason the section-ref check is one:
+        # `/implement` hands these files to the developer and `/review` hands
+        # them to `ui-reviewer`, so an entry that names nothing is a reference
+        # nobody reads while the issue claims the design was consulted. An entry
+        # that resolves OUTSIDE the project is the containment case SPEC-133
+        # exists for.
+        references = issue.get("references", "")
+        if references:
+            for problem in _reference_problems(references, issues_md_dir):
+                errors.append(f"{iid}: References {problem}")
     return errors
 
 

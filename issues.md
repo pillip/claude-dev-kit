@@ -9585,13 +9585,13 @@ unreadable, because the grammar only ever added an accepted form.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-133.md
 - PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project whose design exists as local reference files)
 - Priority: P2
 - Estimate: 1d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-133-references
 - GH-Issue:
 - PR:
 - Depends-On: ISSUE-132
@@ -9612,7 +9612,7 @@ HTML/CSS as text for exact values.
   Figma data exists; References are additional.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given an issue with a `References:` entry that does not resolve to at least one existing file inside the repo, when `validate_issues.py` and the `references` checkpoint run, then both fail and name the path.
+- [x] Given an issue with a `References:` entry that does not resolve to at least one existing file inside the repo, when `validate_issues.py` and the `references` checkpoint run, then both fail and name the path. **"File" is `is_file()`, not `exists()`** — measured for SPEC-133, `exists()` admits a directory (`References: design`), the repository root (`References: .`) and `.git/config`, so `References: .` would have handed the whole repo to a sub-agent.
 - [ ] Given a `References:` entry that is an absolute path, contains `..`, or is a URL, when the validator runs, then it is rejected — and given a Figma URL, its current handling is unchanged.
 - [ ] Given an issue with `References: none`, or with no `References:` field at all, when any path runs, then behaviour is exactly as today.
 - [ ] Given a UI issue with resolving References, when `/review` step 3.11 runs, then the UI review notes contain a "Reference conformance" subsection with one entry per reference, each naming deviations establishable from code versus the reference, and stating that no screenshot of the implementation was taken.

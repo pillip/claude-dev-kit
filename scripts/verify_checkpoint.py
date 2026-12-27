@@ -595,6 +595,79 @@ def verify_implement_prd_refs(issue_id: str, **_) -> bool:
     print(f"PASS: all {len(refs)} section-style PRD-Ref(s) resolve")
     return True
 
+_REFERENCE_PATHS = None
+
+
+def _reference_paths_module():
+    """Imported from `reference_paths.py`, never re-typed — see
+    `_prd_section_module` for the reason and for what re-typing cost last
+    time."""
+    global _REFERENCE_PATHS
+    if _REFERENCE_PATHS is None:
+        script = Path(__file__).resolve().parent / "reference_paths.py"
+        spec = importlib.util.spec_from_file_location("_reference_paths",
+                                                      script)
+        if spec is None or spec.loader is None:  # pragma: no cover
+            raise FileNotFoundError(f"cannot load {script}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _REFERENCE_PATHS = module
+    return _REFERENCE_PATHS
+
+
+def verify_implement_references(issue_id: str, **_) -> bool:
+    """Every `References:` entry on this issue resolves to a contained file.
+
+    Auto-passes when the issue cites none, which is every issue in this
+    repository today — the gate exists for the projects the kit is used ON.
+
+    Blocking, like `prd-refs` and for the same reason: `/implement` pastes these
+    files into the developer's context as the design the implementation must
+    match, and `/review` hands them to `ui-reviewer` to judge conformance
+    against. An entry that cannot be resolved has nothing to put there, and the
+    failure mode without this gate is not an error — it is a developer working
+    from no reference while the issue says one was supplied.
+
+    FAILS when the issue cannot be read. `_find_issue_block` returns None for
+    "issues.md is missing" and "this id is not in it" alike and has already
+    printed its own FAIL line; returning True there printed `FAIL:` and `PASS:`
+    together and exited 0 in ISSUE-132's first version. "Cites no reference" and
+    "could not compute the subject" are different things.
+    """
+    block = _find_issue_block(issue_id)
+    if block is None:
+        print(f"FAIL: {issue_id} — cannot read a References field, so the "
+              f"cited design files cannot be proved readable")
+        return False
+
+    match = re.search(r"^- References:\s*(.*)$", block, re.M)
+    if match is None:
+        print(f"PASS: {issue_id} has no References field")
+        return True
+
+    module = _reference_paths_module()
+    value = match.group(1).strip()
+    if not module.entries(value):
+        print(f"PASS: {issue_id} cites no design references")
+        return True
+
+    matches, problems = module.resolve_all(value, _repo_root())
+    if problems:
+        print(f"FAIL: {issue_id} cites {len(problems)} design reference(s) "
+              f"that cannot be read:")
+        for problem in problems:
+            print(f"  - {_quote_child_stderr(problem)}")
+        print("  Fix the path in issues.md, or add the file. The references "
+              "are pasted into the developer's context as the design to match, "
+              "so one that does not resolve cannot be waved through.")
+        return False
+
+    print(f"PASS: {len(matches)} design reference(s) resolve")
+    for path in matches:
+        print(f"  resolved: {path}")
+    return True
+
+
 def verify_implement_test_plan(issue_id: str, **_) -> bool:
     """Verify docs/test_plan.md exists and has a non-empty Risk Matrix.
 
@@ -2575,6 +2648,23 @@ def verify_implement_pr(issue_id: str, **_) -> bool:
         print(f"FAIL: PR #{pr_num} body does not contain a closing keyword (Closes/Fixes/Resolves #N)")
         return False
 
+    # ADVISORY within a BLOCKING phase: the closing keyword above is required,
+    # but a missing `## References` heading is a documentation gap. Blocking on
+    # it would stop correct work, which is the direction this repository's rule
+    # never licenses — so it WARNS and the phase still passes. Saying nothing
+    # would be the silent non-action the rule also forbids.
+    block = _find_issue_block(issue_id)
+    if block is not None:
+        references = re.search(r"^- References:\s*(.*)$", block, re.M)
+        if references and _reference_paths_module().entries(
+                references.group(1).strip()):
+            if "## References" not in result.stdout:
+                print(f"WARN: PR #{pr_num} body has no `## References` heading, "
+                      f"but {issue_id} cites design references — a reviewer "
+                      f"cannot tell which files the work was judged against")
+            else:
+                print(f"  PR #{pr_num} body carries its `## References` heading")
+
     print(f"PASS: PR #{pr_num} exists with closing keyword reference")
     return True
 
@@ -3659,6 +3749,7 @@ def verify_desktop_uiux_system(issue_id: str, **_) -> bool:
 
 VERIFIERS = {
     ("implement", "prd-refs"): verify_implement_prd_refs,
+    ("implement", "references"): verify_implement_references,
     ("implement", "test-plan"): verify_implement_test_plan,
     ("implement", "figma"): verify_implement_figma,
     ("implement", "issue"): verify_implement_issue,
