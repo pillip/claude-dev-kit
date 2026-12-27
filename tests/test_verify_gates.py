@@ -2410,10 +2410,25 @@ class TestTheApiGateDoesNotEditTheProjectEither:
         import ast  # noqa: PLC0415
         import subprocess  # noqa: PLC0415
 
-        main_src = subprocess.run(
-            ["git", "show", "main:scripts/verify_gates.py"],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, check=True,
-        ).stdout
+        # CI checks out a shallow clone with no local `main`, so `git show
+        # main:` exits 128 and this pin CRASHED there rather than checking
+        # anything. Try the remote-tracking ref, then skip with the reason — a
+        # pin that crashes in CI tells nobody anything, and one that silently
+        # passes is worse. The local run is the one that matters: a change to
+        # this function cannot be committed without seeing it.
+        main_src = ""
+        for ref in ("main", "origin/main"):
+            probe = subprocess.run(
+                ["git", "show", f"{ref}:scripts/verify_gates.py"],
+                cwd=str(REPO_ROOT), capture_output=True, text=True)
+            if probe.returncode == 0:
+                main_src = probe.stdout
+                break
+        if not main_src:
+            pytest.skip(
+                "no `main` or `origin/main` ref in this checkout — this pin "
+                "needs one to compare against. It runs locally and in a full "
+                "clone.")
         here = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
             encoding="utf-8")
 
