@@ -2056,8 +2056,12 @@ class TestTheLoadGateLooksBeforeItInstalls:
         # `warn`, not `pass`, when a script was handed over and not run —
         # the consumer prints output only on fail/skip/warn, so a `pass` would
         # bury the `NOT RUN:` note. `load` is non-blocking in every phase.
-        unrun = (has_k6_script and not k6_on_path) or (
-            has_locustfile and not locust_on_path)
+        # A script is UNRUN whenever the other subject also existed — this
+        # gate runs one tool per invocation. Keying only on "its tool was
+        # missing" left the both-tools-present case silent while the
+        # one-tool-missing case reported, so the same fact was reportable or
+        # not depending on why.
+        unrun = has_k6_script and has_locustfile
         if expected is None:
             assert result.status == "skip", result.output
         elif unrun:
@@ -2066,6 +2070,61 @@ class TestTheLoadGateLooksBeforeItInstalls:
             assert "NOT RUN" in result.output, result.output
         else:
             assert result.status == "pass", result.output
+
+    #: The whole 16-state space, as the behaviour a reader can predict:
+    #: (k6 script, locustfile, k6 on PATH, locust on PATH) ->
+    #: (status, the binary invoked, whether the output names the other script).
+    #: Enumerated because four previous attempts each got one cell wrong and
+    #: each time a narrower fixture could not see it.
+    FULL_MATRIX = [
+        (True, True, True, True, "warn", "k6", True),
+        (True, True, True, False, "warn", "k6", True),
+        (True, True, False, True, "warn", "locust", True),
+        (True, True, False, False, "skip", None, None),
+        (True, False, True, True, "pass", "k6", False),
+        (True, False, True, False, "pass", "k6", False),
+        (True, False, False, True, "skip", None, None),
+        (True, False, False, False, "skip", None, None),
+        (False, True, True, True, "pass", "locust", False),
+        (False, True, True, False, "skip", None, None),
+        (False, True, False, True, "pass", "locust", False),
+        (False, True, False, False, "skip", None, None),
+        (False, False, True, True, "skip", None, None),
+        (False, False, True, False, "skip", None, None),
+        (False, False, False, True, "skip", None, None),
+        (False, False, False, False, "skip", None, None),
+    ]
+
+    @pytest.mark.parametrize(
+        "k6_js,locustfile,k6_path,locust_path,status,ran,names_other",
+        FULL_MATRIX)
+    def test_the_whole_state_space(self, project, k6_js, locustfile, k6_path,
+                                   locust_path, status, ran, names_other):
+        if k6_js:
+            (project / "smoke.k6.js").write_text("export default () => {};\n",
+                                                 encoding="utf-8")
+        if locustfile:
+            (project / "locustfile.py").write_text("# flows\n",
+                                                   encoding="utf-8")
+        available = {"k6": "/opt/k6" if k6_path else None,
+                     "locust": "/opt/locust" if locust_path else None}
+        with patch.object(vg, "_run", return_value=_mock_run(0, "ok")) as run, \
+             patch.object(vg.shutil, "which",
+                          side_effect=lambda n: available.get(n)):
+            result = vg.run_gate_load(project)
+        invoked = (run.call_args_list[0].args[0][0]
+                   if run.call_args_list else None)
+        assert (result.status, invoked) == (status, ran), (
+            f"scripts=(k6={k6_js}, locust={locustfile}) "
+            f"path=(k6={k6_path}, locust={locust_path}) -> "
+            f"({result.status!r}, {invoked!r}): {result.output}")
+        if names_other is not None:
+            other = ("locust" if invoked == "k6" else "k6")
+            assert (other in result.output.lower()) is names_other, (
+                f"the output {'must' if names_other else 'must not'} name "
+                f"{other}: {result.output}")
+        # `warn` must never block: both consumers count `status == "fail"`.
+        assert result.blocking is False
 
     #: Directories that ARE the project's own source. Excluding one DROPS a
     #: runnable load test and reports the project as having none.

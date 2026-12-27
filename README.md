@@ -657,6 +657,10 @@ stated rather than implied:
   is not a gate's to do (ISSUE-147). What they do instead differs, and the
   difference matters:
   - `load` **skips**, naming `brew install k6` or `uv tool install locust`.
+    It runs one tool per invocation, k6 first, so a project that ships
+    both a `*.k6.js` and a `locustfile.py` gets a **warn** naming the
+    one that did not run — `load` is non-blocking in every phase, so
+    the warn costs nothing but the sentence.
   - `api` **falls through to `pytest -m api`** when schemathesis is missing and
     the project has api tests — that run produces the verdict, and the skip
     message names `uv tool install schemathesis`. It skips only when there is

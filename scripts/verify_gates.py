@@ -1720,6 +1720,16 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
         )
 
     if has_k6:
+        # One tool per invocation, k6 first. When the project also handed over
+        # a locustfile, say that it did not run — the one-tool-missing case
+        # already reports its unrun script, and leaving THIS case silent made
+        # the same fact reportable or not depending on why, which is the
+        # inconsistency a reader cannot predict. `main` was silent for both;
+        # reporting one and not the other is worse than reporting neither.
+        if has_locustfile:
+            missing.append(
+                "locustfile.py was not run: this gate runs one tool per "
+                "invocation and the k6 script took precedence.")
         result = _run(
             ["k6", "run", "--duration", "10s", "--vus", "5",
              str(k6_scripts[0])],
@@ -1727,6 +1737,11 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
             cwd=str(pp),
         )
     else:
+        if k6_scripts:
+            missing.append(
+                f"{k6_scripts[0].name} was not run: this gate runs one tool "
+                f"per invocation and locust's script took precedence here "
+                f"because k6 is not installed.")
         result = _run(
             ["locust", "--headless", "-u", "5", "-r", "5", "-t", "10s", "-f", "locustfile.py"],
             timeout=30,
