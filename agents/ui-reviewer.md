@@ -83,6 +83,7 @@ When the caller passes resolved `References:` paths, add a **Reference conforman
 
 - Read images as images and HTML/CSS as text — an exact hex, radius or copy string must be quoted from the file, not estimated from a rendering.
 - Per reference, name the deviations that are establishable **from the code**: a token that differs, a copy string that differs, a state present in the reference and absent in the implementation.
+- The subsection's heading must be exactly `## Reference conformance`, because `verify_review_ui_review` checks for it when the issue cites references — prose alone left ISSUE-133's AC-4 with nothing establishing it.
 - State explicitly that **no screenshot of the implementation was taken**, so the subsection claims code-versus-reference and nothing more. Writing "the implementation matches the reference" asserts a comparison that was not performed.
 - Where Figma data also exists, Figma remains the source of truth and a reference that contradicts it is a finding rather than an override.
 

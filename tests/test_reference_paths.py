@@ -26,6 +26,13 @@ sys.path.insert(0, str(REPO / "scripts"))
 import reference_paths as rp  # noqa: E402
 
 
+def _mock_run(returncode: int = 0, stdout: str = "", stderr: str = ""):
+    """A `subprocess.CompletedProcess` stand-in, matching the shape
+    `verify_checkpoint._run_with_retry` returns."""
+    return subprocess.CompletedProcess(args=[], returncode=returncode,
+                                       stdout=stdout, stderr=stderr)
+
+
 @pytest.fixture()
 def repo(tmp_path):
     """The fixture SPEC-133 measured against, rebuilt here.
@@ -308,7 +315,17 @@ class TestTheGateIsReachableAndBlocking:
                       if "reference_paths.py" in line)
         flat_bullet = re.sub(r"\s+", " ", bullet)
         assert "into the subagent prompt" in flat_bullet, flat_bullet
-        assert "repository root" in flat_bullet, flat_bullet
+        # `$WT/`, not the repository root. The gate resolves against
+        # `_repo_root()` and `/review` runs inside the worktree, so a branch
+        # that ADDS its design files had them refused by the gate while step 2b
+        # resolved them fine — and this repo's own lesson is that review
+        # subagents are given the worktree path.
+        assert "$WT/" in flat_bullet, flat_bullet
+        # The ISSUE ID, never the field value: composing author text into a
+        # shell command broke `design/it's.png` with a bash syntax error and
+        # ran an injected command while exiting 0.
+        assert "--issue" in flat_bullet, flat_bullet
+        assert "'<the References value>'" not in flat_bullet, flat_bullet
         assert "Reference conformance" in re.sub(r"\s+", " ", section), section
 
     def test_the_agent_states_what_the_subsection_does_NOT_claim(self):
@@ -527,3 +544,319 @@ class TestTheResolverEdges:
     def test_a_dot_prefix_is_normalised(self, repo):
         matches, _ = rp.resolve_entry("./design/home.png", repo)
         assert matches == ["design/home.png"], matches
+
+
+class TestTheEmittedPathIsTheVerifiedFile:
+    """The Critical. `contained()` decides on `resolve()`; the name handed to
+    the agent is the author's lexical spelling. Those two path spaces can
+    disagree, and `..` after an in-repo symlinked directory is where.
+    """
+
+    @pytest.fixture()
+    def twisty(self, tmp_path):
+        """`a/deep` is an in-repo symlink, so the lexical and resolved forms of
+        `a/deep/../../../t.png` land on DIFFERENT files — one inside the repo,
+        one outside."""
+        (tmp_path / "outside.png").write_bytes(b"OUTSIDE-PAYLOAD")
+        root = tmp_path / "repo"
+        (root / "x" / "y" / "z").mkdir(parents=True)
+        (root / "t.png").write_bytes(b"\x89PNG-in-repo")
+        (root / "a").mkdir()
+        os.symlink(root / "x" / "y" / "z", root / "a" / "deep")
+        # The lexical form `../t.png` points here.
+        (tmp_path / "t.png").write_bytes(b"OUTSIDE-PAYLOAD")
+        return root
+
+    def test_a_lexical_escape_is_refused_even_though_it_RESOLVES_inside(
+        self, twisty
+    ):
+        entry = "a/deep/../../../t.png"
+        assert rp.contained(entry, twisty) is not None, (
+            "fixture broken: this must RESOLVE to an in-repo file"
+        )
+        matches, problem = rp.resolve_entry(entry, twisty)
+        assert matches == [], (
+            f"the agent was handed {matches} — whose content is "
+            f"{(twisty / matches[0]).resolve().read_bytes() if matches else None!r}"
+        )
+        assert problem is not None
+        assert "DIFFERENT file" in problem, problem
+
+    def test_a_lexical_form_INSIDE_the_root_that_names_another_file(
+        self, tmp_path
+    ):
+        """The case only the fixed-point comparison catches.
+
+        `a/deep/../t.png` with `a/deep` a symlink to `x/y`: the resolved form
+        is `x/t.png` and the lexical form is `a/t.png` — both inside the root,
+        different files. A `startswith("..")` pre-check cannot see this, which
+        is why the comparison is the control and the pre-check was dead.
+        """
+        root = tmp_path / "repo"
+        (root / "x" / "y").mkdir(parents=True)
+        (root / "x" / "t.png").write_bytes(b"RESOLVED-TARGET")
+        (root / "a").mkdir()
+        (root / "a" / "t.png").write_bytes(b"LEXICAL-TARGET")
+        os.symlink(root / "x" / "y", root / "a" / "deep")
+
+        entry = "a/deep/../t.png"
+        target = rp.contained(entry, root)
+        assert target is not None and target.read_bytes() == b"RESOLVED-TARGET"
+        written = os.path.normpath(entry)
+        assert not written.startswith(".."), written
+        assert rp.contained(written, root) != target, (
+            "fixture broken: the two forms must name different files"
+        )
+        matches, problem = rp.resolve_entry(entry, root)
+        assert matches == [], matches
+        assert problem is not None and "DIFFERENT file" in problem
+
+    def test_every_emitted_path_is_a_FIXED_POINT_of_the_rule(self, repo):
+        """The property, over the whole measured table: feeding an emitted path
+        back in must yield the same file. Without it the module's own output
+        was not accepted by its own rule."""
+        for entry in ("design/home.png", "./design/home.png",
+                      "design/alias.png", "design/untracked.png",
+                      "design/*.png"):
+            matches, problem = rp.resolve_entry(entry, repo)
+            if problem is not None:
+                continue
+            for match in matches:
+                assert rp.contained(match, repo) is not None, (
+                    f"{entry!r} emitted {match!r}, which its own rule refuses"
+                )
+
+
+class TestTheGitExclusionSurvivesCase:
+    """macOS/APFS and Windows are case-insensitive by default — SPEC-133
+    recorded that for `DESIGN/HOME.PNG` and did not carry it to the exclusion.
+    `.git/config` carries `url = https://user:token@…`, and `/implement` is
+    told to write what it took from each reference into the PR body.
+    """
+
+    @pytest.mark.parametrize("spelling", [".git/config", ".GIT/config",
+                                          ".Git/config", ".git/HEAD"])
+    def test_every_spelling_of_git_is_refused(self, repo, spelling):
+        if not (repo / spelling).is_file():
+            pytest.skip(f"{spelling} does not exist on this filesystem")
+        assert rp.contained(spelling, repo) is None, spelling
+
+
+class TestMalformedGlobs:
+    @pytest.mark.parametrize("entry", ["/design/*.png", "/*.png",
+                                       "/design/**/*.png"])
+    def test_a_malformed_glob_is_REFUSED_not_raised(self, repo, entry):
+        """`Path.glob("/design/*.png")` raises `NotImplementedError`, which
+        escaped as exit 1 with a traceback and ABORTED `validate_errors` for
+        the whole file — so every other issue's errors went unreported."""
+        matches, problem = rp.resolve_entry(entry, repo)
+        assert matches == []
+        assert problem is not None
+
+    def test_the_cli_keeps_its_documented_exit_class(self, repo):
+        result = subprocess.run(
+            [sys.executable, str(REPO / "scripts" / "reference_paths.py"),
+             "/design/*.png"],
+            cwd=str(repo), capture_output=True, text=True)
+        assert result.returncode == 2, (
+            f"documented exits are 0 and 2; got {result.returncode}"
+        )
+        assert "Traceback" not in result.stderr, result.stderr
+
+    def test_a_glob_matching_too_many_files_is_refused_with_the_count(
+        self, repo
+    ):
+        """SPEC-133 left the cap question to this implementation. AC-1's
+        rationale is that `References: .` would hand the whole repo to a
+        sub-agent; `**/*` does the same one file at a time."""
+        many = repo / "design" / "many"
+        many.mkdir()
+        for n in range(rp._GLOB_CAP + 1):
+            (many / f"f{n}.png").write_bytes(b"\x89PNG")
+        matches, problem = rp.resolve_entry("design/many/*.png", repo)
+        assert matches == []
+        assert problem is not None
+        assert str(rp._GLOB_CAP + 1) in problem, problem
+
+
+class TestTheUnsetSpellings:
+    """`none (reason)` is the sibling field's house style — 138 `- PRD-Ref:
+    none (…)` lines in this repository alone — and `_section_refs` tolerates it
+    by filtering rather than rejecting."""
+
+    @pytest.mark.parametrize("value", [
+        "none (no design files yet)",
+        "None (the design lives in Figma)",
+        "n/a (platform issue)",
+        "none, design/home.png",
+    ])
+    def test_a_parenthesised_none_is_unset(self, value):
+        assert rp.entries(value) == [], value
+
+    def test_a_real_entry_is_still_an_entry(self):
+        assert rp.entries("design/none.png") == ["design/none.png"]
+
+
+class TestTheIssueIdMode:
+    """`--issue` exists so author-written text never crosses a shell boundary.
+    Measured: `design/it's.png` broke bash with a syntax error, and
+    `a.png'; echo PWNED >&2; echo '` ran a command and EXITED 0."""
+
+    def _issues(self, root: Path, value: str) -> None:
+        (root / "issues.md").write_text(
+            f"### ISSUE-901: A thing\n\n- References: {value}\n\n"
+            "### ISSUE-902: Another\n\n- References: none\n", encoding="utf-8")
+
+    def _run(self, root: Path, *args: str):
+        return subprocess.run(
+            [sys.executable, str(REPO / "scripts" / "reference_paths.py"),
+             *args], cwd=str(root), capture_output=True, text=True)
+
+    def test_it_reads_the_field_itself(self, repo):
+        self._issues(repo, "design/home.png")
+        result = self._run(repo, "--issue", "ISSUE-901")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "design/home.png"
+
+    def test_an_apostrophe_in_a_filename_is_not_a_problem(self, repo):
+        (repo / "design" / "it's.png").write_bytes(b"\x89PNG")
+        self._issues(repo, "design/it's.png")
+        result = self._run(repo, "--issue", "ISSUE-901")
+        assert result.returncode == 0, result.stderr
+        assert "it's.png" in result.stdout
+
+    def test_an_unknown_issue_is_a_problem_not_an_empty_field(self, repo):
+        self._issues(repo, "design/home.png")
+        result = self._run(repo, "--issue", "ISSUE-999")
+        assert result.returncode == 2
+        assert "no Issue Detail section" in result.stderr
+
+    def test_neither_skill_composes_the_field_value(self):
+        for name in ("implement", "review"):
+            text = (REPO / "skills" / name / "SKILL.md").read_text(
+                encoding="utf-8")
+            assert "'<the References value>'" not in text, (
+                f"{name}/SKILL.md composes author text into a shell command"
+            )
+            assert "reference_paths.py --issue" in text, name
+
+
+class TestReferenceConformanceIsMechanical:
+    """ISSUE-133's AC-4 was prose in two files with nothing establishing it, so
+    the subsection could be omitted with every gate green."""
+
+    def test_the_ui_review_gate_requires_the_subsection(self, tmp_path,
+                                                        monkeypatch):
+        import verify_checkpoint as vc  # noqa: PLC0415
+
+        (tmp_path / "issues.md").write_text(
+            "### ISSUE-901: A thing\n\n- UI: true\n"
+            "- References: design/home.png\n", encoding="utf-8")
+        (tmp_path / "design").mkdir()
+        (tmp_path / "design" / "home.png").write_bytes(b"\x89PNG")
+        notes_dir = tmp_path / "docs" / "ui_review_notes"
+        notes_dir.mkdir(parents=True)
+        body = "# UI review\n\n## State Coverage\n\nx\n\n## Copy Compliance\n\ny\n"
+        (notes_dir / "ISSUE-901.md").write_text(body, encoding="utf-8")
+
+        monkeypatch.setattr(vc, "_repo_root", lambda: tmp_path)
+        monkeypatch.setattr(vc, "_find_worktree_path", lambda _i: str(tmp_path))
+        monkeypatch.setattr(vc, "_issue_is_ui", lambda _i: True, raising=False)
+        assert vc.verify_review_ui_review("ISSUE-901") is False
+
+        (notes_dir / "ISSUE-901.md").write_text(
+            body + "\n## Reference conformance\n\ndesign/home.png — no "
+                   "screenshot of the implementation was taken.\n",
+            encoding="utf-8")
+        assert vc.verify_review_ui_review("ISSUE-901") is True
+
+
+class TestThePrPhaseAdvisory:
+    """The `pr` phase's `## References` check, which shipped with no test at
+    all — deleting the whole block and deleting the PR-body instruction both
+    survived the suite, so both halves of a named In-scope deliverable were
+    unverified.
+    """
+
+    BODY_WITH = ("Closes #1\n\nSome prose.\n\n## References\n\n"
+                 "- design/home.png — took the exact CTA copy\n")
+    BODY_WITHOUT = "Closes #1\n\nSome prose.\n"
+    BODY_QUOTED = ("Closes #1\n\n> the reviewer asked for a `## References` "
+                   "section\n")
+
+    @pytest.fixture()
+    def project(self, tmp_path, monkeypatch):
+        import verify_checkpoint as vc  # noqa: PLC0415
+
+        (tmp_path / "design").mkdir()
+        (tmp_path / "design" / "home.png").write_bytes(b"\x89PNG")
+        monkeypatch.setattr(vc, "_repo_root", lambda: tmp_path)
+        return tmp_path
+
+    def _issue(self, root: Path, references: str | None) -> None:
+        field = f"- References: {references}\n" if references is not None else ""
+        (root / "issues.md").write_text(
+            "# Issues\n\n## Issue Detail\n\n### ISSUE-901: A thing\n\n"
+            "- Track: platform\n" + field + "- Status: doing\n- PR: #1\n"
+            "- Depends-On: none\n\n#### Acceptance Criteria (DoD)\n"
+            "- [ ] Given a, when b, then c.\n", encoding="utf-8")
+
+    def _run(self, monkeypatch, body: str):
+        import verify_checkpoint as vc  # noqa: PLC0415
+
+        monkeypatch.setattr(
+            vc, "_run_with_retry",
+            lambda *a, **k: _mock_run(0, stdout=body))
+        return vc.verify_implement_pr("ISSUE-901")
+
+    def test_a_missing_heading_WARNS_and_still_passes(
+        self, project, monkeypatch, capsys
+    ):
+        """The phase is itself advisory; this must not change a verdict."""
+        self._issue(project, "design/home.png")
+        assert self._run(monkeypatch, self.BODY_WITHOUT) is True
+        out = capsys.readouterr().out
+        assert "WARN" in out, out
+        assert "## References" in out, out
+
+    def test_a_present_heading_prints_counter_evidence(
+        self, project, monkeypatch, capsys
+    ):
+        """A control whose legitimate quiet output is identical to its defeated
+        output must say something — so the pass prints that it saw the
+        heading."""
+        self._issue(project, "design/home.png")
+        assert self._run(monkeypatch, self.BODY_WITH) is True
+        out = capsys.readouterr().out
+        assert "WARN" not in out, out
+        assert "carries its `## References` heading" in out, out
+
+    def test_a_QUOTED_mention_is_not_a_heading(
+        self, project, monkeypatch, capsys
+    ):
+        """`"## References" in body` was satisfied by prose quoting the phrase;
+        the check is anchored to a line start now."""
+        self._issue(project, "design/home.png")
+        assert self._run(monkeypatch, self.BODY_QUOTED) is True
+        assert "WARN" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("references", ["none", None])
+    def test_it_says_nothing_when_the_issue_cites_no_references(
+        self, project, monkeypatch, capsys, references
+    ):
+        """Noise on every PR in the repository would make the warning
+        worthless."""
+        self._issue(project, references)
+        assert self._run(monkeypatch, self.BODY_WITHOUT) is True
+        out = capsys.readouterr().out
+        assert "References" not in out, out
+
+    def test_the_skill_requires_the_heading_in_the_pr_body(self):
+        """The instruction half. Deleting it from template and generated skill
+        survived the suite."""
+        skill = (REPO / "skills" / "implement" / "SKILL.md").read_text(
+            encoding="utf-8")
+        flat = re.sub(r"\s+", " ", skill)
+        assert "`## References` heading" in flat, (
+            "the PR body requirement is gone from the generated skill"
+        )

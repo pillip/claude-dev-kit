@@ -117,19 +117,24 @@ The script reads `issues.md`, detects sprint mode via `KIT_SPRINT_MODE=1`, scans
 
 > **CHECKPOINT — MANDATORY — NEVER SKIP**
 > Run: `{{CHECKPOINT_CMD}} --skill implement --phase prd-refs --issue $ARGUMENTS`
-> Run: `{{CHECKPOINT_CMD}} --skill implement --phase references --issue $ARGUMENTS`
-> Auto-passes when the issue cites no `References:`. Fails when an entry does not resolve to a FILE inside the project — step 2b pastes those files in as the design the implementation must match, so an entry that names nothing has nothing to put there, and an entry that resolves OUTSIDE the project is the containment case SPEC-133 exists for.
-> If exit code ≠ 0: STOP immediately and report the failure. Do NOT proceed.
 > Auto-passes when the issue cites no `<file>.md#<anchor>` PRD-Ref. Fails when one
 > cannot be resolved to exactly one section — step 2b pastes that section in as
 > AUTHORITATIVE, so there is nothing to put there if it does not resolve.
 > If exit code ≠ 0: STOP immediately and report the failure. Do NOT proceed.
 
+> **CHECKPOINT — MANDATORY — NEVER SKIP**
+> Run: `{{CHECKPOINT_CMD}} --skill implement --phase references --issue $ARGUMENTS`
+> Auto-passes when the issue cites no `References:`. Fails when an entry does not resolve to a FILE inside the project — step 2b pastes those files in as the design the implementation must match, so an entry that names nothing has nothing to put there, and an entry that resolves OUTSIDE the project is the containment case SPEC-133 exists for.
+> If exit code ≠ 0: STOP immediately and report the failure. Do NOT proceed.
+
 2b) Gather context — read the following docs (if they exist, skip silently if not).
    **Read all applicable documents via parallel Read tool calls in a single message. Do NOT read them sequentially.**
    - **Design references — the design to MATCH.** If the issue's `References:`
-     field is set, run `python3 scripts/reference_paths.py '<the References value>'`
-     and read every path it prints. **Images as images** (open them with Read, which
+     field is set, run `python3 scripts/reference_paths.py --issue $ARGUMENTS`
+     and read every path it prints. **Pass the issue id, never the field value** —
+     the value is author-written text and composing it into a shell command was
+     measured to both break a legitimate filename containing an apostrophe and
+     to run an injected command while exiting 0. **Images as images** (open them with Read, which
      renders them) and **HTML/CSS as text**, so exact values — a hex colour, a
      pixel radius, a copy string — are quotable rather than estimated from a
      rendering. The `references` checkpoint above has already proved these resolve,

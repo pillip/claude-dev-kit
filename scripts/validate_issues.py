@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate issues.md for structural quality.
 
-Checks each issue for:
+Checks each issue for (References included since ISSUE-133):
 - Estimate ∈ {0.5d, 1d, 1.5d}
 - AC ≥ 2 items
 - PRD-Ref not empty
@@ -21,7 +21,10 @@ Exit codes:
 * **0** — no errors. Warnings may still have been printed; they are advisory and
   always have been.
 * **1** — at least one ERROR. Introduced by ISSUE-132 for the section-ref check
-  ONLY, and the narrowness is deliberate: every other check here warns and does
+  and extended by ISSUE-133 to `References:`; both share one reason —
+  `/implement` hands the named thing to a developer as authoritative, so a
+  name that cannot be resolved has nothing behind it. The narrowness is still
+  deliberate: every other check here warns and does
   not enforce, and promoting those would fail this repository's own `issues.md`
   immediately — run `python3 scripts/validate_issues.py issues.md` for the
   current count; it is not written down here because a number with no generator
@@ -455,9 +458,11 @@ def main(argv: list[str] | None = None) -> int:
     on it, so each code means exactly one thing:
 
     * **0** — no ERROR. Warnings may still have been printed.
-    * **1** — at least one ERROR (today: a section-style `PRD-Ref` that cannot
-      be resolved to one PRD section, or `prd_section.py` missing so it cannot
-      be checked at all).
+    * **1** — at least one ERROR. Two classes today: a section-style
+      `PRD-Ref` that cannot be resolved to one PRD section (or
+      `prd_section.py` missing, so it cannot be checked at all), and a
+      `References:` entry that does not resolve to a file inside the
+      project.
     * **2** — this script could not run: no argument, or the file named does
       not exist. Separated from 1 because the four skills were told that
       "exit 1 means an ERROR in issues.md", and a usage mistake reported under

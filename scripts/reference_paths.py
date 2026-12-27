@@ -9,8 +9,17 @@ SPEC-133 exists to decide it.
 
 Usage::
 
+    reference_paths.py --issue ISSUE-007          # reads the field itself
     reference_paths.py 'design/home.png, design/board.html'
-    reference_paths.py 'design/**/*.png'
+
+**Prefer `--issue`.** The skills used to compose the author's field value into
+a single-quoted shell command, and both halves of that were measured: a
+legitimate filename containing an apostrophe (`design/it's.png`) closed the
+quote and bash reported a syntax error, while a value spelled
+``a.png'; echo PWNED >&2; echo '`` ran an arbitrary command AND EXITED 0, which
+the agent reads as success. `scripts/gen_skills.py` says compound commands
+belong inside the wrapper scripts; `--issue` is that wrapper, and no
+author-written text reaches a command line.
 
 Exit codes, because a machine consumes them:
 
@@ -56,20 +65,44 @@ import re
 import sys
 from pathlib import Path
 
-#: Entries are comma-separated. `none` (any case) means the field is unset.
+#: Entries are comma-separated. The field is unset when the whole value —
+#: or its FIRST TOKEN — is one of these. The first-token rule exists
+#: because `none (reason)` is this field's sibling's house style: there
+#: are 138 `- PRD-Ref: none (…)` lines in this repository alone, and
+#: `_section_refs` tolerates the parenthetical by filtering rather than
+#: rejecting. Treating `References: none (no design files yet)` as a path
+#: made it a BLOCKING checkpoint failure and an exit-1 validator, which
+#: `/scan` turns into "STOP and report" — blocking legitimate work over a
+#: spelling the neighbouring field accepts.
 _EMPTY = frozenset({"", "none", "n/a", "-"})
 
 #: A glob entry. Checked only to decide whether zero matches is an error for
 #: "this pattern matched nothing" or for "this file does not exist".
 _GLOB_RE = re.compile(r"[*?\[]")
 
-#: Never reachable through a reference, whatever the rule says about paths.
+#: More matches than a developer reads as a reference list; see
+#: `resolve_entry`. A judgement, not a measurement.
+_GLOB_CAP = 20
+
+#: Never reachable through a reference, whatever the rule says about
+#: paths. Compared case-FOLDED: macOS/APFS and Windows are
+#: case-insensitive by default, so `.GIT/config` is the same inode as
+#: `.git/config` and an exact-case comparison accepted it — measured on
+#: this repository, where `.git/config` routinely carries
+#: `url = https://user:token@…` and `/implement` is told to write what it
+#: took from each reference into the PR body. SPEC-133 recorded the
+#: platform's case-insensitivity for `DESIGN/HOME.PNG` and did not carry
+#: it through to here.
 _EXCLUDED_DIRS = (".git",)
 
 
 def entries(value: str) -> list[str]:
     """The reference entries in a `References:` field value, if any."""
-    if value.strip().lower() in _EMPTY:
+    stripped = value.strip()
+    if stripped.lower() in _EMPTY:
+        return []
+    # `none (no design files yet)` — see `_EMPTY`.
+    if stripped.split()[0].lower().rstrip(",") in _EMPTY:
         return []
     return [part.strip() for part in value.split(",") if part.strip()]
 
@@ -110,28 +143,54 @@ def contained(entry: str, root: Path) -> Path | None:
     if not target.is_relative_to(resolved_root):
         return None
     relative = target.relative_to(resolved_root)
-    if relative.parts and relative.parts[0] in _EXCLUDED_DIRS:
+    if relative.parts and relative.parts[0].lower() in _EXCLUDED_DIRS:
         return None
     if not target.is_file():
         return None
     return target
 
 
-def _as_written(entry: str) -> str:
-    """`entry` normalised LEXICALLY, staying in the author's path space.
+def _as_written(entry: str, root: Path, target: Path) -> str | None:
+    """`entry` lexically normalised, or None when that form is a DIFFERENT file.
 
-    Deliberately not the resolved target. `contained()` resolves to decide the
-    verdict, but emitting the resolved path would rewrite a reference into
-    whatever it points at — so `design/alias.png`, a symlink to
-    `design/home.png`, came back as a SECOND `design/home.png` and the entry the
-    author wrote disappeared from the list. Measured as a duplicate in the glob
-    branch before this existed.
+    The verdict comes from `resolve()`; the name handed to the agent is the
+    author's own spelling, because emitting the resolved path would rewrite a
+    reference into whatever it points at — `design/alias.png`, a symlink to
+    `design/home.png`, came back as a SECOND `design/home.png` and the author's
+    entry vanished from the list.
 
-    `normpath` collapses `.` and `..` textually without touching the
-    filesystem, which is safe here only because `contained()` has already
-    refused anything that escapes.
+    The two path spaces can DISAGREE, and the first version of this function
+    asserted the opposite — it called the lexical normalisation safe on the
+    grounds that the resolution step had already refused every escape.
+    (Described rather than quoted: a grep for the old sentence should not match
+    the paragraph explaining why it was wrong.) Measured counterexample, with
+    `a/deep` an in-repo symlink to `x/y/z`:
+
+        entry            a/deep/../../../t.png
+        contained()      <root>/t.png            ← verified, inside, real PNG
+        normpath()       ../t.png                ← emitted, OUTSIDE the root
+        agent reads      <root>/../t.png         ← a different file entirely
+
+    `contained()` refused nothing, because nothing RESOLVED outside — the escape
+    is purely lexical, and `..` after a symlinked directory is where the two
+    spaces part. The blocking gate signed it off and printed
+    `resolved: ../t.png`.
+
+    So the emitted form must be a FIXED POINT of this module's own rule: feeding
+    it back in has to yield the same file. When it does not, the entry is
+    refused rather than rewritten — refusing an exotic spelling is the
+    non-blocking direction, and the alternative is handing an agent a path to a
+    file nobody checked.
     """
-    return os.path.normpath(entry)
+    written = os.path.normpath(entry)
+    # One check, not two. A `written.startswith("..")` pre-check was here and
+    # mutation showed it DEAD: a lexical form that leaves the root cannot be a
+    # fixed point either, because `contained()` refuses it — so the comparison
+    # below already covers it, and the pre-check could be deleted with every
+    # test green. A guard that cannot fire independently is forbidden here.
+    if contained(written, root) != target:
+        return None
+    return written
 
 
 def resolve_entry(entry: str, root: Path) -> tuple[list[str], str | None]:
@@ -145,19 +204,48 @@ def resolve_entry(entry: str, root: Path) -> tuple[list[str], str | None]:
     """
     resolved_root = root.resolve()
     if _GLOB_RE.search(entry):
+        try:
+            expanded = sorted(resolved_root.glob(entry))
+        except (NotImplementedError, ValueError, OSError):
+            # `Path.glob("/design/*.png")` raises `NotImplementedError:
+            # Non-relative patterns are unsupported`, which escaped as exit 1
+            # with a traceback and ABORTED `validate_errors` for the whole
+            # file — so every other issue's errors went unreported. A
+            # leading-slash typo on a glob is an ordinary mistake, and this
+            # module documents exits 0 and 2 only.
+            return [], describe(entry)
         matches = []
-        for path in sorted(resolved_root.glob(entry)):
+        for path in expanded:
             relative = str(path.relative_to(resolved_root))
             if contained(relative, root) is not None and relative not in matches:
                 matches.append(relative)
         if not matches:
             return [], ("the pattern matched no file inside the project "
                         "(or every match was outside it)")
+        if len(matches) > _GLOB_CAP:
+            # SPEC-133 left "should a glob matching many files be capped?" to
+            # this implementation. Answer: yes, with a LOUD refusal naming the
+            # count. AC-1's own rationale is that `References: .` "would hand
+            # the whole repo to a sub-agent" — and `References: **/*` does
+            # exactly that one file at a time, each passing `is_file()`, so
+            # without a cap the rationale is stated and not enforced. The
+            # number is a judgement, not a measurement: more than this is not a
+            # design reference list a developer reads, it is a directory.
+            return [], (f"the pattern matched {len(matches)} files, more than "
+                        f"the {_GLOB_CAP} a reference list is meant to carry — "
+                        f"name the files, or narrow the pattern")
         return matches, None
 
-    if contained(entry, root) is None:
+    target = contained(entry, root)
+    if target is None:
         return [], describe(entry)
-    return [_as_written(entry)], None
+    written = _as_written(entry, root, target)
+    if written is None:
+        return [], ("it resolves to a file inside the project, but its literal "
+                    "spelling names a DIFFERENT file — rewrite it without `..` "
+                    "so the path the developer is given is the path that was "
+                    "checked")
+    return [written], None
 
 
 def resolve_all(value: str, root: Path) -> tuple[list[str], list[str]]:
@@ -172,11 +260,38 @@ def resolve_all(value: str, root: Path) -> tuple[list[str], list[str]]:
     return matches, problems
 
 
+def _value_for_issue(issue_id: str, root: Path) -> tuple[str, str | None]:
+    """``(field value, problem)`` — the issue's `References:` read from disk.
+
+    The point of this mode: the caller names an ISSUE, so the author's text
+    never crosses a shell boundary. "Could not read the issue" is a problem, not
+    an empty field, for the same reason the gate fails closed there.
+    """
+    issues = root / "issues.md"
+    try:
+        text = issues.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        return "", f"cannot read {issues}: {exc.strerror}"
+    match = re.search(rf"^### {re.escape(issue_id)}:.*?(?=^### |\Z)", text,
+                      re.M | re.S)
+    if match is None:
+        return "", f"{issue_id} has no Issue Detail section in {issues.name}"
+    field = re.search(r"^- References:\s*(.*)$", match.group(0), re.M)
+    return (field.group(1).strip() if field else ""), None
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[1] in ("-h", "--help"):
+    if len(argv) == 3 and argv[1] == "--issue":
+        value, problem = _value_for_issue(argv[2], Path.cwd())
+        if problem is not None:
+            print(f"reference_paths.py: {problem}", file=sys.stderr)
+            return 2
+    elif len(argv) == 2 and argv[1] not in ("-h", "--help"):
+        value = argv[1]
+    else:
         print(__doc__, file=sys.stderr)
         return 2
-    matches, problems = resolve_all(argv[1], Path.cwd())
+    matches, problems = resolve_all(value, Path.cwd())
     if problems:
         # Nothing on stdout: a partial list handed to an agent as "the design
         # references" is worse than none, because the reader cannot see what is
