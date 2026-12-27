@@ -40,6 +40,7 @@ files in the same commit, then regenerate skills via
 
 from __future__ import annotations
 
+import ast
 import re
 import sys
 from pathlib import Path
@@ -768,15 +769,14 @@ _FENCE_OPEN_RE = re.compile(
     re.M)
 
 
-#: `_extract_field(<block>, "<Name>")` is the one seam through which the kit's
-#: own code reads a field out of an issue block. Harvesting it gives a list of
+#: `_extract_field(<block>, "<Name>")` is the seam through which most of the
+#: kit's code reads a field out of an issue block. Harvesting it gives a list of
 #: field names derived from CODE — not from `templates/issues.md` — and that is
 #: the point: every position heuristic and then the fence itself was defeated by
 #: a one-line edit to the template, because each was a CONTENT predicate over
 #: the very document whose author is the adversary. An oracle the template's
 #: author does not edit cannot be moved by editing the template.
-_CONSUMED_FIELD_RE = re.compile(
-    r"""_extract_field\([^,()]+,\s*["'](?P<name>[A-Za-z][A-Za-z0-9-]*)["']""")
+_EXTRACT_FIELD = "_extract_field"
 
 #: Where that code lives. `hooks/` is included because a hook reads an issue
 #: block too, and a field only a hook consumes is just as load-bearing.
@@ -786,34 +786,87 @@ _CONSUMER_DIRS = ("scripts", "hooks")
 def consumed_field_names() -> set[str]:
     """Field names the kit's own code reads out of an issue block.
 
-    Independent of `templates/issues.md` by construction. Measured at the time
-    of writing: 13 of the template's 16 fields are read through
-    `_extract_field` (`Platform`, `Owner` and `Branch` are not), across
-    `validate_issues.py`, `verify_checkpoint.py`, `sprint_queue.py`,
-    `spec_gate.py` and `reference_paths.py`.
+    Independent of `templates/issues.md` by construction. Measured per file at
+    the time of writing: `sprint_queue.py` contributes `Depends-On, Manual, PR,
+    Priority, Status`; `validate_issues.py` contributes `Depends-On, Estimate,
+    PRD-Ref, References, Spec, Spec-Required, Status, UI`;
+    `verify_checkpoint.py` contributes `GH-Issue, PR, Status, Track, UI`. An
+    earlier draft of this docstring also named `spec_gate.py` and
+    `reference_paths.py`, which contribute **zero** — they read issue fields
+    through their own helpers, not through this seam. The names they read are
+    covered only because something else reads them here too.
+
+    Parsed with `ast`, not matched with a regex. The first version was a
+    plain-text pattern over every file under `scripts/` and `hooks/`, so a
+    COMMENT counted as a call site: appending
+
+        # legacy reader, kept for reference:
+        # x = _extract_field(block, "Legacy")
+
+    to any file there made this refuse with "the fence does not list
+    ['Legacy']" and `gen_skills.py` died on it — **no skill could be generated
+    at all**, for a field nothing reads. That is a false refusal blocking
+    legitimate work, the one direction this repository's rules never license,
+    and the likeliest author of such a line is a future commit documenting this
+    very seam. A docstring, a `.md` file quoting the call, and dead code all
+    did the same.
+
+    **Stated boundary.** Only a literal string argument is harvested. A name
+    built from a variable (`_STATUS`), an f-string, or implicit concatenation
+    is NOT seen, and neither is a field read through a different seam —
+    `spec_gate.py` uses its own `_field()` helper and `reference_paths.py` uses
+    its own ``re.search`` over a ``^- References:`` pattern. Those are
+    UNDER-harvest: they
+    weaken this guard, they never make it refuse a correct template.
+    `test_the_oracle_harvests_every_literal_call_site` pins the completeness of
+    what it does claim.
     """
+    # No self-skip. The TEXT version needed one — this file contains the
+    # pattern it searched for — and the AST version does not: `fragments.py`
+    # contains no `_extract_field` CALL, only a comparison against its name.
+    # Removing the skip changed nothing measurable (the same 13 names), which
+    # is the definition of a guard that cannot fire, and those are forbidden
+    # here. If this module ever does read a field that way, it is a consumer
+    # like any other and should be harvested.
     root = Path(__file__).resolve().parents[1]
     names: set[str] = set()
     for directory in _CONSUMER_DIRS:
         base = root / directory
         if not base.is_dir():
             continue
-        for path in sorted(base.rglob("*")):
-            if not path.is_file() or path.name == Path(__file__).name:
+        for path in sorted(base.rglob("*.py")):
+            if not path.is_file():
                 continue
             try:
-                source = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                # A binary or unreadable consumer cannot be scanned. It is
-                # skipped rather than guessed at — and because the check this
-                # feeds only ever ADDS required names, a skipped file can
-                # weaken the guard but never make it refuse a correct
-                # template. That direction is deliberate: this control may not
-                # block legitimate work.
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, SyntaxError):
+                # Unparseable: skipped, which can only weaken the guard. A
+                # file under `scripts/` that does not parse is a problem this
+                # function is not the place to report.
                 continue
-            names.update(match["name"] for match in
-                         _CONSUMED_FIELD_RE.finditer(source))
+            names.update(_literal_field_names(tree))
     return names
+
+
+def _literal_field_names(tree: ast.AST) -> set[str]:
+    """Field names passed as a literal to an `_extract_field` call."""
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = (func.id if isinstance(func, ast.Name)
+                else func.attr if isinstance(func, ast.Attribute) else "")
+        if name != _EXTRACT_FIELD:
+            continue
+        candidates = list(node.args[1:2]) + [
+            kw.value for kw in node.keywords if kw.arg in ("field", "name",
+                                                          "field_name")]
+        for candidate in candidates:
+            if isinstance(candidate, ast.Constant) and isinstance(
+                    candidate.value, str) and candidate.value:
+                out.add(candidate.value)
+    return out
 
 
 def _field_names(lines: list[str]) -> list[str]:
@@ -827,18 +880,21 @@ def issue_field_names() -> list[str]:
 
 
 def _main(argv: list[str]) -> int:
-    """`--issue-fields` prints the list, for actors a brief cannot reach.
+    """`--issue-fields` prints the list. DIAGNOSTIC ONLY — no actor runs it.
 
-    `{{ISSUE_FIELDS}}` reaches the four skill briefs, but `agents/*.md` are
-    hand-written — `gen_skills.py` globs `skills/*/SKILL.md.tmpl` only — and
-    `agents/team-lead.md` invokes the planner at six sites to author follow-up,
-    dropped and re-sequenced issues. Deleting the planner's own copy of the
-    list without giving THOSE paths a source made sprint mode strictly worse
-    than the drift it fixed: an instruction reading "every field from the list
-    in your brief" pointed at an input that did not exist.
+    What this docstring used to say is now wrong in every particular: it
+    described `agents/team-lead.md` running this flag before each of six
+    planner invocations, and round 5 deleted that instruction — team-lead's
+    text now names the command in order to FORBID it, because the path it
+    resolved was wrong in a plugin install. `{{ISSUE_FIELDS}}` reaches
+    `/sprint`, `/kickoff`, `/scan` and `/issue` at build time, and `/sprint`
+    hands the block to team-lead in its prompt, so nothing needs a subprocess.
 
-    Team-lead holds `Bash`, so it can run this and paste the result. Same
-    reason the planner cannot: it holds none.
+    Kept, and kept honestly: this is how a human reads the list the generator
+    will inline when `gen_skills.py --dry-run` disagrees with the tree. It has
+    no production caller and is not pretending to. The sibling
+    `--issue-field-names` was deleted in round 5 for having none while a
+    comment claimed otherwise; the difference is the claim, not the caller.
     """
     if len(argv) == 2 and argv[1] == "--issue-fields":
         print(issue_fields_fragment())
@@ -905,9 +961,10 @@ def issue_fields_fragment(_skill_name: str = "") -> str:
     # list" — factually wrong in both cases, and it blocks a template that
     # documents its own schema. Unrelated content elsewhere must not flip
     # harvest into refusal.
-    if len(_FENCE_OPEN_RE.findall(body)) > 1:
+    fences = len(_FENCE_OPEN_RE.findall(body))
+    if fences > 1:
         raise ValueError(
-            f"{template}: {len(_FENCE_OPEN_RE.findall(body))} "
+            f"{template}: {fences} "
             f"```{_FENCE_INFO} fences. There must be exactly one, because the "
             f"harvest reads a block and a second block is a second half of the "
             f"list that no brief will carry."
@@ -942,19 +999,19 @@ def issue_fields_fragment(_skill_name: str = "") -> str:
             )
         fields.append(line)
 
-    # Nothing field-shaped ABOVE the fence either. Between the detail heading
-    # and the opening fence there is only an HTML comment, so this window has
-    # no legitimate field-shaped content — and without the check, inserting
-    # `- Rollout: canary | full` immediately above the fence shipped a 16-field
-    # list with `Rollout` nowhere in it: `grep -rl Rollout skills/` found
-    # nothing and `--dry-run` reported all 20 skills fresh. The symmetric edit
-    # BELOW the close was already caught; only this half was open.
-    for line in body[:opening.start()].split("\n"):
-        if _FIELD_LINE_RE.match(line):
-            raise ValueError(
-                f"{template}: {line!r} sits ABOVE the ```{_FENCE_INFO} fence, "
-                f"so no brief will carry it. Move it inside."
-            )
+    # NOTHING scans above the fence. A scan was added here in round 5 and
+    # removed in round 6: it refused `- Note: every field below is required…`,
+    # an ordinary prose bullet, with "no brief will carry it. Move it inside."
+    # Its justification — "this window has no legitimate field-shaped content"
+    # — was a claim about the CURRENT content of the document whose author is
+    # the adversary, which is the predicate class this module abandoned.
+    #
+    # It is also unnecessary for the case that matters. `consumed_field_names`
+    # requires every field the kit's code READS to be inside the fence, at any
+    # position, so a consumed field moved above it is refused by that check
+    # with a message naming the field. What is left uncaught is a field NO code
+    # reads, placed above the fence — the same stated boundary as a field no
+    # code reads placed anywhere else.
 
     # Nothing field-shaped between the fence and the first sub-heading. A
     # `- Forgotten: x` there is a field the author wrote and no brief carries;
@@ -992,9 +1049,18 @@ def issue_fields_fragment(_skill_name: str = "") -> str:
     #
     # One direction only. A field NO code reads (`Platform`, `Owner`, `Branch`
     # today) is not required here, so adding a documentation-only field never
-    # refuses; and an unreadable consumer is skipped rather than assumed. The
-    # boundary is therefore STATED: this guarantees that every CONSUMED field
-    # reaches the brief, not that every field in the template does.
+    # refuses HERE; and an unparseable consumer is skipped rather than assumed.
+    # The boundary is therefore STATED: this guarantees that every CONSUMED
+    # field reaches the brief, not that every field in the template does.
+    #
+    # "Never refuses" is a claim about this FUNCTION, not about CI. Measured:
+    # adding `- Rollout: canary | full` inside the fence and regenerating
+    # leaves two tests failing — `test_the_boundary_is_measured_not_claimed`,
+    # which is the review the addition is supposed to get, and
+    # `test_a_block_carrying_every_template_field_validates_clean`, because a
+    # field `validate_issues.py` does not know is not yet part of the schema.
+    # Both are deliberate; neither is this function refusing. An earlier draft
+    # of this comment said "never refuses" without that distinction.
     dropped = sorted(consumed_field_names() - set(names))
     if dropped:
         raise ValueError(

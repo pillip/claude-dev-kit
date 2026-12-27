@@ -61,6 +61,25 @@ def _load(name: str):
     return module
 
 
+
+def _harvest_from(template_text: str) -> str:
+    """`issue_fields_fragment()` against a REPLACED `templates/issues.md`.
+
+    A copy of the whole kit, so the oracle still scans the real `scripts/`.
+    """
+    import shutil
+    import tempfile
+    with tempfile.TemporaryDirectory() as temp:
+        copy = Path(temp) / "kit"
+        shutil.copytree(KIT_ROOT, copy, symlinks=True,
+                        ignore=shutil.ignore_patterns(
+                            ".git", ".venv", "__pycache__", ".worktrees",
+                            "node_modules"))
+        (copy / "templates" / "issues.md").write_text(template_text,
+                                                      encoding="utf-8")
+        module = _load_from(copy / "scripts" / "fragments.py", "fr_harvest")
+        return module.issue_fields_fragment()
+
 def _FIELD_LINE_RE_NAME(line: str) -> str:
     """The field name, read with the module's OWN pattern — not a second one."""
     import fragments  # noqa: PLC0415
@@ -622,7 +641,12 @@ class TestTheFieldListReachesActorsNoBriefCovers:
     six sites to author follow-up, dropped and re-sequenced issues, so deleting
     the planner's copy without giving THOSE paths a source made sprint mode
     strictly worse than the drift it fixed: the instruction "every field from
-    the list in your brief" pointed at an input that did not exist."""
+    the list in your brief" pointed at an input that did not exist.
+
+    The list now reaches team-lead through `/sprint`'s prompt, not through a
+    subprocess. The CLI rows below cover a DIAGNOSTIC entry point with no
+    production caller — see `_main`'s docstring, which says so rather than
+    claiming one."""
 
     def test_the_cli_prints_the_same_list_the_token_resolves_to(self):
         result = subprocess.run(
@@ -707,9 +731,16 @@ class TestTheFieldListReachesActorsNoBriefCovers:
     #: name produced 43 false positives, because a grant is `cmd *` and matches
     #: a command starting with `cmd ` — a test that over-refuses would block
     #: legitimate work, which this repo's rule never licenses.
+    #: Inline backticks OR a fenced block. Keyed on inline backticks alone it
+    #: missed every command in a ```bash fence — about thirty call sites across
+    #: thirteen skills, one of them genuinely ungranted
+    #: (`bash scripts/registry_edit.sh issues.md -- …` in `/kickoff`, four
+    #: lines below the two gaps the inline-only version did catch). A harvest
+    #: that silently covers one syntax reads as "every call site" when it is
+    #: not.
     _BRIEF_COMMAND_RE = re.compile(
-        r"`((?:bash|python3) (?:\$\{CLAUDE_PLUGIN_ROOT\}/)?"
-        r"scripts/[^`\n]+)`")
+        r"(?:`|^)((?:bash|python3) (?:\$\{CLAUDE_PLUGIN_ROOT\}/)?"
+        r"scripts/[^`\n]+?)(?:`|$)", re.M)
 
     @staticmethod
     def _grant_line(text: str) -> str:
@@ -845,9 +876,118 @@ class TestTheCodeDerivedOracle:
         in_fence = set(issue_field_names())
         consumed = _fragments.consumed_field_names()
         unguarded = sorted(in_fence - consumed)
+        # These three are load-bearing: the ENGINE closes 13 of 16 fields and
+        # this list closes the other 3. Moving only `Owner` and `Branch` out of
+        # the fence ships a 14-field list that `fragments.py` accepts and
+        # `gen_skills.py` regenerates — the only thing that notices is this
+        # assertion. `Platform` is not harmless either: `skills/implement/
+        # SKILL.md` branches on it ("`mobile` -> `--mobile`, `desktop` ->
+        # `--desktop`"), so dropping it makes `/implement` read a field the
+        # author was never told to write. It is absent from the oracle only
+        # because no `_extract_field` call reads it.
         assert unguarded == ["Branch", "Owner", "Platform"], (
-            f"the set of template fields no code reads has changed to "
-            f"{unguarded}. If a field was ADDED here, the oracle's coverage "
-            f"shrank and the docstring's stated boundary is now wrong. If one "
-            f"was REMOVED, coverage grew — update this list.")
+            f"the set of template fields no `_extract_field` call reads has "
+            f"changed to {unguarded}. Three causes, and the message cannot "
+            f"tell them apart, so check which: (a) a NEW field was added to "
+            f"the fence and nothing reads it yet — expected, add it here; "
+            f"(b) a consumed field stopped being read — coverage shrank, and "
+            f"the stated boundary is now wrong; (c) a field gained a reader — "
+            f"coverage grew, remove it from this list.")
         assert consumed <= in_fence, sorted(consumed - in_fence)
+
+    def test_the_oracle_harvests_every_literal_call_site(self):
+        """Completeness, not just soundness.
+
+        `test_the_oracle_reads_code_not_the_template` checks that every name
+        the oracle returns is really consumed — and it PASSED on a tree where
+        a commented-out `_extract_field(block, "Legacy")` had been added,
+        because its check was `f'"{name}"' in text and "_extract_field" in
+        text` over the same file. Soundness over a text match proves nothing
+        about the direction that matters: UNDER-harvest silently disarms the
+        guard.
+
+        This walks every consumer's AST independently and compares.
+        """
+        import ast as _ast  # noqa: PLC0415
+        expected: set[str] = set()
+        for directory in ("scripts", "hooks"):
+            base = KIT_ROOT / directory
+            if not base.is_dir():
+                continue
+            for path in sorted(base.rglob("*.py")):
+                if path.resolve() == (
+                        KIT_ROOT / "scripts" / "fragments.py").resolve():
+                    continue
+                try:
+                    tree = _ast.parse(path.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError, SyntaxError):
+                    continue
+                for node in _ast.walk(tree):
+                    if (isinstance(node, _ast.Call)
+                            and getattr(node.func, "id", None)
+                            == "_extract_field"
+                            and len(node.args) > 1
+                            and isinstance(node.args[1], _ast.Constant)
+                            and isinstance(node.args[1].value, str)):
+                        expected.add(node.args[1].value)
+        assert _fragments.consumed_field_names() >= expected, (
+            f"the oracle missed literal call sites: "
+            f"{sorted(expected - _fragments.consumed_field_names())}")
+
+    @pytest.mark.parametrize("snippet,harvested", [
+        ('# x = _extract_field(block, "Legacy")', False),
+        ('"""see _extract_field(block, "Legacy")"""', False),
+        ('x = _extract_field(part, "Legacy")', True),
+        ('x = _extract_field(part, field_name="Legacy")', True),
+        ('x = mod._extract_field(part, "Legacy")', True),
+        ('x = [_extract_field(p, "Legacy") for p in ps]', True),
+    ])
+    def test_a_commented_out_call_is_not_a_call_site(self, snippet, harvested,
+                                                     tmp_path):
+        """A plain-text pattern made a COMMENT a call site: appending two
+        commented lines to any file under `scripts/` made the harvest demand
+        `Legacy` and `gen_skills.py` died on it — **no skill could be
+        generated at all**, for a field nothing reads. A false refusal that
+        blocks the whole build, which this repo's rules never license, and the
+        likeliest author of such a line is a commit documenting this seam."""
+        import ast as _ast  # noqa: PLC0415
+        names = _fragments._literal_field_names(_ast.parse(snippet))
+        assert ("Legacy" in names) is harvested, (snippet, names)
+
+    def test_a_field_above_the_fence_is_caught_by_the_ORACLE(self):
+        """Round 5 added a positional scan above the fence; round 6 removed it
+        because it refused `- Note: every field below is required…`, an
+        ordinary prose bullet, on a justification that was a claim about the
+        document's current content. The case that matters is covered without
+        it: a CONSUMED field above the fence is not inside the fence, so the
+        oracle names it."""
+        template = (KIT_ROOT / "templates" / "issues.md").read_text(
+            encoding="utf-8")
+        lines = template.split("\n")
+        at = next(i for i, line in enumerate(lines)
+                  if line.startswith("```issue-fields"))
+        moved = [line for line in lines if not line.startswith("- Status:")]
+        at = next(i for i, line in enumerate(moved)
+                  if line.startswith("```issue-fields"))
+        attacked = "\n".join(
+            moved[:at] + ["- Status: backlog | doing"] + moved[at:])
+        with pytest.raises(ValueError, match="Status"):
+            _harvest_from(attacked)
+
+        prose = "\n".join(
+            lines[:at] + ["- Note: every field below is required."]
+            + lines[at:])
+        assert len(_harvest_from(prose).split("\n")) == 16, (
+            "a prose bullet above the fence is not a dropped field")
+
+    def test_an_example_fence_above_the_detail_heading_is_allowed(self):
+        """The count ran over the whole FILE while the search ran over the
+        detail block, so a commented-out example fence elsewhere refused with
+        "a second block is a second half of the list" — wrong, and it blocks a
+        template documenting its own schema. Reverting the window to `text`
+        survived the full suite, so this is the pin it lacked."""
+        template = (KIT_ROOT / "templates" / "issues.md").read_text(
+            encoding="utf-8")
+        example = ("<!-- example, not the schema:\n```issue-fields\n"
+                   "- Decoy: x\n```\n-->\n\n")
+        assert len(_harvest_from(example + template).split("\n")) == 16
