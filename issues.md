@@ -108,6 +108,7 @@
 - [ ] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
 - [ ] ISSUE-136: The GREEN leg and the post-merge ship smoke still inject `--passWithNoTests` unconditionally, and a `node -e` test script exits 9 on it _(track: platform, P1, 0.5d — ISSUE-122 made only the RED leg per-runner; the `npm test` calls inside `_run_js_tests_in_worktree` and `verify_ship_smoke` are unchanged (named, not line-cited: three rounds re-derived these numbers and all three were stale when read). Measured: `"test": "node -e \"process.exit(0)\""` exits 0 bare and **9** with the flag — `node: bad option`. This is the BLOCKING direction, which the governing rule never licenses, unlike the RED leg's false-pass direction; depends on ISSUE-122)_
 - [ ] ISSUE-137: A compound `scripts.test` misdelivers the gate's scope, and a pipeline replaces the runner's exit status _(track: platform, P1, 1d — measured at npm 11.5.2 during ISSUE-122's reviews: npm appends the forwarded argv to the END of the script string, so for `./runner.sh | ./formatter.sh` the formatter receives the scope and **the runner receives nothing**, running its full default suite; and `npm test` exits with the pipeline's last status, so a runner exiting 1 reads as exit 0 and every genuine RED in such a project is REFUSED — the blocking direction. A trailing `&` or `;` exits 127 and a subshell exits 2, both because the appended argv becomes its own command. ISSUE-122 reads the LAST RUNNER NAMED to decide one FLAG — it does not parse the script; nothing acts on the scope being misdelivered. Pre-existing and flag-independent; depends on none)_
+- [ ] ISSUE-140: A fresh worktree's `.venv` lacks the dev extras, so three tests fail for environmental reasons and read as a regression _(track: platform, P2, 0.5d — measured 2026-12-27 while writing SPEC-133/134: a worktree created by `scripts/worktree.sh create` got a `.venv` WITHOUT `pytest-cov`, and `tests/test_red_gate_scoping.py` reported 3 failures whose messages name coverage behaviour, while the same three passed on `main`. `uv sync --all-extras` in the worktree took it to 243 passed. `worktree.sh` contains zero `uv sync` calls, so every fresh worktree starts in this state and the first full-suite run of any new issue looks like it broke something. This repo already has a lesson that numbers must be generated from the canonical dev-extras environment; this is the same hazard one step earlier, at attribution rather than at measurement; depends on none)_
 - [ ] ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky — it pins cleanup the signal path cannot guarantee _(track: platform, P2, 0.5d — observed 2026-12-27 while verifying ISSUE-132: FAILED once in a full-suite run (`Left contains one more item: 'wti.lCcKue'`), then passed 5/5 in isolation, 3/3 in-class, 2/2 in-file and on a second full-suite run. Its last assertion requires the temp directory to be gone after SIGTERM, but ISSUE-130 deliberately traps EXIT only — whether bash finishes the trap's `rm -rf` before dying depends on where the signal lands, so the assertion is timing-dependent by construction. The test's SUBJECT (SIGTERM is not swallowed) is pinned by the `-signal.SIGTERM` assertion above it and is not at risk; depends on none)_
 - [ ] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-006's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-006's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (17 violations when this was filed; the script prints the current count, which is why the number is not relied on elsewhere). Decide which of the remaining checks enforce, and what happens to them. Note that a caller reading the exit code ALREADY exists — `.github/workflows/ci.yml` runs the script with no `|| true` — so this issue does not need to add one; depends on none)_
 
@@ -9667,15 +9668,33 @@ issues are unaffected because the field was optional.
 - Depends-On: ISSUE-132
 
 #### Goal
-A detailed PRD can be planned into issues and a test plan without the four
-derived documents being created or overwritten, and every checkpoint downstream
-knows they are absent by design rather than missing by accident.
+A detailed PRD can be planned into issues and a test plan without
+`docs/requirements.md`, `docs/architecture.md` and `docs/data_model.md` being
+created or overwritten.
+
+**AMENDED by SPEC-134.** The original second clause — "and every checkpoint
+downstream knows they are absent by design rather than missing by accident" — is
+withdrawn. Under the chosen design NO checkpoint knows anything about the mode,
+deliberately: any local record of it is author-writable, so a gate that relaxed
+on one would be defeated by editing a line. The three skipped checkpoints keep
+their exact current meaning and a project in this mode simply never claims to
+have passed them. Amending the Goal alongside AC-4 rather than leaving it
+standing is the point: an unmet requirement left in place reads as a defect
+later.
 
 #### Scope (In/Out)
 - In: an explicit flag (name settled in the SPEC; working name `--issues-only`)
   that runs Phase 1, Phase 1.5, then `planner` and `qa-designer` in parallel with
-  the full PRD and the digest, skipping the other four subagents; never creating
-  or overwriting the four derived docs; passing them as context when they already
+  the full PRD and the digest, skipping **three** of the other four subagents;
+  never creating or overwriting **those three** derived docs.
+  **AMENDED 2026-12-27 — it was four.** `ux-designer` is NOT skipped:
+  `docs/ux_spec.md` is read by three BLOCKING gates outside `/kickoff`
+  (`uiux/context`, `mobile-uiux/context`, `desktop-uiux/context`, measured by
+  `scripts/measure_derived_doc_readers.py` over all 63 registry entries), and
+  Phase 4 step 8 of `/kickoff` ends by suggesting those very skills — so skipping
+  it would hand a mobile project, this issue's own motivating case, a pipeline
+  whose next step is guaranteed to fail. The first version measured nine
+  checkpoints chosen by hand and wrote the result up as a total; passing them as context when they already
   exist; section-style `PRD-Ref`s from the planner; mode-aware checkpoints and
   Phase 4; the mode recorded in `STATUS.md`.
 - Out: auto-detecting a "detailed" PRD; changes to `/uiux` and `/mobile-uiux`.
@@ -10017,6 +10036,103 @@ different command.
   directly, gives up on `scripts.test` as the source of truth, which
   `_detect_test_runners` relies on everywhere else. That trade-off is this
   issue's decision to make.
+
+---
+
+### ISSUE-140: A fresh worktree's `.venv` lacks the dev extras
+
+- Status: todo
+- Track: platform
+- Priority: P2
+- Estimate: 0.5d
+- Depends-On: none
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; measured while writing SPEC-133/134)
+
+#### Goal
+
+A newly created worktree runs the suite with the same verdict as `main`, or says
+plainly that its environment is not yet provisioned — instead of reporting three
+failures whose messages read as a code defect.
+
+#### Measured 2026-12-27
+
+`scripts/worktree.sh create issue/ISSUE-134-spec` then
+`uv run pytest tests/test_red_gate_scoping.py -q`:
+
+```
+3 failed, 240 passed
+  TestRedAttributionRequired::test_nothing_blamed_coverage_threshold_real_consumer
+  TestNoSummaryProjectIsNotRefused::test_the_two_header_absent_cases_are_told_apart
+  TestScopeEnforcementFrameForAddopts::…[cov-ISSUE-905-reported no test failure at all]
+```
+
+The same three pass on `main`. Cause:
+`.worktrees/issue-ISSUE-134-spec/.venv` had no `pytest_cov` while `main/.venv`
+had 7.1.0, so the probe projects' coverage routes exited 4 (nothing collected /
+usage error) instead of running. `uv sync --all-extras` in the worktree → 243
+passed.
+
+`grep -c "uv sync" scripts/worktree.sh` returns **0**, so no create path
+provisions the environment. Every fresh worktree starts here, which means the
+first full-suite run of every new issue shows three failures that look like the
+issue broke them.
+
+**A detector for this already exists and CANNOT FIRE.**
+`tests/test_red_gate_scoping.py:953-957` opens with
+
+```python
+if "--cov" in out and "unrecognized arguments" in out:
+    pytest.fail("pytest-cov is absent from the child runner, …")
+```
+
+which is exactly AC-1's message. It never runs, because the `no_run_codes`
+branch of `verify_implement_red` prints only its two summary lines and never
+quotes the child's stderr — contrast the exit-127 route, which does, via
+`_quote_child_stderr`. So the child's `unrecognized arguments: --cov` never
+reaches `out`, the guard is skipped, and the test falls through to a plain
+`"1 passed" in out` assertion that fails with the gate's own wording instead.
+Measured: the failure is reported at line 965, not 954.
+
+That makes the fix a REPAIR of an existing detector — add
+`_quote_child_stderr(result.stderr)` to the `no_run_codes` branch — rather than
+a new one. Adding a parallel detector would leave this one dead, which is the
+class this repository forbids outright.
+
+The cost is misattribution, not a broken gate: the failure messages talk about
+coverage thresholds and refusal framing, so the natural first read is "my change
+did this". This session spent a round on exactly that shape with `NODE_OPTIONS`.
+
+#### Scope
+
+**In**
+- Repair the dead detector at `tests/test_red_gate_scoping.py:953-957` by making
+  the `no_run_codes` branch of `verify_implement_red` quote the child's stderr,
+  the way the exit-127 route already does.
+- Decide whether `worktree.sh create` provisions the environment, or whether the
+  suite detects an unprovisioned one and says so. Note that `worktree.sh:252` — "a
+  mid-size `.venv` is 5k-30k files" — is a COST observation inside a comment
+  about the `.worktreeinclude` copy pipeline, not a decision by the create path
+  not to copy `.venv`; cite it as the cost argument it is. Copying is still not
+  the answer, for that cost.
+- Whichever is chosen, the signal must distinguish "this environment cannot run
+  these tests" from "these tests fail".
+
+**Out**
+- Changing what the three tests assert — they are correct on a provisioned
+  environment.
+- Copying `.venv` into worktrees.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a worktree created by `scripts/worktree.sh create` and no manual sync, when the suite runs, then either it passes or it reports that the environment is unprovisioned and names the missing package — asserted by creating a real worktree, not by mocking.
+- [ ] Given a provisioned worktree, when the suite runs, then the verdict is identical to `main`'s.
+- [ ] Given the fix, when `worktree.sh create` runs, then it does not copy `.venv` and does not block the caller on a multi-minute install without saying so.
+
+#### Rollback
+
+`git revert`. Worktrees return to needing a manual `uv sync --all-extras`, which
+is the current state.
 
 ---
 
