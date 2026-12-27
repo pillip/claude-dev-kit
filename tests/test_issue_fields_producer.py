@@ -99,9 +99,16 @@ class TestTheFieldListHasOneSource:
         body = TEMPLATE.read_text(encoding="utf-8")
         head = "### ISSUE-<NNN>: [imperative verb + object]"
         after = body.split(head, 1)[1].split("\n")[1:]
+        # The MODULE's own pattern. Re-deriving it here with a narrower one
+        # (no digits) put this test in direct contradiction with
+        # `test_an_unusual_but_valid_field_is_harvested[- Figma2…]`, which
+        # asserts such a field must be harvested.
+        import fragments as _fragments  # noqa: PLC0415
         expected = []
         for line in after:
-            if not re.match(r"^- [A-Za-z][A-Za-z-]*:", line):
+            if line.startswith(_fragments._FIELDS_END):
+                break
+            if not _fragments._FIELD_LINE_RE.match(line):
                 break
             expected.append(line)
         assert issue_fields_fragment() == "\n".join(expected)
@@ -149,6 +156,7 @@ class TestTheFieldListHasOneSource:
         "- Estimate: 0.5d | 1d | 1.5d\n"
         "- Status: backlog | doing\n"
         "- Depends-On: none\n"
+        + "<!-- ISSUE-FIELDS-END -->\n"
         "\n#### Goal\n[x]\n")
 
     def test_the_reference_block_harvests_cleanly(self, tmp_path):
@@ -168,11 +176,23 @@ class TestTheFieldListHasOneSource:
     SILENT_TRUNCATIONS = [
         ("a blank line between two fields",
          ("- UI: true | false\n", "- UI: true | false\n\n"),
-         "blank line separates"),
+         "sits between"),
         ("an indented field line",
          ("- Depends-On: none\n",
           "- Depends-On: none\n  - Indented-Field: x | y\n"),
          "not a `- Field: value` line"),
+        ("a `####` heading inserted mid-list",
+         ("- Status: backlog | doing\n",
+          "#### Tracking fields (filled by /implement)\n"
+          "- Status: backlog | doing\n"),
+         "not a `- Field: value` line"),
+        ("the same field twice",
+         ("- UI: true | false\n", "- UI: true | false\n- UI: yes | no\n"),
+         "more than once"),
+        ("a field added BELOW the end marker",
+         ("<!-- ISSUE-FIELDS-END -->\n",
+          "<!-- ISSUE-FIELDS-END -->\n- Forgotten: x\n"),
+         "sits BELOW"),
         ("a two-line field value",
          ("- Estimate: 0.5d | 1d | 1.5d\n",
           "- Estimate: 0.5d | 1d | 1.5d\n  (> 1.5d must be split)\n"),
@@ -225,11 +245,16 @@ class TestTheFieldListHasOneSource:
          "expected exactly one"),
         ("a detail block with no field lines",
          "# Issues\n\n## Issue Detail (copy & fill)\n\n"
-         "### ISSUE-<NNN>: [imperative verb + object]\n\n#### Goal\n[x]\n",
-         "field line"),
+         "### ISSUE-<NNN>: [imperative verb + object]\n"
+         "<!-- ISSUE-FIELDS-END -->\n\n#### Goal\n[x]\n",
+         "yielded 0 field line"),
+        ("no end marker at all",
+         "# Issues\n\n### ISSUE-<NNN>: [imperative verb + object]\n"
+         "- Track: a\n- Depends-On: none\n\n#### Goal\n[x]\n",
+         "no `<!-- ISSUE-FIELDS-END` marker"),
         ("two detail blocks",
          "# Issues\n\n### ISSUE-<NNN>: [imperative verb + object]\n"
-         "- Track: a\n- Depends-On: none\n\n"
+         "- Track: a\n- Depends-On: none\n<!-- ISSUE-FIELDS-END -->\n\n"
          "### ISSUE-<NNN>: [imperative verb + object]\n- Track: b\n",
          "expected exactly one"),
     ]
@@ -272,6 +297,15 @@ class TestTheFieldListHasOneSource:
             f"template's field list (found {[len(b.splitlines()) for b in blocks]} "
             f"line(s) vs {len(expected.splitlines())}) — regenerate with "
             f"scripts/gen_skills.py")
+        # And no OTHER block in the window may be a field list. `any(... ==
+        # ...)` alone accepts a stale, drifted copy sitting ahead of the
+        # generated one, which is a second source the reader meets first.
+        head = expected.splitlines()[0]
+        others = [b for b in blocks if b.rstrip("\n") != expected
+                  and head in b]
+        assert not others, (
+            f"{skill}/SKILL.md's {key} brief carries a SECOND field-list block "
+            f"that is not the generated one: {others}")
 
     def test_the_planner_agent_carries_no_field_list_of_its_own(self):
         """The drift this issue is about was a SECOND copy, not a wrong one."""
@@ -287,9 +321,16 @@ class TestTheFieldListHasOneSource:
         # file writes value GUIDANCE in the bold form `- **Track** — …`, which
         # `agents/issue-writer.md` already uses, so a `- Name:` line at any
         # indentation is unambiguously a schema line.
+        # Any bullet, any indentation, bold or not, value or not. The first
+        # version required `- Name: ` with a trailing SPACE, so `- Owner:`,
+        # `- Branch:`, `- GH-Issue:` and `- PR:` — how the template writes 4 of
+        # its 16 fields — were structurally invisible, and a 15-field list in
+        # the bold `- **Track**: …` form (References dropped, the exact
+        # ISSUE-133 drift) left the suite green.
         found = sorted({
             name for name in re.findall(
-                r"^\s*- ([A-Za-z][A-Za-z0-9-]*): ", text, re.M)
+                r"^[ \t>]*[-*+][ \t]+\**([A-Za-z][A-Za-z0-9-]*)\**[ \t]*:",
+                text, re.M)
             if name in fields})
         assert found == [], (
             f"agents/planner.md lists issue fields again: {found}. The brief "
@@ -451,6 +492,42 @@ class TestTheListingIsInformationNotAGate:
             f"{plain.stdout}{plain.stderr}")
         assert self._run(tmp_path, "--ui-without-references").returncode == 0
 
+    def test_a_set_but_UNRESOLVABLE_reference_is_not_reported_as_satisfied(
+            self, tmp_path):
+        """"All N UI: true issue(s) carry a References: entry" was printed for
+        an issue whose entry the validator ERRORS on — so an agent told to
+        "report what it prints" reported satisfaction about the one issue that
+        was broken. Carrying an entry and carrying a usable one are different
+        answers."""
+        self._issues_md(tmp_path)
+        text = (tmp_path / "issues.md").read_text(encoding="utf-8")
+        text = text.replace("- References: none\n",
+                            "- References: design/nope.png\n")
+        text = text.replace("- References: none (no design files yet)\n",
+                            "- References: design/home.png\n")
+        (tmp_path / "issues.md").write_text(text, encoding="utf-8")
+        listing = self._run(tmp_path, "--ui-without-references")
+        assert listing.returncode == 0, listing.stderr
+        assert "does not resolve" in listing.stdout or \
+            "do(es) not resolve" in listing.stdout, listing.stdout
+        assert "ISSUE-001" in listing.stdout, listing.stdout
+        # And the validator still calls it an ERROR, which is what the listing
+        # now points at instead of contradicting.
+        assert self._run(tmp_path).returncode == 1
+
+    def test_a_registry_with_no_issue_blocks_gets_the_listings_own_sentence(
+            self, tmp_path):
+        """The three-answer contract had an unhandled fourth answer: a file
+        parsing to zero issues returned before the listing branch and printed
+        "Warning: no issues found in file" — a warning about something else, to
+        a caller told to report what the listing prints."""
+        (tmp_path / "issues.md").write_text(
+            "# Issues\n\n## Board\n\n## Issue Detail\n", encoding="utf-8")
+        result = self._run(tmp_path, "--ui-without-references")
+        assert result.returncode == 0
+        assert "nothing to check" in result.stdout, result.stdout
+        assert "no issues found in file" not in result.stdout, result.stdout
+
     def test_an_unreadable_file_exits_2_not_1(self, tmp_path):
         """Exit 1 is the documented "at least one ERROR in issues.md" class,
         which four skills branch on and an agent acts on by EDITING the issue
@@ -556,12 +633,22 @@ class TestTheFieldListReachesActorsNoBriefCovers:
             "agents/team-lead.md invokes the planner and carries no way to "
             "give it the field list — `{{ISSUE_FIELDS}}` cannot reach a "
             "hand-written agent file")
-        # The instruction must sit BEFORE the first planner invocation it
-        # governs, not in a trailing appendix the reader reaches afterwards.
-        assert text.index("fragments.py --issue-fields") < text.index(
-            "**Registry write contract.**"), (
-            "the field-list rule must precede the registry write contract it "
-            "is part of")
+        # BEFORE the first invocation it governs. The first version compared
+        # against "**Registry write contract.**", a paragraph that is itself
+        # downstream of all six `Invoke **planner**` sites — so the rule sat at
+        # line 176 with every invocation above it and the test passed.
+        import re as _re  # noqa: PLC0415
+        # Case-insensitive: one of the six sites reads "invoke **planner**"
+        # mid-sentence, and a case-sensitive count found five.
+        invocations = [m.start() for m in
+                       _re.finditer(r"invoke \*\*planner\*\*", text,
+                                    _re.IGNORECASE)]
+        assert len(invocations) >= 6, (
+            f"{len(invocations)} planner invocations found, expected at least "
+            f"6 — re-point this test if they moved")
+        assert text.index("fragments.py --issue-fields") < invocations[0], (
+            "the field-list rule sits AFTER the first planner invocation it "
+            "governs; a reader reaches the invocation first")
 
     def test_the_planner_is_told_what_to_do_when_the_brief_has_no_list(self):
         text = (KIT_ROOT / "agents" / "planner.md").read_text(

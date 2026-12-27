@@ -741,10 +741,21 @@ _ISSUE_DETAIL_HEADING = "### ISSUE-<NNN>: [imperative verb + object]"
 _FIELD_LINE_RE = re.compile(
     r"^- (?P<name>[A-Za-z][A-Za-z0-9-]*): ?(?P<rest>.*)$")
 
-#: The detail block's field list ends at its first `####` sub-heading. Reading
-#: to there — instead of stopping at the first unmatched line — is what makes a
-#: truncation visible: every non-blank line in between must be a field.
-_DETAIL_BODY_END_RE = re.compile(r"^#{2,6}\s")
+#: `templates/issues.md` marks the end of its own field list with this line.
+#:
+#: Three heuristics were tried before it and each was wrong in one direction:
+#: "stop at the first unmatched line" silently truncated on a blank line;
+#: "stop at the first `####`" silently truncated on a `#### Tracking fields`
+#: inserted mid-list (four briefs shipped 10 of 16 fields, `--dry-run` said
+#: "fresh", the suite passed); and "refuse any field line later in the block"
+#: refused `- In: [specific deliverables]` under `#### Scope (In/Out)`, which is
+#: prose and indistinguishable from a field by shape alone.
+#:
+#: A sentinel needs no heuristic. The template is a fixture under this
+#: repository's control, so it can simply say where the list ends — and a field
+#: added below the marker, or a line inserted above it that is not a field, both
+#: become refusals that name themselves.
+_FIELDS_END = "<!-- ISSUE-FIELDS-END"
 
 
 def issue_field_names() -> list[str]:
@@ -808,45 +819,74 @@ def issue_fields_fragment(_skill_name: str = "") -> str:
         )
     after = text.split(_ISSUE_DETAIL_HEADING, 1)[1].split("\n")[1:]
     fields: list[str] = []
-    # Read to the first `####`, not to the first unmatched line. Stopping early
-    # is what let one blank line between `- Estimate:` and `- Status:` ship a
-    # brief carrying 10 of 16 fields — `Status`, `Owner`, `Branch`, `GH-Issue`,
-    # `PR` and `Depends-On` gone from every brief — while
+    # The field list is the CONTIGUOUS run of field lines starting at the
+    # heading. Everything after that run — a blank line, a `####` sub-heading,
+    # prose, a `---` rule — simply ends it; none of those is an error, and
+    # treating them as one refused legitimate templates.
+    #
+    # The error is an ORPHAN: a field line that appears LATER in the same issue
+    # block, after something ended the run. Stopping at the first `####` without
+    # that check let `#### Tracking fields (filled by /implement)` inserted
+    # mid-list ship four briefs carrying 10 of 16 fields — `Status`, `Owner`,
+    # `Branch`, `GH-Issue`, `PR` and `Depends-On` gone — while
     # `gen_skills.py --dry-run` reported "fresh" and the whole suite passed.
     # `Status` and `Depends-On` are what `sprint_queue` reads to dispatch and
     # what `validate_issues.py` checks for dangling refs.
-    #
-    # A TRAILING blank run before the sub-heading is the template's own
-    # separator and is fine; a blank line with more fields after it is a gap.
-    pending_blank = False
-    for index, line in enumerate(after):
-        if _DETAIL_BODY_END_RE.match(line):
+    # The marker's ABSENCE is checked first. Walking the lines before this
+    # check meant a template with no marker hit the "not a field line" refusal
+    # at its first blank line — a message about the wrong problem, which is the
+    # diagnostic-must-branch-on-why failure this file has already made once.
+    if not any(line.startswith(_FIELDS_END) for line in after):
+        raise ValueError(
+            f"{template}: no `{_FIELDS_END}` marker after "
+            f"{_ISSUE_DETAIL_HEADING!r}. That line is what says where the "
+            f"field list ends; without it this function would have to guess, "
+            f"and every guess tried before it truncated the list silently in "
+            f"one direction or another."
+        )
+    for line in after:
+        if line.startswith(_FIELDS_END):
             break
-        if not line.strip():
-            pending_blank = True
-            continue
         if not _FIELD_LINE_RE.match(line):
             raise ValueError(
-                f"{template}: line {index + 1} after "
-                f"{_ISSUE_DETAIL_HEADING!r} is {line!r}, which sits inside the "
-                f"field list but is not a `- Field: value` line. Field names "
-                f"are letters, digits and hyphens, start with a letter, and "
-                f"the dash is at column 0. Fix the line, or move it below the "
-                f"first `####` heading."
-            )
-        if pending_blank and fields:
-            raise ValueError(
-                f"{template}: a blank line separates {fields[-1]!r} from "
-                f"{line!r} inside the detail block's field list. Remove it: a "
-                f"brief carrying a PARTIAL list is worse than one carrying "
-                f"none, and nothing downstream can tell the two apart."
+                f"{template}: {line!r} sits between "
+                f"{_ISSUE_DETAIL_HEADING!r} and the `{_FIELDS_END}` marker but "
+                f"is not a `- Field: value` line. Field names are letters, "
+                f"digits and hyphens, start with a letter, and the dash is at "
+                f"column 0. Move the line below the marker, or fix it: a brief "
+                f"carrying a PARTIAL list is worse than one carrying none, and "
+                f"nothing downstream can tell the two apart."
             )
         fields.append(line)
+    # Between the marker and the first sub-heading nothing legitimate lives. A
+    # field line there is one the briefs will not carry — and the marker is what
+    # makes this window unambiguous, where every positional heuristic tried
+    # before it either missed the case or refused
+    # `- In: [specific deliverables]` under `#### Scope (In/Out)`.
+    for line in after[len(fields) + 1:]:
+        if line.lstrip().startswith("#"):
+            break
+        if _FIELD_LINE_RE.match(line):
+            raise ValueError(
+                f"{template}: {line!r} sits BELOW the `{_FIELDS_END}` marker, "
+                f"so no brief will carry it. Move it above the marker."
+            )
     if len(fields) < 2:
         raise ValueError(
             f"{template}: the detail block under {_ISSUE_DETAIL_HEADING!r} "
             f"yielded {len(fields)} field line(s); the field list a brief "
             f"carries cannot be built from it"
+        )
+    names = [_FIELD_LINE_RE.match(line)["name"] for line in fields]
+    duplicates = sorted({n for n in names if names.count(n) > 1})
+    if duplicates:
+        # A repeated field makes the brief ambiguous and `_extract_field`
+        # silently takes the first — so the agent is told to emit two lines
+        # whose second is unreachable.
+        raise ValueError(
+            f"{template}: the detail block lists {duplicates} more than once. "
+            f"`_extract_field` reads the first occurrence, so a second is a "
+            f"line the agent writes and nothing reads."
         )
     return "\n".join(fields)
 

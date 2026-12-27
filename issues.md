@@ -11015,12 +11015,18 @@ nothing.
 - In: deleting or rewriting the two citations, so the authoritative field list
   is the one `/issue` step 7a already pastes into the brief via
   `{{ISSUE_FIELDS}}` (ISSUE-145); a test asserting no `agents/*.md` cites a
-  `templates/` path.
+  `templates/` path; **and the seven-field semantic list at `:16-22`**, whose
+  `PRD-Ref` rule ("If no mapping is possible, set to `Ad-hoc`") now contradicts
+  the `- PRD-Ref: FR-NNN or Story-NNN` line the 7a brief hands the same agent
+  as authoritative. ISSUE-145's Decision block says that contradiction is
+  "folded into ISSUE-148"; this is where it is folded, because a deferral whose
+  carrier does not mention it is not a deferral.
 - Out: adding a `templates/` copy step to any skill; changing what the template
   contains.
 
 #### Acceptance Criteria (DoD)
 - [ ] Given `agents/issue-writer.md`, when the suite runs, then it carries no reference to a `templates/` path.
+- [ ] Given `agents/issue-writer.md` and the generated `skills/issue/SKILL.md`, when both are read, then no field's rule in the agent contradicts the same field's line in the 7a brief — specifically `PRD-Ref`.
 - [ ] Given every file under `agents/`, when the suite runs, then none cites a `templates/` path, and a reintroduced citation fails the suite.
 - [ ] Given `/issue` single-issue mode, when the generated `skills/issue/SKILL.md` is read, then the field list is present in the 7a brief — so removing the citation removes nothing the agent needs.
 

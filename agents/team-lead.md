@@ -18,6 +18,23 @@ Your job: execute a phase (PIPELINE, IMPLEMENT, REVIEW, SHIP, or FINALIZE) for a
 - Delegate `issues.md` **authoring** to the planner agent; **commit** the planner's prepared edit yourself under the registry lock (team-lead has `Bash`; the planner does not)
 - **STOP when the phase is complete. Do NOT loop.**
 
+**Every planner invocation carries the issue field list.** The planner's own
+copy of the list was deleted (ISSUE-145) because it had drifted from
+`templates/issues.md`, and `agents/planner.md` now says "every field from the
+list in your brief". `{{ISSUE_FIELDS}}` reaches the four SKILL briefs, but
+`agents/*.md` are hand-written — `gen_skills.py` globs `skills/*/SKILL.md.tmpl`
+only — so on YOUR six planner call sites that instruction would point at an
+input that does not exist, and sprint-mode follow-ups would come back with
+fewer fields than before the fix. Before each invocation run:
+
+```
+python3 scripts/fragments.py --issue-fields
+```
+
+and paste its output into the prompt verbatim. You hold `Bash`; the planner
+does not. Do not retype the list from memory — retyping it is the drift this
+replaced.
+
 ## Phase Execution
 
 You will be invoked with a specific phase. Execute ONLY that phase.
@@ -162,23 +179,6 @@ When sub-agents report findings that warrant new issues:
 
 4. **Dependency change**: Issue A turns out to need Issue C first →
    Invoke **planner** agent to update Depends-On fields.
-
-**Every planner invocation carries the issue field list.** The planner's own
-copy of the list was deleted (ISSUE-145) because it had drifted from
-`templates/issues.md`, and `agents/planner.md` now says "every field from the
-list in your brief". `{{ISSUE_FIELDS}}` reaches the four SKILL briefs, but
-`agents/*.md` are hand-written — `gen_skills.py` globs `skills/*/SKILL.md.tmpl`
-only — so on YOUR six planner call sites that instruction would point at an
-input that does not exist, and sprint-mode follow-ups would come back with
-fewer fields than before the fix. Before each invocation run:
-
-```
-python3 scripts/fragments.py --issue-fields
-```
-
-and paste its output into the prompt verbatim. You hold `Bash`; the planner
-does not. Do not retype the list from memory — retyping it is the drift this
-replaced.
 
 **Registry write contract.** Every `issues.md` write splits in two: the **planner authors** the content (decomposition, scope, AC — never yours to write), and **team-lead commits** it under the registry lock via `bash scripts/registry_edit.sh issues.md -- bash -c '<planner's idempotent apply script>'`. The planner cannot take the lock itself — `agents/planner.md` carries no `Bash` — so leaving the write to it degrades to an `Edit` that bypasses the lock and still succeeds. Team-lead therefore never authors new registry content and never writes the file with `Write`/`Edit`. The apply script is guarded to no-op when its `### ISSUE-NNN:` anchor is already present, and team-lead reviews the script's content before running it — shape validation is not provenance, so the committing actor is accountable for what it applies. Compose the payload with a quoted heredoc (`<<'KIT_EOF'`); never interpolate planner prose straight into the single-quoted `bash -c` argument, because a single apostrophe terminates it early and appends a truncated block **under the lock** without erroring.
 

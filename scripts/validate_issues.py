@@ -416,6 +416,20 @@ def ui_without_references(issues: list[dict]) -> list[tuple[str, str]]:
     return out
 
 
+def ui_with_unresolvable_references(issues: list[dict],
+                                    issues_md_dir: Path) -> list[str]:
+    """`UI: true` issues whose `References:` is set but does not RESOLVE.
+
+    The listing said "All N UI: true issue(s) carry a References: entry" for an
+    issue whose entry the validator ERRORS on — so an agent told to "report what
+    it prints" reported satisfaction about the one issue that was broken.
+    Carrying an entry and carrying a usable one are different answers.
+    """
+    return [issue["id"] for issue in issues
+            if issue.get("ui", "") == "true"
+            and _reference_problems(issue.get("references", ""), issues_md_dir)]
+
+
 def _parse_depends_on(depends_on: str) -> list[str]:
     """Parse Depends-On field into a list of issue IDs.
 
@@ -540,6 +554,15 @@ def main(argv: list[str] | None = None) -> int:
     issues = parse_issues(text)
 
     if not issues:
+        # The listing has its own sentence here. Falling through to
+        # "Warning: no issues found" left its three-answer contract with an
+        # unhandled fourth answer, and a caller told to "report what it prints"
+        # reported a warning about something else.
+        if listing_only:
+            print(f"No `### ISSUE-NNN:` blocks parsed from {path} — this "
+                  f"listing has nothing to check. (An empty registry, or a "
+                  f"heading level other than `###`.)")
+            return 0
         print("Warning: no issues found in file")
         return 0
 
@@ -552,8 +575,17 @@ def main(argv: list[str] | None = None) -> int:
             for iid, title in missing:
                 print(f"  - {iid}: {title}")
         elif ui_total:
-            print(f"All {ui_total} UI: true issue(s) carry a References: "
-                  f"entry.")
+            broken = ui_with_unresolvable_references(issues,
+                                                     path.resolve().parent)
+            if broken:
+                print(f"All {ui_total} UI: true issue(s) carry a References: "
+                      f"entry, but {len(broken)} do(es) not resolve: "
+                      f"{', '.join(broken)} — `validate_issues.py` reports "
+                      f"that as an ERROR, so this listing is not the whole "
+                      f"story for them.")
+            else:
+                print(f"All {ui_total} UI: true issue(s) carry a References: "
+                      f"entry.")
         else:
             # "Every UI issue carries references" over an EMPTY set reads as
             # confirmation. Measured on this repository's own registry: 147

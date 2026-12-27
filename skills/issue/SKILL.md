@@ -122,6 +122,10 @@ If none of the planning docs exist, warn the user but proceed with `issues.md` +
      names none. Confirm each path exists before writing it; never invent one.
      ISSUE-133's consumers read this field, and an entry that does not resolve
      is an **ERROR** from `validate_issues.py` in step 8, not a warning.
+   - Instruction: a new issue starts at `Status: backlog` with `Owner`,
+     `Branch`, `GH-Issue` and `PR` empty. The schema line above lists the whole
+     status vocabulary, so the DEFAULT has to be stated separately — nothing
+     validates it, and the copy of the list this replaced pinned it.
    - Instruction: use `flock_edit.sh` for `issues.md` and `STATUS.md`
 
 **Batch mode:**
@@ -160,6 +164,8 @@ If none of the planning docs exist, warn the user but proceed with `issues.md` +
    - Instruction: when `UI: true`, set `References:` to the design files the
      PRD names for that screen — repo-relative, comma separated, `none` when it
      names none. Confirm each path exists before writing it; never invent one.
+   - Instruction: each new issue starts at `Status: backlog` with `Owner`,
+     `Branch`, `GH-Issue` and `PR` empty.
    - Instruction: update all specified docs incrementally (append-only, never modify existing entries)
 
 7c) **Commit the planner's prepared registry edit** (batch mode only). The planner authors `issues.md` content but cannot take the lock — `agents/planner.md` carries no `Bash` — so this skill is the committing actor and the write must not be left to the agent:
@@ -170,7 +176,7 @@ If none of the planning docs exist, warn the user but proceed with `issues.md` +
 ### Phase 4 — Validation & Report
 
 8) Run `python3 scripts/validate_issues.py issues.md`.
-   - If violations are found: re-invoke the agent (issue-writer or planner, matching Phase 3) once with the violation list to fix them. Then re-validate.
+   - If violations are found: re-invoke the agent (issue-writer or planner, matching Phase 3) once with the violation list to fix them. **Re-send the field list in the retry prompt** — the agents hold no copy of it, so a retry without it asks them to emit fields they have not been shown (ISSUE-145). Then re-validate.
    - Exit 1 means at least one **ERROR** (today: a section-style `PRD-Ref` that cannot be resolved to one PRD section). STOP and report it — `/implement` quotes that section to a developer as authoritative, so there is nothing to proceed with.
    - Exit 0 with violations printed means WARNINGS only: if they remain after retry, log them and proceed.
 

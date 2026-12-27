@@ -53,6 +53,7 @@
 - GH-Issue:
 - PR:
 - Depends-On: [ISSUE-NNN list, or "none"]
+<!-- ISSUE-FIELDS-END — scripts/fragments.py requires this line immediately after the last field. Adding a field? Put it ABOVE. -->
 
 #### Goal
 [One sentence: what is true when this issue is done]
