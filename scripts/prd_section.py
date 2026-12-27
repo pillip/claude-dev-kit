@@ -428,8 +428,12 @@ def resolve(ref: str) -> str:
 
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ValueError(f"{ref!r}: cannot read {path} ({exc.strerror})") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        # `UnicodeDecodeError` is a ValueError, not an OSError — a binary or
+        # latin-1 PRD raised an uncaught traceback here. The sibling handler in
+        # `--anchors` had the same gap.
+        reason = getattr(exc, "strerror", None) or exc
+        raise ValueError(f"{ref!r}: cannot read {path} ({reason})") from exc
 
     lines = text.split("\n")
     headings = _headings(lines)
@@ -495,8 +499,15 @@ def main(argv: list[str]) -> int:
         target = Path(argv[2])
         try:
             listing = anchors(target)
-        except OSError as exc:
-            print(f"prd_section.py: cannot read {target} ({exc.strerror})",
+        except (OSError, UnicodeDecodeError) as exc:
+            # `UnicodeDecodeError` is a ValueError, not an OSError, so an
+            # `except OSError` missed it: a binary file raised an uncaught
+            # traceback and exited 1 — the code this script documents as
+            # "a ref is malformed, its file is missing or unreadable, its
+            # heading does not exist". A traceback is not a diagnosis, and
+            # exit 1 hands the caller a specific, wrong one.
+            reason = getattr(exc, "strerror", None) or exc
+            print(f"prd_section.py: cannot read {target} ({reason})",
                   file=sys.stderr)
             return 2
         if not listing:

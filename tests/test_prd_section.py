@@ -13,7 +13,6 @@ and about refusing when fidelity cannot be guaranteed:
 from __future__ import annotations
 
 import os
-import os
 import re
 import subprocess
 import sys
@@ -915,3 +914,44 @@ class TestTheKickoffWiringIsReplayed:
             "the brief does not say what exit 2 means, so the agent either "
             "stops the phase or pastes an empty listing")
         assert "fall back" in window and "do not stop" in window, window[:400]
+
+
+class TestAnUndecodableFileRefusesRatherThanCrashing:
+    """`UnicodeDecodeError` is a `ValueError`, not an `OSError`.
+
+    Both read sites caught `OSError` only, so a binary or latin-1 PRD raised an
+    uncaught traceback and exited 1 — the code this script documents as "a ref
+    is malformed, its file is missing or unreadable, its heading does not
+    exist". A traceback is not a diagnosis, and exit 1 hands the caller a
+    specific, wrong one. Exit 2 is the could-not-run class.
+    """
+
+    @staticmethod
+    def _fixtures(root: Path) -> None:
+        (root / "bin.md").write_bytes(b"\x00\xff\xfe binary")
+        (root / "latin.md").write_bytes(
+            "# P\n\n## 5-4 Caf\xe9\n\nx\n".encode("latin-1"))
+
+    @pytest.mark.parametrize("args", [
+        ["--anchors", "bin.md"],
+        ["bin.md#5-4"],
+        ["--anchors", "latin.md"],
+        ["latin.md#5-4"],
+    ])
+    def test_it_exits_2_with_no_traceback(self, tmp_path, args):
+        import subprocess
+        import sys as _sys
+        from pathlib import Path as _Path
+
+        kit_root = _Path(__file__).resolve().parents[1]
+        self._fixtures(tmp_path)
+        result = subprocess.run(
+            [_sys.executable, str(kit_root / "scripts" / "prd_section.py"),
+             *args],
+            cwd=str(tmp_path), capture_output=True, text=True)
+        assert result.returncode == 2, (
+            f"{args} exited {result.returncode}: "
+            f"{result.stdout}{result.stderr}")
+        assert "Traceback" not in result.stderr, result.stderr
+        assert "cannot read" in (result.stderr + result.stdout), (
+            f"the refusal must say what it could not do: {result.stderr}")
