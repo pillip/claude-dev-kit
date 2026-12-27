@@ -640,24 +640,43 @@ runner from the flows in the project, and `implement/tests-written` accepts the
 same files — both go through `scripts/mobile_e2e.py`, which is the single
 definition of "a Maestro flow":
 
-- A flow is a `*.yaml` / `*.yml` under `e2e/` or `.maestro/`, **at any depth**.
-  `_detect_mobile_framework` previously globbed `e2e/*.yaml` at the top level
-  only, so `.maestro/chat.yaml` and `e2e/flows/chat.yaml` were not detected at
-  all; they are now.
+- A flow is a `*.yaml` / `*.yml` under `e2e/` or `.maestro/`, **at any depth**,
+  **that declares `appId:`** as Maestro requires, and **not** under
+  `node_modules/`, `vendor/`, `.venv/`, `dist/` or another non-project
+  directory. The content check is what keeps `.maestro/config.yaml`,
+  `e2e/fixtures/*.yaml`, `e2e/docker-compose.yaml` and a CI workflow out; the
+  exclusion is what stops a dependency's own flow from satisfying the
+  checkpoint. `_detect_mobile_framework` previously globbed `e2e/*.yaml` at the
+  top level only, so `.maestro/chat.yaml` and `e2e/flows/chat.yaml` were not
+  detected at all, and `maestro test` was pointed at the literal `e2e/` — both
+  now come from the oracle.
 - For a `Platform: mobile`, `UI: true` issue, a flow satisfies `tests-written`
   — but only if it carries an assertion command (`assertVisible`,
   `assertNotVisible`, `assertTrue`, `extendedWaitUntil`). A launch-only flow
   fails like a test function with no `expect`. This is a command-NAME check,
   not semantic validation: a flow asserting something always true passes,
   exactly as `expect(true).toBe(true)` does in TypeScript today (ISSUE-149).
+- A flow that only `runFlow:`s into a subflow counts: its assertions live in
+  a file that may already be on the base branch, which this checkpoint cannot
+  see.
+- A non-asserting flow is a FAILURE only when a flow is the evidence being
+  relied on. A branch that also carries a real Playwright spec, a Detox test or
+  a Python test is not blocked because it happened to touch `e2e/`; the
+  uncounted flow is named in the output instead.
 - On any other `Platform`, a flow does **not** satisfy the rule, and the
-  refusal says so rather than reporting that no test was written.
+  refusal names the `Platform` it read. For `Platform: desktop` there is no
+  e2e gate at all (`GATE_REGISTRY` has `e2e-web` and `e2e-mobile`), so the e2e
+  requirement is a WARN there for the same reason as a disabled gate.
 - When `docs/test_plan.md`'s Gate Overrides disable the issue's platform e2e
   gate, the e2e requirement becomes a **WARN** naming that override — demanding
   a file no gate will execute is blocking work nothing can verify. The WARN
-  states that the screen is unverified. Every uncertain case (unparseable
-  `test_plan.md`, an override for a gate the kit does not have, `verify_gates`
-  unavailable) keeps the requirement in force.
+  states that the screen is unverified. Only an **explicit** negative
+  (`no`, `false`, `off`) disables it: an empty or unrecognised Enabled cell
+  keeps the requirement in force and says so. The override is read from the
+  **worktree's** `docs/test_plan.md`, which is the copy the gate itself is run
+  against. Every uncertain case (unparseable `test_plan.md`, an override for a
+  gate the kit does not have, `verify_gates` unavailable) keeps the requirement
+  in force.
 
 Gate behavior by phase:
 

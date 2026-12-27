@@ -847,6 +847,14 @@ def read_gate_config(project_path: Path) -> dict:
             overrides[gate_name] = {
                 "enabled": enabled_raw in ("yes", "true", "1"),
                 "blocking": blocking_raw in ("yes", "true", "1"),
+                # The cell as written. `enabled` collapses every
+                # non-affirmative value to False, which is right for a gate
+                # runner deciding whether to run, and wrong for a caller
+                # deciding whether the project SAID to turn something off —
+                # `verify_checkpoint._e2e_gate_disabled` needs the difference
+                # between `no` and an empty or unrecognised cell (ISSUE-146).
+                "enabled_raw": enabled_raw,
+                "blocking_raw": blocking_raw,
             }
     config["gate_overrides"] = overrides
 
@@ -1196,7 +1204,13 @@ def _detect_mobile_framework(
 
     Priority:
     1. Explicit config from test_plan.md (mobile_test_framework)
-    2. e2e/*.yaml or e2e/*.yml → maestro
+    2. A Maestro FLOW anywhere under `e2e/` or `.maestro/` → maestro.
+       "A flow" is `scripts/mobile_e2e.py`'s answer, not a file extension: it
+       declares `appId:` and does not sit under `node_modules/` or another
+       non-project directory. Keying on the extension alone reclassified a
+       Detox project as Maestro the moment it gained an `e2e/fixtures/*.yaml`,
+       and treated `.maestro/config.yaml` — Maestro's own workspace config,
+       which contains no flow — as one.
     3. e2e/*.test.ts or e2e/*.test.js → detox
     4. '' if nothing found
     """
@@ -1246,7 +1260,9 @@ def run_gate_e2e_mobile(
             gate="e2e-mobile",
             status="skip",
             blocking=True,
-            output="No mobile test files found (e2e/*.yaml for Maestro or e2e/*.test.ts for Detox)",
+            output=("No mobile test files found (a Maestro flow declaring "
+                    "`appId:` under e2e/ or .maestro/, or e2e/*.test.ts for "
+                    "Detox)"),
             duration_s=time.monotonic() - start,
         )
 
@@ -1308,7 +1324,13 @@ def run_gate_e2e_mobile(
 
     # 5. Run tests
     if framework == "maestro":
-        result = _run(["maestro", "test", "e2e/"], timeout=300, cwd=str(pp))
+        # The directories the flows are actually in, from the same oracle the
+        # detection used. This was the literal `e2e/`, so widening detection to
+        # `.maestro/` turned a `.maestro/`-only project from SKIP into a
+        # blocking FAIL: the runner was pointed at a directory that does not
+        # exist, in a layout this kit's own failure message recommends.
+        roots = mobile_e2e.flow_roots(pp) or ["e2e"]
+        result = _run(["maestro", "test", *roots], timeout=300, cwd=str(pp))
     else:
         detox_config = config.get("mobile_detox_config", "ios.sim.debug")
         result = _run(

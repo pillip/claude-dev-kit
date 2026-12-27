@@ -243,9 +243,19 @@ class TestReadGateConfig:
         )
         config = vg.read_gate_config(tmp_path)
         overrides = config["gate_overrides"]
-        assert overrides["unit"] == {"enabled": True, "blocking": True}
-        assert overrides["integration"] == {"enabled": True, "blocking": False}
-        assert overrides["api"] == {"enabled": False, "blocking": True}
+        for name, enabled, blocking in (("unit", True, True),
+                                        ("integration", True, False),
+                                        ("api", False, True)):
+            assert overrides[name]["enabled"] is enabled, name
+            assert overrides[name]["blocking"] is blocking, name
+        # The cell AS WRITTEN, added by ISSUE-146. `enabled` collapses every
+        # non-affirmative value to False, which is right for a gate runner and
+        # wrong for a caller asking whether the project SAID to turn something
+        # off — `verify_checkpoint._e2e_gate_disabled` needs `no` to be
+        # distinguishable from an empty or unrecognised cell.
+        assert overrides["api"]["enabled_raw"] == "no"
+        assert overrides["unit"]["enabled_raw"] == "yes"
+        assert overrides["integration"]["blocking_raw"] == "no"
 
 
 # ── TestGateResult ───────────────────────────────────────────────────
@@ -639,7 +649,15 @@ class TestRunGateE2EMobile:
     def test_skips_when_maestro_not_installed(self, mock_ensure, tmp_path):
         e2e = tmp_path / "e2e"
         e2e.mkdir()
-        (e2e / "login.yaml").write_text("- tapOn: 'Login'")
+        (e2e / "login.yaml").write_text(
+            # A real Maestro flow. ISSUE-146 requires `appId:`, because
+            # a YAML document under `e2e/` without it is a fixture or a
+            # config and `maestro test` cannot run it — and keying on
+            # the extension alone reclassified Detox projects as
+            # Maestro the moment they gained an `e2e/fixtures/*.yaml`.
+            'appId: com.example.app\n---\n- launchApp\n'
+            '- assertVisible: "Home"\n'
+        )
         result = vg.run_gate_e2e_mobile(tmp_path)
         assert result.status == "skip"
         assert "auto-install failed" in result.output
@@ -647,7 +665,15 @@ class TestRunGateE2EMobile:
     def test_detects_maestro_by_yaml_files(self, tmp_path):
         e2e = tmp_path / "e2e"
         e2e.mkdir()
-        (e2e / "login.yaml").write_text("- tapOn: 'Login'")
+        (e2e / "login.yaml").write_text(
+            # A real Maestro flow. ISSUE-146 requires `appId:`, because
+            # a YAML document under `e2e/` without it is a fixture or a
+            # config and `maestro test` cannot run it — and keying on
+            # the extension alone reclassified Detox projects as
+            # Maestro the moment they gained an `e2e/fixtures/*.yaml`.
+            'appId: com.example.app\n---\n- launchApp\n'
+            '- assertVisible: "Home"\n'
+        )
         framework = vg._detect_mobile_framework(tmp_path)
         assert framework == "maestro"
 
@@ -661,7 +687,15 @@ class TestRunGateE2EMobile:
     def test_explicit_framework_from_config(self, tmp_path):
         e2e = tmp_path / "e2e"
         e2e.mkdir()
-        (e2e / "login.yaml").write_text("- tapOn: 'Login'")
+        (e2e / "login.yaml").write_text(
+            # A real Maestro flow. ISSUE-146 requires `appId:`, because
+            # a YAML document under `e2e/` without it is a fixture or a
+            # config and `maestro test` cannot run it — and keying on
+            # the extension alone reclassified Detox projects as
+            # Maestro the moment they gained an `e2e/fixtures/*.yaml`.
+            'appId: com.example.app\n---\n- launchApp\n'
+            '- assertVisible: "Home"\n'
+        )
         # Even though yaml exists (would be maestro), explicit config wins
         framework = vg._detect_mobile_framework(
             tmp_path, config={"mobile_test_framework": "detox"}
@@ -676,7 +710,15 @@ class TestRunGateE2EMobile:
     ):
         e2e = tmp_path / "e2e"
         e2e.mkdir()
-        (e2e / "login.yaml").write_text("- tapOn: 'Login'")
+        (e2e / "login.yaml").write_text(
+            # A real Maestro flow. ISSUE-146 requires `appId:`, because
+            # a YAML document under `e2e/` without it is a fixture or a
+            # config and `maestro test` cannot run it — and keying on
+            # the extension alone reclassified Detox projects as
+            # Maestro the moment they gained an `e2e/fixtures/*.yaml`.
+            'appId: com.example.app\n---\n- launchApp\n'
+            '- assertVisible: "Home"\n'
+        )
         result = vg.run_gate_e2e_mobile(tmp_path)
         assert result.status == "skip"
         assert "auto-boot failed" in result.output
@@ -691,7 +733,15 @@ class TestRunGateE2EMobile:
     ):
         e2e = tmp_path / "e2e"
         e2e.mkdir()
-        (e2e / "login.yaml").write_text("- tapOn: 'Login'")
+        (e2e / "login.yaml").write_text(
+            # A real Maestro flow. ISSUE-146 requires `appId:`, because
+            # a YAML document under `e2e/` without it is a fixture or a
+            # config and `maestro test` cannot run it — and keying on
+            # the extension alone reclassified Detox projects as
+            # Maestro the moment they gained an `e2e/fixtures/*.yaml`.
+            'appId: com.example.app\n---\n- launchApp\n'
+            '- assertVisible: "Home"\n'
+        )
         mock_run.return_value = _mock_run(0, "Tests passed\n", "")
         result = vg.run_gate_e2e_mobile(tmp_path)
         assert result.status == "pass"
@@ -703,7 +753,15 @@ class TestRunGateE2EMobile:
     def test_runs_build_cmd_when_configured(self, mock_ensure, mock_device, mock_run, tmp_path):
         e2e = tmp_path / "e2e"
         e2e.mkdir()
-        (e2e / "login.yaml").write_text("- tapOn: 'Login'")
+        (e2e / "login.yaml").write_text(
+            # A real Maestro flow. ISSUE-146 requires `appId:`, because
+            # a YAML document under `e2e/` without it is a fixture or a
+            # config and `maestro test` cannot run it — and keying on
+            # the extension alone reclassified Detox projects as
+            # Maestro the moment they gained an `e2e/fixtures/*.yaml`.
+            'appId: com.example.app\n---\n- launchApp\n'
+            '- assertVisible: "Home"\n'
+        )
         config = {"mobile_build_cmd": "xcodebuild -workspace App.xcworkspace"}
         # build succeeds, then maestro test succeeds
         mock_run.side_effect = [
@@ -720,7 +778,15 @@ class TestRunGateE2EMobile:
     def test_maestro_passes(self, mock_ensure, mock_device, mock_run, tmp_path):
         e2e = tmp_path / "e2e"
         e2e.mkdir()
-        (e2e / "login.yaml").write_text("- tapOn: 'Login'")
+        (e2e / "login.yaml").write_text(
+            # A real Maestro flow. ISSUE-146 requires `appId:`, because
+            # a YAML document under `e2e/` without it is a fixture or a
+            # config and `maestro test` cannot run it — and keying on
+            # the extension alone reclassified Detox projects as
+            # Maestro the moment they gained an `e2e/fixtures/*.yaml`.
+            'appId: com.example.app\n---\n- launchApp\n'
+            '- assertVisible: "Home"\n'
+        )
         mock_run.return_value = _mock_run(0, "Tests passed\n", "")
         result = vg.run_gate_e2e_mobile(tmp_path)
         assert result.status == "pass"
