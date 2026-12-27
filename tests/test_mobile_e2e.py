@@ -514,7 +514,13 @@ class TestBothCallersShareOneDefinition:
         verify_gates = _load("verify_gates")
         root = _tree(tmp_path / "p", {".maestro/chat.yaml": FLOW,
                                       "app.json": "{}"})
+        # `_check_mobile_device` is pinned too: on Linux CI `adb devices`
+        # finds none and the gate returns before the runner is ever reached, so
+        # without this the test passed on macOS and failed in CI — an
+        # environment-dependent verdict, which this project forbids.
         with patch.object(verify_gates, "_ensure_tool", return_value=True), \
+             patch.object(verify_gates, "_check_mobile_device",
+                          return_value=("android", "emulator-5554")), \
              patch.object(verify_gates, "_run",
                           return_value=_mock_ok()) as run:
             verify_gates.run_gate_e2e_mobile(root)
