@@ -5,6 +5,66 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.11.0 — 2026-12-27
+
+Four issues filed to make the kit usable on a real Expo/RN project, plus the
+SPECs that decided two of them. Each went through independent review; the
+findings are recorded here because several of them were the feature's own
+failure mode arriving through its own front door.
+
+### Added
+
+- **`PRD-Ref` can cite a PRD SECTION, and `/implement` quotes it verbatim**
+  (ISSUE-132). Step 2b read the derived documents and never the PRD, so an exact
+  copy table or token value reached the developer only as an LLM paraphrase.
+  `scripts/prd_section.py` quotes the named section from its heading to the line
+  before the next heading of the same or a higher level; a blocking
+  `implement/prd-refs` checkpoint proves every cited ref resolves first; and an
+  unresolvable section-style ref is an ERROR that makes `validate_issues.py`
+  exit 1. The quoted file must be **inside the project root** (`resolve()` +
+  `is_relative_to`), and the quote is delimited by a per-run token so the quoted
+  text cannot forge its own "authoritative" header.
+- **`References:` — local design reference files** (ISSUE-133, SPEC-133). An
+  optional field of repo-relative paths or globs. `/implement` hands the files
+  to the developer — images as images, HTML/CSS as text, so an exact hex or copy
+  string is quotable rather than estimated — and `/review` hands them to
+  `ui-reviewer`, which must add a `Reference conformance` subsection stating
+  that **no screenshot of the implementation was taken**. The containment rule
+  was chosen by measuring three candidates over twelve reference shapes; the two
+  stricter ones each refused ordinary files. Three residuals are stated and
+  pinned as tests: an untracked hardlink out of the repo, a gitignored file, and
+  TOCTOU.
+- **`/kickoff --issues-only`** (ISSUE-134, SPEC-134). Plans a detailed PRD into
+  `issues.md` and `docs/test_plan.md` without creating or overwriting
+  `docs/requirements.md`, `docs/architecture.md` or `docs/data_model.md`. The
+  mode changes **which checkpoints the skill runs**; no gate reads the mode,
+  because any local record of it is author-writable and a gate keyed on one
+  would be disarmed by editing a line. `ux-designer` is NOT skipped —
+  `docs/ux_spec.md` has three blocking readers outside `/kickoff`, and
+  `/kickoff` itself sends the user to those skills.
+
+### Fixed
+
+- **A watch-mode `npm test` is refused before it is spawned** (ISSUE-131).
+  A watch `scripts.test` never exits, so every path that ran `npm test` waited
+  out the 600-second timeout and reported a timeout that did not name the cause.
+  Measured at jest 29.7.0 and vitest 3.2.7: the LAST watch flag in a command
+  decides (`jest --watchAll --watchAll=false` exits 0), only a segment naming a
+  watching runner counts (`jest --ci || echo '--watch'` exits 0), `CI=1` rescues
+  neither runner, and bare `vitest` does not hang. Wired into all four call
+  sites, including the post-merge ship smoke, which the issue did not name.
+- `validate_issues.py` now distinguishes its exit codes: **0** no error, **1** at
+  least one ERROR, **2** the script could not run (no argument, missing file).
+  Four skills branch on exit 1, and a usage mistake reported under it handed the
+  agent a specific, wrong diagnosis.
+
+### Notes for anyone reading the issues
+
+Eight carriers were filed from these four changes rather than fixed inside them:
+ISSUE-135 to ISSUE-143. ISSUE-143 is P1 — a squash merge from a branch behind
+`main` silently reverts `issues.md` registry work, observed three times in one
+merge sequence with CI green every time.
+
 ## 0.10.0 — 2026-12-26
 
 ### Fixed
