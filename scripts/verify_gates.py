@@ -1596,8 +1596,15 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
             # "were found only under [six directories]" when one matched and
             # never named anything specific — and the assertion checking it was
             # satisfied by that constant rather than by the exclusion.
-            shown = ", ".join(sorted({f"{path}/" for path, _ in k6_excluded
-                                      })[:4])
+            # No SILENT cap. The first version showed four and dropped the
+            # rest, so a project with six pruned directories was told about
+            # `.venv/` and `build/` and not about `node_modules/` — and the
+            # reader had no way to know anything was missing. If the list is
+            # long, the count is stated.
+            directories = sorted({f"{path}/" for path, _ in k6_excluded})
+            shown = ", ".join(directories[:4])
+            if len(directories) > 4:
+                shown += f" and {len(directories) - 4} more"
             excluded_note = (f" — not scanned, because they are not this "
                              f"project's own source: {shown}")
         return GateResult(

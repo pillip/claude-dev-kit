@@ -2186,6 +2186,23 @@ class TestTheLoadGateLooksBeforeItInstalls:
         assert shown in result.output, (
             f"the message does not name {shown}: {result.output}")
 
+    def test_a_long_exclusion_list_states_what_it_dropped(self, project):
+        """No silent cap. The first version showed four directories and dropped
+        the rest, so a project with six pruned directories was told about
+        `.venv/` and `build/` and not about `node_modules/` — and the reader
+        had no way to know anything was missing."""
+        for where in ("node_modules", ".venv", "venv", ".worktrees", "dist",
+                      "build"):
+            (project / where).mkdir()
+            (project / where / "a.k6.js").write_text("x\n", encoding="utf-8")
+        with patch.object(vg, "_run"), \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_load(project)
+        shown = result.output.count("/,") + result.output.count("/ and")
+        assert "and 2 more" in result.output, (
+            f"6 directories were pruned and the message names "
+            f"{shown} without saying so: {result.output}")
+
     def test_the_walk_does_not_enter_an_excluded_directory_at_all(
         self, project
     ):
