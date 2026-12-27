@@ -22,6 +22,14 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
+
+# `mobile_e2e` is the single definition of "a Maestro flow" (ISSUE-146). Both
+# this file and its sibling import it rather than re-typing the pattern; the
+# path insert makes that work when a test loads this module by path, where
+# `scripts/` is not already on `sys.path`. `gen_skills.py` does the same.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mobile_e2e  # noqa: E402
+
 # ISSUE-065: the invoker's own process-start reference for the gate-handoff
 # freshness check — captured at import, not computed per call, so a handoff
 # artifact must postdate THIS checkpoint process to be ingested.
@@ -1041,6 +1049,55 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str, test_files: list[str]) 
 # `.venv`) and this repo's standing lesson is that a duplicated oracle drifts.
 
 
+def _issue_platform(issue_id: str) -> str:
+    """The issue's `Platform:` field, lowercased, defaulting to ``web``.
+
+    This file read no `Platform` field at all before ISSUE-146 — verified by
+    grep. The default is `web`, i.e. the stricter pre-ISSUE-146 rule, because
+    the 147 issues that predate the field carry none: a `mobile` default would
+    silently relax every one of them.
+    """
+    block = _find_issue_block(issue_id)
+    if block is None:
+        return "web"
+    return (_extract_field(block, "Platform") or "web").strip().lower()
+
+
+def _e2e_gate_disabled(platform: str) -> str | None:
+    """The Gate Overrides row that disables this platform's e2e gate, or None.
+
+    SPEC-146 Option B. `docs/test_plan.md` can say `e2e-mobile | no`, and the
+    checkpoint then demanded an e2e file that no gate would ever execute — a
+    control blocking legitimate work, which this project's rules forbid
+    outright.
+
+    Fails CLOSED in every uncertain case: an absent `verify_gates`, an
+    unparseable `docs/test_plan.md`, or an unrecognised platform all return
+    None, which leaves the rule at its stricter pre-ISSUE-146 behaviour. A
+    relaxation reached by accident is the one outcome this must not produce,
+    because the relaxation is what lets a UI issue ship with no e2e artefact.
+    """
+    if platform not in ("web", "mobile"):
+        return None
+    gate = f"e2e-{platform}"
+    try:
+        import verify_gates
+    except ImportError:
+        print(f"WARN: verify_gates unavailable — could not read Gate "
+              f"Overrides, so the e2e requirement for {gate} stays in force")
+        return None
+    try:
+        config = verify_gates.read_gate_config(Path(_repo_root()))
+    except Exception as exc:  # noqa: BLE001 - any parse failure fails closed
+        print(f"WARN: could not read Gate Overrides ({exc}) — the e2e "
+              f"requirement for {gate} stays in force")
+        return None
+    override = (config.get("gate_overrides") or {}).get(gate) or {}
+    if override.get("enabled") is False:
+        return gate
+    return None
+
+
 def _npm_watch_mode_refusal(project: str | Path) -> str | None:
     """Imported from `verify_gates`, never re-typed.
 
@@ -1969,10 +2026,41 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
     # been fixed and the other left red on the same branch.
     all_test_files = _branch_test_files(all_files, wt_path)
 
-    if not all_test_files:
+    # Maestro flows are counted SEPARATELY, not folded into
+    # `_branch_test_files`. That helper also feeds `implement/red`, which RUNS
+    # what it returns; a yaml flow is not a runnable pytest/jest target, and
+    # adding it there would hand `red` a file it cannot execute. Flows are
+    # platform-gated at this call site rather than inside the oracle, so a web
+    # issue cannot satisfy its e2e rule with a flow (SPEC-146).
+    platform = _issue_platform(issue_id)
+    # Flows are found regardless of platform and FILTERED after, so the refusal
+    # below can tell "you wrote no test" from "you wrote a flow that does not
+    # count here". A message asserting the first to an author looking at the
+    # flow they just wrote is the opposite of the truth for that author.
+    all_flows = mobile_e2e.flows_among(all_files)
+    flows = all_flows if platform == "mobile" else []
+
+    if not all_test_files and not flows:
         print("FAIL: no test files were created or modified.")
         print("  Every new behavior must have at least one test.")
         print("  Expected: test_*.py, *_test.py, *.spec.ts, or files in tests/ directory")
+        if all_flows:
+            print(f"  Found Maestro flow(s): {', '.join(all_flows)} — but this "
+                  f"issue is `Platform: {platform}`, and a flow only counts for "
+                  f"`Platform: mobile`. Set that field if it should.")
+        return False
+
+    # A flow with no assertion command is a test with no `expect`. It goes
+    # through `mobile_e2e.has_assertion`, NOT `_has_real_tests`: that function
+    # understands Python and JS and would call every yaml file hollow.
+    launch_only = [f for f in flows
+                   if not mobile_e2e.flow_has_assertion(Path(wt_path) / f)]
+    if launch_only:
+        print(f"FAIL: Maestro flow(s) with no assertion: "
+              f"{', '.join(launch_only)}")
+        print("  A flow built only from navigation commands (launchApp, tapOn, "
+              "inputText, scroll) asserts nothing.")
+        print(f"  Add one of: {', '.join(mobile_e2e.ASSERTION_COMMANDS)}")
         return False
 
     # Verify test files contain real assertions (not hollow tests)
@@ -1987,15 +2075,44 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
     # Check test type coverage based on issue characteristics
     e2e_pattern = re.compile(r"(?:^|/)(?:e2e|tests/e2e)/")
     integration_pattern = re.compile(r"(?:^|/)(?:integration|tests/integration)/")
-    e2e_files = [f for f in all_test_files if e2e_pattern.search(f)]
+    e2e_files = sorted(set(
+        [f for f in all_test_files if e2e_pattern.search(f)] + flows))
     integration_files = [f for f in all_test_files if integration_pattern.search(f)]
 
     # UI issues should have e2e tests
     if _is_ui_issue(issue_id) and not e2e_files:
-        print(f"FAIL: {issue_id} is a UI issue but no e2e test files found")
-        print("  UI issues must include at least one e2e test.")
-        print("  Web: tests/e2e/*.spec.ts | Mobile: e2e/*.yaml or e2e/*.test.ts")
-        return False
+        # Every form named below is a form the rule ACCEPTS. The message this
+        # replaces recommended `Mobile: e2e/*.yaml`, which the rule rejected —
+        # measured: a branch adding `e2e/chat.yaml` with `assertVisible` got
+        # `FAIL: no test files were created or modified`, while an
+        # `e2e/chat.test.ts` containing only `expect(true).toBe(true)` passed.
+        # A blocking control that refuses the right artefact and accepts a
+        # hollow one teaches the agent to write the hollow one.
+        disabled_gate = _e2e_gate_disabled(platform)
+        if disabled_gate:
+            # SPEC-146 Option B. The project has said this gate does not run,
+            # so demanding a file for it blocks work nothing can verify. Stated
+            # rather than silently skipped, and NOT a pass the reviewer can
+            # miss: the override is named so the next reader sees why the rule
+            # relaxed instead of finding it absent.
+            print(f"WARN: {issue_id} is a UI issue with no e2e test, and "
+                  f"`{disabled_gate}` is disabled in docs/test_plan.md's Gate "
+                  f"Overrides — so nothing would run one.")
+            print(f"  The e2e requirement is NOT enforced for this issue. The "
+                  f"screen is unverified: review it by hand, or re-enable "
+                  f"`{disabled_gate}`.")
+        else:
+            print(f"FAIL: {issue_id} is a UI issue but no e2e test files found")
+            print("  UI issues must include at least one e2e test.")
+            print("  Web: tests/e2e/*.spec.ts")
+            print("  Mobile (Platform: mobile): a Maestro flow under e2e/ or "
+                  ".maestro/ (*.yaml, *.yml) with an assertion command, or "
+                  "e2e/*.test.ts")
+            if platform != "mobile":
+                print(f"  This issue is `Platform: {platform}`, so a Maestro "
+                      f"flow does NOT satisfy the rule — set `Platform: "
+                      f"mobile` if it should.")
+            return False
 
     # Issues touching high-risk flows should have integration tests
     if _test_plan_has_high_risk(_repo_root()) and not integration_files:
@@ -2004,11 +2121,17 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
         # Warning only — not all issues touch high-risk flows
 
     # AC coverage check — now blocking
-    ac_fail = _check_ac_test_coverage(issue_id, wt_path, all_test_files)
+    # Flows are included: a mobile issue whose only change is a flow would
+    # otherwise have empty test content here, and every AC would read as
+    # uncovered — a blocking fail for the artefact this issue exists to accept.
+    ac_fail = _check_ac_test_coverage(issue_id, wt_path,
+                                      sorted(set(all_test_files + flows)))
     if ac_fail:
         return False
 
-    print(f"PASS: {len(all_test_files)} test file(s) with real assertions: {', '.join(all_test_files)}")
+    counted = sorted(set(all_test_files + flows))
+    print(f"PASS: {len(counted)} test file(s) with real assertions: "
+          f"{', '.join(counted)}")
     if e2e_files:
         print(f"  e2e: {', '.join(e2e_files)}")
     if integration_files:

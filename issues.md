@@ -115,6 +115,7 @@
 - [ ] ISSUE-144: `_numeric_key` reads only dot-separated numbers, so a PRD that numbers subsections with hyphens cannot be cited by number _(track: platform, P1, 1d — measured 2026-12-27 on a 9-chapter × 5-subsection fixture: 9 of 54 short refs resolve (the chapters), all 45 subsection refs fail, every full slug resolves. `validate_issues.py` then exits 1 and `implement/prd-refs` blocks. Reported from a real 878-line PRD where 17 of 59 short refs resolved; depends on none)_
 - [ ] ISSUE-145: `References:` has five consumers and no producer: `agents/planner.md`'s output format omits it _(track: platform, P1, 1d — measured 2026-12-27: the template's detail block has Spec-Required, Spec and References; `agents/planner.md` omits all three, and neither `skills/kickoff/SKILL.md` nor `skills/issue/SKILL.md` mentions References at all. So every UI issue from `/kickoff` ships without design references and ISSUE-133's delivery path is unused unless a person edits `issues.md` by hand; depends on ISSUE-133)_
 - [ ] ISSUE-146: `tests-written` rejects the Maestro flow its own failure message recommends, so the cheapest way past a blocking gate is a hollow `.test.ts` _(track: platform, P1, 1d — measured 2026-12-27 on an Expo project: `e2e/chat.yaml` with an `assertVisible` FAILS, `e2e/chat.test.ts` containing only `expect(true).toBe(true)` PASSES. The checkpoint picks test files by name (`_TEST_NAME_RE`, no yaml) while `verify_gates.py`'s `_detect_mobile_framework` reads `e2e/*.yaml` as Maestro — the two disagree about what a mobile e2e test is, and no shared helper exists; depends on none)_
+- [ ] ISSUE-149: A trivially-true expectation satisfies `_has_real_tests`, so an `e2e/*.test.ts` containing only `expect(true).toBe(true)` passes a blocking gate _(track: platform, P2, 1d — measured 2026-12-27 against a real worktree: that file returns `PASS: 1 test file(s) with real assertions`. ISSUE-146 closed the same hole for Maestro flows (a launch-only flow now FAILS) and SPEC-146 states this one as an accepted boundary rather than closing it, because a blocklist of tautological expectations is defeated by appending — `expect(1).toBe(1)`, `expect([]).toEqual([])`, any renaming. Needs a decision about what 'real assertion' means in JS, which is why it is not folded into ISSUE-146; depends on ISSUE-146)_
 - [ ] ISSUE-147: `run_gate_load` installs k6 and locust BEFORE checking whether the project has any load script, and the locust path runs `uv add --dev locust` inside the project _(track: platform, P1, 0.5d — measured 2026-12-27: one `verify_gates.py` run on a project with no load scripts installed locust 2.48.0 into the system Python (5.2s) and then reported `SKIP: load`. Read in the code: `brew install k6` first on macOS, and `_ensure_tool(..., project_path=pp)` runs `uv add --dev locust` with `cwd` set to the project, so a gate edits the issue branch's `pyproject.toml` and `uv.lock`; depends on none)_
 - [ ] ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky — it pins cleanup the signal path cannot guarantee _(track: platform, P2, 0.5d — observed 2026-12-27 while verifying ISSUE-132: FAILED once in a full-suite run (`Left contains one more item: 'wti.lCcKue'`), then passed 5/5 in isolation, 3/3 in-class, 2/2 in-file and on a second full-suite run. Its last assertion requires the temp directory to be gone after SIGTERM, but ISSUE-130 deliberately traps EXIT only — whether bash finishes the trap's `rm -rf` before dying depends on where the signal lands, so the assertion is timing-dependent by construction. The test's SUBJECT (SIGTERM is not swallowed) is pinned by the `-signal.SIGTERM` assertion above it and is not at risk; depends on none)_
 - [ ] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-006's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-006's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (17 violations when this was filed; the script prints the current count, which is why the number is not relied on elsewhere). Decide which of the remaining checks enforce, and what happens to them. Note that a caller reading the exit code ALREADY exists — `.github/workflows/ci.yml` runs the script with no `|| true` — so this issue does not need to add one; depends on none)_
@@ -10543,14 +10544,14 @@ repository keeps finding.
 - Platform: mobile
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-146.md
 - PRD-Ref: none (kit self-development; reported from using 0.11.0 on an Expo project, 2026-12-27)
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-146-maestro-tests-written
 - GH-Issue:
 - PR:
 - Depends-On: none
@@ -10885,5 +10886,83 @@ matters.
 - ISSUE-132's `validate_errors()` is the seam. It takes the same issues list and
   returns only errors, so a check moves between classes by moving between the
   two functions rather than by growing a flag.
+
+---
+
+### ISSUE-149: Decide what a "real assertion" means in JS — a tautology passes `_has_real_tests`
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; the boundary SPEC-146 states and does not close)
+- References: none
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-146
+
+#### Goal
+
+A test file that asserts nothing observable does not satisfy
+`implement/tests-written`, in JS as well as in Maestro.
+
+#### Measured 2026-12-27
+
+Against a real worktree on an Expo-shaped project, an `e2e/chat.test.ts`
+containing only:
+
+```js
+describe('chat', () => {
+  it('works', () => { expect(true).toBe(true); });
+});
+```
+
+returns `PASS: 1 test file(s) with real assertions: e2e/chat.test.ts`.
+`_has_real_tests` looks for an `it()`/`test()` block and an `expect` — both are
+present, and neither says anything about the subject.
+
+ISSUE-146 closed the same hole on the Maestro side: a flow with only
+`launchApp` now FAILS, because the assertion COMMANDS are a closed vocabulary
+and a flow outside it is recognisably not asserting. JS has no such vocabulary —
+`expect(x).toBe(y)` is the shape of every real assertion and of every
+tautological one.
+
+#### Scope (In/Out)
+
+- In: a decision, recorded as a SPEC, about what distinguishes an assertion
+  about the subject under test from one about a literal; whatever mechanism the
+  decision picks, applied to `_has_real_tests` for `.ts/.tsx/.js/.jsx`.
+- Out: a substring blocklist of known tautologies. `expect(true).toBe(true)`,
+  `expect(1).toBe(1)`, `expect([]).toEqual([])` and anything renamed around them
+  are the same defect, and a blocklist is defeated by appending — this
+  repository has learned that one repeatedly. Also out: the Python side, where
+  `assert True` has the same property and is a separate measurement.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes with at least two options and a measurable trade-off.
+- [ ] Given a test file whose only assertion compares two literals, when `tests-written` runs, then it fails and names the file.
+- [ ] Given a test file asserting about a value the file computed, when `tests-written` runs, then it passes.
+- [ ] Given every existing test fixture in this repository's own suite, when the new rule runs over it, then the set of files it newly rejects is printed and reviewed — a rule that rejects legitimate tests is worse than the hole it closes.
+
+#### Implementation Notes
+
+SPEC-146 states this as an accepted trade-off rather than closing it, so the
+decision is owed here and not there. Measure the false-positive direction
+first: run any candidate rule over `tests/` in this repository and over a real
+Expo project, and report what it newly rejects before choosing.
+
+#### Tests
+- [ ] A matrix of assertion shapes, each labelled real or tautological, with the boundary between them stated.
+
+#### Rollback
+
+`git revert`. A tautological expectation satisfies the gate again.
 
 ---

@@ -635,6 +635,30 @@ no manual wiring required if you use the default conventions.
 | `api`         | `openapi.{yaml,json}` exists or `pyproject.toml` lists FastAPI/Flask/Django (or Express in JS)  | yes              |
 | `load`        | Locust / k6 / Artillery config present                                                          | **no** (warn)    |
 
+**Mobile e2e: Maestro flows (ISSUE-146 / SPEC-146).** `e2e-mobile` picks its
+runner from the flows in the project, and `implement/tests-written` accepts the
+same files — both go through `scripts/mobile_e2e.py`, which is the single
+definition of "a Maestro flow":
+
+- A flow is a `*.yaml` / `*.yml` under `e2e/` or `.maestro/`, **at any depth**.
+  `_detect_mobile_framework` previously globbed `e2e/*.yaml` at the top level
+  only, so `.maestro/chat.yaml` and `e2e/flows/chat.yaml` were not detected at
+  all; they are now.
+- For a `Platform: mobile`, `UI: true` issue, a flow satisfies `tests-written`
+  — but only if it carries an assertion command (`assertVisible`,
+  `assertNotVisible`, `assertTrue`, `extendedWaitUntil`). A launch-only flow
+  fails like a test function with no `expect`. This is a command-NAME check,
+  not semantic validation: a flow asserting something always true passes,
+  exactly as `expect(true).toBe(true)` does in TypeScript today (ISSUE-149).
+- On any other `Platform`, a flow does **not** satisfy the rule, and the
+  refusal says so rather than reporting that no test was written.
+- When `docs/test_plan.md`'s Gate Overrides disable the issue's platform e2e
+  gate, the e2e requirement becomes a **WARN** naming that override — demanding
+  a file no gate will execute is blocking work nothing can verify. The WARN
+  states that the screen is unverified. Every uncertain case (unparseable
+  `test_plan.md`, an override for a gate the kit does not have, `verify_gates`
+  unavailable) keeps the requirement in force.
+
 Gate behavior by phase:
 
 - **`/implement` → non-blocking**: failing gates surface as warnings during

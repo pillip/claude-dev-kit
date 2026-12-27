@@ -34,6 +34,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
 
+# `mobile_e2e` is the single definition of "a Maestro flow" (ISSUE-146). Both
+# this file and its sibling import it rather than re-typing the pattern; the
+# path insert makes that work when a test loads this module by path, where
+# `scripts/` is not already on `sys.path`. `gen_skills.py` does the same.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mobile_e2e  # noqa: E402
+
+
 # ── data types ───────────────────────────────────────────────────────
 
 
@@ -1197,13 +1205,24 @@ def _detect_mobile_framework(
     if explicit in ("maestro", "detox"):
         return explicit
 
+    # The flow definition is IMPORTED, never re-typed (ISSUE-146 / SPEC-146).
+    # `verify_checkpoint.py` classified a mobile e2e test one way and this
+    # function another, and the disagreement meant a BLOCKING checkpoint
+    # rejected the Maestro flow this gate would have run. A duplicated oracle
+    # drifts; this repo has the same note on `_pytest_prefix` and
+    # `_npm_watch_mode_refusal`.
+    #
+    # WIDENING, deliberately (SPEC-146 Migration step 2): this globbed
+    # `e2e/*.yaml` and `e2e/*.yml` at the top level only. Measured, it returned
+    # `''` for `.maestro/chat.yaml` and for `e2e/flows/chat.yaml` — both
+    # ordinary places to keep a flow, and `.maestro/` is Maestro's own default.
+    # The shared oracle recognises both, so this gate now detects them too.
+    if mobile_e2e.flows_under(project_path):
+        return "maestro"
+
     e2e_dir = project_path / "e2e"
     if not e2e_dir.is_dir():
         return ""
-
-    has_yaml = bool(list(e2e_dir.glob("*.yaml")) + list(e2e_dir.glob("*.yml")))
-    if has_yaml:
-        return "maestro"
 
     has_test_ts = bool(list(e2e_dir.glob("*.test.ts")) + list(e2e_dir.glob("*.test.js")))
     if has_test_ts:
