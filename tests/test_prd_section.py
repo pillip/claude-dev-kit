@@ -22,6 +22,7 @@ import pytest
 
 _HERE = os.path.dirname(__file__)
 SCRIPT = os.path.join(_HERE, "..", "scripts", "prd_section.py")
+sys.path.insert(0, os.path.join(_HERE, "..", "scripts"))
 
 #: A PRD shaped like the ones this feature exists for: numbered sections, an
 #: exact copy table, a DUPLICATED heading, and a fenced block whose contents
@@ -65,11 +66,11 @@ Real content after the fence.
 """
 
 
-def _run(ref: str, cwd: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [sys.executable, SCRIPT, ref],
-        cwd=cwd, capture_output=True, text=True,
-    )
+def _run(ref: str, cwd: str, *, flag: bool = False,
+         target: str = "P.md") -> subprocess.CompletedProcess:
+    argv = [sys.executable, SCRIPT, ref, target] if flag else [
+        sys.executable, SCRIPT, ref]
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
 
 
 def _body(stdout: str) -> str:
@@ -664,3 +665,169 @@ class TestSetextIsRefusedWithAReason:
                                        encoding="utf-8")
         result = _run("P.md#nope", str(tmp_path))
         assert "SETEXT" not in result.stderr, result.stderr
+
+
+class TestHyphenNumberedHeadings:
+    """ISSUE-144. `_numeric_key` read only dot-separated numbers, so a PRD that
+    numbers its subsections with hyphens was uncitable by number: measured on a
+    9-chapter x 5-subsection fixture, 9 of 54 short refs resolved — the
+    chapters — and all 45 subsection refs failed, while every full slug
+    resolved. A reporter measured 17 of 59 on a real 878-line PRD.
+    """
+
+    @pytest.fixture()
+    def numbered(self, tmp_path):
+        body = ["# Product", ""]
+        for chapter in range(1, 10):
+            body += [f"## {chapter}. Chapter {chapter}", "", "x", ""]
+            for sub in range(1, 6):
+                body += [f"### {chapter}-{sub}. Sub {chapter}-{sub}", "", "y",
+                         ""]
+        (tmp_path / "PRD.md").write_text("\n".join(body), encoding="utf-8")
+        return str(tmp_path)
+
+    @pytest.mark.parametrize("heading,key", [
+        ("5.4 Copy deck", "5-4"),
+        ("5-4. Chat screen", "5-4"),
+        ("9-1. `POST /api/chat`", "9-1"),
+        ("5 Checkout", "5"),
+        ("1.2.3 Deep", "1-2-3"),
+        ("1-2-3 Deep", "1-2-3"),
+        # A bare number with no title was citable in neither separator.
+        ("5-4", "5-4"),
+        ("5.4", "5-4"),
+        ("Copy deck", None),
+        ("v2 Launch", None),
+    ])
+    def test_the_key_reads_both_separators(self, heading, key):
+        import prd_section  # noqa: PLC0415
+
+        assert prd_section._numeric_key(heading) == key, heading
+
+    def test_every_chapter_and_subsection_resolves(self, numbered):
+        failures = []
+        for chapter in range(1, 10):
+            for ref in [str(chapter)] + [f"{chapter}-{s}" for s in range(1, 6)]:
+                if _run(f"PRD.md#{ref}", numbered).returncode != 0:
+                    failures.append(ref)
+        assert failures == [], (
+            f"{len(failures)} of 54 short refs still fail: {failures[:10]}"
+        )
+
+    def test_the_two_separators_COLLIDE_and_are_refused(self, tmp_path):
+        """Both normalise to `5-4`, so a document carrying both is ambiguous —
+        the same answer a duplicated heading already gets, rather than a silent
+        first match."""
+        (tmp_path / "A.md").write_text(
+            "# D\n\n## 5.4 A\n\nx\n\n## 5-4 B\n\ny\n", encoding="utf-8")
+        result = _run("A.md#5-4", str(tmp_path))
+        assert result.returncode == 2
+        assert "ambiguous" in result.stderr, result.stderr
+        assert "line 3" in result.stderr and "line 7" in result.stderr, (
+            "both occurrences must be named: " + result.stderr
+        )
+
+
+class TestTheAnchorsListing:
+    """`--anchors` exists because `/kickoff --issues-only` tells the planner to
+    write section-style refs and gave it nothing to choose from, so it guessed
+    slugs — and `### 9-1. \\`POST /api/chat\\`` slugs to `9-1-post-apichat`,
+    which no writer guesses."""
+
+    @pytest.fixture()
+    def doc(self, tmp_path):
+        (tmp_path / "P.md").write_text(
+            "# Product\n\n## 1. One\n\nx\n\n### 1-1. `POST /api/chat`\n\ny\n\n"
+            "## 2. Two\n\nz\n\n## 2. Two\n\nduplicate\n", encoding="utf-8")
+        return str(tmp_path)
+
+    def test_every_printed_anchor_resolves(self, doc):
+        listing = _run("--anchors", doc, flag=True)
+        assert listing.returncode == 0, listing.stderr
+        rows = [line for line in listing.stdout.strip().split("\n") if line]
+        assert rows, listing.stdout
+        for row in rows:
+            for key in row.split("\t")[0].split(", "):
+                assert _run(f"P.md#{key}", doc).returncode == 0, key
+
+    def test_a_duplicated_heading_is_NOT_offered(self, doc):
+        """Advertising an anchor the script then refuses as ambiguous sends the
+        reader into a second refusal."""
+        listing = _run("--anchors", doc, flag=True)
+        assert "2-two" not in listing.stdout, listing.stdout
+
+    def test_each_row_names_its_heading(self, doc):
+        listing = _run("--anchors", doc, flag=True)
+        assert "POST /api/chat" in listing.stdout, listing.stdout
+        keys = listing.stdout.split("POST")[0].strip().split("\n")[-1]
+        assert "1-1" in keys, keys
+
+    def test_a_file_with_no_atx_heading_is_an_error(self, tmp_path):
+        (tmp_path / "S.md").write_text("Overview\n========\n\nx\n",
+                                       encoding="utf-8")
+        result = _run("--anchors", str(tmp_path), flag=True, target="S.md")
+        assert result.returncode == 2
+        assert "no citable ATX heading" in result.stderr
+
+
+class TestTheRefusalPutsNearMissesFirst:
+    @pytest.fixture()
+    def long_doc(self, tmp_path):
+        body = ["# Doc", ""]
+        for n in range(1, 31):
+            body += [f"## {n}. Section {n}", "", "x", ""]
+        (tmp_path / "L.md").write_text("\n".join(body), encoding="utf-8")
+        return str(tmp_path)
+
+    def test_a_prefix_match_among_the_LAST_headings_is_shown(self, long_doc):
+        """The cap is the whole hint on a long PRD, and in document order a miss
+        in section 29 never reached the anchor that would work."""
+        result = _run("L.md#29-section", long_doc)
+        assert result.returncode == 2
+        offered = result.stderr.split("available:", 1)[1]
+        assert "29-section-29" in offered, offered
+        first = offered.split(",")[0].strip()
+        assert first.startswith("29"), (
+            f"the near miss must come first, got {first!r}: {offered}"
+        )
+
+    def test_an_unrelated_miss_still_gets_document_order(self, long_doc):
+        result = _run("L.md#zzz", long_doc)
+        offered = result.stderr.split("available:", 1)[1]
+        assert offered.strip().startswith("doc"), offered
+
+
+class TestTheSetextNoteAndThematicBreaks:
+    def test_a_thematic_break_is_not_a_setext_underline(self, tmp_path):
+        """`---` after a blank line is the ordinary horizontal rule. Treating it
+        as an underline appended "this file contains SETEXT headings" to every
+        refusal in every document that uses one."""
+        (tmp_path / "T.md").write_text(
+            "# Doc\n\nSome paragraph.\n\n---\n\n## 1. One\n\nx\n",
+            encoding="utf-8")
+        result = _run("T.md#nope", str(tmp_path))
+        assert "SETEXT" not in result.stderr, result.stderr
+
+    def test_a_rule_directly_under_a_paragraph_IS_ambiguous_and_noted(
+        self, tmp_path
+    ):
+        """CommonMark reads `text` + `---` with no blank line between as a
+        setext heading, so the note is correct there."""
+        (tmp_path / "U.md").write_text(
+            "# Doc\n\nOverview\n---\n\nx\n\n## 2. Real\n\ny\n",
+            encoding="utf-8")
+        result = _run("U.md#overview", str(tmp_path))
+        assert "SETEXT" in result.stderr, result.stderr
+
+    def test_an_equals_underline_is_still_noted(self, tmp_path):
+        (tmp_path / "S.md").write_text(
+            "# D\n\nOverview\n========\n\nx\n\n## 2. Real\n\ny\n",
+            encoding="utf-8")
+        assert "SETEXT" in _run("S.md#overview", str(tmp_path)).stderr
+
+    def test_a_rule_under_an_ATX_heading_is_not_an_underline(self, tmp_path):
+        """`## 1. One` followed immediately by `---` is a heading and a rule,
+        not an underlined heading."""
+        (tmp_path / "V.md").write_text(
+            "# Doc\n\n## 1. One\n---\n\nx\n", encoding="utf-8")
+        assert "SETEXT" not in _run("V.md#nope", str(tmp_path)).stderr

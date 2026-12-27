@@ -10364,9 +10364,9 @@ of grepping after each merge.
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-144-hyphen-section-refs
 - GH-Issue:
 - PR:
 - Depends-On: none

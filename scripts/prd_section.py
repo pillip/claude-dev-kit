@@ -13,6 +13,10 @@ Usage::
 
     prd_section.py PRD.md#5-4
     prd_section.py 'PRD.md#5-4,PRD.md#6-1'
+    prd_section.py --anchors PRD.md      # every anchor that resolves
+
+A heading's own number is citable in either separator — ``## 5.4 Copy`` and
+``### 5-4. Chat screen`` are both ``#5-4`` — and so is its slug.
 
 Exit codes, because a machine consumes them:
 
@@ -221,9 +225,27 @@ def _slug(text: str) -> str:
     return re.sub(r"\s", "-", slug)
 
 
+#: A heading's own leading number, in either separator. `.` and `-` are both
+#: ordinary ways to write a subsection, and reading only the first made an
+#: entire PRD uncitable by number: measured on a 9-chapter x 5-subsection
+#: fixture, 9 of 54 short refs resolved — the chapters — and all 45 subsection
+#: refs failed, while every full slug resolved. A reporter measured 17 of 59 on
+#: a real 878-line PRD.
+#:
+#: The heading starts with the exact token the ref names, so this is not a typo
+#: being caught; it is a numbering style the key did not read. Both forms
+#: normalise to hyphens, so `## 5.4 A` and `## 5-4 B` in one document collide
+#: on `5-4` and are refused as AMBIGUOUS rather than silently picking one —
+#: which is the same answer this module already gives a duplicated heading.
+#:
+#: `(?:\s|$)` so a bare `## 5-4` with no title is citable too. It was not
+#: before, for either separator.
+_NUMERIC_KEY_RE = re.compile(r"^(\d+(?:[.-]\d+)*)\.?(?:\s|$)")
+
+
 def _numeric_key(text: str) -> str | None:
-    """``5.4`` from ``## 5.4 Copy deck`` as ``5-4``, or None."""
-    match = re.match(r"^(\d+(?:\.\d+)*)\.?\s", text)
+    """``5.4`` or ``5-4`` from a heading, normalised to ``5-4``, or None."""
+    match = _NUMERIC_KEY_RE.match(text.strip())
     if match is None:
         return None
     return match.group(1).replace(".", "-")
@@ -235,10 +257,31 @@ def _numeric_key(text: str) -> str | None:
 _SETEXT_RE = re.compile(r"^(=+|-+)\s*$")
 
 
+def _is_setext_underline(lines: list[str], index: int) -> bool:
+    """Whether `lines[index]` underlines the line above it.
+
+    A dash-only line is a setext underline ONLY when the line above it is
+    paragraph text. `---` after a blank line is a thematic break — the ordinary
+    Markdown horizontal rule — and treating it as an underline appended "this
+    file contains SETEXT headings" to every refusal in every document that uses
+    one. Measured on `# Doc\\n\\nSome paragraph.\\n\\n---\\n\\n## 1. One\\n`, where the
+    note fired and there is no setext heading at all.
+    """
+    if index == 0 or index >= len(lines):
+        return False
+    if not _SETEXT_RE.match(lines[index]):
+        return False
+    previous = lines[index - 1].strip()
+    if not previous:
+        return False
+    # An ATX heading is not underlined by the line after it.
+    return _HEADING_RE.match(lines[index - 1]) is None
+
+
 def _setext_note(lines: list[str], anchor: str) -> str:
     """A sentence naming the setext underline this module does not read."""
     for index, line in enumerate(lines):
-        if index == 0 or not _SETEXT_RE.match(line):
+        if not _is_setext_underline(lines, index):
             continue
         title = lines[index - 1].strip()
         if not title:
@@ -248,14 +291,16 @@ def _setext_note(lines: list[str], anchor: str) -> str:
                     f"(underlined with {line.strip()[:3]}…), which this script "
                     f"does not read; rewrite it as an ATX heading (`## "
                     f"{title}`) to cite it")
-    if any(_SETEXT_RE.match(line) for line in lines[1:]):
+    if any(_is_setext_underline(lines, index)
+           for index in range(1, len(lines))):
         return (" — note: this file contains SETEXT headings (underlined with "
                 "=== or ---), which this script does not read; only ATX "
                 "headings (`## Title`) can be cited")
     return ""
 
 
-def _available(headings: list[tuple[int, int, str]]) -> str:
+def _available(headings: list[tuple[int, int, str]],
+               wanted: str = "") -> str:
     """The anchors that DO resolve, for a refusal to carry.
 
     Three things the first version got wrong, all of which made the list worse
@@ -286,20 +331,38 @@ def _available(headings: list[tuple[int, int, str]]) -> str:
     #: Roughly a screen of hint. Counted in headings so that `12` and
     #: `12-section-12` are offered or omitted together.
     limit = 12
-    shown: list[str] = []
-    offered = 0
+
+    #: Headings the requested anchor PREFIXES come first. The cap is the whole
+    #: hint on a long PRD, and in document order a miss in chapter 9 never
+    #: reached the anchor that would work — `#9-1-post` is a plausible guess for
+    #: `### 9-1. \`POST /api/chat\``, whose slug is `9-1-post-apichat`, and the
+    #: author saw twelve chapter-1 anchors instead. Document order is still the
+    #: order within each group, because that is the order the author is reading
+    #: in.
+    groups: list[list[str]] = [[], []]
     for _, _, text in headings:
         keys = [key for key in (_numeric_key(text), _slug(text))
                 if key and seen[key] == 1]
         if not keys:
             continue
-        if offered >= limit:
-            return f" (available: {', '.join(shown)}…)"
-        shown.extend(keys)
-        offered += 1
+        near = bool(wanted) and any(key.startswith(wanted) for key in keys)
+        groups[0 if near else 1].append(keys)
+
+    shown: list[str] = []
+    offered = 0
+    truncated = False
+    for group in groups:
+        for keys in group:
+            if offered >= limit:
+                truncated = True
+                break
+            shown.extend(keys)
+            offered += 1
+        if truncated:
+            break
     if not shown:
         return ""
-    return f" (available: {', '.join(shown)})"
+    return f" (available: {', '.join(shown)}{'…' if truncated else ''})"
 
 
 def _headings(lines: list[str]) -> list[tuple[int, int, str]]:
@@ -383,7 +446,7 @@ def resolve(ref: str) -> str:
         # not.
         raise ValueError(
             f"{ref!r}: no heading matches {anchor!r} in {path}"
-            + _available(headings)
+            + _available(headings, wanted)
             + _setext_note(lines, anchor))
     
     if len(hits) > 1:
@@ -402,7 +465,47 @@ def resolve(ref: str) -> str:
     return "\n".join(lines[start:end]).rstrip("\n")
 
 
+def anchors(path: Path) -> list[tuple[str, list[str]]]:
+    """``[(heading text, [anchors that resolve])]`` in document order.
+
+    `/kickoff --issues-only` tells the planner to write section-style refs and
+    gave it nothing to choose from, so it had to guess slugs — and a heading
+    like ``### 9-1. `POST /api/chat``` slugs to `9-1-post-apichat`, which no
+    writer guesses. Every anchor printed here resolves; an anchor this module
+    would refuse as ambiguous is left out, because advertising one sends the
+    reader into a second refusal.
+    """
+    lines = path.read_text(encoding="utf-8").split("\n")
+    headings = _headings(lines)
+    seen: dict[str, int] = {}
+    for _, _, text in headings:
+        for key in filter(None, (_numeric_key(text), _slug(text))):
+            seen[key] = seen.get(key, 0) + 1
+    out = []
+    for _, _, text in headings:
+        keys = [key for key in (_numeric_key(text), _slug(text))
+                if key and seen[key] == 1]
+        if keys:
+            out.append((text.strip(), keys))
+    return out
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[1] == "--anchors":
+        target = Path(argv[2])
+        try:
+            listing = anchors(target)
+        except OSError as exc:
+            print(f"prd_section.py: cannot read {target} ({exc.strerror})",
+                  file=sys.stderr)
+            return 2
+        if not listing:
+            print(f"prd_section.py: {target} has no citable ATX heading",
+                  file=sys.stderr)
+            return 2
+        for heading, keys in listing:
+            print(f"{', '.join(keys)}\t{heading}")
+        return 0
     if len(argv) != 2 or argv[1] in ("-h", "--help"):
         print(__doc__, file=sys.stderr)
         return 2
