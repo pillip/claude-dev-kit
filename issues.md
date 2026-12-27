@@ -101,7 +101,7 @@
 - [x] ISSUE-128: Lift the sprint's `Scope:` into the `## Meta` schema — the practice invented the field and the schema never caught up _(track: platform, P1, 0.5d — measured 2026-12-19: 8 of 12 historical sprints declare a `- Scope:` line, and every one of the last 9 does, while `templates/sprint_state.md` has no such field. It is unvalidated prose, so nothing can tell a drifted scope from a correct one. REPORT ONLY — the 4 sprints with no Scope all completed 100%, so refusing an absent one would block work that succeeded; depends on none)_ **SHIPPED 2026-12-20 — PR #172.** Reviewed REWORK on two Highs. The echoed scope could FORGE a bracketed sentinel into `reason` ahead of the genuine one (reproduced at the real CLI) because the parser was mirrored and `_truncate_value` — which exists for exactly this and names the attack in its own docstring — was not. And the no-refusal evidence rested on UNTRACKED archives, so it was red in CI; measured, every tracked archive declares a Scope, so there was no tracked real input at all. Both fixed, plus the sibling parser's line-separator refusal and a DISCLOSED+pinned fence residual.
 - [x] ISSUE-129: Require a VERDICT on the sprint's declared scope at close — `Status: completed` currently means the loop ended, not that anything was achieved _(track: platform, P1, 1d — the durable carrier for the theme-level closure gap: ISSUE-081 is `Status: drop` and still left 5 live obligations, ~72% of open issues were spawned by other issues, and 10 issues have >=3 dependents, so `Depends-On` is acting as a de-facto epic with no way to close one. Needs ISSUE-127 first: a verdict on work the sprint cannot see it skipped would be false by construction; depends on ISSUE-127, ISSUE-128)_
 - [x] ISSUE-130: Copy `.worktreeinclude` files into worktrees the kit creates _(track: platform, P1, 0.5d — `cmd_create` runs `git worktree add` and nothing else, so gitignored run-time files (`.env`, `.env.local`) are absent from `.worktrees/<branch>/`; checkpoints already install `node_modules` there (verify_checkpoint.py:1988), so the gap is env files specifically. Follows Claude Code's `.worktreeinclude` convention — 0 mentions in this repo today — instead of inventing a kit-specific one; depends on none)_
-- [ ] ISSUE-131: Fail fast when `npm test` is a watch-mode command _(track: platform, P1, 0.5d — the npm leg runs `npm test -- [--passWithNoTests] <scope>` (the `cmd =` assignment in `verify_implement_red`'s npm branch; the flag per-runner since ISSUE-122); a watch-mode `scripts.test` may never exit, and the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`s with a timeout that does not name the cause. EXTENDS ISSUE-122's preflight rather than adding a second one; depends on ISSUE-122)_
+- [x] ISSUE-131: Fail fast when `npm test` is a watch-mode command _(track: platform, P1, 0.5d — the npm leg runs `npm test -- [--passWithNoTests] <scope>` (the `cmd =` assignment in `verify_implement_red`'s npm branch; the flag per-runner since ISSUE-122); a watch-mode `scripts.test` may never exit, and the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`s with a timeout that does not name the cause. EXTENDS ISSUE-122's preflight rather than adding a second one; depends on ISSUE-122)_
 - [x] ISSUE-132: Resolve section-style `PRD-Ref`s and pass the cited PRD sections verbatim to /implement and /review _(track: platform, P1, 1d — `/implement` step 2b reads the derived docs and never the PRD, and `PRD-Ref` is only warned about when empty (validate_issues.py:140). Measured blast radius (re-measured 2026-12-27, the first figure was wrong): 137 `PRD-Ref` fields, **0** section-style, 0 empty — so promoting section-style refs to error touches nothing that exists today. The original "128 fields, 7 section-style" counted `PRD-Ref` lines containing a `#`, every one of which is a PR number inside a `none (kit self-development; … PR #92)` rationale; depends on none)_
 - [ ] ISSUE-133: `References:` issue field — local design reference files for /implement and /review _(track: platform, P2, 1d — UI context for implement/review is limited to kit-generated docs, prototypes or Figma URLs; a project whose design exists as local PNGs or static HTML has no first-class way to make the developer and `ui-reviewer` consult them. ISSUE-011 made references image-grounded for `/uiux` only; depends on ISSUE-132)_
 - [ ] ISSUE-134: `/kickoff --issues-only` — plan from a detailed PRD without regenerating the derived docs _(track: platform, P2, 1.5d — `/kickoff` always runs six subagents and re-running overwrites every output, so a PRD that is already a full spec gets paraphrased into four derived docs that can drift from it. Mode-aware checkpoints are the risk: the mode marker lives in author-writable `STATUS.md`; depends on ISSUE-132)_
@@ -9344,11 +9344,11 @@ the README and troubleshooting as a bound.
 - PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project, where a `jest-expo` setup is a plausible source of a watch-mode `test` script)
 - Priority: P1
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
 - Branch:
 - GH-Issue:
-- PR:
+- PR: #182 (squash ebc36f8); #178 superseded by a rebase
 - Depends-On: ISSUE-122
 
 #### Goal
@@ -9585,7 +9585,7 @@ unreadable, because the grammar only ever added an accepted form.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-133.md
 - PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project whose design exists as local reference files)
 - Priority: P2
 - Estimate: 1d
@@ -9655,7 +9655,7 @@ issues are unaffected because the field was optional.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-134.md
 - PRD-Ref: none (kit self-development; measured 2026-12-23 while preparing an Expo/RN project whose PRD is already the detailed spec)
 - Priority: P2
 - Estimate: 1.5d
