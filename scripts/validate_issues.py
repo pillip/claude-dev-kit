@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate issues.md for structural quality.
 
-Checks each issue for:
+Checks each issue for (References included since ISSUE-133):
 - Estimate ∈ {0.5d, 1d, 1.5d}
 - AC ≥ 2 items
 - PRD-Ref not empty
@@ -21,7 +21,10 @@ Exit codes:
 * **0** — no errors. Warnings may still have been printed; they are advisory and
   always have been.
 * **1** — at least one ERROR. Introduced by ISSUE-132 for the section-ref check
-  ONLY, and the narrowness is deliberate: every other check here warns and does
+  and extended by ISSUE-133 to `References:`; both share one reason —
+  `/implement` hands the named thing to a developer as authoritative, so a
+  name that cannot be resolved has nothing behind it. The narrowness is still
+  deliberate: every other check here warns and does
   not enforce, and promoting those would fail this repository's own `issues.md`
   immediately — run `python3 scripts/validate_issues.py issues.md` for the
   current count; it is not written down here because a number with no generator
@@ -73,6 +76,7 @@ def parse_issues(text: str) -> list[dict]:
         # Extract metadata fields
         estimate = _extract_field(part, "Estimate")
         prd_ref = _extract_field(part, "PRD-Ref")
+        references = _extract_field(part, "References")
         depends_on = _extract_field(part, "Depends-On")
         status = _extract_field(part, "Status").lower()
         spec_required = _extract_field(part, "Spec-Required").lower()
@@ -89,6 +93,7 @@ def parse_issues(text: str) -> list[dict]:
                 "title": title,
                 "estimate": estimate,
                 "prd_ref": prd_ref,
+                "references": references,
                 "depends_on": depends_on,
                 "ac_items": ac_items,
                 "status": status,
@@ -183,6 +188,38 @@ def _is_section_ref(part: str) -> bool:
     return _prd_section_module().is_section_ref(part)
 
 
+_REFERENCE_PATHS = None
+
+
+def _reference_paths_module():
+    """The `reference_paths` module, loaded once by path.
+
+    Same shape and same reason as `_prd_section_module` above: these scripts run
+    standalone so `scripts/` is not a package, and a second copy of the
+    containment rule would drift. ISSUE-132 shipped three copies of a grammar
+    with a comment claiming they were "kept identical" and nothing enforcing it;
+    `test_one_reference_rule` is this change's version of the test that closed
+    that.
+    """
+    global _REFERENCE_PATHS
+    if _REFERENCE_PATHS is None:
+        script = Path(__file__).resolve().parent / "reference_paths.py"
+        spec = importlib.util.spec_from_file_location("_reference_paths",
+                                                      script)
+        if spec is None or spec.loader is None:  # pragma: no cover
+            raise FileNotFoundError(f"cannot load {script}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _REFERENCE_PATHS = module
+    return _REFERENCE_PATHS
+
+
+def _reference_problems(value: str, issues_md_dir: Path) -> list[str]:
+    """Why this issue's `References:` entries cannot be used, if any."""
+    _, problems = _reference_paths_module().resolve_all(value, issues_md_dir)
+    return problems
+
+
 def _section_refs(prd_ref: str) -> list[str]:
     """The section-style refs in a `PRD-Ref` value, if any.
 
@@ -242,6 +279,17 @@ def validate_errors(issues: list[dict], issues_md_dir: Path) -> list[str]:
             problem = _section_ref_problem(ref, issues_md_dir)
             if problem is not None:
                 errors.append(f"{iid}: {problem}")
+
+        # References — ERROR, for the same reason the section-ref check is one:
+        # `/implement` hands these files to the developer and `/review` hands
+        # them to `ui-reviewer`, so an entry that names nothing is a reference
+        # nobody reads while the issue claims the design was consulted. An entry
+        # that resolves OUTSIDE the project is the containment case SPEC-133
+        # exists for.
+        references = issue.get("references", "")
+        if references:
+            for problem in _reference_problems(references, issues_md_dir):
+                errors.append(f"{iid}: References {problem}")
     return errors
 
 
@@ -414,9 +462,11 @@ def main(argv: list[str] | None = None) -> int:
     on it, so each code means exactly one thing:
 
     * **0** — no ERROR. Warnings may still have been printed.
-    * **1** — at least one ERROR (today: a section-style `PRD-Ref` that cannot
-      be resolved to one PRD section, or `prd_section.py` missing so it cannot
-      be checked at all).
+    * **1** — at least one ERROR. Two classes today: a section-style
+      `PRD-Ref` that cannot be resolved to one PRD section (or
+      `prd_section.py` missing, so it cannot be checked at all), and a
+      `References:` entry that does not resolve to a file inside the
+      project.
     * **2** — this script could not run: no argument, or the file named does
       not exist. Separated from 1 because the four skills were told that
       "exit 1 means an ERROR in issues.md", and a usage mistake reported under

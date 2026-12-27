@@ -48,6 +48,9 @@ EXPECTED_BLOCKING = {
     # claims the PRD was consulted, which is the drift the whole issue exists to
     # stop. Advisory would defeat it.
     ("implement", "prd-refs"),
+    ("implement", "references"),  # References entries must resolve to contained FILES
+                                  # before /implement pastes them in as the design
+                                  # to match and /review hands them to ui-reviewer.
     ("implement", "test-plan"),
     ("implement", "figma"),
     ("implement", "tests-written"),
