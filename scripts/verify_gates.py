@@ -1343,29 +1343,6 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
         timeout=30,
         cwd=str(pp),
     )
-    # THREE states, not two. `has_api_tests = ... and returncode == 0 ...`
-    # collapsed "this project has no `pytest -m api` tests" into the same
-    # answer as "I could not collect them", and every skip downstream then
-    # fired on a project that HAS api tests. Measured: a fixture with
-    # `openapi.yaml` and one failing api test reported `fail`/blocking (exit 1)
-    # when its module imported cleanly, and `skip` (exit 0) when the module
-    # carried `import totally_absent_module_xyz` — a broken API contract
-    # invisible to `/ship`, with a message asserting the project has no api
-    # tests. The state is not exotic: an ambient pytest/pytest-asyncio
-    # incompatibility produced it spontaneously on the author's machine, which
-    # would have silently skipped EVERY api gate run there.
-    #
-    # NOTE (ISSUE-147): this predicate conflates "this project has no
-    # `pytest -m api` tests" with "I could not collect them" — any collection
-    # error makes it False. Two attempts to fix it INSIDE this issue each
-    # shipped a Critical, because the correct answer needs a decision this
-    # issue has no scope for: real pytest ends a collection error with
-    # `no tests collected, 1 error`, so neither the exit code nor the text
-    # separates the cases on its own, and failing closed turns a JS project
-    # with an OpenAPI spec into a blocking FAIL on any machine whose ambient
-    # `python3` lacks pytest. Left exactly as it was on `main` and filed as
-    # ISSUE-150 with `Spec-Required: true`. What this issue changes here is one
-    # thing only: the installer is gone.
     has_api_tests = (
         not interp.refusal
         and collect.returncode == 0
@@ -1393,72 +1370,16 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
             interpreter=interp.provenance,
         )
 
-    # NOT `uv add --dev schemathesis`. This gate detects before installing —
-    # unlike the load gate before ISSUE-147 — but the installer it reached for
-    # wrote `pyproject.toml` and `uv.lock` in the project under test, so a
-    # non-blocking gate left a commit's worth of change on the issue branch.
-    # ISSUE-147 states that rule for the load gate; applying it there and
-    # leaving the identical call here is the "apply it to every sibling in the
-    # same diff" failure this repository keeps re-learning, so both are changed
-    # together. The e2e gates' install behaviour is explicitly out of that
-    # issue's scope and is untouched.
-    #
-    # NO early return when schemathesis is missing. Two versions of this fix
-    # added one and each shipped a Critical: the first skipped even when the
-    # project had failing `pytest -m api` tests, turning a blocking FAIL into
-    # exit 0 and hiding a broken API contract from `/ship`; the second gated
-    # that on a predicate which cannot tell "no api tests" from "could not
-    # collect them".
-    #
-    # `main` already had the right control flow — when schemathesis is absent
-    # it falls through to `elif has_api_tests:` and runs `pytest -m api`, which
-    # produces a real verdict. The ONLY thing ISSUE-147 changes here is that
-    # the fall-through is no longer preceded by an `_ensure_tool` that ran
-    # `uv add --dev schemathesis` with `cwd` set to the project under test. The
-    # note below carries the install command into whatever verdict follows, so
-    # removing the installer does not also remove the operator's way of
-    # learning the tool is missing.
-    notes: list[str] = []
+    # Try to install schemathesis if missing
     if has_openapi and not shutil.which("schemathesis"):
-        if not has_api_tests:
-            # NOTHING can produce a verdict here: the spec cannot be fuzzed and
-            # there is no `pytest -m api` suite to fall back to. `main` reached
-            # this state too whenever `_ensure_tool` failed to install — its
-            # `which` then returned None and the same `else:` ran `pytest -m
-            # api` against nothing. Without this skip, removing the installer
-            # turned every machine into that case: measured, an Express project
-            # with `openapi.yaml` went from `pass` on `main` (install succeeded,
-            # schemathesis fuzzed the spec) to a BLOCKING `fail` here, with a
-            # note asserting a verdict "from `pytest -m api`" on a run where
-            # nothing ran. A control may never block legitimate work.
-            #
-            # `not has_api_tests` is this predicate's known conflation — it is
-            # False both when there are no api tests and when they could not be
-            # collected, so an uncollectable suite skips instead of reporting
-            # its collection error. That is `main`'s behaviour on the
-            # install-failed path, not a hole opened here, and it is ISSUE-150's
-            # subject. Two attempts to fix it inside this issue each shipped a
-            # Critical.
-            return GateResult(
-                gate="api",
-                status="skip",
-                blocking=True,
-                output=(
-                    "schemathesis is not installed and this project has no "
-                    "`pytest -m api` tests, so there is no way to reach a "
-                    "verdict on the OpenAPI spec. Install it yourself with "
-                    "`uv tool install schemathesis` or `pipx install "
-                    "schemathesis` — this gate will not run `uv add`, which "
-                    "would edit the project's pyproject.toml and uv.lock."),
-                duration_s=time.monotonic() - start,
-            )
-        notes.append(
-            "schemathesis is not installed, so the OpenAPI spec was not "
-            "fuzzed; this gate reached its verdict from `pytest -m api` "
-            "instead. Install it yourself with `uv tool install schemathesis` "
-            "or `pipx install schemathesis` — this gate will not run "
-            "`uv add`, which would edit the project's pyproject.toml and "
-            "uv.lock."
+        _ensure_tool(
+            "schemathesis",
+            ["schemathesis", "--version"],
+            [
+                ("uv", ["uv", "add", "--dev", "schemathesis"]),
+                ("pip", ["pip3", "install", "schemathesis"]),
+            ],
+            project_path=pp,
         )
 
     # Prefer schemathesis if openapi spec exists and tool is available
@@ -1497,8 +1418,6 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
             )
 
     output = _tail(result.stdout + "\n" + result.stderr)
-    if notes:
-        output = "\n".join(notes) + "\n\n" + output
     status = "pass" if result.returncode == 0 else "fail"
     return GateResult(
         gate="api",
@@ -1525,10 +1444,10 @@ _LOAD_SCAN_SKIP = frozenset({
 #: ROOT. `env/` at the root is the conventional virtualenv — measured,
 #: `env/lib/python3.11/site-packages/k6demo/example.k6.js` made the gate run k6
 #: on a dependency's example — while `tests/env/` is an ordinary fixture
-#: directory. The first narrowing of this module dropped these names entirely
-#: and re-opened the over-fire the set exists for; the one before it matched
-#: them at any depth and dropped `tests/env/smoke.k6.js`, a runnable test. Depth
-#: is what separates the two cases, so depth is what this encodes.
+#: directory. One narrowing of this module dropped these names entirely and
+#: re-opened the over-fire the set exists for; the one before it matched them at
+#: any depth and dropped `tests/env/smoke.k6.js`, a runnable test. Depth is what
+#: separates the two cases, so depth is what this encodes.
 _LOAD_SCAN_SKIP_AT_ROOT = frozenset({
     "env", ".tox", ".nox", "dist", "build", ".next", ".cache",
 })
@@ -1538,7 +1457,6 @@ _LOAD_SCAN_SKIP_AT_ROOT = frozenset({
 #: "not scanned" note buries the directory that might actually matter under
 #: noise the reader has to skip every time.
 _LOAD_SCAN_SILENT = frozenset({".git", "__pycache__"})
-
 
 def _load_scripts(project_path: Path,
                   pattern: str) -> tuple[list[Path], list[tuple[str, str]]]:
@@ -1551,10 +1469,14 @@ def _load_scripts(project_path: Path,
 
     The walk is PRUNED, not filtered afterwards. `Path.rglob` descends into
     `node_modules/`, `.venv/` and `.git/` and throws the results away, and this
-    gate is scheduled on every checkpoint of every project: measured on this
-    repository's own root, the two `rglob` walks cost 812 ms and 146 ms — 958 ms
-    together, against the 1-second bound its own test asserts. `os.walk` with
-    in-place directory filtering never enters them.
+    gate is scheduled on every checkpoint of every project. Measured on this
+    repository's own root (44 925 files, min of 5, warm): **~350 ms** unpruned
+    against **~5 ms** pruned. The win is the pruning, not the walker — on a tree
+    with nothing prunable, `os.walk` plus a per-file match is about 2.9× slower
+    than `rglob`, so a project with roughly 145 000 authored files outside the
+    pruned directories would reach the 1-second bound its own test asserts.
+    Earlier versions of this docstring quoted 812 ms + 146 ms = 958 ms, which
+    described a two-walk shape that no longer exists and did not reproduce.
     """
     out: list[Path] = []
     excluded: list[tuple[str, str]] = []
@@ -1659,9 +1581,14 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
                 parts.append(f"not scanned, because they are not this "
                              f"project's own source: {shown}")
             if unreadable:
+                # Same `and N more` as its sibling. The first version capped at
+                # four with nothing said, immediately below a branch that does
+                # say so — the silent cap this module had already removed once.
+                shown = ", ".join(unreadable[:4])
+                if len(unreadable) > 4:
+                    shown += f" and {len(unreadable) - 4} more"
                 parts.append(f"could not be read, so this gate cannot say "
-                             f"whether a script is in them: "
-                             f"{', '.join(unreadable[:4])}")
+                             f"whether a script is in them: {shown}")
             excluded_note = " — " + "; ".join(parts) if parts else ""
         return GateResult(
             gate="load",
@@ -1737,11 +1664,16 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
             cwd=str(pp),
         )
     else:
-        if k6_scripts:
+        if k6_scripts and has_k6:
+            # `and has_k6`: this branch is only reached when k6 is ABSENT, and
+            # the guard above has then already appended "k6 is not installed,
+            # so … was not run". Appending again produced two sentences for one
+            # file, the second of them false — "locust's script took
+            # precedence" when nothing took precedence, k6 was simply missing.
+            # Reachable only if the preference order ever changes.
             missing.append(
                 f"{k6_scripts[0].name} was not run: this gate runs one tool "
-                f"per invocation and locust's script took precedence here "
-                f"because k6 is not installed.")
+                f"per invocation and locust's script took precedence.")
         result = _run(
             ["locust", "--headless", "-u", "5", "-r", "5", "-t", "10s", "-f", "locustfile.py"],
             timeout=30,

@@ -1939,10 +1939,21 @@ class TestTheLoadGateLooksBeforeItInstalls:
                            if isinstance(argv, (list, tuple)) else [str(argv)])
             return _mock_run(0)
 
+        # EVERY way a process can be started. The first version patched only
+        # `_run`, `subprocess.run` and `os.system`; measured, `Popen`,
+        # `check_call` and `os.spawnvp` each carried an installer past it with
+        # all 229 tests green.
         with patch.object(vg, "_run", side_effect=_record) as run, \
              patch.object(vg, "_ensure_tool", side_effect=_forbidden), \
              patch("subprocess.run", side_effect=_record), \
+             patch("subprocess.Popen", side_effect=_record), \
+             patch("subprocess.call", side_effect=_record), \
+             patch("subprocess.check_call", side_effect=_record), \
+             patch("subprocess.check_output", side_effect=_record), \
              patch("os.system", side_effect=AssertionError("os.system")), \
+             patch("os.spawnvp", side_effect=AssertionError("os.spawnvp")), \
+             patch("os.spawnv", side_effect=AssertionError("os.spawnv")), \
+             patch("os.execvp", side_effect=AssertionError("os.execvp")), \
              patch.object(vg.shutil, "which", return_value=None):
             result = vg.run_gate_load(project)
         for argv in started:
@@ -2217,12 +2228,12 @@ class TestTheLoadGateLooksBeforeItInstalls:
         """`sorted()` put `build/perf/smoke.k6.js` AHEAD of
         `perf/smoke.k6.js`, and the caller runs `[0]` — so the gate
         deterministically preferred a build output. Shallowest first."""
-        # The deep path must sort BEFORE the shallow one as a plain string,
-        # or `sort(key=str)` picks the same file. It must ALSO be created
-        # first, or an unsorted `glob` returns the shallow one by filesystem
-        # order and the fixture cannot distinguish shallowest-first from no
-        # ordering at all — which is how it came to pass against `main`, whose
-        # `glob(...)[0]` has no sort.
+        # This fixture pins the SORT, not a difference from `main`: measured,
+        # `Path.glob("**/*.k6.js")` yields shallower matches first by
+        # construction, in either creation order, so `main`'s unsorted `[0]`
+        # happens to agree and no fixture can separate them here. What it does
+        # catch is a regression to `sort(key=str)`, which ordered
+        # `aaa/...` ahead of `perf/` — the defect this sort was added for.
         for where in ("aaa/examples/deeply/nested", "perf"):
             (project / where).mkdir(parents=True, exist_ok=True)
             (project / where / "smoke.k6.js").write_text(
@@ -2347,8 +2358,8 @@ class TestTheLoadGateLooksBeforeItInstalls:
         """Pruned, not filtered afterwards. `Path.rglob` descended into
         `node_modules/` and threw the results away, and this gate runs on every
         checkpoint of every project: measured on this repository's own root,
-        the two walks cost 812 ms and 146 ms — 958 ms against the 1-second
-        bound asserted below."""
+        measured on this repository's own root (44 925 files, min of 5, warm),
+        ~350 ms unpruned against ~5 ms pruned."""
         deep = project / "node_modules" / "p"
         for level in range(6):
             deep = deep / f"nested{level}"
@@ -2371,140 +2382,52 @@ class TestTheApiGateDoesNotEditTheProjectEither:
         return types.SimpleNamespace(argv=["python3"], refusal=None,
                                      provenance="test interpreter")
 
-    def test_a_missing_schemathesis_falls_through_instead_of_installing(
-        self, tmp_path
-    ):
-        """The ONLY thing ISSUE-147 changes in this gate: no installer.
+    def test_run_gate_api_is_BYTE_IDENTICAL_to_main(self):
+        """ISSUE-147 does not touch this function at all.
 
-        `main` already had the right control flow — with schemathesis absent it
-        fell through to `pytest -m api` and produced a real verdict. Two
-        attempts to add an early `skip` here each shipped a Critical: the first
-        skipped even when the project had FAILING api tests, turning a blocking
-        FAIL into exit 0; the second gated that on `has_api_tests`, which cannot
-        tell "no api tests" from "could not collect them" (ISSUE-150). The
-        fall-through is restored; only `_ensure_tool` is gone.
+        Five review rounds each found a Critical in `run_gate_api`, and all of
+        them were one predicate: `has_api_tests` is False both when a project
+        has no `pytest -m api` tests and when they could not be collected.
+        Every repair attempted inside this issue shipped the defect from the
+        other side —
+
+        * skip whenever schemathesis is absent -> a project with a spec and a
+          FAILING api suite exited 0;
+        * gate that on `has_api_tests` -> real pytest ends a collection error
+          with `no tests collected, 1 error`, so an import error in a test
+          module produced the identical exit-0 skip;
+        * fail closed on "could not collect" -> a JS project with an OpenAPI
+          spec became a blocking FAIL on any machine whose ambient `python3`
+          lacks pytest.
+
+        The predicate needs a decision, and ISSUE-150 carries it with
+        `Spec-Required: true` — including the installer removal, which cannot
+        be done without it. This issue is the LOAD gate. Comparing the whole
+        AST, not a source substring: an earlier pin matched only `ast.Assign`
+        and an appended `has_api_tests |= …` rebound the value with all 229
+        tests passing.
         """
-        (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n",
-                                               encoding="utf-8")
-
-        def _forbidden(*args, **kwargs):
-            raise AssertionError(f"_ensure_tool{args!r} {kwargs!r}")
-
-        def _dispatch(argv, **kwargs):
-            if "--collect-only" in argv:
-                return _mock_run(0, stdout="1 test collected")
-            return _mock_run(1, stdout="1 failed")
-
-        with patch.object(vg, "_run", side_effect=_dispatch), \
-             patch.object(vg, "_ensure_tool", side_effect=_forbidden), \
-             patch.object(vg, "resolve_interpreter",
-                          return_value=self._interp()), \
-             patch.object(vg.shutil, "which", return_value=None):
-            result = vg.run_gate_api(tmp_path)
-        assert result.status == "fail", (
-            f"a failing `pytest -m api` suite reported {result.status!r} — the "
-            f"fall-through that produces a real verdict is gone: "
-            f"{result.output}")
-        assert result.blocking is True
-        assert "schemathesis is not installed" in result.output, (
-            f"removing the installer must not also remove the operator's way "
-            f"of learning the tool is missing: {result.output}")
-        assert "uv tool install schemathesis" in result.output, result.output
-        assert "uv add" in result.output, (
-            "the note states which install this gate will NOT run, because "
-            "`uv add --dev schemathesis` is the obvious next thing to reach "
-            "for and it edits the project")
-
-    def test_a_passing_api_suite_still_passes_with_schemathesis_absent(
-        self, tmp_path
-    ):
-        """The other direction of the same fall-through."""
-        (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n",
-                                               encoding="utf-8")
-
-        def _dispatch(argv, **kwargs):
-            if "--collect-only" in argv:
-                return _mock_run(0, stdout="1 test collected")
-            return _mock_run(0, stdout="1 passed")
-
-        with patch.object(vg, "_run", side_effect=_dispatch), \
-             patch.object(vg, "resolve_interpreter",
-                          return_value=self._interp()), \
-             patch.object(vg.shutil, "which", return_value=None):
-            result = vg.run_gate_api(tmp_path)
-        assert result.status == "pass", result.output
-        assert "schemathesis is not installed" in result.output
-
-    def test_a_spec_with_NO_api_suite_and_no_schemathesis_SKIPS(self,
-                                                                 tmp_path):
-        """Round 4's Critical. Nothing can produce a verdict in this state: the
-        spec cannot be fuzzed and there is no suite to fall back to.
-
-        `main` reached it too whenever `_ensure_tool` failed to install — its
-        `which` then returned None and the same `else:` ran `pytest -m api`
-        against nothing. Removing the installer made every machine that case:
-        measured, an Express project with `openapi.yaml` went from `pass` on
-        `main` (install succeeded, schemathesis fuzzed the spec) to a BLOCKING
-        `fail` here, with a note asserting a verdict "from `pytest -m api`" on a
-        run where nothing ran.
-        """
-        (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n",
-                                               encoding="utf-8")
-
-        def _nothing(argv, **kwargs):
-            return _mock_run(5, stdout="no tests ran")
-
-        with patch.object(vg, "_run", side_effect=_nothing), \
-             patch.object(vg, "resolve_interpreter",
-                          return_value=self._interp()), \
-             patch.object(vg.shutil, "which", return_value=None):
-            result = vg.run_gate_api(tmp_path)
-        assert result.status == "skip", (
-            f"nothing could produce a verdict and the gate reported "
-            f"{result.status!r}: {result.output}")
-        assert "uv tool install schemathesis" in result.output, result.output
-        assert "no way to reach a verdict" in result.output, result.output
-
-    def test_the_collect_predicate_is_UNCHANGED_from_main(self):
-        """ISSUE-150's subject, pinned so it cannot be "fixed" by accident.
-
-        `has_api_tests` conflates "this project has no `pytest -m api` tests"
-        with "I could not collect them" — any collection error makes it False.
-        That is a real defect and it is NOT this issue's. Measured: real pytest
-        ends a collection error with `no tests collected, 1 error`, so neither
-        the exit code nor the text separates the cases alone; and failing
-        closed turns a JS project with an OpenAPI spec into a blocking FAIL on
-        any machine whose ambient `python3` lacks pytest. Two attempts to fix it
-        inside ISSUE-147 each shipped a Critical. It needs a SPEC, which
-        ISSUE-150 carries.
-        """
-        # AST over the ASSIGNMENT, not a substring of the file. `expected in
-        # source` named the whole file as its window, so moving the five pinned
-        # lines into a module-level string and deleting `not interp.refusal`
-        # from the live predicate left all 209 tests passing — and re-opened the
-        # ISSUE-118 over-refusal the surrounding comment calls unlicensable.
         import ast  # noqa: PLC0415
+        import subprocess  # noqa: PLC0415
 
-        tree = ast.parse(
-            (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
-                encoding="utf-8"))
-        api = next(node for node in ast.walk(tree)
-                   if isinstance(node, ast.FunctionDef)
-                   and node.name == "run_gate_api")
-        assignments = [node for node in ast.walk(api)
-                       if isinstance(node, ast.Assign)
-                       and any(getattr(t, "id", None) == "has_api_tests"
-                               for t in node.targets)]
-        assert len(assignments) == 1, (
-            f"{len(assignments)} assignments to `has_api_tests` — a second one "
-            f"can change the value while the first still reads as `main`'s")
-        assert ast.unparse(assignments[0].value) == (
-            "not interp.refusal and collect.returncode == 0 and "
-            "('no tests' not in collect.stdout.lower())"), (
-            f"the collect predicate changed to "
-            f"{ast.unparse(assignments[0].value)!r}. If that is deliberate it "
-            f"belongs in ISSUE-150 with a SPEC behind it — two attempts to "
-            f"change it here each shipped a Critical.")
+        main_src = subprocess.run(
+            ["git", "show", "main:scripts/verify_gates.py"],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, check=True,
+        ).stdout
+        here = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+
+        def api(source: str) -> str:
+            tree = ast.parse(source)
+            return ast.dump(next(
+                node for node in ast.walk(tree)
+                if isinstance(node, ast.FunctionDef)
+                and node.name == "run_gate_api"))
+
+        assert api(here) == api(main_src), (
+            "`run_gate_api` differs from `main`. If that is deliberate it "
+            "belongs in ISSUE-150 with a SPEC behind it — five attempts to "
+            "change it here each shipped a Critical.")
 
     #: Anything that installs. Checked against the HEAD of every list literal
     #: in the two gates.
@@ -2514,7 +2437,7 @@ class TestTheApiGateDoesNotEditTheProjectEither:
         "brew", "apt", "apt-get", "gem", "cargo", "go", "asdf",
     })
 
-    def test_neither_gate_invokes_a_package_manager_by_any_spelling(self):
+    def test_the_load_gate_invokes_no_package_manager(self):
         """A CHEAP structural check, and nothing more. Read its limits.
 
         It walks every list literal in the two gates and rejects one whose
@@ -2529,11 +2452,17 @@ class TestTheApiGateDoesNotEditTheProjectEither:
         the full file green.
 
         The control that actually carries the weight is behavioural:
-        `test_a_locustfile_without_locust_does_not_touch_the_project` runs the
-        gate for real against a project that HAS a `pyproject.toml` and asserts
-        `git status --porcelain` is empty. Any installer, however spelled,
-        dirties that tree. This test is a fast tripwire for the shape the
-        deleted code had, not a proof that no installer can return.
+        `test_a_locustfile_without_locust_does_not_touch_the_project` patches
+        every process-start channel — `_run`, `subprocess.{run,Popen,call,
+        check_call,check_output}`, `os.{system,spawnvp,spawnv,execvp}` — and
+        `_ensure_tool`, and asserts no argv head is a package manager.
+
+        It does NOT rest on `git status --porcelain`. An earlier version said
+        "any installer, however spelled, dirties that tree", which is false for
+        a GLOBAL installer: `brew install k6` and `pip3 install locust` — the
+        two ISSUE-147 removed — write nothing into the project, and
+        `uv pip install` writes only into `.venv/`, whose `.gitignore` is `*`.
+        The tree check is kept as a second signal, not as the proof.
         """
         import ast  # noqa: PLC0415
 
@@ -2542,7 +2471,11 @@ class TestTheApiGateDoesNotEditTheProjectEither:
         tree = ast.parse(source)
         functions = {node.name: node for node in ast.walk(tree)
                      if isinstance(node, ast.FunctionDef)}
-        for name in ("run_gate_load", "run_gate_api"):
+        # `run_gate_load` only. `run_gate_api` is byte-identical to `main`,
+        # installer included — see the test above and ISSUE-150, which owns
+        # both the predicate and that installer. Asserting over a function this
+        # issue does not touch would be asserting over `main`.
+        for name in ("run_gate_load",):
             assert name in functions, f"{name} is gone — re-point this test"
             for node in ast.walk(functions[name]):
                 if not isinstance(node, ast.List) or not node.elts:

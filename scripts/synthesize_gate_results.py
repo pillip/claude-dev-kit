@@ -120,9 +120,20 @@ _ALLOWED_KEYS = frozenset({"gate", "status", "blocking", "output", "duration_s"}
 # consumer's raw print (security review, PR #100 finding 5).
 _GATE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
-# Output is printed raw by the checkpoint consumer (last lines of a fail
-# tail) — reject C0/C1 control characters except \n and \t so a delegated
-# artifact cannot drive the operator's terminal (ANSI/OSC injection).
+# Output is printed raw by the checkpoint consumer — reject C0/C1 control
+# characters except \n and \t so a delegated artifact cannot drive the
+# operator's terminal (ANSI/OSC injection).
+#
+# SCOPE NOTE (ISSUE-147): that consumer used to print output on `fail` only,
+# and this comment said "last lines of a fail tail". It now prints on `fail`,
+# `skip` and `warn`, because a skip's remediation — the install command the
+# load gate names — reached nobody otherwise. A delegated payload's `output` is
+# therefore rendered under a `GATE SKIP:`/`GATE WARN:` header too. `\n` is
+# still allowed, so forged transcript lines remain possible inside this field;
+# the `GATES DELEGATED` banner still precedes every one of them, and
+# `_GATE_NAME_RE` still closes the gate-name channel. This is a widening of the
+# surface this validation already guards, not a bypass of it — recorded here
+# because a threat model that describes the wrong consumer is worse than none.
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 # Finite ceiling for duration_s (~115 days). Unbounded ints overflow the

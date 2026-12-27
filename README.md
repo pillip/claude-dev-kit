@@ -652,19 +652,23 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 not change it to get a tool. Where the kit holds to that, and where it does not,
 stated rather than implied:
 
-- The `load` and `api` gates run **no package-manager install**. `uv add --dev
-  …` would write `pyproject.toml` and `uv.lock` on your issue branch, and that
-  is not a gate's to do (ISSUE-147). What they do instead differs, and the
-  difference matters:
-  - `load` **skips**, naming `brew install k6` or `uv tool install locust`.
-    It runs one tool per invocation, k6 first, so a project that ships
-    both a `*.k6.js` and a `locustfile.py` gets a **warn** naming the
-    one that did not run — `load` is non-blocking in every phase, so
-    the warn costs nothing but the sentence.
-  - `api` **falls through to `pytest -m api`** when schemathesis is missing and
-    the project has api tests — that run produces the verdict, and the skip
-    message names `uv tool install schemathesis`. It skips only when there is
-    no api suite either, because then nothing can reach a verdict at all.
+- The **`load`** gate runs **no package-manager install**. `uv add --dev …`
+  would write `pyproject.toml` and `uv.lock` on your issue branch, and that is
+  not a gate's to do (ISSUE-147). It **skips**, naming `brew install k6` or
+  `uv tool install locust` for you to run. It runs one tool per invocation, k6
+  first, so a project that ships both a `*.k6.js` and a `locustfile.py` gets a
+  **warn** naming the one that did not run — `load` is non-blocking in every
+  phase, so the warn costs nothing but the sentence.
+- The **`api`** gate still runs `uv add --dev schemathesis` with `cwd` set to
+  your project. Removing it cannot be done without deciding what the gate
+  reports when it cannot establish whether the project has `pytest -m api`
+  tests at all: its `has_api_tests` flag is False both when there are none and
+  when they could not be collected, and real pytest ends a collection error
+  with `no tests collected`, so neither the exit code nor the text separates
+  the two. Five attempts to remove the installer inside ISSUE-147 each shipped
+  a defect from one side or the other — a broken API contract exiting 0, or a
+  JS project with an OpenAPI spec blocked on a machine whose `python3` lacks
+  pytest. **ISSUE-150** carries the decision, with `Spec-Required: true`.
 - **`load` looks before it probes.** With no `*.k6.js` and no root
   `locustfile.py` it returns without calling `shutil.which` at all. The walk is
   pruned, not filtered: `.git/`, `node_modules/`, `.worktrees/`, `.venv/`,

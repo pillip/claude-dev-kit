@@ -10960,8 +10960,13 @@ Two repairs were attempted inside ISSUE-147 and each shipped a Critical:
    exits 1 with empty stdout, and schemathesis — which could have produced a
    real verdict — is never reached.
 
-ISSUE-147 therefore reverted this predicate to `main`'s exact form and removed
-only the installer. `tests/test_verify_gates.py::
+ISSUE-147 therefore left `run_gate_api` **byte-identical to `main`, installer
+included**, and this issue carries both the predicate and the installer
+removal — the two cannot be separated. A fifth review round showed why: with
+the installer gone, the fall-through runs `pytest -m api` unconditionally
+whenever a spec exists, so a project with a spec and no api suite becomes a
+blocking FAIL; and skipping instead — on any predicate available without this
+decision — swallows an uncollectable suite and exits 0. `tests/test_verify_gates.py::
 TestTheApiGateDoesNotEditTheProjectEither::
 test_the_collect_predicate_is_UNCHANGED_from_main` pins that revert, so a third
 attempt cannot land here by accident.
@@ -10978,7 +10983,9 @@ attempt cannot land here by accident.
   test matrix driven by REAL pytest exit codes, not hand-written stdout — both
   attempts' tests supplied their own collector output and were hollow against
   the oracle.
-- Out: the installer removal (shipped in ISSUE-147); anything in `run_gate_load`.
+- In, additionally: removing `uv add --dev schemathesis`. It was left in
+  ISSUE-147 because it cannot be removed without this decision.
+- Out: anything in `run_gate_load`.
 
 #### Acceptance Criteria (DoD)
 - [ ] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes with at least two options and a measurable trade-off per option.
