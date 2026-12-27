@@ -1875,9 +1875,15 @@ class TestTheLoadGateLooksBeforeItInstalls:
         )
 
     def test_no_script_returns_in_under_a_second(self, project):
+        """`which` is patched: without it this passed against the OLD source on
+        any machine that happened to have k6 and locust on PATH (both are on the
+        author's), because `_ensure_tool` was then never reached. A test that is
+        hollow on exactly the machine the defect was reported from is not a
+        test."""
         import time as _time  # noqa: PLC0415
 
-        with patch.object(vg, "_run") as run:
+        with patch.object(vg, "_run") as run, \
+             patch.object(vg.shutil, "which", return_value=None):
             started = _time.monotonic()
             vg.run_gate_load(project)
             elapsed = _time.monotonic() - started
@@ -1887,17 +1893,41 @@ class TestTheLoadGateLooksBeforeItInstalls:
     def test_a_locustfile_without_locust_does_not_touch_the_project(
         self, project
     ):
-        """`uv add --dev locust` ran with `cwd` set to the project, so a gate
-        wrote `pyproject.toml` and `uv.lock` on the issue branch."""
+        """`_ensure_tool(..., project_path=pp)` is the MECHANISM: it is the only
+        thing here that runs an installer with `cwd` set to the project, which is
+        how `uv add --dev locust` wrote `pyproject.toml` and `uv.lock` on the
+        issue branch.
+
+        It is patched to fail rather than mocked away. The first version of this
+        test asserted `"add" not in argv` over `_run`'s calls — but `_run` was
+        itself a `MagicMock`, so no install could occur by construction and the
+        loop iterated an empty list. Measured: restoring
+        `_ensure_tool("locust", …, project_path=pp)` with `uv pip install` kept
+        all 169 tests green. `pip` is not `pip3`, so the token check never saw
+        it either.
+        """
         (project / "locustfile.py").write_text("# flows\n", encoding="utf-8")
+
+        def _forbidden(*args, **kwargs):
+            raise AssertionError(
+                f"the gate called _ensure_tool{args!r} {kwargs!r} — an "
+                f"installer run with cwd set to the project under test"
+            )
+
         with patch.object(vg, "_run") as run, \
+             patch.object(vg, "_ensure_tool", side_effect=_forbidden), \
              patch.object(vg.shutil, "which", return_value=None):
             result = vg.run_gate_load(project)
         assert result.status == "skip"
         assert "locust is not installed" in result.output
-        for call in run.call_args_list:
-            argv = call.args[0] if call.args else []
-            assert "add" not in argv, argv
+        assert "uv tool install locust" in result.output, (
+            f"the skip must name what to run; the operator has no other way "
+            f"to learn it: {result.output}")
+        assert "uv add" in result.output, (
+            "the message states which install this gate will NOT run, because "
+            "`uv add --dev locust` is the obvious next thing to reach for and "
+            "it edits the project")
+        assert run.call_count == 0, run.call_args_list
         status = subprocess.run(["git", "status", "--porcelain"],
                                 cwd=str(project), capture_output=True,
                                 text=True)
@@ -1945,38 +1975,322 @@ class TestTheLoadGateLooksBeforeItInstalls:
         assert run.call_count == 1
         assert run.call_args_list[0].args[0][0] == "k6"
 
+    #: (k6 script?, locustfile?, k6 on PATH?, locust on PATH?) -> the binary the
+    #: gate must invoke, or None when it must skip. Every row with a `None`
+    #: expectation is a legitimate refusal (nothing runnable); every row with a
+    #: binary is work the gate MUST still do.
+    RUNNABLE_MATRIX = [
+        (True, False, True, False, "k6"),
+        (True, False, False, False, None),
+        (False, True, False, True, "locust"),
+        (False, True, False, False, None),
+        # The two rows the first version of this fix broke. Each tool's
+        # missing-tool guard was an unconditional early return, so it vetoed the
+        # OTHER tool's runnable script: with both scripts present, k6 absent and
+        # locust present, `main` ran locust and passed while the new code
+        # reported `skip: k6 is not installed`. The reverse row refused a
+        # runnable k6 script because an unrelated tool was missing.
+        (True, True, False, True, "locust"),
+        (True, True, True, False, "k6"),
+        (True, True, True, True, "k6"),
+        (True, True, False, False, None),
+    ]
+
+    @pytest.mark.parametrize(
+        "has_k6_script,has_locustfile,k6_on_path,locust_on_path,expected",
+        RUNNABLE_MATRIX)
+    def test_a_missing_tool_never_vetoes_the_OTHER_tools_script(
+        self, project, has_k6_script, has_locustfile, k6_on_path,
+        locust_on_path, expected
+    ):
+        if has_k6_script:
+            (project / "smoke.k6.js").write_text("export default () => {};\n",
+                                                 encoding="utf-8")
+        if has_locustfile:
+            (project / "locustfile.py").write_text("# flows\n",
+                                                   encoding="utf-8")
+        available = {"k6": "/opt/k6" if k6_on_path else None,
+                     "locust": "/opt/locust" if locust_on_path else None}
+        with patch.object(vg, "_run", return_value=_mock_run(0)) as run, \
+             patch.object(vg.shutil, "which",
+                          side_effect=lambda name: available.get(name)):
+            result = vg.run_gate_load(project)
+        invoked = (run.call_args_list[0].args[0][0]
+                   if run.call_args_list else None)
+        assert invoked == expected, (
+            f"scripts=(k6={has_k6_script}, locust={has_locustfile}) "
+            f"path=(k6={k6_on_path}, locust={locust_on_path}): the gate "
+            f"invoked {invoked!r}, expected {expected!r} — output: "
+            f"{result.output}")
+        assert result.status == ("skip" if expected is None else "pass")
+
+    #: Directories the first version of this fix excluded that are ordinary
+    #: project-owned source. Excluding one DROPS a runnable load test.
+    @pytest.mark.parametrize("where", ["dist", "build", "env", "tests/env",
+                                       "src/build", ".next", ".tox",
+                                       "perf/scenarios"])
+    def test_an_ordinary_project_directory_is_still_scanned(self, project,
+                                                            where):
+        """Measured: `tests/env/smoke.k6.js` and `src/build/smoke.k6.js` were
+        discarded, and the gate then reported "No load test scripts found" — a
+        gate silently not running the test it was handed. `dist`, `build`,
+        `env`, `.next` and `.tox` are now out of the skip set."""
+        nested = project / where
+        nested.mkdir(parents=True)
+        (nested / "smoke.k6.js").write_text("export default () => {};\n",
+                                            encoding="utf-8")
+        with patch.object(vg, "_run", return_value=_mock_run(0)) as run, \
+             patch.object(vg.shutil, "which", return_value="/opt/k6"):
+            result = vg.run_gate_load(project)
+        assert result.status == "pass", result.output
+        assert run.call_count == 1
+        assert run.call_args_list[0].args[0][0] == "k6"
+
+    def test_the_skip_set_holds_only_never_project_owned_directories(self):
+        assert vg._LOAD_SCAN_SKIP == frozenset({
+            ".git", "node_modules", ".worktrees", ".venv", "venv",
+            "__pycache__",
+        }), (
+            "adding a directory here DROPS any load script under it, at any "
+            "depth, and the gate then reports that the project has none. Every "
+            "entry must be a directory a developer cannot plausibly keep a "
+            "load script in."
+        )
+
+    def test_a_nested_node_modules_is_still_skipped(self, project):
+        """The match is at any depth on purpose: `node_modules` and `.venv`
+        nest. Narrowing the SET is what makes that safe, not narrowing depth."""
+        nested = project / "packages" / "web" / "node_modules" / "k6-example"
+        nested.mkdir(parents=True)
+        (nested / "bundled.k6.js").write_text("export default () => {};\n",
+                                              encoding="utf-8")
+        with patch.object(vg, "_run") as run, \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_load(project)
+        assert result.status == "skip"
+        assert run.call_count == 0
+
+    def test_an_excluded_script_is_named_rather_than_reported_as_absent(
+        self, project
+    ):
+        """"No load test scripts found" when the walk found one and dropped it
+        reads as "this project has no load test" — a different, false claim."""
+        nested = project / "node_modules" / "k6-example"
+        nested.mkdir(parents=True)
+        (nested / "bundled.k6.js").write_text("export default () => {};\n",
+                                              encoding="utf-8")
+        with patch.object(vg, "_run"), \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_load(project)
+        assert "1 *.k6.js file(s) were found only under" in result.output, (
+            result.output)
+        assert "node_modules" in result.output
+
+    def test_a_disabled_load_gate_is_unchanged(self, project):
+        """AC: Gate Overrides that disable `load` still disable it. The
+        pre-existing override test parametrizes `unit` only, so `load` — the
+        gate this change rewrote, and the one scheduled unconditionally — had no
+        coverage of the one config that turns it off."""
+        (project / "locustfile.py").write_text("# flows\n", encoding="utf-8")
+        with patch.object(vg, "read_gate_config", return_value={
+                    "gate_overrides": {
+                        "load": {"enabled": False, "blocking": False}}}), \
+             patch.object(vg, "_run") as run:
+            results = vg.run_applicable_gates(project, gates_override=["load"])
+        load = [r for r in results if r.gate == "load"]
+        assert load and load[0].status == "skip", results
+        assert "Disabled" in load[0].output, load[0].output
+        assert run.call_count == 0, run.call_args_list
+
 
 class TestTheApiGateDoesNotEditTheProjectEither:
     """The identical `uv add --dev schemathesis` call. ISSUE-147 states the rule
     for the load gate; applying it there and leaving this one is the
     "apply it to every sibling in the same diff" failure."""
 
+    @staticmethod
+    def _interp():
+        import types  # noqa: PLC0415
+        return types.SimpleNamespace(argv=["python3"], refusal=None,
+                                     provenance="test interpreter")
+
     def test_a_missing_schemathesis_skips_instead_of_installing(self, tmp_path):
         (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n",
                                                encoding="utf-8")
-        with patch.object(vg, "_run") as run, \
+
+        def _forbidden(*args, **kwargs):
+            raise AssertionError(f"_ensure_tool{args!r} {kwargs!r}")
+
+        def _collect(argv, **kwargs):
+            # No api tests: this is the only state in which skipping is right.
+            return _mock_run(0, stdout="no tests ran")
+
+        with patch.object(vg, "_run", side_effect=_collect), \
+             patch.object(vg, "_ensure_tool", side_effect=_forbidden), \
+             patch.object(vg, "resolve_interpreter",
+                          return_value=self._interp()), \
              patch.object(vg.shutil, "which", return_value=None):
             result = vg.run_gate_api(tmp_path)
         assert result.status == "skip", result.output
         assert "schemathesis is not installed" in result.output
-        for call in run.call_args_list:
-            argv = call.args[0] if call.args else []
-            assert "add" not in argv, argv
+        assert "uv tool install schemathesis" in result.output, result.output
+        assert result.blocking is True, (
+            "this skip keeps the blocking flag its sibling 'no spec and no api "
+            "tests' skip carries. `main()` counts only `status == \"fail\"`, "
+            "so the flag changes no exit code — but it is in the reported "
+            "contract, and silently demoting a blocking gate to advisory is "
+            "how the FAIL -> SKIP regression above read in the summary line")
 
-    def test_neither_gate_contains_a_project_editing_installer(self):
-        """Source-level, because the two call shapes are what drifted. A
-        behavioural test cannot see an installer that is simply never reached in
-        the fixture."""
+    def test_an_openapi_spec_PLUS_failing_api_tests_still_FAILS(self, tmp_path):
+        """The regression the first version of this fix shipped.
+
+        The skip fired on `has_openapi and not which("schemathesis")`,
+        regardless of `has_api_tests` — which the function had already paid a
+        real `pytest --collect-only` subprocess to learn, and then discarded.
+        `main()`'s `has_blocking_failure` counts only `status == "fail"`, so a
+        project with a spec AND a failing `pytest -m api` suite went from
+        `FAIL: api [blocking]`, exit 1, to `SKIP: api`, exit 0 — a broken API
+        contract invisible to `/ship`. `blocking` was flipped to False on that
+        path too, so the summary line even dropped the tag.
+        """
+        (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n",
+                                               encoding="utf-8")
+
+        def _dispatch(argv, **kwargs):
+            if "--collect-only" in argv:
+                return _mock_run(0, stdout="1 test collected")
+            return _mock_run(1, stdout="1 failed")
+
+        with patch.object(vg, "_run", side_effect=_dispatch), \
+             patch.object(vg, "resolve_interpreter",
+                          return_value=self._interp()), \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_api(tmp_path)
+        assert result.status == "fail", (
+            f"a failing `pytest -m api` suite reported {result.status!r}: "
+            f"{result.output}")
+        assert result.blocking is True
+
+    def test_an_openapi_spec_PLUS_passing_api_tests_PASSES(self, tmp_path):
+        """The other direction of the same branch — the fallback must still
+        produce a real verdict, not just avoid skipping."""
+        (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0\n",
+                                               encoding="utf-8")
+
+        def _dispatch(argv, **kwargs):
+            if "--collect-only" in argv:
+                return _mock_run(0, stdout="1 test collected")
+            return _mock_run(0, stdout="1 passed")
+
+        with patch.object(vg, "_run", side_effect=_dispatch), \
+             patch.object(vg, "resolve_interpreter",
+                          return_value=self._interp()), \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_api(tmp_path)
+        assert result.status == "pass", result.output
+
+    def test_neither_gate_calls_an_installer_at_all(self):
+        """AST over the function's own body, not a substring blocklist.
+
+        The blocklist this replaces (`'["uv", "add"'`, `'"brew", "install"'`,
+        `'"pip3", "install"'`) was defeated three independent ways, each
+        measured: `pip` instead of `pip3`; hoisting the blocklisted literal to a
+        module constant and referencing it from inside the gate (the window was
+        `source[index("def name("):]` sliced to the next `\ndef `, which cannot
+        see module scope — and for `run_gate_load` over-reached past the
+        function into `GATE_REGISTRY`); and simply re-wrapping the literal
+        across lines. Restoring `_ensure_tool("locust", …, project_path=pp)`
+        with `uv pip install` kept all 169 tests green.
+
+        `_ensure_tool` is the mechanism: it is what runs an installer with `cwd`
+        set to the project. Pinning the CALL rather than the argv text means
+        anything appended, renamed or re-spelled still fails.
+        """
+        import ast  # noqa: PLC0415
+
         source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
             encoding="utf-8")
+        tree = ast.parse(source)
+        functions = {node.name: node for node in ast.walk(tree)
+                     if isinstance(node, ast.FunctionDef)}
         for name in ("run_gate_load", "run_gate_api"):
-            body = source[source.index(f"def {name}("):]
-            body = body[:body.index("\ndef ", 1)]
-            code = "\n".join(line for line in body.splitlines()
-                             if not line.strip().startswith("#"))
-            for installer in ('["uv", "add"', '"brew", "install"',
-                              '"pip3", "install"'):
-                assert installer not in code, (
-                    f"{name} reaches for {installer} — an installer that "
-                    f"edits the project or the machine"
+            assert name in functions, f"{name} is gone — re-point this test"
+            calls = [node for node in ast.walk(functions[name])
+                     if isinstance(node, ast.Call)]
+            called = {node.func.id for node in calls
+                      if isinstance(node.func, ast.Name)}
+            assert "_ensure_tool" not in called, (
+                f"{name} calls _ensure_tool — the one helper here that runs an "
+                f"installer with cwd set to the project under test"
+            )
+            # And no literal argv that installs, however it is spelled.
+            for node in calls:
+                if not (isinstance(node.func, ast.Name)
+                        and node.func.id == "_run"):
+                    continue
+                if not node.args or not isinstance(node.args[0], ast.List):
+                    continue
+                words = [el.value for el in node.args[0].elts
+                         if isinstance(el, ast.Constant)
+                         and isinstance(el.value, str)]
+                assert not ({"install", "add"} & set(words)), (
+                    f"{name} runs {words} — an install from inside a gate"
                 )
+
+    def test_the_readme_discloses_the_venv_the_api_gate_still_creates(self):
+        """The README states a BOUNDARY, so the boundary has to stay real.
+
+        `run_gate_api` runs no installer of its own, but it calls
+        `resolve_interpreter`, whose `uv run python` probe creates `.venv/` in
+        the project and installs its declared dev dependencies there — measured:
+        7 packages, 693 files. `uv venv` writes `.venv/.gitignore` containing
+        `*` (measured), so the `git status --porcelain` check that proves the
+        load gate's cleanliness is structurally blind to it. Disclosing that in
+        the README and letting the call quietly disappear would leave a
+        paragraph describing something that no longer happens; disclosing it and
+        letting the DISCLOSURE disappear would leave the install undisclosed.
+        Both are pinned here.
+        """
+        import ast  # noqa: PLC0415
+
+        source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+        tree = ast.parse(source)
+        api = next(node for node in ast.walk(tree)
+                   if isinstance(node, ast.FunctionDef)
+                   and node.name == "run_gate_api")
+        called = {node.func.id for node in ast.walk(api)
+                  if isinstance(node, ast.Call)
+                  and isinstance(node.func, ast.Name)}
+        assert "resolve_interpreter" in called, (
+            "run_gate_api no longer calls resolve_interpreter — the README "
+            "paragraph disclosing the `.venv` it creates is now describing "
+            "something that does not happen; delete or rewrite it")
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        assert "still creates `.venv/`" in readme, (
+            "the README stopped disclosing the `.venv` the api gate creates "
+            "while the call that creates it is still there")
+
+    def test_the_e2e_gates_install_on_purpose_and_say_so(self):
+        """The rule is scoped, not universal. These two DO edit the project —
+        `npm install -D` with `cwd` set to it — and the README says so. A future
+        widening of the no-installer rule to e2e is a decision someone must
+        make deliberately; this fails if it happens silently in either
+        direction."""
+        import ast  # noqa: PLC0415
+
+        source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+        tree = ast.parse(source)
+        functions = {node.name: node for node in ast.walk(tree)
+                     if isinstance(node, ast.FunctionDef)}
+        for name in ("run_gate_e2e_web", "run_gate_e2e_mobile"):
+            called = {node.func.id for node in ast.walk(functions[name])
+                      if isinstance(node, ast.Call)
+                      and isinstance(node.func, ast.Name)}
+            assert "_ensure_tool" in called, (
+                f"{name} stopped installing. That may be right, but the README "
+                f"states that the e2e gates install by design — update it in "
+                f"the same change")
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        assert "The `e2e` gates do install" in readme

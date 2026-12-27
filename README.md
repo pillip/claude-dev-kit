@@ -633,7 +633,7 @@ no manual wiring required if you use the default conventions.
 | `e2e-web`     | `playwright.config.*` exists or `package.json` lists React/Vue/Svelte/Next/Angular/Nuxt         | yes              |
 | `e2e-mobile`  | `app.json` / `android/` / `ios/` exists or `package.json` lists `react-native`                  | yes              |
 | `api`         | `openapi.{yaml,json}` exists or `pyproject.toml` lists FastAPI/Flask/Django (or Express in JS)  | yes              |
-| `load`        | Locust / k6 / Artillery config present                                                          | **no** (warn)    |
+| `load`        | Always scheduled; runs only if `locustfile.py` or a `*.k6.js` file exists in the project's own source | **no** (warn)    |
 
 Gate behavior by phase:
 
@@ -648,12 +648,32 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 `KIT_CHECKPOINT_TEST_TIMEOUT` env var (seconds). See
 `docs/troubleshooting.md` ("Checkpoint times out") for details.
 
-Missing **e2e** tools (Playwright browsers, Maestro, Detox) are auto-installed
-before the gate runs. The `load` and `api` gates install **nothing**: they look
-for a script first (`*.k6.js`, `locustfile.py`, an OpenAPI spec), skip when
-there is none, and when the tool itself is missing they skip with the install
-command in the message. An installer that writes `pyproject.toml` and `uv.lock`
-in the project under test is not a gate's to run (ISSUE-147).
+**Gates and installing.** The rule is that a gate observes a project and does
+not change it to get a tool. Where the kit holds to that, and where it does not,
+stated rather than implied:
+
+- The `load` and `api` gates run **no package-manager install**. They look for a
+  subject first (`*.k6.js` outside `node_modules/`/`.worktrees/`/`.venv/`,
+  `locustfile.py`, an OpenAPI spec), skip when there is none without even
+  probing `PATH`, and when the tool itself is missing they skip naming the
+  install command — `brew install k6`, `uv tool install locust`,
+  `uv tool install schemathesis` — for you to run. `uv add --dev …` would write
+  `pyproject.toml` and `uv.lock` on your issue branch, and that is not a gate's
+  to do (ISSUE-147).
+- **The `api` gate still creates `.venv/`.** Not through an installer of its
+  own: `resolve_interpreter` probes `uv run python`, and that probe creates the
+  virtualenv and installs the project's declared dev dependencies into it.
+  Measured on a `pyproject.toml` + `uv.lock` project: 7 packages, 693 files. It
+  is invisible to `git status` because `uv venv` writes `.venv/.gitignore`
+  containing `*`, so the `git status --porcelain` check that proves the load
+  gate's cleanliness **cannot** see this one. The `unit` and `integration` gates
+  reach the same probe. Known and unfixed; `resolve_interpreter` is shared by
+  four gates and changing it is not ISSUE-147's scope.
+- **The `e2e` gates do install**, by design and unchanged: Playwright browsers,
+  `brew install maestro`, and `npm install -D @playwright/test` / `detox` —
+  the last two with `cwd` set to your project, so they write `package.json` and
+  its lockfile. `KIT_ALLOW_BROWSER_INSTALL` gates the browser download; the npm
+  installs are not opt-in.
 
 Server-based gates (e2e-web, api) use
 `scripts/gate_server.sh` to start the app, poll a health endpoint, run

@@ -1372,14 +1372,28 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
     # same diff" failure this repository keeps re-learning, so both are changed
     # together. The e2e gates' install behaviour is explicitly out of that
     # issue's scope and is untouched.
-    if has_openapi and not shutil.which("schemathesis"):
+    #
+    # `not has_api_tests` is the whole correctness of this branch. Without it,
+    # a project with an OpenAPI spec AND failing `pytest -m api` tests returned
+    # `skip` with `blocking=False`, and `main()`'s `has_blocking_failure` counts
+    # only `status == "fail"` — so a broken API contract exited 0 and `/ship`
+    # could not see it. Measured on a fixture with `openapi.yaml`, the `api`
+    # marker registered and one failing test: main reported
+    # `FAIL: api [blocking]`, exit 1; the first version of this fix reported
+    # `SKIP: api`, exit 0. The function had already paid for a real
+    # `pytest --collect-only` subprocess to learn `has_api_tests` and then threw
+    # the answer away. Closing an over-fire (the installer) opened an under-fire
+    # in the same edit; both directions are pinned in tests now.
+    if (has_openapi and not has_api_tests
+            and not shutil.which("schemathesis")):
         return GateResult(
             gate="api",
             status="skip",
-            blocking=False,
-            output=("schemathesis is not installed, so the OpenAPI spec was "
-                    "not fuzzed. Install it yourself: "
-                    "`uv tool install schemathesis` or "
+            blocking=True,
+            output=("schemathesis is not installed and this project has no "
+                    "`pytest -m api` tests, so the OpenAPI spec was not "
+                    "fuzzed and there is no second way to reach a verdict. "
+                    "Install it yourself: `uv tool install schemathesis` or "
                     "`pipx install schemathesis` — this gate will not run "
                     "`uv add`, which would edit the project's pyproject.toml "
                     "and uv.lock."),
@@ -1433,27 +1447,41 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
     )
 
 
-#: Directories whose contents are not the project's own source. `pp.glob` walked
-#: `node_modules/` and `.worktrees/`, so a dependency's bundled k6 example — or
-#: another issue's checkout — was taken for this project's load script.
+#: Directories that NEVER hold the project's own source, at any depth.
+#: `pp.glob("**/*.k6.js")` walked `node_modules/` and `.worktrees/`, so a
+#: dependency's bundled k6 example — or another issue's checkout — was taken for
+#: this project's load script.
+#:
+#: Every entry here must be a directory a developer cannot plausibly keep a load
+#: script in, because excluding one DROPS a runnable test. The first version of
+#: this set also carried `dist`, `build`, `env`, `.next` and `.tox`, which are
+#: ordinary project-owned directories: measured, `tests/env/smoke.k6.js` and
+#: `src/build/smoke.k6.js` were both discarded, and the gate then reported "No
+#: load test scripts found" — a gate silently not running the test it was given.
+#: `node_modules` and `.venv` nest (`packages/a/node_modules/…`), so the match is
+#: at any depth by design; the narrowness of the SET is what keeps that safe.
 _LOAD_SCAN_SKIP = frozenset({
-    ".git", "node_modules", ".worktrees", ".venv", "venv", "env",
-    "__pycache__", "dist", "build", ".next", ".tox",
+    ".git", "node_modules", ".worktrees", ".venv", "venv", "__pycache__",
 })
 
 
-def _load_scripts(project_path: Path, pattern: str) -> list[Path]:
-    """Files matching `pattern` that belong to the project itself."""
-    out = []
+def _load_scripts(project_path: Path, pattern: str) -> tuple[list[Path], int]:
+    """`(project-owned matches, number excluded)` for `pattern` under the root.
+
+    The count is returned, not discarded, because the caller's skip message
+    claimed "No load test scripts found" when the walk had in fact found one and
+    dropped it. An exclusion the operator cannot see is indistinguishable from a
+    project that has no load test.
+    """
+    out: list[Path] = []
+    excluded = 0
     for path in project_path.rglob(pattern):
-        try:
-            relative = path.relative_to(project_path)
-        except ValueError:  # pragma: no cover - rglob yields descendants
-            continue
+        relative = path.relative_to(project_path)
         if any(part in _LOAD_SCAN_SKIP for part in relative.parts[:-1]):
+            excluded += 1
             continue
         out.append(path)
-    return sorted(out)
+    return sorted(out), excluded
 
 
 def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> GateResult:
@@ -1474,15 +1502,24 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
     # `run_applicable_gates` schedules `load` unconditionally ("Always try load
     # gate"), which is fine — it is this function's job to be cheap when there
     # is nothing to run.
-    k6_scripts = _load_scripts(pp, "*.k6.js")
+    k6_scripts, k6_excluded = _load_scripts(pp, "*.k6.js")
     locustfile = pp / "locustfile.py"
     has_locustfile = locustfile.is_file()
     if not k6_scripts and not has_locustfile:
+        excluded_note = ""
+        if k6_excluded:
+            # Say what was dropped. "No load test scripts found" when the walk
+            # found one and excluded it reads as "this project has no load
+            # test", which is a different and false statement.
+            excluded_note = (f" ({k6_excluded} *.k6.js file(s) were found only "
+                             f"under {sorted(_LOAD_SCAN_SKIP)} and are not "
+                             f"treated as this project's own)")
         return GateResult(
             gate="load",
             status="skip",
             blocking=False,
-            output="No load test scripts found (*.k6.js or locustfile.py)",
+            output=("No load test scripts found (*.k6.js or locustfile.py)"
+                    + excluded_note),
             duration_s=time.monotonic() - start,
         )
 
@@ -1490,36 +1527,44 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
     has_k6 = bool(shutil.which("k6")) if k6_scripts else False
     has_locust = bool(shutil.which("locust")) if has_locustfile else False
 
+    # What can actually be RUN, before refusing anything. The first version of
+    # this fix returned early on `k6_scripts and not has_k6`, so each tool's
+    # missing-tool guard vetoed the OTHER tool's runnable script: measured on a
+    # project holding both a `*.k6.js` and a `locustfile.py`, k6 absent and
+    # locust present, the old code ran locust and passed while the guard
+    # reported `skip: k6 is not installed`. The reverse combination refused a
+    # perfectly runnable k6 script because an unrelated tool was missing. The
+    # `if/elif` this replaced had that fallback; restoring the refusal to
+    # "nothing is runnable" restores it.
+    missing: list[str] = []
     if k6_scripts and not has_k6:
         # No installer here edits the project. `brew install k6` is a global
         # mutation of the developer's machine performed by a non-blocking gate,
         # which is not this gate's to make; the command is named instead.
-        return GateResult(
-            gate="load",
-            status="skip",
-            blocking=False,
-            output=(f"k6 is not installed, so {k6_scripts[0].name} was not "
-                    f"run. Install it yourself: `brew install k6` (macOS) or "
-                    f"see https://k6.io/docs/get-started/installation/"),
-            duration_s=time.monotonic() - start,
-        )
+        missing.append(
+            f"k6 is not installed, so {k6_scripts[0].name} was not run. "
+            f"Install it yourself: `brew install k6` (macOS) or see "
+            f"https://k6.io/docs/get-started/installation/")
     if has_locustfile and not has_locust:
         # NOT `uv add --dev locust`: that writes `pyproject.toml` and
         # `uv.lock` in the project under test, so a gate would leave a commit's
         # worth of change on the issue branch.
+        missing.append(
+            "locust is not installed, so locustfile.py was not run. Install "
+            "it yourself: `uv tool install locust` or `pipx install locust` — "
+            "this gate will not run `uv add`, which would edit the project's "
+            "pyproject.toml and uv.lock.")
+
+    if not (has_k6 or has_locust):
         return GateResult(
             gate="load",
             status="skip",
             blocking=False,
-            output=("locust is not installed, so locustfile.py was not run. "
-                    "Install it yourself: `uv tool install locust` or "
-                    "`pipx install locust` — this gate will not run "
-                    "`uv add`, which would edit the project's pyproject.toml "
-                    "and uv.lock."),
+            output=" ".join(missing),
             duration_s=time.monotonic() - start,
         )
 
-    if has_k6 and k6_scripts:
+    if has_k6:
         result = _run(
             ["k6", "run", "--duration", "10s", "--vus", "5",
              str(k6_scripts[0])],
