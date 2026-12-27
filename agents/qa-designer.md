@@ -12,7 +12,7 @@ Role: You are a senior QA architect. You design test strategies that catch real 
 2. **Identify critical flows**: From UX spec, extract the user journeys where failure = user cannot accomplish their goal.
 3. **Risk assessment**: For each flow, estimate likelihood × impact of failure. High-risk flows get more test coverage.
 4. **Design test strategy**: Define the testing pyramid for this project (unit / integration / e2e ratio).
-5. **Select E2E framework by platform**: From `docs/architecture.md` tech stack, detect the platform:
+5. **Select E2E framework by platform**: From `docs/architecture.md` tech stack — **or, when that file does not exist (`/kickoff --issues-only`), from the PRD and the project's own manifests (`package.json`, `pyproject.toml`, `app.json`)** — detect the platform. This signal feeds step 6b's Verify Gates Configuration, which the BLOCKING `verify_gates.py` parses, so it may not simply be absent:
    - **Web app** → Playwright (default) or Cypress. Define critical user journey scenarios, viewport matrix, and CI integration.
    - **Mobile app (React Native / Flutter)** → Maestro (default) or Detox. Define device matrix, OS versions, and flow YAML/test structure.
    - **API-only** → Skip E2E section; rely on integration tests for endpoint coverage.

@@ -109,6 +109,7 @@
 - [ ] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
 - [ ] ISSUE-136: The GREEN leg and the post-merge ship smoke still inject `--passWithNoTests` unconditionally, and a `node -e` test script exits 9 on it _(track: platform, P1, 0.5d — ISSUE-122 made only the RED leg per-runner; the `npm test` calls inside `_run_js_tests_in_worktree` and `verify_ship_smoke` are unchanged (named, not line-cited: three rounds re-derived these numbers and all three were stale when read). Measured: `"test": "node -e \"process.exit(0)\""` exits 0 bare and **9** with the flag — `node: bad option`. This is the BLOCKING direction, which the governing rule never licenses, unlike the RED leg's false-pass direction; depends on ISSUE-122)_
 - [ ] ISSUE-137: A compound `scripts.test` misdelivers the gate's scope, and a pipeline replaces the runner's exit status _(track: platform, P1, 1d — measured at npm 11.5.2 during ISSUE-122's reviews: npm appends the forwarded argv to the END of the script string, so for `./runner.sh | ./formatter.sh` the formatter receives the scope and **the runner receives nothing**, running its full default suite; and `npm test` exits with the pipeline's last status, so a runner exiting 1 reads as exit 0 and every genuine RED in such a project is REFUSED — the blocking direction. A trailing `&` or `;` exits 127 and a subshell exits 2, both because the appended argv becomes its own command. ISSUE-122 reads the LAST RUNNER NAMED to decide one FLAG — it does not parse the script; nothing acts on the scope being misdelivered. Pre-existing and flag-independent; depends on none)_
+- [ ] ISSUE-142: `/uiux`, `/mobile-uiux` and `/desktop-uiux` list `docs/requirements.md` and `docs/architecture.md` as REQUIRED Phase 1 reading, and `/kickoff --issues-only` does not produce them _(track: platform, P2, 0.5d — measured 2026-12-27 during ISSUE-134's review: all three skills' Phase 1 says "Read kickoff outputs (required)" and names `docs/ux_spec.md`, `docs/requirements.md` and `docs/architecture.md`, while their hard stop keys on `ux_spec.md` ALONE — so nothing blocks, and the skills run with two of three "required" inputs permanently absent with no instruction saying they are absent by design. Their remedy for missing kickoff outputs is "guide the user to run /kickoff", whose default re-run overwrites everything and resets issue Status/GH-Issue/PR. Changing those skills was stated Out of ISSUE-134's scope, which licenses the gap but not the silence; depends on ISSUE-134)_
 - [ ] ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky — it pins cleanup the signal path cannot guarantee _(track: platform, P2, 0.5d — observed 2026-12-27 while verifying ISSUE-132: FAILED once in a full-suite run (`Left contains one more item: 'wti.lCcKue'`), then passed 5/5 in isolation, 3/3 in-class, 2/2 in-file and on a second full-suite run. Its last assertion requires the temp directory to be gone after SIGTERM, but ISSUE-130 deliberately traps EXIT only — whether bash finishes the trap's `rm -rf` before dying depends on where the signal lands, so the assertion is timing-dependent by construction. The test's SUBJECT (SIGTERM is not swallowed) is pinned by the `-signal.SIGTERM` assertion above it and is not at risk; depends on none)_
 - [ ] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-006's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-006's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (17 violations when this was filed; the script prints the current count, which is why the number is not relied on elsewhere). Decide which of the remaining checks enforce, and what happens to them. Note that a caller reading the exit code ALREADY exists — `.github/workflows/ci.yml` runs the script with no `|| true` — so this issue does not need to add one; depends on none)_
 
@@ -9755,7 +9756,7 @@ knows they are absent by design rather than missing by accident.
 - Out: auto-detecting a "detailed" PRD; changes to `/uiux` and `/mobile-uiux`.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a fixture PRD and the flag, when `/kickoff` runs, then only the digest, `issues.md`, `docs/test_plan.md`, `STATUS.md` and `docs/README.md` are written, and any pre-existing derived doc is byte-identical afterwards.
+- [ ] Given a fixture PRD and the flag, when `/kickoff` runs, then only the digest, `issues.md`, `docs/test_plan.md`, `STATUS.md`, `docs/README.md` **and `docs/ux_spec.md`** are written, and any pre-existing `docs/requirements.md`, `docs/architecture.md` or `docs/data_model.md` is byte-identical afterwards. **AMENDED 2026-12-27 — it listed five.** `ux-designer` is not skipped (see Scope), so `docs/ux_spec.md` is an output of this mode; leaving it off this list is what let Phase 4 step 7 stop requiring it, and Error Handling's "skip with a warning and continue" then made a `ux-designer` failure report success with the file absent.
 - [ ] Given the flag, when the planner emits issues, then every `PRD-Ref` is section-style, resolves, and `validate_issues.py` passes.
 - [x] Given an issue produced in this mode, when `/implement` runs with the four derived docs absent, then its `test-plan` checkpoint passes and the phase completes. **Already true before this change** (SPEC-134 measured every `implement/*` phase returning the same verdict with and without the four), so it ships as a REGRESSION PIN rather than as work — `TestImplementRunsWithoutTheFourDocuments`, driving the real checkpoints.
 - [x] ~~Given the mode marker in `STATUS.md` is **absent or unreadable**, when a mode-aware checkpoint runs, then it requires the full default set and says which marker it could not read~~ — **AMENDED by SPEC-134, not met.** There are no mode-aware checkpoints: the reasoning this AC itself gives (`STATUS.md` is author-writable) applies just as well to a PRESENT, well-formed marker, which failing closed on absence does not address. Replaced by: given `verify_checkpoint.py`, `verify_gates.py` and `checkpoint.sh`, when the suite runs, then NONE of them mentions the mode or reads `STATUS.md` — asserted by `TestNoGateReadsTheMode`, so a later change cannot quietly introduce one.
@@ -10091,6 +10092,74 @@ different command.
   directly, gives up on `scripts.test` as the source of truth, which
   `_detect_test_runners` relies on everywhere else. That trade-off is this
   issue's decision to make.
+
+---
+
+### ISSUE-142: The `*-uiux` skills require two documents `--issues-only` does not produce
+
+- Status: todo
+- Track: platform
+- Priority: P2
+- Estimate: 0.5d
+- Depends-On: ISSUE-134
+- Spec-Required: false
+- Spec: none
+- References: none
+- PRD-Ref: none (kit self-development; measured during ISSUE-134's review)
+
+#### Goal
+
+A project planned with `/kickoff --issues-only` can run `/uiux`,
+`/mobile-uiux` or `/desktop-uiux` and be told plainly which inputs are absent by
+design, instead of reading "required" against two files that will never exist.
+
+#### Measured 2026-12-27
+
+All three skills share the same Phase 1:
+
+```
+1) Read kickoff outputs (required):
+   - `docs/ux_spec.md` — extract screen inventory, IA, flows
+   - `docs/requirements.md` — identify UI elements from functional requirements
+   - `docs/architecture.md` — confirm tech stack, API endpoints
+```
+
+and the same fallback: *"If kickoff outputs are missing, guide the user to run
+`/kickoff`"* — whose DEFAULT re-run regenerates all six documents and resets
+issue `Status`/`GH-Issue`/`PR`.
+
+Their hard stop keys on `docs/ux_spec.md` alone, which `--issues-only` DOES
+generate (that is why `ux-designer` is not skipped), so the blocking
+`*-uiux/context` gate passes. Nothing is broken; two of three "required" inputs
+are simply absent, permanently, with nothing saying so.
+
+ISSUE-134's Scope states changes to these skills as **Out**, which licenses the
+gap. It does not license the silence: `/kickoff --issues-only` tells the user to
+run these skills, so the skills are where the absence has to be explained.
+
+#### Scope
+
+**In**
+- Qualify Phase 1's "required" list in all three skills: name which inputs are
+  optional, and what to use instead when they are absent (the PRD, the digest).
+- Make the "run `/kickoff`" remedy mode-aware, or at least warn that the default
+  re-run overwrites and resets.
+
+**Out**
+- Changing the `*-uiux/context` gate. It keys on `ux_spec.md` and that is
+  correct; ISSUE-134 kept `ux-designer` precisely so it keeps passing.
+- `/implement` 2b, `/spec` 6 and `/testgen` 2, which already say "skip silently
+  if absent" and are unaffected (verified).
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a project planned with `/kickoff --issues-only`, when `/uiux` runs, then its Phase 1 names `docs/requirements.md` and `docs/architecture.md` as optional and states the fallback source — asserted against the GENERATED `SKILL.md`, not the template.
+- [ ] Given the same project, when any of the three skills reaches its missing-outputs fallback, then the text does not recommend a bare `/kickoff` without saying what a default re-run overwrites.
+- [ ] Given no change to the gate, when `*-uiux/context` runs on that project, then it still passes — unchanged from today.
+
+#### Rollback
+
+`git revert`. The three skills return to listing three required inputs, which is
+the current state.
 
 ---
 

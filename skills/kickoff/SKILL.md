@@ -57,8 +57,10 @@ bash scripts/registry_edit.sh issues.md -- bash -c '<update command>'
 Never commit these files to feature branches.
 ## Modes
 
-Parse `$ARGUMENTS` for `--issues-only` BEFORE Phase 1; the rest of `$ARGUMENTS`
-is the PRD path.
+Parse `$ARGUMENTS` for `--issues-only` BEFORE Phase 1 and **strip the flag from
+`$ARGUMENTS`**; what remains is the PRD path. `/implement` step 0a does the same
+for its own flag, and without it step 2 below reads `PRD.md --issues-only` as a
+path and stops.
 
 | | default | `--issues-only` |
 |---|---|---|
@@ -106,14 +108,16 @@ failing closed on an absent marker does not help, because the defeat is a
 present, well-formed one. The three skipped checkpoints keep their exact
 current meaning; a project in this mode simply never claims to have passed
 them. The cost is that an agent skipping those checkpoints in DEFAULT mode is
-not caught by anything — the same prose invariant the other ten checkpoint
-invocations already rely on.
+not caught by anything — the same prose invariant this skill's other checkpoint
+invocations already rely on. (`grep -c 'bash scripts/checkpoint.sh' skills/kickoff/SKILL.md.tmpl` is the count; the first version of this
+sentence said "ten", which matches no population — written into the one
+paragraph that exists because a previous count was wrong.)
 
 ## Algorithm
 
 ### Phase 1 — Setup
 1) Ensure `docs/` directory exists.
-2) Read PRD (`$ARGUMENTS` or `PRD.md`). If not found, stop immediately and report.
+2) Read PRD (`$ARGUMENTS` **with the mode flag stripped**, or `PRD.md`). If not found, stop immediately and report.
 3) Read existing project files if any (README, pyproject.toml, etc.) to understand tech stack context.
 
 ### Phase 1.5 — PRD Digest (MUST run before Phase 2)
@@ -139,6 +143,7 @@ When passing context to subsequent subagents: include both the original PRD and 
 - Verify output exists before proceeding
 
 > **CHECKPOINT — MANDATORY — NEVER SKIP**
+> **In `--issues-only`**: do NOT run this checkpoint — `docs/requirements.md` is not generated in that mode, so it would fail and its stated remedy ("retry the requirement-analyst subagent") is the thing the mode exists to avoid. The gate is unchanged; a project in this mode simply never claims to have passed it.
 > Run: `bash scripts/checkpoint.sh --skill kickoff --phase requirements`
 > Verifies `docs/requirements.md` exists and contains Goals, User Stories, and NFRs sections.
 > If exit code ≠ 0: STOP and retry the requirement-analyst subagent before proceeding.
@@ -169,6 +174,7 @@ Both agents depend on requirements but NOT on each other. Run them in parallel t
 - Verify output exists before proceeding
 
 > **CHECKPOINT — MANDATORY — NEVER SKIP**
+> **In `--issues-only`**: do NOT run this checkpoint — `docs/data_model.md` is not generated in that mode. Same reasoning as the `requirements` block above.
 > Run: `bash scripts/checkpoint.sh --skill kickoff --phase data-model`
 > Verifies `docs/data_model.md` exists with a Schema section. Self-check the schema has tables, columns, and types (the script checks presence, not depth).
 > If exit code ≠ 0: STOP and retry the data-modeler subagent before proceeding.
@@ -196,14 +202,14 @@ Both agents depend on requirements but NOT on each other. Run them in parallel t
 ### Phase 3 — Supporting Documents
 4) Create/update `docs/README.md`:
    - Project name and description (from PRD)
-   - Prerequisites (from architecture tech stack)
+   - Prerequisites (from architecture tech stack; **in `--issues-only`** from the PRD, since `docs/architecture.md` is not generated)
    - Setup instructions (install, configure, run)
    - Test instructions
 5) Create/update `STATUS.md`:
    - **Mode**: write `Kickoff mode: issues-only` (or `Kickoff mode: default`) as a plain line for a human reading the project later. **No gate reads this line** — see Modes above; it is narrative, and a checkpoint that consulted it could be disarmed by editing this file.
    - Current milestone (from PRD goals)
    - Issue summary (total, by priority, by track)
-   - Key risks (from requirements)
+   - Key risks (from requirements; **in `--issues-only`** from the PRD and `docs/test_plan.md`'s Risk Matrix)
    - Next issues to implement (top 3 P0 issues)
 
 ### Phase 4 — Verification
@@ -221,16 +227,25 @@ Both agents depend on requirements but NOT on each other. Run them in parallel t
 7) Verify all required outputs exist:
    - `docs/prd_digest.md`
    - `docs/test_plan.md`
+   - `docs/ux_spec.md` — **both modes.** `--issues-only` generates it, and
+     it is the only output of this mode that three BLOCKING gates outside
+     `/kickoff` read. Error Handling below says a twice-failed subagent is
+     skipped with a warning and the run continues, so without this line a
+     `ux-designer` failure reports success and leaves the project hitting
+     `FAIL: docs/ux_spec.md not found — run /kickoff first` at its next
+     step — the exact outcome this mode exists to prevent. The
+     `ux-architecture` checkpoint cannot cover it here, because it also
+     requires `docs/architecture.md`.
    - `issues.md`
    - `STATUS.md`
    - `docs/README.md`
-   - **default mode only**: `docs/requirements.md`, `docs/ux_spec.md`, `docs/architecture.md`, `docs/data_model.md`
+   - **default mode only**: `docs/requirements.md`, `docs/architecture.md`, `docs/data_model.md`
 8) Report summary to the user:
    - Number of FRs/NFRs identified
    - Number of screens in UX spec
-   - Architecture style chosen
+   - Architecture style chosen — **default mode only**; `--issues-only` runs no `architect`, so there is nothing to report
    - Number of issues created
-   - **In `--issues-only`**: say which documents were NOT generated (`docs/requirements.md`, `docs/architecture.md`, `docs/data_model.md`) and that this was the mode's intent, so a reader does not take their absence for a failure. `docs/ux_spec.md` IS generated in this mode, so `/uiux` and `/mobile-uiux` remain runnable — that is why it is not skipped.
+   - **In `--issues-only`**: say which documents were NOT generated (`docs/requirements.md`, `docs/architecture.md`, `docs/data_model.md`) and that this was the mode's intent, so a reader does not take their absence for a failure. `docs/ux_spec.md` IS generated in this mode, so the `context` gate of `/uiux`, `/mobile-uiux` and `/desktop-uiux` PASSES — that is why `ux-designer` is not skipped. Say plainly that their Phase 1 still lists `docs/requirements.md` and `docs/architecture.md` as required reading and this mode does not produce them, so those skills run with two of three inputs absent; changing them is out of this issue's scope and ISSUE-142 carries it.
    - Suggest next step: `/uiux` (web UI project), `/mobile-uiux` (mobile app project), or `/implement ISSUE-001`
 
 ## Subagent Invocation Pattern
