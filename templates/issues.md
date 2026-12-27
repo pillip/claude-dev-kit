@@ -37,6 +37,11 @@
 ## Issue Detail (copy & fill)
 
 ### ISSUE-<NNN>: [imperative verb + object]
+
+<!-- scripts/fragments.py harvests the fence below WHOLE. Adding a field? Put
+     it inside. Anything outside it is not part of the issue schema. -->
+
+```issue-fields
 - Track: product | platform
 - UI: true | false
 - Platform: web | mobile | desktop
@@ -53,7 +58,7 @@
 - GH-Issue:
 - PR:
 - Depends-On: [ISSUE-NNN list, or "none"]
-<!-- ISSUE-FIELDS-END — scripts/fragments.py requires this line immediately after the last field. Adding a field? Put it ABOVE. -->
+```
 
 #### Goal
 [One sentence: what is true when this issue is done]

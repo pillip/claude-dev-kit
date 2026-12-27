@@ -9472,7 +9472,7 @@ paraphrase.
   example `PRD.md#5-4`), comma-separated, alongside `FR-NNN` / `Story-NNN`;
   deterministic heading resolution with a missing or ambiguous ref as an error;
   `scripts/prd_section.py`; the `validate_issues.py` change; the cross-document
-  checks in `/kickoff` 6.5 and `/issue` step 9; `/implement` step 2b and
+  checks in `/kickoff` 6.5 and `/issue` step 8.5; `/implement` step 2b and
   `/review`'s context step; one blocking checkpoint
   (`--skill implement --phase prd-refs`).
 - Out: changing which documents `/kickoff` generates (ISSUE-134); anchors into
@@ -10512,7 +10512,7 @@ The planner's evidence-mode block also omits `Platform`.
   instruction in the brief; a deterministic listing (for example
   `validate_issues.py --ui-without-references`) printing the `UI: true` issues
   whose `References:` is `none` or missing, shown as information in `/kickoff`
-  Phase 4 and `/issue` step 9 and NOT as a gate.
+  Phase 4 and `/issue` step 8.5 and NOT as a gate.
 - Out: making `References:` mandatory; choosing references by looking at image
   content; Figma URLs, whose handling is unchanged.
 
@@ -10605,7 +10605,7 @@ made — stated here rather than implied by its absence. It is also the step tha
 would have caught the `--anchors` defect, since `--issues-only` is the mode that
 carried the command.
 `--ui-without-references` is the deterministic observation of it and is shown in
-`/kickoff` Phase 4 and `/issue` step 9 as information, never as a gate — `none`
+`/kickoff` Phase 4 and `/issue` step 8.5 as information, never as a gate — `none`
 is correct whenever the PRD names no design file, so refusing on it would block
 legitimate work.
 

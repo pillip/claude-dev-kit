@@ -104,13 +104,9 @@ class TestTheFieldListHasOneSource:
         # `test_an_unusual_but_valid_field_is_harvested[- Figma2…]`, which
         # asserts such a field must be harvested.
         import fragments as _fragments  # noqa: PLC0415
-        expected = []
-        for line in after:
-            if line.startswith(_fragments._FIELDS_END):
-                break
-            if not _fragments._FIELD_LINE_RE.match(line):
-                break
-            expected.append(line)
+        inside = body.split("```" + _fragments._FENCE_INFO + "\n", 1)[1]
+        expected = [line for line in inside.split("```", 1)[0].split("\n")
+                    if line.strip()]
         assert issue_fields_fragment() == "\n".join(expected)
         assert len(expected) >= 10, "the template's detail block lost its fields"
 
@@ -150,13 +146,14 @@ class TestTheFieldListHasOneSource:
     #: change ONE thing about it.
     GOOD_BLOCK = (
         "# Issues\n\n## Issue Detail (copy & fill)\n\n"
-        "### ISSUE-<NNN>: [imperative verb + object]\n"
+        "### ISSUE-<NNN>: [imperative verb + object]\n\n"
+        "```issue-fields\n"
         "- Track: product | platform\n"
         "- UI: true | false\n"
         "- Estimate: 0.5d | 1d | 1.5d\n"
         "- Status: backlog | doing\n"
         "- Depends-On: none\n"
-        + "<!-- ISSUE-FIELDS-END -->\n"
+        "```\n"
         "\n#### Goal\n[x]\n")
 
     def test_the_reference_block_harvests_cleanly(self, tmp_path):
@@ -174,33 +171,41 @@ class TestTheFieldListHasOneSource:
     #: (what changes, the edit, text the refusal must carry). Each row is the
     #: reference block with ONE thing different.
     SILENT_TRUNCATIONS = [
-        ("a blank line between two fields",
-         ("- UI: true | false\n", "- UI: true | false\n\n"),
-         "sits between"),
         ("an indented field line",
          ("- Depends-On: none\n",
           "- Depends-On: none\n  - Indented-Field: x | y\n"),
          "not a `- Field: value` line"),
-        ("a `####` heading inserted mid-list",
-         ("- Status: backlog | doing\n",
-          "#### Tracking fields (filled by /implement)\n"
-          "- Status: backlog | doing\n"),
+        ("prose inside the fence",
+         ("- Depends-On: none\n",
+          "Note: copied from the template\n- Depends-On: none\n"),
          "not a `- Field: value` line"),
-        ("the same field twice",
-         ("- UI: true | false\n", "- UI: true | false\n- UI: yes | no\n"),
-         "more than once"),
-        ("a field added BELOW the end marker",
-         ("<!-- ISSUE-FIELDS-END -->\n",
-          "<!-- ISSUE-FIELDS-END -->\n- Forgotten: x\n"),
-         "sits BELOW"),
         ("a two-line field value",
          ("- Estimate: 0.5d | 1d | 1.5d\n",
           "- Estimate: 0.5d | 1d | 1.5d\n  (> 1.5d must be split)\n"),
          "not a `- Field: value` line"),
-        ("an HTML comment inside the list",
+        ("an HTML comment inside the fence",
          ("- Status: backlog | doing\n",
           "<!-- the status vocabulary -->\n- Status: backlog | doing\n"),
          "not a `- Field: value` line"),
+        ("the same field twice",
+         ("- UI: true | false\n", "- UI: true | false\n- UI: yes | no\n"),
+         "more than once"),
+        ("the same field in two CASES",
+         ("- UI: true | false\n", "- UI: true | false\n- ui: yes | no\n"),
+         "more than once"),
+        # The attack that defeated all four position heuristics: split the list
+        # in two, with a heading between the halves.
+        ("the list split across two fences",
+         ("- Status: backlog | doing\n",
+          "```\n\n#### Tracking fields\n\n```issue-fields\n"
+          "- Status: backlog | doing\n"),
+         "fences. There must be exactly one"),
+        ("a field OUTSIDE the fence",
+         ("```\n\n#### Goal", "```\n- Forgotten: x\n\n#### Goal"),
+         "sits OUTSIDE"),
+        ("the fence never closed",
+         ("- Depends-On: none\n```\n", "- Depends-On: none\n"),
+         "never closed"),
     ]
 
     @pytest.mark.parametrize("label,edit,subject", SILENT_TRUNCATIONS)
@@ -243,18 +248,18 @@ class TestTheFieldListHasOneSource:
         ("no detail block at all",
          "# Issues\n\n## Board\n- [ ] ISSUE-001: a\n",
          "expected exactly one"),
-        ("a detail block with no field lines",
+        ("an empty fence",
          "# Issues\n\n## Issue Detail (copy & fill)\n\n"
-         "### ISSUE-<NNN>: [imperative verb + object]\n"
-         "<!-- ISSUE-FIELDS-END -->\n\n#### Goal\n[x]\n",
+         "### ISSUE-<NNN>: [imperative verb + object]\n\n"
+         "```issue-fields\n```\n\n#### Goal\n[x]\n",
          "yielded 0 field line"),
-        ("no end marker at all",
+        ("no fence at all",
          "# Issues\n\n### ISSUE-<NNN>: [imperative verb + object]\n"
          "- Track: a\n- Depends-On: none\n\n#### Goal\n[x]\n",
-         "no `<!-- ISSUE-FIELDS-END` marker"),
+         "no ```issue-fields fence"),
         ("two detail blocks",
-         "# Issues\n\n### ISSUE-<NNN>: [imperative verb + object]\n"
-         "- Track: a\n- Depends-On: none\n<!-- ISSUE-FIELDS-END -->\n\n"
+         "# Issues\n\n### ISSUE-<NNN>: [imperative verb + object]\n\n"
+         "```issue-fields\n- Track: a\n- Depends-On: none\n```\n\n"
          "### ISSUE-<NNN>: [imperative verb + object]\n- Track: b\n",
          "expected exactly one"),
     ]
@@ -629,7 +634,7 @@ class TestTheFieldListReachesActorsNoBriefCovers:
     def test_team_lead_is_told_to_run_it_before_invoking_the_planner(self):
         text = (KIT_ROOT / "agents" / "team-lead.md").read_text(
             encoding="utf-8")
-        assert "python3 scripts/fragments.py --issue-fields" in text, (
+        assert "scripts/fragments.py\" --issue-fields" in text, (
             "agents/team-lead.md invokes the planner and carries no way to "
             "give it the field list — `{{ISSUE_FIELDS}}` cannot reach a "
             "hand-written agent file")
@@ -646,13 +651,39 @@ class TestTheFieldListReachesActorsNoBriefCovers:
         assert len(invocations) >= 6, (
             f"{len(invocations)} planner invocations found, expected at least "
             f"6 — re-point this test if they moved")
-        assert text.index("fragments.py --issue-fields") < invocations[0], (
+        assert "worktree.sh root" in text, (
+            "team-lead must RESOLVE the kit root: a plugin install copies no "
+            "files into the project, so a bare `python3 scripts/fragments.py` "
+            "exits 2 — and the planner is told to return without writing, so a "
+            "sprint REVIEW phase would author no follow-up issue at all")
+        assert "never let the planner proceed without it" in text, (
+            "team-lead must say what to do when the command fails")
+        assert text.index('fragments.py" --issue-fields') < invocations[0], (
             "the field-list rule sits AFTER the first planner invocation it "
             "governs; a reader reaches the invocation first")
+
+    @pytest.mark.parametrize("skill,command", [
+        ("kickoff", "python3 scripts/validate_issues.py "
+                    "--ui-without-references issues.md"),
+    ])
+    def test_every_command_a_brief_names_is_granted(self, skill, command):
+        """A denied tool call is neither exit 0 nor the output the brief tells
+        the agent to report. `/kickoff` 6.4 was added by this change with no
+        matching `allowed-tools` grant — the grants cover
+        `${CLAUDE_PLUGIN_ROOT}/scripts/*` and the command is relative."""
+        text = (KIT_ROOT / "skills" / skill / "SKILL.md").read_text(
+            encoding="utf-8")
+        assert command in text, f"{skill} does not run {command!r}"
+        grants = next(l for l in text.splitlines()
+                      if l.startswith("allowed-tools:"))
+        script = command.split()[1]
+        assert f"Bash(python3 {script} *)" in grants or \
+            "Bash(python3 scripts/*)" in grants, (
+            f"{skill} runs `{command}` and no grant matches it: {grants}")
 
     def test_the_planner_is_told_what_to_do_when_the_brief_has_no_list(self):
         text = (KIT_ROOT / "agents" / "planner.md").read_text(
             encoding="utf-8")
-        assert "do not reconstruct one from memory" in text.lower(), (
+        assert "do not reconstruct the list" in text.lower(), (
             "the planner must refuse rather than invent a list — inventing one "
             "is exactly the drift this change deleted")

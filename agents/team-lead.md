@@ -28,12 +28,23 @@ input that does not exist, and sprint-mode follow-ups would come back with
 fewer fields than before the fix. Before each invocation run:
 
 ```
-python3 scripts/fragments.py --issue-fields
+ROOT="$(bash scripts/worktree.sh root)" && python3 "$ROOT/scripts/fragments.py" --issue-fields
 ```
 
 and paste its output into the prompt verbatim. You hold `Bash`; the planner
 does not. Do not retype the list from memory — retyping it is the drift this
 replaced.
+
+**Resolve the root, do not assume `scripts/` is in the project.** A plugin
+install copies nothing into the project (`README.md`: "no files are copied into
+your project"), so a bare `python3 scripts/fragments.py` exits 2 with
+`can't open file` — and `agents/planner.md` tells the planner to STOP when its
+caller passes no list. In that layout a `/sprint` REVIEW phase that found a
+Critical would author no follow-up issue at all, where the drifted copy this
+change deleted at least authored thirteen fields. The `$ROOT` form is the one
+this file already uses for `registry_edit.sh`. **If the command fails for any
+reason, say so and pass the list from `templates/issues.md` if the project has
+one — never let the planner proceed without it, and never let it invent one.**
 
 ## Phase Execution
 

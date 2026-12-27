@@ -395,7 +395,13 @@ ISSUES_MD_MENTION_COUNTS = {
     # PRINTS the list, not to read or write that file. The registry
     # write it governs is the pre-existing `registry_edit.sh` entry
     # immediately below it, which is already whitelisted.
-    "team-lead.md": 10,
+    # 10 -> 11 (ISSUE-145, round 3): one line, in the fallback the
+    # field-list rule gained — "pass the list from `templates/issues.md`
+    # if the project has one". Classified: FORMAT REFERENCE, read-only;
+    # it names the file as a source of the SCHEMA, and the registry
+    # write it governs is the `registry_edit.sh` entry already
+    # whitelisted below.
+    "team-lead.md": 11,
 }
 
 _DRIFT_FIX = (

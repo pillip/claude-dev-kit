@@ -147,8 +147,12 @@ When team-lead invokes you with review findings or review lessons (native memory
    you, in that order. This section used to name five of them, which read as the
    schema and was not: it dropped `UI`, `Platform`, `Manual`, `Spec-Required`,
    `Spec`, `References`, `Estimate`, `Status`, `Owner`, `Branch`, `GH-Issue`,
-   `PR` and `Depends-On` (ISSUE-145). If your caller passed no list, say so and
-   stop — do not reconstruct one from memory. What follows is how to CHOOSE
+   `PR` and `Depends-On` (ISSUE-145). If your caller passed no list, say so in
+   your response and return WITHOUT writing an issue — name the missing input
+   so the caller can supply it and re-invoke you. Do not reconstruct the list
+   from memory. (Your caller is responsible for retrying with the list;
+   `agents/team-lead.md` carries that obligation, and a sprint that stops here
+   silently is worse than the drift this replaced.) What follows is how to CHOOSE
    values, not which fields exist:
    - **Title** — imperative verb describing the fix (e.g., "Add input validation to auth endpoints")
    - **Track** — product (if user-facing) or platform (if infra/security)

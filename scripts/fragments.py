@@ -741,27 +741,41 @@ _ISSUE_DETAIL_HEADING = "### ISSUE-<NNN>: [imperative verb + object]"
 _FIELD_LINE_RE = re.compile(
     r"^- (?P<name>[A-Za-z][A-Za-z0-9-]*): ?(?P<rest>.*)$")
 
-#: `templates/issues.md` marks the end of its own field list with this line.
+#: The fence `templates/issues.md` wraps its field list in. The harvest reads
+#: the BLOCK, not a run of lines, because a fence has an unambiguous open and
+#: close and nothing about the surrounding document can move either.
 #:
-#: Three heuristics were tried before it and each was wrong in one direction:
-#: "stop at the first unmatched line" silently truncated on a blank line;
-#: "stop at the first `####`" silently truncated on a `#### Tracking fields`
-#: inserted mid-list (four briefs shipped 10 of 16 fields, `--dry-run` said
-#: "fresh", the suite passed); and "refuse any field line later in the block"
-#: refused `- In: [specific deliverables]` under `#### Scope (In/Out)`, which is
-#: prose and indistinguishable from a field by shape alone.
+#: FOUR position heuristics were tried before this and every one was defeated
+#: by a one-line template edit:
 #:
-#: A sentinel needs no heuristic. The template is a fixture under this
-#: repository's control, so it can simply say where the list ends — and a field
-#: added below the marker, or a line inserted above it that is not a field, both
-#: become refusals that name themselves.
-_FIELDS_END = "<!-- ISSUE-FIELDS-END"
+#: * "stop at the first unmatched line" — a blank line truncated it;
+#: * "stop at the first `####`" — a `#### Tracking fields` inserted mid-list
+#:   shipped four briefs with 10 of 16 fields while `--dry-run` said "fresh";
+#: * "refuse any field line later in the block" — refused
+#:   `- In: [specific deliverables]` under `#### Scope (In/Out)`, which is prose
+#:   and indistinguishable from a field by shape;
+#: * an END MARKER with an orphan scan — the scan's window was the single blank
+#:   line before `#### Goal`, so moving the marker up and putting the remaining
+#:   six fields under a `#### Tracking fields` heading shipped 10 of 16 again,
+#:   suite byte-identical to baseline.
+#:
+#: The pattern is the same every time: a CONTENT predicate over a document
+#: anyone may edit does not close. A fence is not a predicate — it is a
+#: delimiter, and `templates/issues.md` is a fixture this repository owns.
+_FENCE_INFO = "issue-fields"
+_FENCE_OPEN_RE = re.compile(
+    r"^(?P<fence>```+|~~~+)[ \t]*" + re.escape(_FENCE_INFO) + r"[ \t]*$",
+    re.M)
+
+
+def _field_names(lines: list[str]) -> list[str]:
+    """The `Name` of each `- Name: value` line, in order."""
+    return [_FIELD_LINE_RE.match(line)["name"] for line in lines]
 
 
 def issue_field_names() -> list[str]:
     """The field names of the `templates/issues.md` detail block, in order."""
-    return [_FIELD_LINE_RE.match(line)["name"]
-            for line in issue_fields_fragment().split("\n")]
+    return _field_names(issue_fields_fragment().split("\n"))
 
 
 def _main(argv: list[str]) -> int:
@@ -780,6 +794,9 @@ def _main(argv: list[str]) -> int:
     """
     if len(argv) == 2 and argv[1] == "--issue-fields":
         print(issue_fields_fragment())
+        return 0
+    if len(argv) == 2 and argv[1] == "--issue-field-names":
+        print(" ".join(issue_field_names()))
         return 0
     print("Usage: fragments.py --issue-fields", file=sys.stderr)
     return 2
@@ -832,53 +849,73 @@ def issue_fields_fragment(_skill_name: str = "") -> str:
     # `gen_skills.py --dry-run` reported "fresh" and the whole suite passed.
     # `Status` and `Depends-On` are what `sprint_queue` reads to dispatch and
     # what `validate_issues.py` checks for dangling refs.
-    # The marker's ABSENCE is checked first. Walking the lines before this
-    # check meant a template with no marker hit the "not a field line" refusal
-    # at its first blank line — a message about the wrong problem, which is the
-    # diagnostic-must-branch-on-why failure this file has already made once.
-    if not any(line.startswith(_FIELDS_END) for line in after):
+    body = "\n".join(after)
+    # EXACTLY one fence. Splitting the list across two — which is what a
+    # `#### Tracking fields` heading between them looks like — let the harvest
+    # read the first and ship 10 of 16, the same shipping defect as every
+    # position heuristic before it.
+    if len(_FENCE_OPEN_RE.findall(text)) > 1:
         raise ValueError(
-            f"{template}: no `{_FIELDS_END}` marker after "
-            f"{_ISSUE_DETAIL_HEADING!r}. That line is what says where the "
-            f"field list ends; without it this function would have to guess, "
-            f"and every guess tried before it truncated the list silently in "
-            f"one direction or another."
+            f"{template}: {len(_FENCE_OPEN_RE.findall(text))} "
+            f"```{_FENCE_INFO} fences. There must be exactly one, because the "
+            f"harvest reads a block and a second block is a second half of the "
+            f"list that no brief will carry."
         )
-    for line in after:
-        if line.startswith(_FIELDS_END):
-            break
+    opening = _FENCE_OPEN_RE.search(body)
+    if opening is None:
+        raise ValueError(
+            f"{template}: no ```{_FENCE_INFO} fence after "
+            f"{_ISSUE_DETAIL_HEADING!r}. That fence IS the field list — the "
+            f"harvest reads the block, because four attempts at inferring "
+            f"where a run of field lines ends were each defeated by a one-line "
+            f"edit to this file."
+        )
+    fence = opening.group("fence")
+    closing = re.compile(r"^" + re.escape(fence) + r"[ \t]*$", re.M).search(
+        body, opening.end())
+    if closing is None:
+        raise ValueError(
+            f"{template}: the ```{_FENCE_INFO} fence is never closed. A brief "
+            f"carrying a PARTIAL list is worse than one carrying none, and "
+            f"nothing downstream can tell the two apart."
+        )
+    for line in body[opening.end():closing.start()].split("\n"):
+        if not line.strip():
+            continue
         if not _FIELD_LINE_RE.match(line):
             raise ValueError(
-                f"{template}: {line!r} sits between "
-                f"{_ISSUE_DETAIL_HEADING!r} and the `{_FIELDS_END}` marker but "
-                f"is not a `- Field: value` line. Field names are letters, "
+                f"{template}: {line!r} is inside the ```{_FENCE_INFO} fence "
+                f"but is not a `- Field: value` line. Field names are letters, "
                 f"digits and hyphens, start with a letter, and the dash is at "
-                f"column 0. Move the line below the marker, or fix it: a brief "
-                f"carrying a PARTIAL list is worse than one carrying none, and "
-                f"nothing downstream can tell the two apart."
+                f"column 0. Move the line outside the fence, or fix it."
             )
         fields.append(line)
-    # Between the marker and the first sub-heading nothing legitimate lives. A
-    # field line there is one the briefs will not carry — and the marker is what
-    # makes this window unambiguous, where every positional heuristic tried
-    # before it either missed the case or refused
-    # `- In: [specific deliverables]` under `#### Scope (In/Out)`.
-    for line in after[len(fields) + 1:]:
+
+    # Nothing field-shaped between the fence and the first sub-heading. A
+    # `- Forgotten: x` there is a field the author wrote and no brief carries;
+    # the window is unambiguous because the fence's close is.
+    for line in body[closing.end():].split("\n"):
         if line.lstrip().startswith("#"):
             break
         if _FIELD_LINE_RE.match(line):
             raise ValueError(
-                f"{template}: {line!r} sits BELOW the `{_FIELDS_END}` marker, "
-                f"so no brief will carry it. Move it above the marker."
+                f"{template}: {line!r} sits OUTSIDE the ```{_FENCE_INFO} "
+                f"fence, so no brief will carry it. Move it inside."
             )
+
     if len(fields) < 2:
         raise ValueError(
             f"{template}: the detail block under {_ISSUE_DETAIL_HEADING!r} "
             f"yielded {len(fields)} field line(s); the field list a brief "
             f"carries cannot be built from it"
         )
-    names = [_FIELD_LINE_RE.match(line)["name"] for line in fields]
-    duplicates = sorted({n for n in names if names.count(n) > 1})
+    # `issue_field_names` is THE name reader, so there is one. Two commits
+    # claimed this function had a production caller while the duplicate check
+    # below built its own list inline — dead production code, which this repo
+    # forbids, and a claim its own tests could not see.
+    names = _field_names(fields)
+    folded = [n.lower() for n in names]
+    duplicates = sorted({n for n in names if folded.count(n.lower()) > 1})
     if duplicates:
         # A repeated field makes the brief ambiguous and `_extract_field`
         # silently takes the first — so the agent is told to emit two lines
