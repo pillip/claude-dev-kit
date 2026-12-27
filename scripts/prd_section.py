@@ -143,7 +143,7 @@ def _near_miss(parts: list[str]) -> list[str]:
             if _NEAR_MISS_RE.search(p) and not _REF_RE.match(p)]
 
 
-def _contained(raw: str) -> tuple[Path, bool]:
+def _contained(raw: str) -> tuple[Path, bool, str]:
     """``(path, is_inside_the_project_root)``.
 
     `PRD-Ref` is author-written text in `issues.md`, and what this module does
@@ -178,9 +178,23 @@ def _contained(raw: str) -> tuple[Path, bool]:
     root = Path.cwd().resolve()
     try:
         target = (root / path).resolve()
-    except OSError:
-        return path, False
-    return target, target.is_relative_to(root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        # `Path.resolve(strict=False)` raises **RuntimeError**, not OSError, on
+        # a symlink loop — on 3.11 and 3.12, the two interpreters CI runs. 3.13
+        # returns the unresolved path instead, so `uv run --extra dev` (which
+        # resolves 3.13 here) cannot see it: measured, `--anchors loop.md` and
+        # `loop.md#1` both exited **1** with `RuntimeError: Symlink loop from
+        # …` on 3.11.13 and 3.12.3 against exit 2 on 3.13.6. This module
+        # documents "0 or 2", and `verify_checkpoint.py` takes `detail[0]` of
+        # stderr, so the MANDATORY `implement/prd-refs` failure read
+        # `PRD-Ref Traceback (most recent call last):`.
+        #
+        # The third return value separates "resolved, and it is outside the
+        # root" from "could not be resolved at all". They were both reported as
+        # the former, which names a cause that was never established.
+        reason = getattr(exc, "strerror", None) or exc
+        return path, False, f"cannot be resolved ({reason})"
+    return target, target.is_relative_to(root), ""
 
 
 def _slug(text: str) -> str:
@@ -257,6 +271,49 @@ def _numeric_key(text: str) -> str | None:
 _SETEXT_RE = re.compile(r"^(=+|-+)\s*$")
 
 
+def _scan(lines: list[str]):
+    """``(index, line, hidden)``; `hidden` is inside a fence or HTML comment.
+
+    ONE state machine, because `_headings` and `_prose_line_indices` each had
+    their own and the two disagreed. The prose walk closed a fence on
+    `line.strip().startswith(fence)`; `_headings` applies CommonMark's rules —
+    0-3 spaces of indent, same character, at least as long, no info string.
+    Measured divergence: a closing fence indented five spaces, or indented with
+    a tab, or a tilde fence closed at five spaces, ended the fence for the
+    prose walk and not for `_headings` — so the setext note named, and offered
+    to rewrite, a line inside a fence `_headings` was still skipping. Exactly
+    the shape the commit that added the prose walk claimed to have closed.
+    """
+    fence: str | None = None
+    comment = False
+    for index, line in enumerate(lines):
+        if comment:
+            yield index, line, True
+            if "-->" in line:
+                comment = False
+            continue
+        if fence is None and _COMMENT_OPEN_RE.match(line):
+            if "-->" not in line.split("<!--", 1)[1]:
+                comment = True
+            yield index, line, True
+            continue
+        fence_match = _FENCE_RE.match(line)
+        if fence_match is not None:
+            marker = fence_match.group("fence")
+            if fence is None:
+                # An opening fence may carry an info string; a CLOSING one may
+                # not, which is why the two are not symmetric below.
+                fence = marker
+            elif (marker[0] == fence[0] and len(marker) >= len(fence)
+                    and not fence_match.group("info").strip()):
+                fence = None
+            # A shorter run, a different character, or anything with an info
+            # string is CONTENT of the open fence, not its close.
+            yield index, line, True
+            continue
+        yield index, line, fence is not None
+
+
 def _prose_line_indices(lines: list[str]) -> set[int]:
     """Indices of lines that are ordinary prose — not fenced, not commented.
 
@@ -270,38 +327,33 @@ def _prose_line_indices(lines: list[str]) -> set[int]:
     line inside a ```` ```markdown ```` code example, and at a section the
     author had deliberately commented out.
     """
-    out: set[int] = set()
-    fence: str | None = None
-    in_comment = False
     # YAML front matter. A `---` on the FIRST line opens it, and its closing
     # `---` underlines the last key, not a paragraph — measured, that closing
     # line made every refusal in a front-matter PRD claim the file "contains
     # SETEXT headings".
-    front_matter = bool(lines) and lines[0].strip() == "---"
-    for index, line in enumerate(lines):
-        if front_matter:
-            if index > 0 and line.strip() == "---":
-                front_matter = False
-            continue
-        stripped = line.strip()
-        if fence is not None:
-            if stripped.startswith(fence) and not stripped[len(fence):].strip():
-                fence = None
-            continue
-        if in_comment:
-            if "-->" in line:
-                in_comment = False
-            continue
-        opening = _FENCE_RE.match(line)
-        if opening:
-            fence = opening.group("fence")
-            continue
-        if _COMMENT_OPEN_RE.match(line):
-            if "-->" not in line:
-                in_comment = True
-            continue
-        out.add(index)
-    return out
+    #
+    # The skip is BOUNDED by its close. Unbounded, a document whose first line
+    # is a `---` thematic break and which never repeats one had **every** line
+    # classified non-prose, so the note was silenced document-wide: measured,
+    # `opens with --- as a rule, never repeated` yielded `prose=[]` against the
+    # 6 prose lines a properly closed front matter yields. That is the
+    # under-fire the over-fire fix opened, in the same direction the repo's own
+    # rule names — closing an over-fire opens an under-fire.
+    # `lines[1]` must be non-blank. Bounding the skip by "the next `---`" was
+    # not enough: `---` on line 0 followed by a BLANK line is a thematic break,
+    # and the next `---` in such a document is typically the very setext
+    # underline the note exists to name — so the skip swallowed lines 0-5 of
+    # `---/blank/para/blank/5-4. Chat/---` and the note stayed silent. Front
+    # matter in practice opens straight onto a key; a blank first line is the
+    # rule, not the block.
+    front_end = -1
+    if len(lines) > 1 and lines[0].strip() == "---" and lines[1].strip():
+        for index in range(1, len(lines)):
+            if lines[index].strip() == "---":
+                front_end = index
+                break
+    return {index for index, _, hidden in _scan(lines)
+            if not hidden and index > front_end}
 
 
 #: A dash line is an underline only when the line above is a PARAGRAPH. These
@@ -410,8 +462,17 @@ def _available(headings: list[tuple[int, int, str]], wanted: str) -> str:
     #: in.
     groups: list[list[str]] = [[], []]
     for _, _, text in headings:
-        keys = [key for key in (_numeric_key(text), _slug(text))
-                if key and seen[key] == 1]
+        # `dict.fromkeys`, not the bare pair: a heading whose numeric key
+        # EQUALS its slug (`## 5-4`, `## 5`, `## 007`, `## 2026-12-28`) yielded
+        # that key TWICE. Round 2 fixed the two counting loops and left both
+        # emitting loops iterating the pair, so `--anchors` printed
+        # `5-4, 5-4\t5-4` and the refusal offered `(available: product, 5-4,
+        # 5-4, 9, 9-done)` — the anchor ISSUE-144 exists for, advertised twice.
+        # Order is preserved because the numeric form is the one an author
+        # guesses first.
+        keys = list(dict.fromkeys(
+            key for key in (_numeric_key(text), _slug(text))
+            if key and seen[key] == 1))
         if not keys:
             continue
         near = any(key.startswith(wanted) for key in keys)
@@ -436,44 +497,21 @@ def _available(headings: list[tuple[int, int, str]], wanted: str) -> str:
 
 def _headings(lines: list[str]) -> list[tuple[int, int, str]]:
     """``(line index, level, text)`` for every ATX heading outside a fence."""
+    # An HTML comment block hides headings for the same reason a fence does:
+    # CommonMark consumes `<!-- … -->` as an HTML block, so GitHub renders no
+    # anchor for a heading inside one. Archiving an old section by commenting
+    # it out is ordinary PRD hygiene, and without this the live heading and its
+    # commented-out predecessor BOTH counted — measured: `C.md#5-checkout`
+    # refused as "matches 2 headings (line 4, line 9) — ambiguous", through a
+    # MANDATORY gate, naming a line inside a comment, while `_available` then
+    # suppressed the anchor as a duplicate so the refusal offered no way
+    # forward.
+    #
+    # The fence/comment state machine is `_scan`'s, shared with
+    # `_prose_line_indices`, which used to carry a second copy that disagreed.
     out: list[tuple[int, int, str]] = []
-    fence: str | None = None
-    comment = False
-    for index, line in enumerate(lines):
-        # An HTML comment block hides headings for the same reason a fence
-        # does: CommonMark consumes `<!-- … -->` as an HTML block, so GitHub
-        # renders no anchor for a heading inside one. Archiving an old section
-        # by commenting it out is ordinary PRD hygiene, and without this the
-        # live heading and its commented-out predecessor BOTH counted —
-        # measured: `C.md#5-checkout` refused as "matches 2 headings
-        # (line 4, line 9) — ambiguous", through a MANDATORY gate, naming a
-        # line inside a comment, while `_available` then suppressed the anchor
-        # as a duplicate so the refusal offered no way forward. A comment
-        # cannot nest, so one flag is enough.
-        if comment:
-            if "-->" in line:
-                comment = False
-            continue
-        if fence is None and _COMMENT_OPEN_RE.match(line):
-            if "-->" not in line.split("<!--", 1)[1]:
-                comment = True
-            continue
-
-        fence_match = _FENCE_RE.match(line)
-        if fence_match is not None:
-            marker = fence_match.group("fence")
-            if fence is None:
-                # An opening fence may carry an info string; a CLOSING one may
-                # not, which is why the two are not symmetric below.
-                fence = marker
-                continue
-            if (marker[0] == fence[0] and len(marker) >= len(fence)
-                    and not fence_match.group("info").strip()):
-                fence = None
-            # A shorter run, a different character, or anything with an info
-            # string is CONTENT of the open fence, not its close.
-            continue
-        if fence is not None:
+    for index, line, hidden in _scan(lines):
+        if hidden:
             continue
         heading = _HEADING_RE.match(line)
         if heading is not None:
@@ -488,7 +526,10 @@ def resolve(ref: str) -> str:
     if match is None:
         raise ValueError(
             f"{ref!r} is not a section ref — expected <file>.md#<anchor>")
-    path, contained = _contained(match.group("path"))
+    path, contained, unresolvable = _contained(match.group("path"))
+    if unresolvable:
+        raise ValueError(
+            f"{ref!r}: {match.group('path')!r} {unresolvable}")
     if not contained:
         raise ValueError(
             f"{ref!r}: {match.group('path')!r} resolves outside the project "
@@ -559,25 +600,54 @@ def anchors(path: Path) -> list[tuple[str, list[str]]]:
             seen[key] = seen.get(key, 0) + 1
     out = []
     for _, _, text in headings:
-        keys = [key for key in (_numeric_key(text), _slug(text))
-                if key and seen[key] == 1]
+        # `dict.fromkeys`, not the bare pair: a heading whose numeric key
+        # EQUALS its slug (`## 5-4`, `## 5`, `## 007`, `## 2026-12-28`) yielded
+        # that key TWICE. Round 2 fixed the two counting loops and left both
+        # emitting loops iterating the pair, so `--anchors` printed
+        # `5-4, 5-4\t5-4` and the refusal offered `(available: product, 5-4,
+        # 5-4, 9, 9-done)` — the anchor ISSUE-144 exists for, advertised twice.
+        # Order is preserved because the numeric form is the one an author
+        # guesses first.
+        keys = list(dict.fromkeys(
+            key for key in (_numeric_key(text), _slug(text))
+            if key and seen[key] == 1))
         if keys:
             out.append((text.strip(), keys))
     return out
 
 
 def main(argv: list[str]) -> int:
-    if argv[1:2] == ["--anchors"]:
-        if len(argv) != 3:
-            # Exit 2, not the ref parser. With `len(argv) == 3` required, a bare
-            # `--anchors` fell through to ref parsing and exited 0 printing
-            # nothing — and the brief's "do NOT paste an empty listing" lives
-            # only in the exit-2 branch, so the agent pasted nothing believing
-            # it had succeeded.
+    if argv[1:2] and argv[1].split("=", 1)[0] == "--anchors":
+        # `--anchors=<file>` is the same request. Keyed on `== "--anchors"`
+        # only, it fell through to the ref parser and exited **0 printing
+        # nothing** — verbatim the state the bare-flag fix was added to close,
+        # and the brief's "do NOT paste an empty listing" lives only in the
+        # exit-2 branch, so the agent pastes nothing believing it succeeded.
+        if "=" in argv[1]:
+            rest = [argv[1].split("=", 1)[1]] + argv[2:]
+        else:
+            rest = argv[2:]
+        if len(rest) != 1 or not rest[0]:
             print("Usage: prd_section.py --anchors <file.md>",
                   file=sys.stderr)
             return 2
-        target, inside = _contained(argv[2])
+        if not rest[0].lower().endswith(".md"):
+            # `resolve()` enforces `.md` through `_REF_RE`; `--anchors`
+            # enforced only containment, so it listed the `#`-prefixed lines of
+            # ANY file inside the root into the channel the brief tells the
+            # agent to paste into a subagent prompt. Measured: `--anchors .env`
+            # exited 0 printing `production-secrets---rotate`, and
+            # `--anchors deploy.sh` printed a deploy key's comment line, while
+            # `prd_section.py '.env#5-4'` refuses the same file. The listing
+            # may only name a file whose sections this script would quote.
+            print(f"prd_section.py: {rest[0]} is not a .md file — --anchors "
+                  f"lists the anchors of a Markdown file, and `resolve()` "
+                  f"quotes sections only from one", file=sys.stderr)
+            return 2
+        target, inside, unresolvable = _contained(rest[0])
+        if unresolvable:
+            print(f"prd_section.py: {rest[0]} {unresolvable}", file=sys.stderr)
+            return 2
         if not inside:
             # The same boundary `resolve()` carries, for the same reason: this
             # output is pasted into an agent's prompt by design. Without it,
@@ -612,8 +682,18 @@ def main(argv: list[str]) -> int:
         for heading, keys in listing[:limit]:
             print(f"{', '.join(keys)}\t{heading}")
         if len(listing) > limit:
-            print(f"… and {len(listing) - limit} more heading(s); this listing "
-                  f"is capped at {limit}", file=sys.stderr)
+            # **stdout**, not stderr. The brief says "paste its output into the
+            # prompt" and never tells the agent to read stderr on exit 0, so on
+            # the consumed channel the cap was silent — and the brief states
+            # unconditionally that an omitted anchor is one claimed by two
+            # headings. Measured on a 100-chapter PRD: 119 printed, **82
+            # withheld, every one of them resolving at exit 0**, each described
+            # to the planner as ambiguous. The notice has to travel with the
+            # rows it truncates.
+            print(f"… and {len(listing) - limit} more heading(s) that RESOLVE "
+                  f"but are not listed here; this listing is capped at "
+                  f"{limit}. Run `prd_section.py --anchors <file>` yourself, "
+                  f"or cite a later section by its full slug.")
         return 0
     if len(argv) != 2 or argv[1] in ("-h", "--help"):
         print(__doc__, file=sys.stderr)
