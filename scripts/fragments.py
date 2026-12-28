@@ -778,8 +778,14 @@ _FENCE_OPEN_RE = re.compile(
 #: author does not edit cannot be moved by editing the template.
 _EXTRACT_FIELD = "_extract_field"
 
-#: Where that code lives. `hooks/` is included because a hook reads an issue
-#: block too, and a field only a hook consumes is just as load-bearing.
+#: Where that code lives. `hooks/` held one file — `hooks.json` — so once the
+#: glob narrowed from `*` to `*.py` the directory could not contribute even in
+#: principle, and `_CONSUMER_DIRS = ("scripts",)` survived the whole suite. It
+#: is kept, and the reason is now the real one: a Python hook added later reads
+#: an issue block like any other consumer, and the alternative is remembering
+#: to widen this tuple at that moment. A branch that cannot fire TODAY but has
+#: a named future trigger is not the same as one that cannot fire at all —
+#: `test_a_python_hook_is_scanned` creates one and proves the path works.
 _CONSUMER_DIRS = ("scripts", "hooks")
 
 
@@ -811,6 +817,14 @@ def consumed_field_names() -> set[str]:
     very seam. A docstring, a `.md` file quoting the call, and dead code all
     did the same.
 
+    **What this does NOT exclude**, stated because an earlier draft claimed it
+    did: `ast.walk` visits unreachable nodes, so a call under `if False:`, after
+    a `return`, or inside an `if TYPE_CHECKING:` block IS harvested, and so is a
+    call in a test helper that happens to live under `scripts/`. Those are
+    narrow and the author can see and delete them; a COMMENT is neither, which
+    is why the move to `ast` was worth making even though it is not a
+    reachability analysis.
+
     **Stated boundary.** Only a literal string argument is harvested. A name
     built from a variable (`_STATUS`), an f-string, or implicit concatenation
     is NOT seen, and neither is a field read through a different seam —
@@ -829,42 +843,85 @@ def consumed_field_names() -> set[str]:
     # here. If this module ever does read a field that way, it is a consumer
     # like any other and should be harvested.
     root = Path(__file__).resolve().parents[1]
+    unparseable = _UNPARSEABLE_CONSUMERS
+    unparseable.clear()
     names: set[str] = set()
     for directory in _CONSUMER_DIRS:
         base = root / directory
         if not base.is_dir():
             continue
         for path in sorted(base.rglob("*.py")):
-            if not path.is_file():
-                continue
             try:
-                tree = ast.parse(path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, SyntaxError):
-                # Unparseable: skipped, which can only weaken the guard. A
-                # file under `scripts/` that does not parse is a problem this
-                # function is not the place to report.
+                # `utf-8-sig`, not `utf-8`. CPython's loader strips a BOM and
+                # `ast.parse(read_text(encoding="utf-8"))` does not, so a
+                # BOM-prefixed consumer still IMPORTED AND RAN while silently
+                # leaving this harvest: measured on `scripts/validate_issues.py`,
+                # the oracle dropped from 13 names to 8 — losing `Estimate`,
+                # `PRD-Ref`, `References`, `Spec` and `Spec-Required` — and
+                # `gen_skills.py --dry-run` still said "All 20 SKILL.md files
+                # are fresh". A guard that loses 38% of its subject without
+                # saying so is the "computed and empty vs could not compute"
+                # defect.
+                tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+            except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+                # Still skipped — a consumer that does not parse is a problem
+                # Python itself reports — but RECORDED, so the refusal below
+                # can say the subject was incomplete rather than implying it
+                # was complete.
+                unparseable.append(f"{directory}/{path.name}: {exc}")
                 continue
             names.update(_literal_field_names(tree))
     return names
 
 
+#: A harvested name must be one the FENCE can hold. `_FIELD_LINE_RE` decides
+#: what a field line is, and this is its name alphabet — the SAME predicate, so
+#: the two sides cannot deadlock.
+#:
+#: Round 5's regex carried this constraint; round 6 replaced it with "any
+#: non-empty `str` Constant" and created an UNSATISFIABLE refusal. Measured
+#: with `_extract_field(b, "Design_Ref")` in any file under `scripts/`:
+#:
+#:   gen_skills.py -> "the fence does not list ['Design_Ref'] … Move it back
+#:                     inside the fence."
+#:   follow that   -> "'- Design_Ref: x' is inside the fence but is not a
+#:                     `- Field: value` line. … Move the line outside the
+#:                     fence, or fix it."
+#:
+#: Each message demands what the other forbids, and `gen_skills.py` cannot
+#: complete — so NO skill can be regenerated at all. Reproduced for
+#: `Design_Ref`, `Design Ref`, `2FA` and `spec.path`. A string that cannot be a
+#: field line is not a schema field, so it is not harvested.
+_FIELD_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*$")
+
+#: Consumers the last `consumed_field_names()` call could not parse. Module
+#: state rather than a return value because the function has one job and four
+#: callers; the refusal reads it so that "no field is missing" cannot be
+#: confused with "some of the subject was unreadable".
+_UNPARSEABLE_CONSUMERS: list[str] = []
+
+
 def _literal_field_names(tree: ast.AST) -> set[str]:
-    """Field names passed as a literal to an `_extract_field` call."""
+    """Field names passed as a positional literal to an `_extract_field` call.
+
+    `ast.Name` only, positional only. Round 6 added an `ast.Attribute` branch
+    and a keyword-argument branch; measured, neither harvests anything on this
+    tree — all 13 names come from a positional argument to a bare
+    `_extract_field` — while both widen the only direction that matters, which
+    is refusing a template that is correct. An `ast.Attribute` branch makes ANY
+    method of that name on ANY object a seam call.
+    """
     out: set[str] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        func = node.func
-        name = (func.id if isinstance(func, ast.Name)
-                else func.attr if isinstance(func, ast.Attribute) else "")
-        if name != _EXTRACT_FIELD:
+        if not (isinstance(node.func, ast.Name)
+                and node.func.id == _EXTRACT_FIELD):
             continue
-        candidates = list(node.args[1:2]) + [
-            kw.value for kw in node.keywords if kw.arg in ("field", "name",
-                                                          "field_name")]
-        for candidate in candidates:
-            if isinstance(candidate, ast.Constant) and isinstance(
-                    candidate.value, str) and candidate.value:
+        for candidate in node.args[1:2]:
+            if (isinstance(candidate, ast.Constant)
+                    and isinstance(candidate.value, str)
+                    and _FIELD_NAME_RE.match(candidate.value)):
                 out.add(candidate.value)
     return out
 
@@ -956,11 +1013,17 @@ def issue_fields_fragment(_skill_name: str = "") -> str:
     # read the first and ship 10 of 16, the same shipping defect as every
     # position heuristic before it.
     # Counted over `body`, the same window the search uses. Counting over the
-    # whole file meant a commented-out example fence, or one in a section ABOVE
-    # `## Issue Detail`, refused with "a second block is a second half of the
-    # list" — factually wrong in both cases, and it blocks a template that
-    # documents its own schema. Unrelated content elsewhere must not flip
-    # harvest into refusal.
+    # whole file meant a commented-out example fence in a section ABOVE
+    # `## Issue Detail` refused with "a second block is a second half of the
+    # list" — factually wrong there, and it blocked a template documenting its
+    # own schema.
+    #
+    # ONE half. A second `issue-fields` fence INSIDE the detail block still
+    # refuses, and that is deliberate rather than unfixed: two such fences in
+    # the window the harvest reads genuinely are ambiguous about which is the
+    # list. An example belongs above the detail heading, where it is now
+    # allowed. An earlier draft of this comment described both halves as
+    # fixed.
     fences = len(_FENCE_OPEN_RE.findall(body))
     if fences > 1:
         raise ValueError(
@@ -1009,9 +1072,24 @@ def issue_fields_fragment(_skill_name: str = "") -> str:
     # It is also unnecessary for the case that matters. `consumed_field_names`
     # requires every field the kit's code READS to be inside the fence, at any
     # position, so a consumed field moved above it is refused by that check
-    # with a message naming the field. What is left uncaught is a field NO code
-    # reads, placed above the fence — the same stated boundary as a field no
-    # code reads placed anywhere else.
+    # with a message naming the field.
+    #
+    # The residual is ASYMMETRIC, and an earlier draft of this comment wrongly
+    # called the three positions equivalent. Measured, for a field NO code
+    # reads (`- Rollout: canary | full`):
+    #
+    #   inside the fence              -> carried (16 -> 17 fields)
+    #   immediately BELOW the close   -> refused by the orphan scan below
+    #   immediately ABOVE the opening -> carried silently; `grep -rl Rollout
+    #                                    skills/` finds nothing and
+    #                                    `--dry-run` reports all 20 fresh
+    #
+    # The asymmetry is deliberate rather than tidy: the below-fence window
+    # holds no legitimate prose, and the above-fence window does — it refused
+    # `- Note: every field below is required…`. Pinned by
+    # `test_the_above_fence_residual_is_asymmetric` so the gap is a measured
+    # fact rather than a claim, and it narrows to nothing the moment any code
+    # reads the field.
 
     # Nothing field-shaped between the fence and the first sub-heading. A
     # `- Forgotten: x` there is a field the author wrote and no brief carries;
@@ -1061,7 +1139,17 @@ def issue_fields_fragment(_skill_name: str = "") -> str:
     # field `validate_issues.py` does not know is not yet part of the schema.
     # Both are deliberate; neither is this function refusing. An earlier draft
     # of this comment said "never refuses" without that distinction.
-    dropped = sorted(consumed_field_names() - set(names))
+    consumed = consumed_field_names()
+    if _UNPARSEABLE_CONSUMERS:
+        # Reported on every run, not only when a field is missing: the point is
+        # that the SUBJECT was incomplete, which a silent pass would deny.
+        print(
+            f"{template}: warning — {len(_UNPARSEABLE_CONSUMERS)} consumer(s) "
+            f"could not be parsed, so the consumed-field set may be short: "
+            f"{'; '.join(_UNPARSEABLE_CONSUMERS[:3])}",
+            file=sys.stderr,
+        )
+    dropped = sorted(consumed - set(names))
     if dropped:
         raise ValueError(
             f"{template}: the ```{_FENCE_INFO} fence does not list "

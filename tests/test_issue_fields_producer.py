@@ -715,11 +715,26 @@ class TestTheFieldListReachesActorsNoBriefCovers:
             assert f"- {name}:" in sprint, (
                 f"/sprint's schema block omits {name}, so team-lead forwards "
                 f"a partial list")
+        # The prompt carries a REFERENCE to the block, not the 16 lines: the
+        # orchestrating model is told to paste the section that lives further
+        # down the same brief. An earlier version of this assertion checked
+        # `"## Issue Field Schema" in tail` over a 1800-byte window and was
+        # satisfied by the heading alone — measured, `"- Track:" in tail` was
+        # False. The window was also a magic constant with 1329 bytes of slack,
+        # so unrelated prose added above would slide the heading out.
         prompt_at = sprint.index("You are the team-lead agent.")
-        tail = sprint[prompt_at:prompt_at + 1800]
-        assert "## Issue Field Schema" in tail, (
-            "/sprint carries the block but does not put it in the prompt it "
-            "sends team-lead")
+        end = sprint.index("```", sprint.index("Do NOT loop.", prompt_at))
+        prompt = sprint[prompt_at:end]
+        assert "## Issue Field Schema" in prompt, (
+            "/sprint carries the block but its team-lead prompt does not "
+            "reference it")
+        instruction = " ".join(
+            prompt[prompt.index("## Issue Field Schema"):].split())
+        assert "from this brief, verbatim" in instruction, (
+            f"the prompt must say WHERE the block comes from and that it is "
+            f"copied unchanged, or the model paraphrases it: {instruction}")
+        assert "returns without writing an issue" in instruction, (
+            "the prompt must say what happens without it")
 
     #: Harvested, not listed. The first version was ONE hard-coded row, so it
     #: proved nothing about any other call site: a repo-wide audit found
@@ -887,12 +902,17 @@ class TestTheCodeDerivedOracle:
         # because no `_extract_field` call reads it.
         assert unguarded == ["Branch", "Owner", "Platform"], (
             f"the set of template fields no `_extract_field` call reads has "
-            f"changed to {unguarded}. Three causes, and the message cannot "
-            f"tell them apart, so check which: (a) a NEW field was added to "
-            f"the fence and nothing reads it yet — expected, add it here; "
-            f"(b) a consumed field stopped being read — coverage shrank, and "
-            f"the stated boundary is now wrong; (c) a field gained a reader — "
-            f"coverage grew, remove it from this list.")
+            f"changed to {unguarded}. Check which cause, in this order:\n"
+            f"  (a) a field was REMOVED FROM THE FENCE. This is the defect the "
+            f"whole guard exists to stop — measured, deleting `- Owner:` and "
+            f"`- Branch:` regenerates 20 skills with rc 0 and only this "
+            f"assertion objects. Do NOT shorten the expected list to make it "
+            f"pass; put the fields back.\n"
+            f"  (b) a NEW field was added to the fence and nothing reads it "
+            f"yet — expected; add it here.\n"
+            f"  (c) a consumer became UNPARSEABLE, so its names vanished from "
+            f"the oracle — check the warning `consumed_field_names` prints.\n"
+            f"  (d) a field gained a reader — coverage grew; remove it here.")
         assert consumed <= in_fence, sorted(consumed - in_fence)
 
     def test_the_oracle_harvests_every_literal_call_site(self):
@@ -938,8 +958,16 @@ class TestTheCodeDerivedOracle:
         ('# x = _extract_field(block, "Legacy")', False),
         ('"""see _extract_field(block, "Legacy")"""', False),
         ('x = _extract_field(part, "Legacy")', True),
-        ('x = _extract_field(part, field_name="Legacy")', True),
-        ('x = mod._extract_field(part, "Legacy")', True),
+        # Both FALSE, deliberately. Round 6 added a keyword-argument branch
+        # and an `ast.Attribute` branch; measured, neither harvests anything on
+        # this tree — all 13 names come from a positional argument to a bare
+        # `_extract_field` — while both widen the only direction that matters,
+        # refusing a correct template. An `ast.Attribute` branch makes ANY
+        # method of that name on ANY object a seam call. If a real call site
+        # ever uses either form, `test_the_oracle_harvests_every_literal_call
+        # _site` fails and these rows flip with it.
+        ('x = _extract_field(part, field_name="Legacy")', False),
+        ('x = mod._extract_field(part, "Legacy")', False),
         ('x = [_extract_field(p, "Legacy") for p in ps]', True),
     ])
     def test_a_commented_out_call_is_not_a_call_site(self, snippet, harvested,
@@ -964,8 +992,6 @@ class TestTheCodeDerivedOracle:
         template = (KIT_ROOT / "templates" / "issues.md").read_text(
             encoding="utf-8")
         lines = template.split("\n")
-        at = next(i for i, line in enumerate(lines)
-                  if line.startswith("```issue-fields"))
         moved = [line for line in lines if not line.startswith("- Status:")]
         at = next(i for i, line in enumerate(moved)
                   if line.startswith("```issue-fields"))
@@ -991,3 +1017,146 @@ class TestTheCodeDerivedOracle:
         example = ("<!-- example, not the schema:\n```issue-fields\n"
                    "- Decoy: x\n```\n-->\n\n")
         assert len(_harvest_from(example + template).split("\n")) == 16
+
+    def test_the_above_fence_residual_is_asymmetric(self):
+        """A disclosed residual is a CLAIM — this measures it.
+
+        Round 6 removed the above-the-fence scan and its comment called the
+        three positions equivalent. They are not: a field no code reads is
+        refused immediately BELOW the fence close and carried silently
+        immediately ABOVE the opening. The gap is real, narrow, and narrows to
+        nothing the moment any code reads the field — but it is a fact, not a
+        framing, so it is pinned here rather than asserted in a comment.
+        """
+        template = (KIT_ROOT / "templates" / "issues.md").read_text(
+            encoding="utf-8")
+        lines = template.split("\n")
+        at = next(i for i, line in enumerate(lines)
+                  if line.startswith("```issue-fields"))
+        close = next(i for i in range(at + 1, len(lines))
+                     if lines[i].strip() == "```")
+        new_field = "- Rollout: canary | full"
+
+        inside = "\n".join(lines[:close] + [new_field] + lines[close:])
+        assert len(_harvest_from(inside).split("\n")) == 17, "inside: carried"
+
+        below = "\n".join(lines[:close + 1] + [new_field] + lines[close + 1:])
+        with pytest.raises(ValueError, match="Rollout"):
+            _harvest_from(below)
+
+        above = "\n".join(lines[:at] + [new_field] + lines[at:])
+        carried = _harvest_from(above)
+        assert "Rollout" not in carried, (
+            "if this now refuses or carries Rollout, the residual changed — "
+            "update the comment in `issue_fields_fragment` that states it")
+        assert len(carried.split("\n")) == 16
+
+    def test_a_bom_prefixed_consumer_is_still_scanned(self, tmp_path):
+        """CPython's loader strips a BOM; `ast.parse(read_text("utf-8"))` does
+        not. So a BOM-prefixed consumer kept importing and running while
+        silently leaving the harvest: measured on `validate_issues.py`, the
+        oracle dropped 13 names to 8 — losing `Estimate`, `PRD-Ref`,
+        `References`, `Spec`, `Spec-Required` — and `--dry-run` still reported
+        all 20 skills fresh."""
+        import shutil  # noqa: PLC0415
+        kit = tmp_path / "kit"
+        shutil.copytree(KIT_ROOT, kit, symlinks=True,
+                        ignore=shutil.ignore_patterns(
+                            ".git", ".venv", "__pycache__", ".worktrees",
+                            "node_modules"))
+        target = kit / "scripts" / "validate_issues.py"
+        target.write_bytes(b"\xef\xbb\xbf" + target.read_bytes())
+        module = _load_from(kit / "scripts" / "fragments.py", "fr_bom")
+        assert len(module.consumed_field_names()) == len(
+            _fragments.consumed_field_names())
+
+    def test_an_unparseable_consumer_is_recorded_not_swallowed(self, tmp_path):
+        """"Computed and empty" and "could not compute" were the same answer."""
+        import shutil  # noqa: PLC0415
+        kit = tmp_path / "kit"
+        shutil.copytree(KIT_ROOT, kit, symlinks=True,
+                        ignore=shutil.ignore_patterns(
+                            ".git", ".venv", "__pycache__", ".worktrees",
+                            "node_modules"))
+        (kit / "scripts" / "_broken.py").write_text("def f(:\n",
+                                                    encoding="utf-8")
+        module = _load_from(kit / "scripts" / "fragments.py", "fr_broken")
+        module.consumed_field_names()
+        assert any("_broken.py" in entry
+                   for entry in module._UNPARSEABLE_CONSUMERS), (
+            module._UNPARSEABLE_CONSUMERS)
+
+    def test_a_python_hook_is_scanned(self, tmp_path):
+        """`hooks/` holds one `hooks.json`, so after the glob narrowed to
+        `*.py` the directory could not contribute even in principle and
+        `_CONSUMER_DIRS = ("scripts",)` survived the suite. It is kept for a
+        named future trigger, and this proves the path works rather than
+        leaving a branch nobody can fire."""
+        import shutil  # noqa: PLC0415
+        kit = tmp_path / "kit"
+        shutil.copytree(KIT_ROOT, kit, symlinks=True,
+                        ignore=shutil.ignore_patterns(
+                            ".git", ".venv", "__pycache__", ".worktrees",
+                            "node_modules"))
+        (kit / "hooks").mkdir(exist_ok=True)
+        (kit / "hooks" / "on_issue.py").write_text(
+            'def read(block):\n    return _extract_field(block, "Owner")\n',
+            encoding="utf-8")
+        module = _load_from(kit / "scripts" / "fragments.py", "fr_hook")
+        assert "Owner" in module.consumed_field_names(), (
+            "a Python hook under hooks/ is not scanned, so the directory in "
+            "_CONSUMER_DIRS is a branch that cannot fire")
+
+    @pytest.mark.parametrize("name", ["Design_Ref", "Design Ref", "2FA",
+                                      "spec.path", ""])
+    def test_a_name_the_fence_cannot_hold_is_not_harvested(self, name):
+        """The UNSATISFIABLE refusal. Round 5's regex constrained the harvested
+        name to `_FIELD_LINE_RE`'s alphabet; round 6 replaced it with "any
+        non-empty str" and the two predicates deadlocked — the oracle demanded
+        the field be moved INSIDE the fence and the fence check demanded it be
+        moved OUT, so `gen_skills.py` could not complete and NO skill could be
+        regenerated."""
+        import ast as _ast  # noqa: PLC0415
+        source = f'x = _extract_field(block, {name!r})\n'
+        assert name not in _fragments._literal_field_names(_ast.parse(source))
+
+    def test_a_consumer_in_a_SUBDIRECTORY_is_scanned(self, tmp_path):
+        """`rglob("*.py")` -> `glob("*.py")` survived the suite: no test put a
+        consumer anywhere but the top level of `scripts/`."""
+        import shutil  # noqa: PLC0415
+        kit = tmp_path / "kit"
+        shutil.copytree(KIT_ROOT, kit, symlinks=True,
+                        ignore=shutil.ignore_patterns(
+                            ".git", ".venv", "__pycache__", ".worktrees",
+                            "node_modules"))
+        nested = kit / "scripts" / "readers" / "deep"
+        nested.mkdir(parents=True)
+        (nested / "reader.py").write_text(
+            'def read(block):\n    return _extract_field(block, "Owner")\n',
+            encoding="utf-8")
+        module = _load_from(kit / "scripts" / "fragments.py", "fr_nested")
+        assert "Owner" in module.consumed_field_names(), (
+            "a consumer in a subdirectory is not scanned")
+
+    def test_the_unparseable_warning_reaches_the_operator(self, tmp_path,
+                                                          capsys):
+        """Recording the list and not printing it is a silent no-op: deleting
+        the report left the whole suite green because the sibling test reads
+        `_UNPARSEABLE_CONSUMERS` directly. The subject being incomplete has to
+        reach whoever runs `gen_skills.py`."""
+        import shutil  # noqa: PLC0415
+        import subprocess  # noqa: PLC0415
+        kit = tmp_path / "kit"
+        shutil.copytree(KIT_ROOT, kit, symlinks=True,
+                        ignore=shutil.ignore_patterns(
+                            ".git", ".venv", "__pycache__", ".worktrees",
+                            "node_modules"))
+        (kit / "scripts" / "_broken.py").write_text("def f(:\n",
+                                                    encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, str(kit / "scripts" / "gen_skills.py"),
+             "--dry-run"], capture_output=True, text=True, cwd=str(kit))
+        assert result.returncode == 0, result.stderr
+        assert "could not be parsed" in result.stderr, (
+            f"the incomplete subject was not reported: {result.stderr!r}")
+        assert "_broken.py" in result.stderr, result.stderr
