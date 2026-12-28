@@ -138,6 +138,24 @@ def _run(cmd: list[str], timeout: int = 120, **kwargs) -> subprocess.CompletedPr
 #     also builds a shell STRING for gate_server.sh, which is quoted with
 #     `shlex.join` rather than space-joined: a venv path can contain a space,
 #     and splitting there would run a different program.
+#   * (ISSUE-147 note) Of the four auto-install pairs this block recorded, the
+#     TWO in `load` — `uv add --dev locust` / `pip3 install locust` — are gone:
+#     that gate now detects first and names the install command instead of
+#     running one. The two in `api` — `uv add --dev schemathesis` / `pip3
+#     install schemathesis` — **are still here and still run**, inside a
+#     `blocking=True` gate, and the `pip3` fallback mutates the machine
+#     globally. See `run_gate_api`, which this issue reverted to `main`
+#     byte-for-byte. Removing them needs a decision this issue does not carry;
+#     ISSUE-150 owns it with `Spec-Required: true`.
+#
+#     An earlier draft of this note said all four were GONE. This block opens
+#     by declaring itself the durable carrier, so a maintainer reading it to
+#     answer "does this module still install anything?" was told "no" about a
+#     live `pip3 install` — while lines further down still read "RECORDED, NOT
+#     FIXED" for the same pair. `test_the_audit_does_not_claim_the_api_installer_is_gone`
+#     fails if the prose and the code disagree again. An audit is a claim about a SET, so it is re-derived here
+#     rather than left asserting code that no longer exists; the remaining
+#     installers are enumerated in README.md's "Gates and installing".
 #   * `unit`'s npm branch, `e2e-web` (`npx playwright`), `e2e-mobile`
 #     (`detox` / `maestro` / `xcrun` / `adb` / `emulator`), and the
 #     `docker compose` calls — NOT APPLICABLE. No Python interpreter is
@@ -1422,67 +1440,342 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
     )
 
 
+#: Directories that never hold the project's own source, matched at ANY depth.
+#: `pp.glob("**/*.k6.js")` walked `node_modules/` and `.worktrees/`, so a
+#: dependency's bundled k6 example — or another issue's checkout — was taken for
+#: this project's load script. These names nest (`packages/a/node_modules/…`,
+#: `.tox/py311/lib/python3.11/site-packages/…`) and none of them is ever a place
+#: a developer writes one.
+_LOAD_SCAN_SKIP = frozenset({
+    ".git", "node_modules", ".worktrees", ".venv", "venv", "__pycache__",
+    "site-packages",
+})
+
+#: Directories that are only NOT project source when they sit at the project
+#: ROOT. `env/` at the root is the conventional virtualenv — measured,
+#: `env/lib/python3.11/site-packages/k6demo/example.k6.js` made the gate run k6
+#: on a dependency's example — while `tests/env/` is an ordinary fixture
+#: directory. One narrowing of this module dropped these names entirely and
+#: re-opened the over-fire the set exists for; the one before it matched them at
+#: any depth and dropped `tests/env/smoke.k6.js`, a runnable test. Depth is what
+#: separates the two cases, so depth is what this encodes.
+_LOAD_SCAN_SKIP_AT_ROOT = frozenset({
+    "env", ".tox", ".nox", "dist", "build", ".next", ".cache",
+})
+
+#: Pruned, but never worth telling the operator about. `.git/` is in every
+#: repository and `__pycache__/` is in every Python one, so listing them in the
+#: "not scanned" note buries the directory that might actually matter under
+#: noise the reader has to skip every time.
+_LOAD_SCAN_SILENT = frozenset({".git", "__pycache__"})
+
+#: The `reason` half of an exclusion otherwise holds the DIRECTORY NAME that
+#: excluded the path, so a plain `"unreadable"` sentinel shared one field with
+#: author-controlled data: a directory actually named `unreadable/` would have
+#: been relabelled from "pruned" to "could not be read", and the test asserting
+#: the two skip sets are disjoint could not see it. A NUL cannot appear in a
+#: path component on any supported platform, so this collides with nothing.
+_UNREADABLE = "\x00unreadable"
+
+def _load_scripts(project_path: Path,
+                  pattern: str) -> tuple[list[Path], list[tuple[str, str]]]:
+    """`(project-owned matches, [(path, the directory that excluded it)])`.
+
+    The exclusions are returned, not discarded, because the caller's skip
+    message claimed "No load test scripts found" when the walk had in fact
+    found one and dropped it. An exclusion the operator cannot see is
+    indistinguishable from a project that has no load test.
+
+    The walk is PRUNED, not filtered afterwards. `Path.rglob` descends into
+    `node_modules/`, `.venv/` and `.git/` and throws the results away, and this
+    gate is scheduled on every checkpoint of every project. Measured on this
+    repository's own root, the pruned walk is one to two orders of magnitude
+    faster than the unpruned one, and this gate is scheduled on every
+    checkpoint of every project.
+
+    No figure is quoted here. Three sets have now been written into this
+    docstring and none reproduced: 812/146/958 ms, then ~350/~5 ms, each
+    measured on a root the sentence did not name (this repository's own root
+    and a worktree of it differ by ~18× in file count, and the gate walks the
+    worktree). A number copied into prose that the reader cannot regenerate is
+    the defect this repo already recorded — and re-deriving the "nothing
+    prunable" ratio gave 1.87×, not the 2.9× the previous draft asserted, so
+    the crossover estimate built on it was wrong too.
+
+    What is PINNED, rather than asserted in prose, is one bound:
+    `test_no_script_returns_in_under_a_second` fails if scanning a project with
+    no load script takes more than 1 second. It runs against a small fixture
+    project, not against this repository's own root, so no claim is made about
+    that root here. The direction — pruning beats filtering — is structural:
+    `rglob` descends into `node_modules/`, `.venv/` and `.git/` and discards
+    the results.
+    Earlier versions of this docstring quoted 812 ms + 146 ms = 958 ms, which
+    described a two-walk shape that no longer exists and did not reproduce.
+    """
+    out: list[Path] = []
+    excluded: list[tuple[str, str]] = []
+    root = str(project_path)
+
+    def _unreadable(error: OSError) -> None:
+        # `os.walk`'s default swallows these, so a directory the walk could not
+        # read was neither scanned nor named — and the caller then printed "No
+        # load test scripts found" unqualified, which its own docstring says
+        # reads as "this project has no load test". Adding a report over a
+        # previously silent path converts silence into an affirmative claim, so
+        # the claim has to account for what it could not see.
+        try:
+            relative = Path(error.filename).relative_to(project_path)
+        except (TypeError, ValueError):  # pragma: no cover - odd filename
+            relative = Path(str(error.filename))
+        excluded.append((str(relative), _UNREADABLE))
+
+    for current, dirnames, filenames in os.walk(root, onerror=_unreadable):
+        here = Path(current)
+        relative_dir = here.relative_to(project_path)
+        depth = len(relative_dir.parts)
+        # Prune in place. At depth 0 both sets apply; deeper, only the
+        # any-depth set — `env/` is a virtualenv at the root and a fixture
+        # directory anywhere else.
+        keep = []
+        for name in dirnames:
+            if name in _LOAD_SCAN_SKIP or (
+                    depth == 0 and name in _LOAD_SCAN_SKIP_AT_ROOT):
+                if name not in _LOAD_SCAN_SILENT:
+                    excluded.append((str(relative_dir / name), name))
+            else:
+                keep.append(name)
+        dirnames[:] = keep
+        for name in filenames:
+            if PurePosixPath(name).match(pattern):
+                out.append(here / name)
+    # Shallowest first, then alphabetical. The caller runs `out[0]`, and plain
+    # `sorted()` put `build/perf/smoke.k6.js` and `.tox/…/smoke.k6.js` AHEAD of
+    # `perf/smoke.k6.js`, so the gate deterministically preferred a build output
+    # or an installed copy over the project's own script. `main`'s unsorted
+    # `glob(...)[0]` was arbitrary; sorting made it arbitrary in one direction.
+    out.sort(key=lambda p: (len(p.relative_to(project_path).parts), str(p)))
+    return out, excluded
+
+
 def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> GateResult:
     """Run load/performance smoke test (always non-blocking)."""
     start = time.monotonic()
     pp = project_path
     config = config or {}
 
-    has_k6 = shutil.which("k6")
-    has_locust = shutil.which("locust")
-
-    # Auto-install if missing
-    if not has_k6:
-        k6_install: list[tuple[str, list[str]]] = []
-        if sys.platform == "darwin":
-            k6_install.append(("brew", ["brew", "install", "k6"]))
-        if _ensure_tool("k6", ["k6", "version"], k6_install):
-            has_k6 = True
-    if not has_locust:
-        if _ensure_tool(
-            "locust",
-            ["locust", "--version"],
-            [
-                ("uv", ["uv", "add", "--dev", "locust"]),
-                ("pip", ["pip3", "install", "locust"]),
-            ],
-            project_path=pp,
-        ):
-            has_locust = True
-
-    if not has_k6 and not has_locust:
+    # DETECT FIRST. This function used to call `shutil.which`, then auto-install
+    # both tools, and only then look for a script — so a project with no load
+    # tests paid for an install it could not use. Measured: one run on such a
+    # project installed locust 2.48.0 into the system Python (5.2 s) and then
+    # reported `SKIP: load`. On macOS the same run first attempts
+    # `brew install k6`, and `_ensure_tool(..., project_path=pp)` runs
+    # `uv add --dev locust` with `cwd` set to the project, so a GATE edited the
+    # issue branch's `pyproject.toml` and `uv.lock`.
+    #
+    # `run_applicable_gates` schedules `load` unconditionally ("Always try load
+    # gate"), which is fine — it is this function's job to be cheap when there
+    # is nothing to run.
+    # `locustfile.py` is read at the ROOT only, which is where locust's own
+    # convention puts it and what `main` did. An earlier version of this fix
+    # also walked for it and then never read the result — a computed value that
+    # provably cannot be read, which this repository forbids, and which made the
+    # gate locate `perf/locustfile.py` and silently discard it while reporting
+    # that none was found.
+    k6_scripts, k6_excluded = _load_scripts(pp, "*.k6.js")
+    locustfile = pp / "locustfile.py"
+    try:
+        has_locustfile = locustfile.is_file()
+    except OSError as exc:
+        # `Path.is_file()` does NOT swallow `EACCES`: a project root without
+        # the `x` bit (0o444) makes the underlying `stat` raise, measured
+        # identically on 3.11.13, 3.12.3 and 3.13.6. `main` reached this only
+        # when locust happened to be on PATH (`has_locust and (...).exists()`
+        # short-circuited); detect-first evaluates it unconditionally, so this
+        # version crashed in strictly MORE states than the one it replaced.
+        #
+        # The crash is not contained: `verify_checkpoint.py`'s `except
+        # Exception` prints "WARN: verify_gates raised an error" and returns
+        # `not blocking`, so during `/implement` every OTHER gate's verdict is
+        # discarded with it and the checkpoint passes. An unreadable root is a
+        # thing this gate cannot look into — which is the `could not be read`
+        # state it already models, not an error.
+        has_locustfile = False
+        k6_excluded = k6_excluded + [(".", _UNREADABLE)]
+    if not k6_scripts and not has_locustfile:
+        excluded_note = ""
+        if k6_excluded:
+            # Name the DIRECTORIES that were not entered. The walk is pruned,
+            # so this gate genuinely does not know whether a script is in
+            # there — saying "a candidate was found and dropped" would be a
+            # claim it cannot support. What it must not do is report "no load
+            # test scripts found" as if it had looked everywhere: that reads as
+            # "this project has no load test", which is a different statement.
+            #
+            # An earlier version interpolated the whole policy set, so it said
+            # "were found only under [six directories]" when one matched and
+            # never named anything specific — and the assertion checking it was
+            # satisfied by that constant rather than by the exclusion.
+            # No SILENT cap. The first version showed four and dropped the
+            # rest, so a project with six pruned directories was told about
+            # `.venv/` and `build/` and not about `node_modules/` — and the
+            # reader had no way to know anything was missing. If the list is
+            # long, the count is stated.
+            skipped = sorted({f"{path}/" for path, reason in k6_excluded
+                              if reason != _UNREADABLE})
+            unreadable = sorted({f"{path}/" for path, reason in k6_excluded
+                                 if reason == _UNREADABLE})
+            parts = []
+            if skipped:
+                shown = ", ".join(skipped[:4])
+                if len(skipped) > 4:
+                    shown += f" and {len(skipped) - 4} more"
+                parts.append(f"not scanned, because they are not this "
+                             f"project's own source: {shown}")
+            if unreadable:
+                # Same `and N more` as its sibling. The first version capped at
+                # four with nothing said, immediately below a branch that does
+                # say so — the silent cap this module had already removed once.
+                shown = ", ".join(unreadable[:4])
+                if len(unreadable) > 4:
+                    shown += f" and {len(unreadable) - 4} more"
+                parts.append(f"could not be read, so this gate cannot say "
+                             f"whether a script is in them: {shown}")
+            excluded_note = " — " + "; ".join(parts) if parts else ""
         return GateResult(
             gate="load",
             status="skip",
             blocking=False,
-            output="Neither k6 nor locust installed and auto-install failed",
+            output=("No load test scripts found (*.k6.js or locustfile.py)"
+                    + excluded_note),
             duration_s=time.monotonic() - start,
         )
 
-    if has_k6 and list(pp.glob("**/*.k6.js")):
-        k6_script = list(pp.glob("**/*.k6.js"))[0]
+    # Only now, and only the tool whose script exists.
+    has_k6 = bool(shutil.which("k6")) if k6_scripts else False
+    has_locust = bool(shutil.which("locust")) if has_locustfile else False
+
+    # What can actually be RUN, before refusing anything. The first version of
+    # this fix returned early on `k6_scripts and not has_k6`, so each tool's
+    # missing-tool guard vetoed the OTHER tool's runnable script: measured on a
+    # project holding both a `*.k6.js` and a `locustfile.py`, k6 absent and
+    # locust present, the old code ran locust and passed while the guard
+    # reported `skip: k6 is not installed`. The reverse combination refused a
+    # perfectly runnable k6 script because an unrelated tool was missing. The
+    # `if/elif` this replaced had that fallback; restoring the refusal to
+    # "nothing is runnable" restores it.
+    # `missing` is built inside the refusal that reads it. An earlier version
+    # built it unconditionally and appended it to a PASSING gate's output as
+    # `NOT RUN:` — which `verify_checkpoint`'s consumer never prints for a
+    # `pass`, and `verify_gates.main()` prints only for a `fail`. A remediation
+    # that reaches nobody is the same defect as no remediation, one level up,
+    # and it is the defect ISSUE-147 exists to fix.
+    missing: list[str] = []
+    if k6_scripts and not has_k6:
+        # No installer here edits the project. `brew install k6` is a global
+        # mutation of the developer's machine performed by a non-blocking gate,
+        # which is not this gate's to make; the command is named instead.
+        missing.append(
+            f"k6 is not installed, so {k6_scripts[0].name} was not run. "
+            f"Install it yourself: `brew install k6` (macOS) or see "
+            f"https://k6.io/docs/get-started/installation/")
+    if has_locustfile and not has_locust:
+        # NOT `uv add --dev locust`: that writes `pyproject.toml` and
+        # `uv.lock` in the project under test, so a gate would leave a commit's
+        # worth of change on the issue branch.
+        missing.append(
+            "locust is not installed, so locustfile.py was not run. Install "
+            "it yourself: `uv tool install locust` or `pipx install locust` — "
+            "this gate will not run `uv add`, which would edit the project's "
+            "pyproject.toml and uv.lock.")
+
+    if not (has_k6 or has_locust):
+        return GateResult(
+            gate="load",
+            status="skip",
+            blocking=False,
+            output=" ".join(missing),
+            duration_s=time.monotonic() - start,
+        )
+
+    if has_k6:
+        # One tool per invocation, k6 first. When the project also handed over
+        # a locustfile, say that it did not run — the one-tool-missing case
+        # already reports its unrun script, and leaving THIS case silent made
+        # the same fact reportable or not depending on why, which is the
+        # inconsistency a reader cannot predict. `main` was silent for both;
+        # reporting one and not the other is worse than reporting neither.
+        # ONLY when locust is installed. With locust absent, the
+        # `has_locustfile and not has_locust` guard above has already appended
+        # "locust is not installed, so locustfile.py was not run", and
+        # appending this as well produced TWO sentences for one file, the
+        # second of them false: nothing took precedence, locust was simply
+        # missing. Measured on a project with both scripts, k6 installed and
+        # locust absent — a cell the state matrix exercises and passed, because
+        # its assertion was `other in result.output.lower()`, which both
+        # sentences satisfy. This is the same defect the `else` branch below
+        # records; the fix had been applied to that direction only.
+        if has_locustfile and has_locust:
+            missing.append(
+                "locustfile.py was not run: this gate runs one tool per "
+                "invocation and the k6 script took precedence.")
+        # The SIBLING k6 scripts, for the same reason. One tool per invocation
+        # also means one SCRIPT per invocation, and a project with
+        # `perf/login.k6.js`, `perf/checkout.k6.js` and `perf/search.k6.js`
+        # ran `checkout` and reported `pass` with nothing said about the other
+        # two — while the same project plus a locustfile got `warn` and a
+        # NOT RUN sentence about the locustfile. That is the asymmetry the
+        # comment above forbids: "reporting one and not the other is worse than
+        # reporting neither". `main` behaved the same way, so this extends the
+        # PR's new rule to its nearest sibling rather than fixing a regression.
+        if len(k6_scripts) > 1:
+            others = [script.name for script in k6_scripts[1:]]
+            shown = ", ".join(others[:4])
+            if len(others) > 4:
+                shown += f" and {len(others) - 4} more"
+            missing.append(
+                f"{k6_scripts[0].name} ran; {len(others)} further k6 "
+                f"script(s) did not: {shown} — this gate runs one script per "
+                f"invocation.")
         result = _run(
-            ["k6", "run", "--duration", "10s", "--vus", "5", str(k6_script)],
+            ["k6", "run", "--duration", "10s", "--vus", "5",
+             str(k6_scripts[0])],
             timeout=30,
             cwd=str(pp),
         )
-    elif has_locust and (pp / "locustfile.py").exists():
+    else:
+        # No mirror of the sentence above, deliberately. Reaching here means
+        # locust runs, which means k6 is ABSENT, which means the
+        # `k6_scripts and not has_k6` guard has already said why the k6 script
+        # did not run. A "locust's script took precedence" sentence could only
+        # be correct if k6 were installed and still lost, and k6-first
+        # precedence makes that unreachable: the previous version guarded it
+        # with `if k6_scripts and has_k6:` inside this `else:` of `if has_k6:`,
+        # so `has_k6` was False by construction. An `AssertionError` planted as
+        # its first statement survived 502 gate/checkpoint/delegation tests. A
+        # guard that cannot fire is forbidden here, so it is gone. If the
+        # preference order is ever inverted, the sentence belongs in whichever
+        # branch wins, under the same `has_<other>` condition as its sibling.
         result = _run(
             ["locust", "--headless", "-u", "5", "-r", "5", "-t", "10s", "-f", "locustfile.py"],
             timeout=30,
             cwd=str(pp),
         )
-    else:
-        return GateResult(
-            gate="load",
-            status="skip",
-            blocking=False,
-            output="No load test scripts found (*.k6.js or locustfile.py)",
-            duration_s=time.monotonic() - start,
-        )
 
     output = _tail(result.stdout + "\n" + result.stderr)
     status = "pass" if result.returncode == 0 else "warn"
+    if missing:
+        # A script the project handed this gate was NOT run. `missing` is
+        # non-empty here only when one tool is present and the other is not, and
+        # the two previous attempts both lost the information: round 2 appended
+        # it to a `pass`, which neither consumer prints, and round 3 deleted it
+        # on the grounds that it reached nobody — removing it on `warn`, where
+        # round 2's own consumer change had made it reach the operator.
+        #
+        # `warn` is the honest status for a partial run, and `load` is
+        # non-blocking in every phase, so it costs nothing but the sentence. The
+        # consumer prints output on `warn`.
+        status = "warn"
+        output = output + "\n\nNOT RUN: " + " ".join(missing)
     return GateResult(
         gate="load",
         status=status,

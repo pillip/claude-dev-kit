@@ -2542,12 +2542,21 @@ def _run_verify_gates(project_path: str, blocking: bool = False) -> bool:
         provenance = getattr(r, "interpreter", "")
         if provenance:
             print(f"        interpreter: {provenance}")
-        if r.status == "fail":
-            if r.blocking:
-                has_blocking_failure = True
-            # Show last few lines of output for failures
+        if r.status == "fail" and r.blocking:
+            has_blocking_failure = True
+        # Print the output on every status that CARRIES one, not just `fail`.
+        # ISSUE-147 made the load and api gates skip with the install command
+        # in the message — `brew install k6`, `uv tool install locust`,
+        # (the api gate still installs; ISSUE-150) — and this loop printed `GATE SKIP:
+        # load (0.0s)` while the GateResult held 367 characters of remediation
+        # the operator never saw. That is the same mistake the comment above
+        # records about `verify_gates.main()`: this is the consumer the kit
+        # actually has, so a message that only exists in the dataclass reaches
+        # nobody. A `pass` still prints nothing, because its output is the
+        # tool's own stdout and a passing gate has nothing to act on.
+        if r.status in ("fail", "skip", "warn"):
             lines = r.output.strip().splitlines()
-            for line in lines[-3:]:
+            for line in lines[-6:]:
                 print(f"        {line}")
 
     if has_blocking_failure:

@@ -116,6 +116,7 @@
 - [ ] ISSUE-145: `References:` has five consumers and no producer: `agents/planner.md`'s output format omits it _(track: platform, P1, 1d — measured 2026-12-27: the template's detail block has Spec-Required, Spec and References; `agents/planner.md` omits all three, and neither `skills/kickoff/SKILL.md` nor `skills/issue/SKILL.md` mentions References at all. So every UI issue from `/kickoff` ships without design references and ISSUE-133's delivery path is unused unless a person edits `issues.md` by hand; depends on ISSUE-133)_
 - [ ] ISSUE-146: `tests-written` rejects the Maestro flow its own failure message recommends, so the cheapest way past a blocking gate is a hollow `.test.ts` _(track: platform, P1, 1d — measured 2026-12-27 on an Expo project: `e2e/chat.yaml` with an `assertVisible` FAILS, `e2e/chat.test.ts` containing only `expect(true).toBe(true)` PASSES. The checkpoint picks test files by name (`_TEST_NAME_RE`, no yaml) while `verify_gates.py`'s `_detect_mobile_framework` reads `e2e/*.yaml` as Maestro — the two disagree about what a mobile e2e test is, and no shared helper exists; depends on none)_
 - [ ] ISSUE-147: `run_gate_load` installs k6 and locust BEFORE checking whether the project has any load script, and the locust path runs `uv add --dev locust` inside the project _(track: platform, P1, 0.5d — measured 2026-12-27: one `verify_gates.py` run on a project with no load scripts installed locust 2.48.0 into the system Python (5.2s) and then reported `SKIP: load`. Read in the code: `brew install k6` first on macOS, and `_ensure_tool(..., project_path=pp)` runs `uv add --dev locust` with `cwd` set to the project, so a gate edits the issue branch's `pyproject.toml` and `uv.lock`; depends on none)_
+- [ ] ISSUE-150: `run_gate_api`'s `has_api_tests` cannot tell "no api tests" from "could not collect them", and both repairs attempted inside ISSUE-147 shipped a Critical _(track: platform, P1, 1d — measured 2026-12-27: real pytest ends a collection error with `no tests collected, 1 error`, so neither the exit code nor the stdout text separates the two cases alone. Attempt 1 skipped whenever schemathesis was absent, turning a blocking FAIL into exit 0 for a project with failing api tests; attempt 2 keyed on exit 5 plus that text, and the canonical collection failure (exit 2 + the same text) landed in "absent" again; failing closed on "unknown" then turned a JS project with an OpenAPI spec into a blocking FAIL on any machine whose ambient `python3` lacks pytest. Needs a decision about what this gate does when it cannot establish its own subject; depends on none)_
 - [ ] ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky — it pins cleanup the signal path cannot guarantee _(track: platform, P2, 0.5d — observed 2026-12-27 while verifying ISSUE-132: FAILED once in a full-suite run (`Left contains one more item: 'wti.lCcKue'`), then passed 5/5 in isolation, 3/3 in-class, 2/2 in-file and on a second full-suite run. Its last assertion requires the temp directory to be gone after SIGTERM, but ISSUE-130 deliberately traps EXIT only — whether bash finishes the trap's `rm -rf` before dying depends on where the signal lands, so the assertion is timing-dependent by construction. The test's SUBJECT (SIGTERM is not swallowed) is pinned by the `-signal.SIGTERM` assertion above it and is not at risk; depends on none)_
 - [ ] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-006's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-006's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (17 violations when this was filed; the script prints the current count, which is why the number is not relied on elsewhere). Decide which of the remaining checks enforce, and what happens to them. Note that a caller reading the exit code ALREADY exists — `.github/workflows/ci.yml` runs the script with no `|| true` — so this issue does not need to add one; depends on none)_
 
@@ -10364,9 +10365,9 @@ of grepping after each merge.
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: doing
+- Status: backlog
 - Owner:
-- Branch: issue/ISSUE-144-hyphen-section-refs
+- Branch:
 - GH-Issue:
 - PR:
 - Depends-On: none
@@ -10639,9 +10640,9 @@ name-matching test file, including an empty one.
 - References: none
 - Priority: P1
 - Estimate: 0.5d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-147-load-gate-detect-first
 - GH-Issue:
 - PR:
 - Depends-On: none
@@ -10885,5 +10886,205 @@ matters.
 - ISSUE-132's `validate_errors()` is the seam. It takes the same issues list and
   returns only errors, so a check moves between classes by moving between the
   two functions rather than by growing a flag.
+
+---
+
+### ISSUE-150: Decide what the api gate does when it cannot establish its subject
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; split out of ISSUE-147 after two failed repairs)
+- References: none
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+`run_gate_api` distinguishes "this project has no `pytest -m api` tests" from
+"this gate could not find out", and neither answer blocks a project with no api
+work nor hides a project with failing api tests.
+
+#### Measured 2026-12-27
+
+`scripts/verify_gates.py`:
+
+```python
+has_api_tests = (
+    not interp.refusal
+    and collect.returncode == 0
+    and "no tests" not in collect.stdout.lower()
+)
+```
+
+Real `python3 -m pytest --collect-only -q -m api`, identical on pytest 8.4.2
+and 9.0.3:
+
+| input | exit | `"no tests" in stdout` |
+|---|---|---|
+| no api tests | 5 | yes |
+| api tests present | 0 | no |
+| api module import error | **2** | **yes** |
+| api module syntax error | **2** | **yes** |
+| `--strict-markers`, `api` unregistered | **2** | **yes** |
+| unrelated module import error | 2 | no |
+| conftest import error | 4 | no |
+
+pytest ends a collection error with `no tests collected, 1 error in 0.07s`, so
+**the canonical collection failure is textually identical to "there are none"**
+and differs from it only by exit code — which the unrelated-error rows show is
+not sufficient either.
+
+Two repairs were attempted inside ISSUE-147 and each shipped a Critical:
+
+1. Skip whenever `has_openapi and not which("schemathesis")`. A project with a
+   spec AND failing `pytest -m api` tests went from `FAIL: api [blocking]`
+   (exit 1) to `SKIP: api` (exit 0) — `main()`'s `has_blocking_failure` counts
+   only `status == "fail"`, so a broken API contract became invisible to
+   `/ship`.
+2. Three states off the exit code, skipping only on "absent". The text probe
+   had to run first (pytest reports `no tests collected` on a zero exit too),
+   so exit 2 + that text landed in "absent" again — the same exit-0 skip. And
+   failing closed on "unknown" turned a JS project with an OpenAPI spec into a
+   **blocking FAIL** on any machine whose ambient `python3` lacks pytest:
+   `resolve_interpreter` returns `python3` with no refusal, `python3 -m pytest`
+   exits 1 with empty stdout, and schemathesis — which could have produced a
+   real verdict — is never reached.
+
+ISSUE-147 therefore left `run_gate_api` **byte-identical to `main`, installer
+included**, and this issue carries both the predicate and the installer
+removal — the two cannot be separated. A fifth review round showed why: with
+the installer gone, the fall-through runs `pytest -m api` unconditionally
+whenever a spec exists, so a project with a spec and no api suite becomes a
+blocking FAIL; and skipping instead — on any predicate available without this
+decision — swallows an uncollectable suite and exits 0. `tests/test_verify_gates.py::
+TestTheApiGateDoesNotEditTheProjectEither::
+test_run_gate_api_is_BYTE_IDENTICAL_to_main` pins that revert — it compares the
+whole `ast.dump` of the function against `origin/main` — so a third attempt
+cannot land here by accident. (An earlier draft of this issue cited
+`test_the_collect_predicate_is_UNCHANGED_from_main`, which the round-5 commit
+replaced: the issue that owns this decision was asserting a guarantee from a
+pin that no longer existed.)
+
+#### Scope (In/Out)
+
+- In: a SPEC deciding what the gate reports when it cannot establish whether
+  api tests exist, with at least two options measured against the table above —
+  candidates include parsing `--collect-only`'s error count, running
+  `--collect-only` without `-m api` first to separate "the suite is broken" from
+  "the marker matches nothing", consulting `resolve_interpreter`'s own
+  "pytest not importable" answer before treating exit 1 as unknown, and
+  reporting `warn` rather than `fail` or `skip`; then the implementation and a
+  test matrix driven by REAL pytest exit codes, not hand-written stdout — both
+  attempts' tests supplied their own collector output and were hollow against
+  the oracle.
+- In, additionally: removing `uv add --dev schemathesis`. It was left in
+  ISSUE-147 because it cannot be removed without this decision.
+- Out: anything in `run_gate_load`.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes with at least two options and a measurable trade-off per option.
+- [ ] Given a project with an OpenAPI spec and a FAILING `pytest -m api` suite, when the gate runs, then it reports `fail` with `blocking=True` and `main()` exits 1 — for every collectable and uncollectable variant in the table above.
+- [ ] Given a JS project with an OpenAPI spec and no Python at all, when the gate runs on a machine whose `python3` lacks pytest, then it does NOT report a blocking failure.
+- [ ] Given a project with no spec and no api tests, when the gate runs, then it skips, and the message does not claim more than was established.
+- [ ] Given the test matrix, when it runs, then each row's collector output comes from a real `pytest --collect-only` invocation rather than a literal.
+
+#### Implementation Notes
+
+Build the exit-code oracle FIRST and commit it as a test, before choosing an
+option: both previous attempts chose a rule and then wrote fixtures that agreed
+with it.
+
+#### Tests
+- [ ] A real-pytest exit-code oracle covering: no api tests, api tests present, api-module import error, syntax error, unregistered marker, unrelated import error, conftest error, broken ini.
+
+#### Rollback
+
+`git revert`. The predicate returns to `main`'s form, which is where
+ISSUE-147 left it.
+
+---
+
+### ISSUE-153: Below-bar findings from the final review round of PR #186 (ISSUE-147)
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; filed from the final review round of PR #186)
+- References: none
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-147
+
+#### Goal
+
+The final review of PR #186 ran against a stated bar — a finding counts only if
+it licenses a false pass or blocks legitimate work. Three crossed it and were
+fixed in PR #186. Eight did not and are recorded here rather than fixed.
+
+#### Scope (In/Out)
+
+- In, each measured by the review:
+  - **A symlinked load-script directory produces the unqualified sentence the
+    code's own docstring calls false.** `perf -> ../shared/perf` holding
+    `smoke.k6.js` with k6 installed gives `status=skip` and "No load test
+    scripts found", with no exclusion note — nothing was pruned, so neither
+    reported category covers it. `main` behaved identically.
+  - **ESC/ANSI and newline bytes from directory names reach the terminal
+    raw.** A directory named with an ESC sequence, or containing a newline,
+    is interpolated into `GateResult.output`, which the checkpoint now prints
+    on `skip` and `warn`. Verdict forgery of the `  GATE …` form is blocked by
+    the 8-space prefix; `_CONTROL_CHARS_RE` covers only the delegated path.
+  - **Over-fire residual in the skip sets.** A dependency's bundled `*.k6.js`
+    under `vendor/`, `third_party/`, `Pods/`, `target/debug/`, `.expo/`,
+    `.pnpm-store/`, `bower_components/`, `.gradle/caches/`, `coverage/` or
+    `.pytest_cache/` is RUN. Narrower than `main`, which also walked
+    `node_modules/`.
+  - **`_LOAD_SCAN_SILENT` is unpinned** while its two siblings are pinned
+    "exactly", so a name added to it that is also in a skip set silently
+    suppresses that directory's report, and one in neither is dead.
+  - **Prose**: `_load_scripts`'s docstring says "one to two orders of magnitude
+    faster" four lines above "No figure is quoted here", and re-quotes the
+    figures it retracts; the same pair is in README; a clause is duplicated in
+    one sentence; a test docstring still asserts the retracted `~350/~5 ms`.
+  - **A decorative variable in a cap test** is computed and only interpolated
+    into the failure message.
+- Out: anything that changes what the gate DECIDES.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a symlinked directory holding the only load script, when the gate skips, then the output says the directory was not followed.
+- [ ] Given a directory name containing an ESC byte, when the gate's output is printed, then the control characters are neutralised.
+- [ ] Given a `*.k6.js` under `vendor/`, when the gate runs, then it is excluded or the inclusion is stated.
+- [ ] Given a name added to `_LOAD_SCAN_SILENT` that is in neither skip set, when the suite runs, then it fails.
+
+#### Implementation Notes
+
+Every item was measured; none needs re-discovery. The control-character item is
+the only one with a security reading, and the forgery direction is already
+blocked — it is a terminal-hygiene fix.
+
+#### Tests
+- [ ] One test per bullet, each failing before its fix.
+
+#### Rollback
+
+`git revert`.
 
 ---

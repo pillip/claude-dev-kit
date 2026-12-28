@@ -547,22 +547,28 @@ def _fixture_results() -> list:
     return [
         vg.GateResult(gate="unit", status="pass", blocking=True,
                       output="ok", duration_s=1.23),
+        # Non-empty, deliberately: ISSUE-147 made the consumer print output
+        # on skip and warn as well as fail, and with `output=""` on both of
+        # those this byte-identical pin stayed green through a change to the
+        # exact loop it pins.
         vg.GateResult(gate="integration", status="skip", blocking=False,
-                      output="", duration_s=0.0),
+                      output="no subject", duration_s=0.0),
         vg.GateResult(gate="e2e-web", status="fail", blocking=True,
                       output="line1\nline2", duration_s=0.0),
         vg.GateResult(gate="load", status="warn", blocking=False,
-                      output="", duration_s=2.0),
+                      output="k6 exited 1", duration_s=2.0),
     ]
 
 
 EXPECTED_LEGACY_STDOUT = (
     "  GATE PASS: unit [blocking] (1.2s)\n"
     "  GATE SKIP: integration (0.0s)\n"
+    "        no subject\n"
     "  GATE FAIL: e2e-web [blocking] (0.0s)\n"
     "        line1\n"
     "        line2\n"
     "  GATE WARN: load (2.0s)\n"
+    "        k6 exited 1\n"
     "WARN: gate failures detected (non-blocking during implement phase)\n"
 )
 
