@@ -851,6 +851,18 @@ def consumed_field_names() -> set[str]:
         if not base.is_dir():
             continue
         for path in sorted(base.rglob("*.py")):
+            if not path.is_file():
+                # RESTORED. The previous commit deleted these two lines without
+                # saying so, and a non-regular `*.py` then hung the whole skill
+                # build: `mkfifo scripts/zz_pipe.py` made
+                # `gen_skills.py --dry-run` block in `open()` forever — no
+                # message, no exit code — and `mkdir scripts/dirlike.py`
+                # printed `[Errno 21] Is a directory` five times, once per
+                # `{{ISSUE_FIELDS}}` call site. `Path.is_file()` is False for a
+                # FIFO and for a directory, so both are covered. This is the
+                # same class that was being fixed in `scripts/mobile_e2e.py` in
+                # the same session.
+                continue
             try:
                 # `utf-8-sig`, not `utf-8`. CPython's loader strips a BOM and
                 # `ast.parse(read_text(encoding="utf-8"))` does not, so a
@@ -892,7 +904,15 @@ def consumed_field_names() -> set[str]:
 #: complete — so NO skill can be regenerated at all. Reproduced for
 #: `Design_Ref`, `Design Ref`, `2FA` and `spec.path`. A string that cannot be a
 #: field line is not a schema field, so it is not harvested.
-_FIELD_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*$")
+#: `fullmatch`, not `$`. Python's `$` matches before a trailing newline, so
+#: `_extract_field(b, "Owner\n")` was harvested as `Owner\n` and produced the
+#: refusal "the fence does not list ['Owner\n'] … Move it back inside the
+#: fence" — which NO template edit can satisfy, because `_field_names` reads
+#: the fence line by line and a name can never contain a newline. The commit
+#: that added this pattern claimed it was "the SAME predicate, so the two sides
+#: cannot deadlock"; `$` made that false, and the deadlock class it was written
+#: to close was still reachable.
+_FIELD_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
 
 #: Consumers the last `consumed_field_names()` call could not parse. Module
 #: state rather than a return value because the function has one job and four
@@ -921,7 +941,7 @@ def _literal_field_names(tree: ast.AST) -> set[str]:
         for candidate in node.args[1:2]:
             if (isinstance(candidate, ast.Constant)
                     and isinstance(candidate.value, str)
-                    and _FIELD_NAME_RE.match(candidate.value)):
+                    and _FIELD_NAME_RE.fullmatch(candidate.value)):
                 out.add(candidate.value)
     return out
 

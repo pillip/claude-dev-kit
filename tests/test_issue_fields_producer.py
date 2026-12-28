@@ -1165,3 +1165,50 @@ class TestTheCodeDerivedOracle:
         assert "could not be parsed" in result.stderr, (
             f"the incomplete subject was not reported: {result.stderr!r}")
         assert "_broken.py" in result.stderr, result.stderr
+
+    @pytest.mark.parametrize("kind", ["fifo", "directory"])
+    def test_a_non_regular_py_file_does_not_hang_the_build(self, kind,
+                                                           tmp_path):
+        """`if not path.is_file(): continue` was deleted without being
+        mentioned, and a non-regular `*.py` then hung the whole skill build:
+        `mkfifo scripts/zz_pipe.py` made `gen_skills.py --dry-run` block in
+        `open()` forever with no message and no exit code, and a directory
+        named `*.py` printed `[Errno 21] Is a directory` five times, once per
+        `{{ISSUE_FIELDS}}` call site."""
+        import os as _os  # noqa: PLC0415
+        import shutil  # noqa: PLC0415
+        import subprocess  # noqa: PLC0415
+        kit = tmp_path / "kit"
+        shutil.copytree(KIT_ROOT, kit, symlinks=True,
+                        ignore=shutil.ignore_patterns(
+                            ".git", ".venv", "__pycache__", ".worktrees",
+                            "node_modules"))
+        target = kit / "scripts" / "zz_nonregular.py"
+        if kind == "fifo":
+            _os.mkfifo(target)
+        else:
+            target.mkdir()
+
+        result = subprocess.run(
+            [sys.executable, str(kit / "scripts" / "gen_skills.py"),
+             "--dry-run"], capture_output=True, text=True, cwd=str(kit),
+            timeout=60)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert "fresh" in result.stdout, result.stdout
+        assert "Is a directory" not in result.stderr, result.stderr
+
+    def test_a_name_with_a_trailing_newline_is_not_harvested(self):
+        """Python's `$` matches BEFORE a trailing newline, so
+        `_extract_field(b, "Owner\\n")` was harvested as `Owner\\n` and produced
+        "the fence does not list ['Owner\\n'] … Move it back inside the fence"
+        — a refusal no template edit can satisfy, because `_field_names` reads
+        the fence line by line and a name can never contain a newline. The
+        commit that added the pattern claimed it was "the SAME predicate, so
+        the two sides cannot deadlock"; `$` made that false."""
+        import ast as _ast  # noqa: PLC0415
+        for name in ("Owner\n", "Owner\r\n", "Owner\n\n"):
+            harvested = _fragments._literal_field_names(
+                _ast.parse(f"x = _extract_field(block, {name!r})\n"))
+            assert harvested == set(), (name, harvested)
+        assert _fragments._literal_field_names(
+            _ast.parse('x = _extract_field(block, "Owner")\n')) == {"Owner"}
