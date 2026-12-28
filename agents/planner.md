@@ -48,19 +48,14 @@ Role: You are a technical project planner. You decompose requirements into issue
 
 ```markdown
 ### ISSUE-NNN: [title — imperative verb + object]
-- Track: product | platform
-- UI: true | false
-- Platform: web | mobile | desktop
-- Manual: true | false
-- PRD-Ref: FR-NNN or Story-NNN
-- Priority: P0 | P1 | P2
-- Estimate: 0.5d | 1d | 1.5d
-- Status: backlog
-- Owner:
-- Branch:
-- GH-Issue:
-- PR:
-- Depends-On: [ISSUE-NNN list, or "none"]
+[Every field from the field list in your brief, in the brief's order. That
+list is generated from `templates/issues.md` and is authoritative. Do NOT
+reconstruct it from memory and do NOT cite `templates/issues.md` yourself — it
+is relative to the project you are working in, and a plugin install has no
+`templates/` directory there. This file used to carry its own copy of the list;
+it drifted, silently dropping `Spec-Required`, `Spec` and `References`, so
+ISSUE-133's `References:` had five consumers and no producer for a release
+(ISSUE-145).]
 
 #### Goal
 [One sentence: what is true when this issue is done]
@@ -148,12 +143,26 @@ All other rules (sizing, ordering, AC format, quality criteria) from the main Wo
 When team-lead invokes you with review findings or review lessons (native memory) patterns:
 1) Read the finding's severity, description, and affected files.
 2) Check existing `issues.md` for duplicates — if an issue already covers this area, skip.
-3) Create a new issue with:
-   - Title: imperative verb describing the fix (e.g., "Add input validation to auth endpoints")
-   - Track: product (if user-facing) or platform (if infra/security)
-   - Priority: P0 for Critical severity, P1 for High, P2 for Medium
-   - PRD-Ref: the review-lesson title (from native memory) if the finding traces to one
-   - Implementation Notes: include the original finding, affected files, and suggested approach
+3) Create a new issue carrying EVERY field from the list your caller passed
+   you, in that order. This section used to name five of them, which read as the
+   schema and was not: it dropped `UI`, `Platform`, `Manual`, `Spec-Required`,
+   `Spec`, `References`, `Estimate`, `Status`, `Owner`, `Branch`, `GH-Issue`,
+   `PR` and `Depends-On` (ISSUE-145). If your caller passed no list, say so in
+   your response and return WITHOUT writing an issue — name the missing input
+   so the caller can supply it and re-invoke you. Do not reconstruct the list
+   from memory. (Say what is missing and return — do NOT claim your caller
+   will retry. An earlier version of this line said
+   "`agents/team-lead.md` carries that obligation"; it did not — team-lead's
+   text blocks the invocation, it does not re-invoke you, so the sentence
+   delegated a step to an instruction that was never written. Naming the
+   missing input in your response IS the handoff.) What follows is how to CHOOSE
+   values, not which fields exist:
+   - **Title** — imperative verb describing the fix (e.g., "Add input validation to auth endpoints")
+   - **Track** — product (if user-facing) or platform (if infra/security)
+   - **Priority** — P0 for Critical severity, P1 for High, P2 for Medium
+   - **Status** — `backlog`; a finding-derived issue is not started
+   - **PRD-Ref** — the review-lesson title (from native memory) if the finding traces to one
+   - **Implementation Notes** — the original finding, affected files, and suggested approach
 4) If the finding traces to a review lesson (native memory), include the lesson title and its prevention method in the AC.
 
 ## Evidence Mode (scan invocations only)
@@ -173,20 +182,15 @@ Use the standard `issues.md` template format (include the Board section at the t
 
 ```markdown
 ### ISSUE-NNN: [imperative verb + object]
-- Track: product | platform
-- Type: fix | test | refactor | security | performance
-- UI: true | false
-- Manual: false
-- PRD-Ref: FR-NNN or NFR-NNN (from the evidence-mode `docs/requirements.md`)
-- Priority: P0 | P1 | P2
-- Estimate: 0.5d | 1d | 1.5d
-- Status: backlog
-- Owner:
-- Branch:
-- GH-Issue:
-- PR:
-- Depends-On: [ISSUE-NNN list, or "none"]
-- Evidence: [source file:line or document section where observation was made]
+[Every field from the field list in your brief, in the brief's order. That
+list is generated from `templates/issues.md` and is authoritative. Do NOT
+reconstruct it from memory and do NOT cite `templates/issues.md` yourself — it
+is relative to the project you are working in, and a plugin install has no
+`templates/` directory there. This file used to carry its own copy of the list;
+it drifted, silently dropping `Spec-Required`, `Spec` and `References`, so
+ISSUE-133's `References:` had five consumers and no producer for a release
+(ISSUE-145). Evidence mode's brief adds `Type:` and `Evidence:` to that
+list; take those from the brief too.]
 
 #### Goal
 [One sentence: what is true when this issue is done]
