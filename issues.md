@@ -11013,3 +11013,78 @@ with it.
 ISSUE-147 left it.
 
 ---
+
+### ISSUE-153: Below-bar findings from the final review round of PR #186 (ISSUE-147)
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; filed from the final review round of PR #186)
+- References: none
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-147
+
+#### Goal
+
+The final review of PR #186 ran against a stated bar — a finding counts only if
+it licenses a false pass or blocks legitimate work. Three crossed it and were
+fixed in PR #186. Eight did not and are recorded here rather than fixed.
+
+#### Scope (In/Out)
+
+- In, each measured by the review:
+  - **A symlinked load-script directory produces the unqualified sentence the
+    code's own docstring calls false.** `perf -> ../shared/perf` holding
+    `smoke.k6.js` with k6 installed gives `status=skip` and "No load test
+    scripts found", with no exclusion note — nothing was pruned, so neither
+    reported category covers it. `main` behaved identically.
+  - **ESC/ANSI and newline bytes from directory names reach the terminal
+    raw.** A directory named with an ESC sequence, or containing a newline,
+    is interpolated into `GateResult.output`, which the checkpoint now prints
+    on `skip` and `warn`. Verdict forgery of the `  GATE …` form is blocked by
+    the 8-space prefix; `_CONTROL_CHARS_RE` covers only the delegated path.
+  - **Over-fire residual in the skip sets.** A dependency's bundled `*.k6.js`
+    under `vendor/`, `third_party/`, `Pods/`, `target/debug/`, `.expo/`,
+    `.pnpm-store/`, `bower_components/`, `.gradle/caches/`, `coverage/` or
+    `.pytest_cache/` is RUN. Narrower than `main`, which also walked
+    `node_modules/`.
+  - **`_LOAD_SCAN_SILENT` is unpinned** while its two siblings are pinned
+    "exactly", so a name added to it that is also in a skip set silently
+    suppresses that directory's report, and one in neither is dead.
+  - **Prose**: `_load_scripts`'s docstring says "one to two orders of magnitude
+    faster" four lines above "No figure is quoted here", and re-quotes the
+    figures it retracts; the same pair is in README; a clause is duplicated in
+    one sentence; a test docstring still asserts the retracted `~350/~5 ms`.
+  - **A decorative variable in a cap test** is computed and only interpolated
+    into the failure message.
+- Out: anything that changes what the gate DECIDES.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a symlinked directory holding the only load script, when the gate skips, then the output says the directory was not followed.
+- [ ] Given a directory name containing an ESC byte, when the gate's output is printed, then the control characters are neutralised.
+- [ ] Given a `*.k6.js` under `vendor/`, when the gate runs, then it is excluded or the inclusion is stated.
+- [ ] Given a name added to `_LOAD_SCAN_SILENT` that is in neither skip set, when the suite runs, then it fails.
+
+#### Implementation Notes
+
+Every item was measured; none needs re-discovery. The control-character item is
+the only one with a security reading, and the forgery direction is already
+blocked — it is a terminal-hygiene fix.
+
+#### Tests
+- [ ] One test per bullet, each failing before its fix.
+
+#### Rollback
+
+`git revert`.
+
+---
