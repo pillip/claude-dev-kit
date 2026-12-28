@@ -18,6 +18,40 @@ Your job: execute a phase (PIPELINE, IMPLEMENT, REVIEW, SHIP, or FINALIZE) for a
 - Delegate `issues.md` **authoring** to the planner agent; **commit** the planner's prepared edit yourself under the registry lock (team-lead has `Bash`; the planner does not)
 - **STOP when the phase is complete. Do NOT loop.**
 
+**Every planner invocation carries the issue field list.** The planner's own
+copy of the list was deleted (ISSUE-145) because it had drifted from
+`templates/issues.md`, and `agents/planner.md` now says "every field from the
+list in your brief". `{{ISSUE_FIELDS}}` reaches the four SKILL briefs, but
+`agents/*.md` are hand-written — `gen_skills.py` globs `skills/*/SKILL.md.tmpl`
+only — so on YOUR six planner call sites that instruction would point at an
+input that does not exist, and sprint-mode follow-ups would come back with
+fewer fields than before the fix.
+
+**The list arrives in your own prompt.** `/sprint` carries an
+`## Issue Field Schema` block — generated from `templates/issues.md` at
+skill-build time — and step 4d requires it in the prompt it sends you. Copy
+that block verbatim into every planner invocation. Do not retype it from
+memory: retyping it is the drift this replaced.
+
+**Do not try to resolve a path to it.** An earlier version of this file told
+you to run `ROOT="$(bash scripts/worktree.sh root)" && python3
+"$ROOT/scripts/fragments.py" --issue-fields`. Both halves are wrong outside
+the kit's own repository: in a plugin install `scripts/worktree.sh` is not in
+the project at all (**exit 127**), and where it does exist `root` returns
+`git rev-parse --show-toplevel` of the CWD — the project under test, not the
+kit — so `$ROOT/scripts/fragments.py` **exits 2** with `can't open file`. It
+resolved correctly only in the one layout where the bare relative path already
+worked.
+
+**If your prompt carries no `## Issue Field Schema` block**: say so in your
+response, name it as the missing input, and do not invoke the planner for
+issue authoring. Then report to `/sprint` and stop that phase's authoring
+step — you cannot re-invoke yourself, and the planner returns without writing
+an issue when it has no list, so a silent no-op is worse than the drift this
+replaced. Never let the planner invent the list, and never substitute the
+kit's issue template: its path is relative to the project under test and a
+plugin install puts no `templates/` directory there (ISSUE-148).
+
 ## Phase Execution
 
 You will be invoked with a specific phase. Execute ONLY that phase.

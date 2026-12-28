@@ -220,13 +220,41 @@ class TestEvidenceModeSection:
 
     def test_planner_evidence_field_in_issue_schema(self):
         """AC2: the scan-planner Evidence-field contract — issues produced in
-        evidence mode carry a `- Evidence:` line."""
-        section, _ = split_evidence_mode_section(_agent_text("planner"))
-        assert section is not None, "agents/planner.md has no Evidence Mode section"
-        assert any(
-            line.lstrip().startswith("- Evidence:")
-            for line in section.splitlines()
-        ), "planner Evidence Mode section must pin the `- Evidence:` issue field"
+        evidence mode carry a `- Evidence:` line.
+
+        Asserted against the GENERATED `skills/scan/SKILL.md`, not
+        `agents/planner.md`. ISSUE-145 removed the field list from the agent
+        because its second copy had drifted away from `templates/issues.md`
+        (dropping `Spec-Required`, `Spec`, `References` and, in this section,
+        `Platform`); the list now reaches the planner through the scan brief,
+        generated from the template. This obligation moved with it rather than
+        being dropped: dissolving an agent's copy into a skill contract has to
+        absorb the invariants the copy was carrying, and an invariant that stays
+        pointed at the emptied file passes only until someone reads it.
+
+        `Type:` and `Evidence:` are the two fields the template does NOT carry,
+        because they exist only for audit-derived issues — so they are stated in
+        the brief next to `{{ISSUE_FIELDS}}` and pinned here by name.
+        """
+        brief = (KIT_ROOT / "skills" / "scan" / "SKILL.md").read_text(
+            encoding="utf-8")
+        start = "**Step 6: planner (evidence mode) → `issues.md`**"
+        assert brief.count(start) == 1
+        window = brief.split(start, 1)[1].split("> **CHECKPOINT", 1)[0]
+        for field in ("- Evidence:", "- Type:"):
+            assert any(line.lstrip().startswith(field)
+                       for line in window.splitlines()), (
+                f"the scan Step 6 brief must pin the `{field}` issue field — "
+                f"it is evidence-mode-only and absent from templates/issues.md")
+        # A field-list LINE, not a prose mention. This file still carries the
+        # RULE ("The `- Evidence:` field is mandatory on every issue and cites
+        # the source observation") and should: that is the obligation, which no
+        # brief replaces. What must not come back is the schema line itself.
+        import re as _re
+        assert not _re.search(r"^- Evidence: ", _agent_text("planner"), _re.M), (
+            "agents/planner.md lists the `- Evidence:` field again. The brief "
+            "is the single source now; a second copy is precisely what drifted "
+            "(ISSUE-145).")
 
 
 # ---------------------------------------------------------------------------
