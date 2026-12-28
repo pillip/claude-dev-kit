@@ -10365,11 +10365,11 @@ of grepping after each merge.
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
 - Branch:
 - GH-Issue:
-- PR:
+- PR: #185 (squash eb4ad85)
 - Depends-On: none
 
 #### Goal
@@ -10461,11 +10461,11 @@ full slug.
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
 - Branch:
 - GH-Issue:
-- PR:
+- PR: #187 (squash 07d554f)
 - Depends-On: ISSUE-133
 
 #### Goal
@@ -10549,11 +10549,11 @@ repository keeps finding.
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: doing
+- Status: done
 - Owner:
 - Branch: issue/ISSUE-146-maestro-tests-written
 - GH-Issue:
-- PR:
+- PR: #188 (squash cd4475d)
 - Depends-On: none
 
 #### Goal
@@ -10640,11 +10640,11 @@ name-matching test file, including an empty one.
 - References: none
 - Priority: P1
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
 - Branch:
 - GH-Issue:
-- PR:
+- PR: #186 (squash f8f3b11)
 - Depends-On: none
 
 #### Goal
@@ -11128,5 +11128,503 @@ behaviour; the rest are reports, tests and prose.
 #### Rollback
 
 `git revert`.
+
+---
+
+### ISSUE-148: Delete `agents/issue-writer.md`'s citation of `templates/issues.md`
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; found while implementing ISSUE-145)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-145
+
+#### Goal
+
+No agent file points at a path that does not exist in the layout it runs in.
+
+#### Measured 2026-12-27
+
+`agents/issue-writer.md` cites `templates/issues.md` twice:
+
+```
+:23  3. **Write issue**: Follow the template format from `templates/issues.md` exactly:
+:93  - The issue output format must exactly match `templates/issues.md` conventions.
+```
+
+That path is relative to the project under test. The plugin cache ships
+`templates/` at the KIT root (`~/.claude/plugins/cache/claude-dev-kit/
+claude-dev-kit/<version>/templates/`), no skill references it, and nothing in
+this repository copies it into a project — verified by grepping every script and
+skill template. So in a plugin install the citation resolves to nothing and the
+agent is left with no field list.
+
+This did not surface as drift, which is why ISSUE-145's report called this file
+clean: a pointer cannot drift. It fails in the other direction — it points at
+nothing.
+
+#### Scope (In/Out)
+
+- In: deleting or rewriting the two citations, so the authoritative field list
+  is the one `/issue` step 7a already pastes into the brief via
+  `{{ISSUE_FIELDS}}` (ISSUE-145); a test asserting no `agents/*.md` cites a
+  `templates/` path; **and the seven-field semantic list at `:16-22`**, whose
+  `PRD-Ref` rule ("If no mapping is possible, set to `Ad-hoc`") now contradicts
+  the `- PRD-Ref: FR-NNN or Story-NNN` line the 7a brief hands the same agent
+  as authoritative. ISSUE-145's Decision block says that contradiction is
+  "folded into ISSUE-148"; this is where it is folded, because a deferral whose
+  carrier does not mention it is not a deferral.
+- Out: adding a `templates/` copy step to any skill; changing what the template
+  contains.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given `agents/issue-writer.md`, when the suite runs, then it carries no reference to a `templates/` path.
+- [ ] Given `agents/issue-writer.md` and the generated `skills/issue/SKILL.md`, when both are read, then no field's rule in the agent contradicts the same field's line in the 7a brief — specifically `PRD-Ref`.
+- [ ] Given every file under `agents/`, when the suite runs, then none cites a `templates/` path, and a reintroduced citation fails the suite.
+- [ ] Given `/issue` single-issue mode, when the generated `skills/issue/SKILL.md` is read, then the field list is present in the 7a brief — so removing the citation removes nothing the agent needs.
+
+#### Implementation Notes
+
+The brief already carries the list (ISSUE-145), so this is a deletion plus a
+guard. Check the other `agents/*.md` files in the same pass rather than filing a
+sibling issue: applying a rule to one caller and leaving the identical pattern
+in its siblings is a failure this repository keeps re-learning.
+
+#### Tests
+- [ ] A parametrised test over every `agents/*.md` asserting no `templates/` citation.
+
+#### Rollback
+
+`git revert`. The citations return, still resolving to nothing in a plugin
+install.
+
+---
+
+### ISSUE-150: Decide what the api gate does when it cannot establish its subject
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; split out of ISSUE-147 after two failed repairs)
+- References: none
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+`run_gate_api` distinguishes "this project has no `pytest -m api` tests" from
+"this gate could not find out", and neither answer blocks a project with no api
+work nor hides a project with failing api tests.
+
+#### Measured 2026-12-27
+
+`scripts/verify_gates.py`:
+
+```python
+has_api_tests = (
+    not interp.refusal
+    and collect.returncode == 0
+    and "no tests" not in collect.stdout.lower()
+)
+```
+
+Real `python3 -m pytest --collect-only -q -m api`, identical on pytest 8.4.2
+and 9.0.3:
+
+| input | exit | `"no tests" in stdout` |
+|---|---|---|
+| no api tests | 5 | yes |
+| api tests present | 0 | no |
+| api module import error | **2** | **yes** |
+| api module syntax error | **2** | **yes** |
+| `--strict-markers`, `api` unregistered | **2** | **yes** |
+| unrelated module import error | 2 | no |
+| conftest import error | 4 | no |
+
+pytest ends a collection error with `no tests collected, 1 error in 0.07s`, so
+**the canonical collection failure is textually identical to "there are none"**
+and differs from it only by exit code — which the unrelated-error rows show is
+not sufficient either.
+
+Two repairs were attempted inside ISSUE-147 and each shipped a Critical:
+
+1. Skip whenever `has_openapi and not which("schemathesis")`. A project with a
+   spec AND failing `pytest -m api` tests went from `FAIL: api [blocking]`
+   (exit 1) to `SKIP: api` (exit 0) — `main()`'s `has_blocking_failure` counts
+   only `status == "fail"`, so a broken API contract became invisible to
+   `/ship`.
+2. Three states off the exit code, skipping only on "absent". The text probe
+   had to run first (pytest reports `no tests collected` on a zero exit too),
+   so exit 2 + that text landed in "absent" again — the same exit-0 skip. And
+   failing closed on "unknown" turned a JS project with an OpenAPI spec into a
+   **blocking FAIL** on any machine whose ambient `python3` lacks pytest:
+   `resolve_interpreter` returns `python3` with no refusal, `python3 -m pytest`
+   exits 1 with empty stdout, and schemathesis — which could have produced a
+   real verdict — is never reached.
+
+ISSUE-147 therefore left `run_gate_api` **byte-identical to `main`, installer
+included**, and this issue carries both the predicate and the installer
+removal — the two cannot be separated. A fifth review round showed why: with
+the installer gone, the fall-through runs `pytest -m api` unconditionally
+whenever a spec exists, so a project with a spec and no api suite becomes a
+blocking FAIL; and skipping instead — on any predicate available without this
+decision — swallows an uncollectable suite and exits 0. `tests/test_verify_gates.py::
+TestTheApiGateDoesNotEditTheProjectEither::
+test_run_gate_api_is_BYTE_IDENTICAL_to_main` pins that revert — it compares the
+whole `ast.dump` of the function against `origin/main` — so a third attempt
+cannot land here by accident. (An earlier draft of this issue cited
+`test_the_collect_predicate_is_UNCHANGED_from_main`, which the round-5 commit
+replaced: the issue that owns this decision was asserting a guarantee from a
+pin that no longer existed.)
+
+#### Scope (In/Out)
+
+- In: a SPEC deciding what the gate reports when it cannot establish whether
+  api tests exist, with at least two options measured against the table above —
+  candidates include parsing `--collect-only`'s error count, running
+  `--collect-only` without `-m api` first to separate "the suite is broken" from
+  "the marker matches nothing", consulting `resolve_interpreter`'s own
+  "pytest not importable" answer before treating exit 1 as unknown, and
+  reporting `warn` rather than `fail` or `skip`; then the implementation and a
+  test matrix driven by REAL pytest exit codes, not hand-written stdout — both
+  attempts' tests supplied their own collector output and were hollow against
+  the oracle.
+- In, additionally: removing `uv add --dev schemathesis`. It was left in
+  ISSUE-147 because it cannot be removed without this decision.
+- Out: anything in `run_gate_load`.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes with at least two options and a measurable trade-off per option.
+- [ ] Given a project with an OpenAPI spec and a FAILING `pytest -m api` suite, when the gate runs, then it reports `fail` with `blocking=True` and `main()` exits 1 — for every collectable and uncollectable variant in the table above.
+- [ ] Given a JS project with an OpenAPI spec and no Python at all, when the gate runs on a machine whose `python3` lacks pytest, then it does NOT report a blocking failure.
+- [ ] Given a project with no spec and no api tests, when the gate runs, then it skips, and the message does not claim more than was established.
+- [ ] Given the test matrix, when it runs, then each row's collector output comes from a real `pytest --collect-only` invocation rather than a literal.
+
+#### Implementation Notes
+
+Build the exit-code oracle FIRST and commit it as a test, before choosing an
+option: both previous attempts chose a rule and then wrote fixtures that agreed
+with it.
+
+#### Tests
+- [ ] A real-pytest exit-code oracle covering: no api tests, api tests present, api-module import error, syntax error, unregistered marker, unrelated import error, conftest error, broken ini.
+
+#### Rollback
+
+`git revert`. The predicate returns to `main`'s form, which is where
+ISSUE-147 left it.
+
+---
+
+### ISSUE-152: Below-bar findings from the final review round of PR #187 (ISSUE-145)
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; filed from the final review round of PR #187)
+- References: none
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-145
+
+#### Goal
+
+The final review of PR #187 was run against a stated bar — a finding counts
+only if it licenses a false pass or blocks legitimate work. It returned
+**0 bar-violating** findings and 11 below-bar ones. Two were reversions of
+regressions the last commit had introduced without saying so — a deleted
+`is_file()` guard that let a FIFO named `*.py` hang the whole skill build, and
+`$` instead of `fullmatch`, which left the unsatisfiable-refusal class
+reachable for a name with a trailing newline. Both were written and verified
+during that review round and then **never committed**: they were absent from
+`main` after PR #187 merged and landed separately in **PR #189**.
+The other nine are recorded here rather than fixed, because fixing below-bar
+findings is what produced a Critical in two consecutive rounds.
+
+#### Scope (In/Out)
+
+- In, each independently fixable:
+  - The completeness test's claimed safety net does not exist. Its comment says
+    "if a real call site ever uses either form, `test_the_oracle_harvests_every
+    _literal_call_site` fails"; that test uses the same `ast.Name`-only,
+    positional-only predicate, so `mod._extract_field(b, "X")` and
+    `_extract_field(b, field_name="X")` under-harvest silently.
+  - The below-fence refusal's remedy points the wrong way. `- Note: every
+    field above is required.` below the close is refused with "Move it inside";
+    following that makes it the 17th schema field in four briefs, and the
+    boundary pin's cause (b) then reads as "expected; add it here".
+  - `agents/planner.md` states its no-list refusal only in Review-Findings
+    mode, while `team-lead.md` and `/sprint` assert it unconditionally. The
+    greenfield and evidence Output Structures say only "do not reconstruct it
+    from memory", which the test also accepts.
+  - A dead-code or `TYPE_CHECKING` call site is harvested (the stated
+    boundary), but its MESSAGE says "move it back inside the fence" when the
+    correct fix is to delete the dead call — and adding the bogus field is
+    accepted with the suite green.
+  - `consumed_field_names`'s boundary paragraph does not list the under-harvest
+    class `_FIELD_NAME_RE` introduced: a consumer genuinely reading
+    `Design_Ref` now passes with no refusal and no warning. The third option —
+    refuse and tell the author to rename it in the CODE — was not considered.
+  - `rglob` suppresses `PermissionError` from `scandir`, so a consumer inside a
+    `chmod 000` subdirectory leaves the oracle short with nothing recorded —
+    the gap `_UNPARSEABLE_CONSUMERS` exists to close, one layer up.
+  - The unparseable warning prints once per `{{ISSUE_FIELDS}}` call site (five
+    per run) and names the template's path, not the broken file's.
+  - `bash scripts/wt_setup.sh <branch>` is named in `/kickoff` and `/ship` and
+    granted by neither; it sits inside `$( )`, which the grant-audit regex
+    cannot see. Not a live denied call — it appears only in the shared
+    preamble.
+  - `tests/test_registry_lock_contract.py`'s justification comments for
+    `team-lead.md`'s mention count describe two strings the file no longer
+    contains; the current text forbids both.
+- Out: anything that would change what a gate or the harvest DECIDES. These are
+  message, test and documentation defects; the decisions they sit beside were
+  reviewed clean against the bar.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a consumer calling `mod._extract_field(b, "X")`, when the completeness test runs, then it fails and names the missed form.
+- [ ] Given a prose bullet below the fence, when the harvest refuses it, then the message offers moving it ABOVE the fence and not inside.
+- [ ] Given a planner invoked in greenfield or evidence mode with no field list, when it responds, then it names the missing input and writes no issue.
+- [ ] Given a dead-code call site, when the harvest refuses, then the message says to delete the call rather than to add the field.
+- [ ] Given a consumer in an unreadable subdirectory, when `consumed_field_names` runs, then the directory is recorded and reported.
+- [ ] Given one broken consumer, when `gen_skills.py` runs, then the warning is printed once and names the broken file.
+
+#### Implementation Notes
+
+Every item above was measured; none needs re-discovery. The two fixed in
+PR #187 are pinned by `test_a_non_regular_py_file_does_not_hang_the_build` and
+`test_a_name_with_a_trailing_newline_is_not_harvested`.
+
+#### Tests
+- [ ] One test per bullet, each failing before its fix.
+
+#### Rollback
+
+`git revert`. These are additive message, test and documentation changes.
+
+---
+
+### ISSUE-153: Below-bar findings from the final review round of PR #186 (ISSUE-147)
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; filed from the final review round of PR #186)
+- References: none
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-147
+
+#### Goal
+
+The final review of PR #186 ran against a stated bar — a finding counts only if
+it licenses a false pass or blocks legitimate work. Three crossed it and were
+fixed in PR #186. Eight did not and are recorded here rather than fixed.
+
+#### Scope (In/Out)
+
+- In, each measured by the review:
+  - **A symlinked load-script directory produces the unqualified sentence the
+    code's own docstring calls false.** `perf -> ../shared/perf` holding
+    `smoke.k6.js` with k6 installed gives `status=skip` and "No load test
+    scripts found", with no exclusion note — nothing was pruned, so neither
+    reported category covers it. `main` behaved identically.
+  - **ESC/ANSI and newline bytes from directory names reach the terminal
+    raw.** A directory named with an ESC sequence, or containing a newline,
+    is interpolated into `GateResult.output`, which the checkpoint now prints
+    on `skip` and `warn`. Verdict forgery of the `  GATE …` form is blocked by
+    the 8-space prefix; `_CONTROL_CHARS_RE` covers only the delegated path.
+  - **Over-fire residual in the skip sets.** A dependency's bundled `*.k6.js`
+    under `vendor/`, `third_party/`, `Pods/`, `target/debug/`, `.expo/`,
+    `.pnpm-store/`, `bower_components/`, `.gradle/caches/`, `coverage/` or
+    `.pytest_cache/` is RUN. Narrower than `main`, which also walked
+    `node_modules/`.
+  - **`_LOAD_SCAN_SILENT` is unpinned** while its two siblings are pinned
+    "exactly", so a name added to it that is also in a skip set silently
+    suppresses that directory's report, and one in neither is dead.
+  - **Prose**: `_load_scripts`'s docstring says "one to two orders of magnitude
+    faster" four lines above "No figure is quoted here", and re-quotes the
+    figures it retracts; the same pair is in README; a clause is duplicated in
+    one sentence; a test docstring still asserts the retracted `~350/~5 ms`.
+  - **A decorative variable in a cap test** is computed and only interpolated
+    into the failure message.
+- Out: anything that changes what the gate DECIDES.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a symlinked directory holding the only load script, when the gate skips, then the output says the directory was not followed.
+- [ ] Given a directory name containing an ESC byte, when the gate's output is printed, then the control characters are neutralised.
+- [ ] Given a `*.k6.js` under `vendor/`, when the gate runs, then it is excluded or the inclusion is stated.
+- [ ] Given a name added to `_LOAD_SCAN_SILENT` that is in neither skip set, when the suite runs, then it fails.
+
+#### Implementation Notes
+
+Every item was measured; none needs re-discovery. The control-character item is
+the only one with a security reading, and the forgery direction is already
+blocked — it is a terminal-hygiene fix.
+
+#### Tests
+- [ ] One test per bullet, each failing before its fix.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-155: Below-bar findings from the final review round of PR #185 (ISSUE-144)
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; filed from the final review round of PR #185)
+- References: none
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-144
+
+#### Goal
+
+The final review of PR #185 ran against a stated bar — a finding counts only if
+it licenses a false pass or blocks legitimate work. It returned **zero** of
+those: no input truncated or diverged a quoted section at exit 0, and no
+legitimate PRD, path or argv exited 1, hung, tracebacked or drew a wrong
+refusal. Fifteen below-bar findings are recorded here rather than fixed.
+
+The evidence behind the GO is worth keeping: `_headings` was shown
+byte-identical to `main` across all 180 tracked `.md` files and 4000 generated
+token-soup documents; `resolve()` over every key either version can produce
+newly resolved 3 refs and newly refused 0; a CommonMark oracle over 1500
+generated realistic PRDs found 0 truncated and 0 diverged quotes.
+
+#### Scope (In/Out)
+
+- In, each measured by the review:
+  - **The cap notice's remediation is a no-op.** `--anchors` prints 60 rows and
+    then names how many resolving headings it withheld, advising "run
+    `prd_section.py --anchors <file>` yourself" — which returns byte-identical
+    output, and the planner that receives the listing holds no `Bash` at all.
+    There is no flag, argv or env knob that raises the cap. This repository's
+    own README has 69 headings and three sprint-state archives have 74/111/112,
+    so the cap is routinely reached by real documents.
+  - **The ambiguity refusal dead-ends on a genuine duplicate.** For a PRD with
+    `## 2. Scope` twice, both offered remedies fail: the full slug gives the
+    same refusal, and `--anchors` omits both duplicates entirely. The actual
+    fix — rename a heading — is named only by `verify_checkpoint.py`'s wrapper,
+    and `/implement` step 2b and `/review` step 3 read this message directly.
+  - **`/kickoff`'s new bullet contradicts the skill's own preamble.** The
+    preamble says a plugin install must prefix kit commands with
+    `${CLAUDE_PLUGIN_ROOT}`, which `allowed-tools` already grants; the bullet
+    instead tells the agent that the relative path exits 2 there and to fall
+    back to passing the PRD alone, so the feature never fires in the kit's
+    plugin distribution.
+  - **`--anchors`' `.md` guard tests the argument string, not the resolved
+    target.** An in-root symlink `env-as.md -> ./.env` exits 0 and prints
+    `.env`'s `#`-prefixed lines — the measurement the guard was added to close,
+    reached through a name ending in `.md`. Containment itself is intact (12
+    escape attempts all exit 2).
+  - **The brief's "one of two things" dichotomy is not exhaustive**: a setext
+    heading and an emoji-only heading are a third and fourth class. Both
+    omissions steer the planner away from anchors that would not resolve, so
+    the direction is safe.
+  - **A setext heading does not terminate a section**, so a quote
+    over-includes. Identical on `main`; the direction is over-inclusion of
+    verbatim PRD text, never truncation, and the refusal path does name setext
+    when the author cites one. This was the review's closest call and it
+    demoted it.
+  - **A UTF-8 BOM hides the document's first heading** (`_HEADING_RE` is
+    anchored); GitHub strips the BOM and mints the anchor. Pre-existing.
+  - **`_slug` keeps emphasis underscores**, so `## 5.4 **Copy** _deck_` yields
+    `54-copy-_deck_` against GitHub's `54-copy-deck`. Mitigated: the numeric key
+    still resolves and `--anchors` advertises the script's own form.
+  - **Blockquoted and bare-`#` headings are invisible**, and an ATX heading
+    after an unterminated HTML block truncates the parent quote. All three
+    needed hand-built token soup; none appeared in 1500 realistic documents.
+  - **The setext note's generic sentence over-fires on four shapes** (front
+    matter whose block scalar contains an indented `---`, `---` under an HTML
+    block line, under a bare `>`, under a bare `#`). The dangerous half — the
+    branch that emits "rewrite it as an ATX heading", which an agent replays —
+    could not be made to point inside a fence or a comment.
+  - **ISSUE-144's widening newly refuses a ref `main` resolved**: `## 3.5
+    Timeline` plus `## 3-5 days` makes `#3-5` ambiguous through the MANDATORY
+    `implement/prd-refs` gate. Correct refusal, pinned, and the PR's one
+    behavioural regression direction.
+  - **Lint and cosmetics**: `ruff check` reports an F821 and an E741 in the
+    test file plus trailing whitespace in the script (ruff is not in CI); a type
+    annotation says `list[list[str]]` for a `list[list[list[str]]]`.
+  - **Environment-induced**: `PYTHONIOENCODING=ascii` makes every message fail
+    with `UnicodeEncodeError` (every message carries an em-dash); `LC_ALL=C` is
+    fine. A FIFO named `*.md` inside the root hangs `read_text`, and
+    `validate_issues.py` runs this script with no `timeout=` unlike
+    `verify_checkpoint.py` — git cannot track a FIFO, so this is local-only.
+
+- Out: anything that changes which section `resolve()` returns. The quote
+  itself was shown correct across 1500 documents and 180 real files.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a PRD with more headings than the cap, when `--anchors` prints its notice, then the remedy it names changes the output or no remedy is offered.
+- [ ] Given a PRD with a duplicated heading, when `resolve()` refuses, then the message names renaming as the fix.
+- [ ] Given a plugin install, when `/kickoff` runs the anchors step, then it uses the `${CLAUDE_PLUGIN_ROOT}` form the preamble mandates.
+- [ ] Given an in-root symlink whose name ends in `.md` and whose target is not Markdown, when `--anchors` runs, then it refuses.
+- [ ] Given a BOM-prefixed PRD, when `--anchors` runs, then the first heading is listed.
+- [ ] Given `PYTHONIOENCODING=ascii`, when any refusal is printed, then it exits 2 rather than 1.
+
+#### Implementation Notes
+
+Every item was measured by the final review; none needs re-discovery. The cap
+remedy and the ambiguity remedy are the two that matter most — both are
+remediation text an autonomous agent replays, which this repository has a
+recorded lesson about.
+
+#### Tests
+- [ ] One test per bullet, each failing before its fix.
+
+#### Rollback
+
+`git revert`. These are message, slug and documentation changes; the section
+boundary logic is not in scope.
 
 ---
