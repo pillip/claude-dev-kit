@@ -1867,11 +1867,67 @@ class TestRound5Findings:
         (current / "chat.yaml").write_text(
             'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
 
-        found = mobile_e2e.flows_under(root)
-        assert len(found) == 1, (
-            f"one physical file must yield one path, not {len(found)}")
+        # The real bound is 10 s; this injects 0.5 s so the test does not spend
+        # ten seconds of wall clock proving a property that is about the SHAPE
+        # of the bound, not its value.
+        import time as _time  # noqa: PLC0415
+        with patch.object(mobile_e2e, "_WALK_SECONDS_LIMIT", 0.5):
+            started = _time.monotonic()
+            found = mobile_e2e.flows_under(root)
+            elapsed = _time.monotonic() - started
+        assert len(found) <= 1, (
+            f"one physical file must yield at most one path, not {len(found)}")
+        assert elapsed < 5.0, elapsed
+
+        # This shape hits the TIME bound, and says so. It is reported as its
+        # own state, not folded into `blind`: folded there, the gate printed
+        # "1 directory could not be entered … `<scan stopped after 5000
+        # directories>/`" — a sentence about a directory, with a `/` appended
+        # to a sentinel.
+        assert "scan stopped" in mobile_e2e.scan_was_truncated(), (
+            mobile_e2e.scan_was_truncated())
         _unreadable, blind = mobile_e2e.unreadable_under(root)
-        assert any("scan stopped" in entry for entry in blind), blind
+        assert not any("scan stopped" in entry for entry in blind), blind
+
+    def test_an_ordinary_large_monorepo_is_NOT_cut_short(self, tmp_path):
+        """The opposite direction, in the same commit. A directory COUNT was
+        the wrong instrument: at 5 000 an ordinary monorepo — 26 areas x 220
+        packages, no symlinks, no `node_modules` — stopped early,
+        `flows_under` returned `[]` for a tree holding a real asserting flow,
+        and the BLOCKING `e2e-mobile` gate reported `skip`, which is a pass."""
+        root = tmp_path / "proj"
+        for area in range(26):
+            for package in range(40):
+                (root / f"area_{area}" / f"pkg_{package}" / "src").mkdir(
+                    parents=True)
+        (root / "area_25" / "e2e").mkdir(parents=True)
+        (root / "area_25" / "e2e" / "checkout.yaml").write_text(
+            'appId: com.x\n---\n- assertVisible: "Pay"\n', encoding="utf-8")
+
+        found = [str(f.relative_to(root)) for f in mobile_e2e.flows_under(root)]
+        assert found == ["area_25/e2e/checkout.yaml"], found
+        assert mobile_e2e.scan_was_truncated() == "", (
+            "an ordinary monorepo must scan to the end — a scan that stops "
+            "early and finds nothing makes a blocking gate skip, which is a "
+            "pass")
+
+    def test_a_fifo_does_not_hang_the_scan(self, tmp_path):
+        """`open()` on a writer-less FIFO blocks forever and never raises, so
+        `except OSError` did not catch it: one `os.mkfifo`'d `e2e/pipe.yaml`
+        made `flows_under` — and the blocking gate — never return, on 3.12.7
+        and 3.13.6 alike. A directory cap bounds the COUNT of directories, not
+        time, so no cap could have saved this."""
+        import os as _os  # noqa: PLC0415
+        root = tmp_path / "proj"
+        (root / "e2e").mkdir(parents=True)
+        _os.mkfifo(root / "e2e" / "pipe.yaml")
+        (root / "e2e" / "chat.yaml").write_text(
+            'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
+
+        assert mobile_e2e.read_flow(root / "e2e" / "pipe.yaml")[0] == (
+            "unreadable")
+        found = [str(f.relative_to(root)) for f in mobile_e2e.flows_under(root)]
+        assert found == ["e2e/chat.yaml"], found
 
     def test_two_aliases_of_one_flow_run_it_once(self, tmp_path):
         """Two flow-directory symlinks to one directory returned both names for
@@ -2007,3 +2063,143 @@ class TestRound5Findings:
             "describe('x', () => { it('y', () => {}) })\n", encoding="utf-8")
         assert verify_gates._detect_mobile_framework(root) == "detox", (
             directory)
+
+
+class TestRound6Findings:
+    """Each row is a defect a round-6 review measured on the committed PR. All
+    four Highs were introduced BY round 6, and all four by the same mistake as
+    round 5: widening one half of a pair."""
+
+    @pytest.mark.parametrize("cell", ["`e2e-mobile`", "**e2e-mobile**",
+                                      "_e2e-mobile_", "'e2e-mobile'"])
+    def test_a_decorated_gate_NAME_is_read(self, cell, tmp_path):
+        """`_undecorate` was applied to columns 1 and 2 and not to column 0, so
+        `| `e2e-mobile` | no | yes |` was stored under the key
+        '`e2e-mobile`': the runner's `overrides.get("e2e-mobile")` was `{}` so
+        the gate ran, the checkpoint left the requirement in force, and NOTHING
+        warned. "Computed and empty" was byte-identical to "could not
+        compute", on exactly the decoration conceded two columns over."""
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "docs").mkdir(parents=True)
+        (project / "docs" / "test_plan.md").write_text(
+            GATE_OFF.replace("| e2e-mobile | no | no |",
+                             f"| {cell} | no | yes |"), encoding="utf-8")
+        config = verify_gates.read_gate_config(project)
+        overrides = config.get("gate_overrides") or {}
+        assert "e2e-mobile" in overrides, (cell, list(overrides))
+        assert overrides["e2e-mobile"]["enabled"] is False
+
+    @pytest.mark.parametrize("part", ["Build", "Vendor", "Dist",
+                                      "Node_Modules"])
+    def test_the_detox_half_excludes_what_the_maestro_half_does(self, part,
+                                                                tmp_path):
+        """Round 6 folded `_detox_tests`'s NAME check and left its PRUNE
+        unfolded, so the two halves disagreed in the opposite direction from
+        the one it fixed: `Build/pkg/e2e/x.test.ts` returned
+        `framework='detox'` while the Maestro half excluded it. A dependency's
+        or a build output's spec flipped a blocking gate's runner and made it
+        RUN `npx detox test` — and `_ensure_tool` would try
+        `npm install -D detox`."""
+        verify_gates = _load("verify_gates")
+        root = tmp_path / "proj"
+        target = root / part / "pkg" / "e2e"
+        target.mkdir(parents=True)
+        (target / "chat.test.ts").write_text(
+            "describe('x', () => { it('y', () => {}) })\n", encoding="utf-8")
+        assert verify_gates._detect_mobile_framework(root) == "", part
+
+    def test_the_detox_half_has_containment_too(self, tmp_path):
+        """`_detox_tests` called `_within` nowhere, so
+        `e2e/x.test.ts -> /outside/theirs.test.ts` returned
+        `framework='detox'` while the identical symlink for a `.yaml` was
+        rejected. One predicate, both halves."""
+        verify_gates = _load("verify_gates")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "theirs.test.ts").write_text("describe('x', () => {})\n",
+                                                encoding="utf-8")
+        root = tmp_path / "proj"
+        (root / "e2e").mkdir(parents=True)
+        (root / "e2e" / "x.test.ts").symlink_to(outside / "theirs.test.ts")
+        assert verify_gates._detect_mobile_framework(root) == ""
+
+    def test_truncation_reaches_the_operator_when_a_flow_WAS_found(
+            self, tmp_path):
+        """The flag was surfaced only through `unreadable_under`, which
+        `run_gate_e2e_mobile` calls only in its `not framework` branch — so a
+        scan that stopped early and still found something ran a PARTIAL suite
+        and reported `pass`. Measured on a 5 748-directory monorepo with one
+        asserting flow in the first-enumerated area and one in the last:
+        `flow_roots` returned the first alone and nothing said the other was
+        never executed, with `os.scandir` order deciding which survived."""
+        verify_gates = _load("verify_gates")
+        root = tmp_path / "proj"
+        (root / "e2e").mkdir(parents=True)
+        (root / "e2e" / "chat.yaml").write_text(
+            'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
+
+        with patch.object(verify_gates, "_run", return_value=_mock_ok()), \
+             patch.object(verify_gates, "_check_mobile_device",
+                          return_value=("ios", "simulator")), \
+             patch.object(verify_gates, "_ensure_tool", return_value=True), \
+             patch.object(mobile_e2e, "scan_was_truncated",
+                          return_value="scan stopped after 10s (9999 "
+                                       "directories)"):
+            result = verify_gates.run_gate_e2e_mobile(root)
+
+        assert result.status == "warn", result
+        assert "NOT RUN" in result.output, result.output
+        assert "did not complete" in result.output, result.output
+
+    @pytest.mark.parametrize("extra", [
+        "\n### Timings\n\n| Gate | p95 |\n|---|---|\n| load | 1.2s |\n",
+        "\n| Device | Status |\n|---|---|\n| Pixel 7 | ok |\n",
+    ])
+    def test_a_table_that_is_not_the_overrides_table_is_left_alone(
+            self, extra, tmp_path):
+        """`load`, `unit`, `api` and `integration` are ordinary English words,
+        so narrowing the malformed report to `cols[0] in GATE_REGISTRY` still
+        called a timings table "a row this kit cannot read and has IGNORED …
+        The gate's setting is unchanged" — a false claim about a row that is
+        not an override at all."""
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "docs").mkdir(parents=True)
+        (project / "docs" / "test_plan.md").write_text(GATE_OFF + extra,
+                                                       encoding="utf-8")
+        config = verify_gates.read_gate_config(project)
+        assert config.get("gate_override_malformed") == [], config
+
+    @pytest.mark.parametrize("flow,state", [
+        ('- &check\n  assertVisible: "Send"\n', "asserts"),
+        ("- &sub\n  runFlow: sub.yaml\n", "delegates"),
+        ('- &nav\n  tapOn: "Send"\n', "none"),
+        ("- &check\n", "none"),
+    ])
+    def test_an_anchored_item_is_read(self, flow, state):
+        """`- &check` with its command on the next line is valid YAML, and
+        requiring the dash made the command invisible: `assertion_state` was
+        `none` and the gate said "Maestro flow(s) with no assertion", advising
+        the author to add one that is right there. Round 6 recorded that as an
+        accepted loss; this repo's rule admits no licensable form of blocking
+        legitimate work."""
+        text = "appId: com.x\n---\n" + flow
+        assert mobile_e2e.assertion_state(text) == state, (
+            mobile_e2e._commands_only(text))
+
+    def test_a_file_named_like_an_excluded_directory_is_still_a_flow(
+            self, tmp_path):
+        """`is_excluded(rel + "/x")` tested `parts[:-1]` of
+        `[…dirs…, basename, "x"]`, so the resolved file's OWN NAME was checked
+        as if it were a directory — a file literally named `vendor` holding a
+        real flow was refused, while `is_flow_path("e2e/vendor.yaml")` says
+        True. The two predicates disagreed about whether a basename counts."""
+        root = tmp_path / "proj"
+        (root / "e2e").mkdir(parents=True)
+        (root / "vendor").write_text(
+            'appId: com.x\n---\n- assertVisible: "Send"\n', encoding="utf-8")
+        (root / "e2e" / "chat.yaml").symlink_to(root / "vendor")
+        assert mobile_e2e._within(root, "e2e/chat.yaml") is True
+        assert [str(f.relative_to(root))
+                for f in mobile_e2e.flows_under(root)] == ["e2e/chat.yaml"]

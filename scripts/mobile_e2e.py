@@ -38,6 +38,8 @@ from __future__ import annotations
 
 import os
 import re
+import stat
+import time
 from pathlib import Path
 
 #: Directories whose contents are never the project's own source, at any depth.
@@ -235,12 +237,19 @@ def _command_re(commands: tuple[str, ...]) -> re.Pattern[str]:
     #         assertVisible          <- a plain multi-line scalar the app types
     #     - runFlow:
     #         labels:
-    #           - assertVisible      <- a sequence VALUE
+    #           - assertVisible      <- a sequence VALUE; STILL CREDITED, see
+    #                                   below
     #
-    # both measured as `asserts`. That is the Critical's own class — text the
-    # app types credited as an assertion — reached through a plain scalar,
-    # which `_command_lines` does not blank because a plain scalar is not a
-    # block scalar. The anchored form is the stated loss: it is rare, and an
+    # The FIRST was closed by requiring the dash; the second is dash-led, so
+    # requiring the dash excludes nothing and its answer is unchanged. An
+    # earlier draft of this comment presented the dash rule as the fix for
+    # both. The sequence-value case is the residual `docs/specs/SPEC-146.md`
+    # records and ISSUE-151 carries; distinguishing a list item that IS a
+    # command from one that is a command NAME used as data needs a real parse,
+    # not a sixth regex. That is the Critical's own class — text the app types
+    # credited as an assertion — reached through a plain scalar, which
+    # `_command_lines` does not blank because a plain scalar is not a block
+    # scalar. The anchored form is the stated loss: it is rare, and an
     # over-credit on a blocking gate is worse than an under-credit on a shape
     # almost nobody writes.
     return re.compile(
@@ -393,6 +402,35 @@ def is_flow(text: str) -> bool:
     return bool(_APP_ID_RE.search(_header(text)))
 
 
+#: `- &name` on its own line, whose command sits on the NEXT line. Valid YAML,
+#: and `_command_re` requires the dash, so the command was invisible: measured,
+#: `- &check` + `  assertVisible: "Send"` reported `none` and the gate said
+#: "Maestro flow(s) with no assertion", advising the author to add an assertion
+#: that is right there. Round 6 recorded that as an accepted loss; this repo's
+#: rule admits no licensable form of blocking legitimate work, so it is folded
+#: instead — a bounded two-line rewrite, not a relaxation of the dash rule that
+#: credited bare scalar VALUES.
+_ANCHOR_ITEM_RE = re.compile(r"^(?P<indent>[ \t]*)-[ \t]*&\S+[ \t]*$", re.M)
+
+
+def _fold_anchor_items(text: str) -> str:
+    """`- &name` followed by its command, rewritten as `- <command>`."""
+    lines = text.split("\n")
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        match = _ANCHOR_ITEM_RE.match(lines[index])
+        if match and index + 1 < len(lines) and lines[index + 1].strip():
+            indent = match.group("indent")
+            out.append(f"{indent}- {lines[index + 1].strip()}")
+            out.append("")          # keep the line count, for quoted refusals
+            index += 2
+            continue
+        out.append(lines[index])
+        index += 1
+    return "\n".join(out)
+
+
 def _commands_only(text: str) -> str:
     """The flow's command list: after the header's `---`, block scalars blanked.
 
@@ -409,15 +447,17 @@ def _commands_only(text: str) -> str:
     if text.startswith(head) and len(head) < len(text):
         rest = text[len(head):]
         separator = _DOC_SEPARATOR_RE.search(rest)
-        return _command_lines(rest[separator.end():] if separator else rest)
+        return _command_lines(_fold_anchor_items(
+            rest[separator.end():] if separator else rest))
     # `_header` fell through to the leading-marker case: the command list is
     # whatever follows the header it returned.
     at = text.find(head)
     if at >= 0:
         rest = text[at + len(head):]
         separator = _DOC_SEPARATOR_RE.search(rest)
-        return _command_lines(rest[separator.end():] if separator else rest)
-    return _command_lines(text)
+        return _command_lines(_fold_anchor_items(
+            rest[separator.end():] if separator else rest))
+    return _command_lines(_fold_anchor_items(text))
 
 
 def assertion_state(text: str) -> str:
@@ -474,6 +514,16 @@ def read_flow(path: Path) -> tuple[str, str]:
     mention that the file could not be read.
     """
     try:
+        # A REGULAR file, checked before opening. `open()` on a writer-less
+        # FIFO blocks forever and never raises, so `except OSError` did not
+        # catch it: measured on both 3.12.7 and 3.13.6, one `os.mkfifo`'d
+        # `e2e/pipe.yaml` made `flows_under` — and therefore
+        # `_detect_mobile_framework` and the blocking gate — never return. A
+        # directory cap bounds the COUNT of directories, not time, so no cap
+        # could have saved this.
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            if not (path.is_symlink() and path.is_file()):
+                return "unreadable", ""
         # `utf-8-sig`: a BOM is legal at a YAML stream start and PyYAML
         # parses it, but it shifted `appId:` off column 0 so `is_flow`
         # said False — and because `all_flows` was then empty too, the
@@ -522,7 +572,13 @@ def _within(project_root: Path, relative: str) -> bool:
     # `e2e/vendor.yaml -> ../node_modules/pkg/e2e/smoke.yaml` both satisfied
     # the blocking UI gate with a dependency's own flow. `_within`'s own
     # docstring asserted this was blocked; it was not.
-    return not is_excluded(str(target.relative_to(root)) + "/x")
+    # `parent` parts only. `is_excluded(rel + "/x")` tested `parts[:-1]` of
+    # `[…dirs…, basename, "x"]`, so the resolved file's OWN NAME was checked as
+    # if it were a directory: a file literally named `vendor` or `build`
+    # holding a real flow was refused, while `is_flow_path("e2e/vendor.yaml")`
+    # says True. The two predicates disagreed about whether a basename counts.
+    relative_dirs = str(target.relative_to(root).parent)
+    return not is_excluded(f"{relative_dirs}/x")
 
 
 def flows_among(paths, project_root: Path) -> list[str]:
@@ -589,9 +645,11 @@ def unreadable_under(project_path: Path) -> tuple[list[Path], list[str]]:
     own sentence. This is the same for the directory, and it is why
     `flows_under` now returns only what it could actually read.
     """
-    _readable, unreadable, blind, truncated = _walk_flows(project_path)
-    if truncated:
-        blind = blind + [f"<scan stopped after {_WALK_DIR_LIMIT} directories>"]
+    _readable, unreadable, blind, _truncated = _walk_flows(project_path)
+    # Truncation is NOT folded into `blind`. It was, and the gate then printed
+    # "1 directory could not be entered … `<scan stopped after 5000
+    # directories>/`" — a sentence about a directory, with a `/` appended to a
+    # sentinel. It is its own state; `scan_was_truncated()` carries it.
     return unreadable, blind
 
 
@@ -617,18 +675,36 @@ def _revisits_an_ancestor(here: Path, seen: dict[str, str]) -> bool:
     return any(seen.get(str(parent)) == real for parent in here.parents)
 
 
-#: Directories this walk will enter before it stops and SAYS it stopped.
-#: `followlinks=True` is unbounded without one: with each directory holding two
-#: symlinks to the next, the walk is O(2^depth) — measured, depth 8 found 511
-#: aliases of one physical flow in 1.1 s and depth 12 found 8191 in 33 s, which
-#: would then be handed to `maestro test` as 8191 arguments. The cap is not a
-#: judgement about real projects; it is the difference between a bounded answer
-#: and no answer. Truncation is REPORTED, never silent.
-#: Measured, not guessed: with the cycle guard costing one `realpath` per
-#: directory, 5 000 directories is ~1 s on this machine — the same order as the
-#: load gate's own stated bound. At 20 000 the adversarial fan-out took 29-50 s,
-#: which a gate that runs on every checkpoint cannot spend.
-_WALK_DIR_LIMIT = 5_000
+#: Bounds on the walk, and the reason each is where it is.
+#:
+#: A DIRECTORY COUNT was the wrong instrument. At 5 000 an ordinary monorepo —
+#: 26 areas x 220 packages = 5 748 directories, no symlinks, no `node_modules`
+#: — truncated: `flows_under` returned `[]` for a tree holding a real asserting
+#: flow, `_detect_mobile_framework` returned `''`, and the BLOCKING
+#: `e2e-mobile` gate reported `skip`, which is a pass. Blocking or silently
+#: passing legitimate work has no licensable form, so the ceiling moved to
+#: where no real project reaches it and TIME became the real bound: measured,
+#: that 5 748-directory tree scans in ~0.3 s, while the adversarial
+#: two-symlinks-per-level fan-out the cap exists for is slow per directory
+#: rather than numerous.
+#:
+#: Neither bound is silent: `scan_was_truncated()` reports the last walk's
+#: state and BOTH gate paths consult it — the earlier version surfaced it only
+#: through `unreadable_under`, which `run_gate_e2e_mobile` calls only when no
+#: framework was detected, so a truncated scan that DID find a flow ran a
+#: partial suite and reported `pass`.
+_WALK_DIR_LIMIT = 200_000
+_WALK_SECONDS_LIMIT = 10.0
+
+#: Whether the last `_walk_flows` stopped early. Module state because four
+#: callers need the same answer about the same walk and none of them should be
+#: able to read the flows without being able to read this.
+_SCAN_TRUNCATED: list[str] = []
+
+
+def scan_was_truncated() -> str:
+    """Why the last flow scan stopped early, or `""` if it completed."""
+    return _SCAN_TRUNCATED[0] if _SCAN_TRUNCATED else ""
 
 
 def _walk_flows(
@@ -639,16 +715,22 @@ def _walk_flows(
     unreadable: list[Path] = []
     blind: list[str] = []
     visited = 0
-    truncated = False
+    truncated = ""
+    started = time.monotonic()
     seen_real: dict[str, str] = {}
+    _SCAN_TRUNCATED.clear()
 
     def _onerror(error: OSError) -> None:
-        # `filename` can be absent. Reporting `str(None)` printed a directory
-        # literally named `None/` as one the gate could not enter, which is a
-        # claim about a path that does not exist.
-        name = getattr(error, "filename", None)
+        # No `<unnamed: …>` arm. Across five error classes — EACCES on a
+        # `chmod 000` directory, ENOENT from one removed mid-walk, ENOTDIR, a
+        # missing top, ENAMETOOLONG — on both 3.12.7 and 3.13.6, `os.walk`
+        # hands `onerror` an error whose `filename` is always non-empty, so the
+        # arm could not fire and had no test. `str(name)` is the fallback and
+        # `None` would read as a directory called `None/`, which is why
+        # `getattr`'s default is the empty string: an empty entry is dropped by
+        # the caller rather than printed as a path.
+        name = getattr(error, "filename", "") or ""
         if not name:
-            blind.append(f"<unnamed: {error.strerror or error}>")
             return
         try:
             blind.append(str(Path(name).relative_to(project_path)))
@@ -682,11 +764,21 @@ def _walk_flows(
             continue
         visited += 1
         if visited > _WALK_DIR_LIMIT:
-            truncated = True
+            truncated = (f"scan stopped after {_WALK_DIR_LIMIT} directories")
+            dirnames[:] = []
+            break
+        if time.monotonic() - started > _WALK_SECONDS_LIMIT:
+            truncated = (f"scan stopped after {_WALK_SECONDS_LIMIT:.0f}s "
+                         f"({visited} directories)")
             dirnames[:] = []
             break
         relative_dir = here.relative_to(project_path)
-        dirnames[:] = [d for d in dirnames if d not in EXCLUDED_PARTS]
+        # Folded, like `is_excluded`. Unfolded, a `Build/` or `Node_Modules/`
+        # tree was walked in full — the files were rejected by `is_flow_path`,
+        # so the verdict was right, but the directory BUDGET was spent on a
+        # dependency tree.
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in _EXCLUDED_FOLDED]
         for name in filenames:
             relative = str(relative_dir / name)
             if not is_flow_path(relative):
@@ -703,6 +795,8 @@ def _walk_flows(
     # single file, so `flow_roots` named both and `maestro test .maestro e2e`
     # ran it twice. The shortest path wins, then alphabetical, so the answer is
     # deterministic.
+    if truncated:
+        _SCAN_TRUNCATED.append(truncated)
     return (_one_path_per_file(readable), _one_path_per_file(unreadable),
             sorted(set(blind)), truncated)
 

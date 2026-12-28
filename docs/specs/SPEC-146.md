@@ -66,10 +66,13 @@ has to end.
   count; the number is the budget this decision spends.
 
   **Correction, measured after the third review:** Option B's trade-off line
-  below says `8 -> 12 (+4)`, and the shipped implementation has **22**
-  (`ast` over `verify_implement_tests_written`; it was 20 for three review
-  rounds and rose to 22 when the malformed-override report and the per-file AC
-  strip landed).
+  below says `8 -> 12 (+4)`, and the shipped implementation has **22** —
+  `ast.If` plus `ast.IfExp` over `verify_implement_tests_written`. The metric
+  is named because it changes the answer: `ast.If` alone gives 20, and adding
+  comprehension `if`s gives 28. Measured per commit on this branch under
+  `If + IfExp`: 13, 18, 18, 18, 21, 22, 22, 22. No commit is credited with the
+  rise, because the two an earlier draft credited both landed when the count
+  was already 22.
   The estimate was wrong by a factor of three, and it was wrong in the
   direction that matters: conditionals are what this SPEC calls its budget, and
   the budget was overrun without the overrun being noticed until a reviewer
@@ -79,16 +82,18 @@ has to end.
   refusal; the block-scalar window and the sub-key strip live entirely in
   `scripts/mobile_e2e.py` and contribute nothing to this count.
 
-  Two earlier drafts of this paragraph were themselves wrong, which is the
+  Three earlier drafts of this paragraph were themselves wrong, which is the
   point it is making. The first said "the ten", listed six items summing to
   eight, and attributed two of them to a file the count does not measure. The
   second deleted the figure as unverifiable and replaced it with "well over
-  twice that" — i.e. more than 24, when the measured value was 20 — plus "it
-  has grown again with each review round", which was false: it was unchanged
-  for three rounds. A correction paragraph about unchecked numbers, carrying
-  unchecked numbers, twice. The figure above is re-derivable in one command and
-  is stated rather than hedged, because hedging is what produced the second
-  error.
+  twice that" — more than 24, when the value was 22 — plus "it has grown again
+  with each review round", which was false. The third stated a figure that is
+  right and a history that is wrong under every metric: "20 for three review
+  rounds" matches no commit on this branch under `If + IfExp` (13, 18, 18, 18,
+  21, 22, 22, 22) and no commit under `If` alone (12, 16, 16, 16, 19, 20, 20,
+  20) shows a 20 -> 22 transition at all. Unchecked numbers, three drafts
+  running, in the paragraph about unchecked numbers — which is why the metric
+  is now named and the whole series is printed rather than summarised.
   Recorded rather than re-estimated: a number stated as a budget and then not
   checked is the defect, not the number.
 - **`References:` has only just acquired a producer** (ISSUE-145, in flight).
