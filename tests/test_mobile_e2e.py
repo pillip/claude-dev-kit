@@ -2203,3 +2203,132 @@ class TestRound6Findings:
         assert mobile_e2e._within(root, "e2e/chat.yaml") is True
         assert [str(f.relative_to(root))
                 for f in mobile_e2e.flows_under(root)] == ["e2e/chat.yaml"]
+
+
+class TestTheFinalRoundBarViolations:
+    """The three findings the final review classified as crossing the bar:
+    licensing a false pass, or blocking legitimate work."""
+
+    def test_another_table_in_the_gates_section_is_not_an_override_table(
+            self, tmp_path):
+        """CRITICAL. The previous commit scoped the malformed REPORT to the
+        overrides table and left the override PARSE unscoped — one branch
+        below the one it fixed. A `### Gate timings` table carrying
+        `| e2e-mobile | 190s | 240s |` set `enabled=False` for `e2e-mobile`
+        AND `unit`, with no malformed report, on a project whose Gate
+        Overrides table says `yes` for both: the blocking gate skipped and the
+        checkpoint relaxed the e2e requirement, so a UI issue with no e2e test
+        exited 0 against exit 1 for the byte-identical project without the
+        table."""
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "docs").mkdir(parents=True)
+        (project / "docs" / "test_plan.md").write_text(
+            "# Test Plan\n\n## Verify Gates Configuration\n\n"
+            "### Gate Overrides\n\n"
+            "| Gate | Enabled | Blocking |\n|---|---|---|\n"
+            "| unit | yes | yes |\n| e2e-mobile | yes | yes |\n\n"
+            "### Gate timings\n\n"
+            "| Gate | p95 | p99 |\n|---|---|---|\n"
+            "| unit | 4s | 7s |\n| e2e-mobile | 190s | 240s |\n",
+            encoding="utf-8")
+        overrides = (verify_gates.read_gate_config(project)
+                     .get("gate_overrides") or {})
+        assert overrides["e2e-mobile"]["enabled"] is True, overrides
+        assert overrides["unit"]["enabled"] is True, overrides
+
+    def test_the_overrides_table_is_found_whatever_its_position(self,
+                                                                tmp_path):
+        """The opposite direction, in the SAME commit. Scoping to "the
+        section's first table" was the first attempt and was wrong the other
+        way: a gates section opening with a `### Devices` table had its real
+        `### Gate Overrides` rows ignored entirely, so a gate the author
+        DISABLED ran anyway and the checkpoint kept the e2e requirement —
+        blocking work the author had exempted. The scope is keyed on the
+        heading, which is the only rule that holds both ways."""
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "docs").mkdir(parents=True)
+        (project / "docs" / "test_plan.md").write_text(
+            "# Test Plan\n\n## Verify Gates Configuration\n\n"
+            "### Devices\n\n| Device | OS |\n|---|---|\n| Pixel 7 | 14 |\n\n"
+            "### Gate Overrides\n\n"
+            "| Gate | Enabled | Blocking |\n|---|---|---|\n"
+            "| e2e-mobile | no | yes |\n", encoding="utf-8")
+        overrides = (verify_gates.read_gate_config(project)
+                     .get("gate_overrides") or {})
+        assert overrides.get("e2e-mobile", {}).get("enabled") is False, (
+            overrides)
+
+    def test_a_plan_with_no_overrides_heading_still_parses(self, tmp_path):
+        """An older `test_plan.md` whose table carries no heading must keep
+        working — scoping must not become a new refusal."""
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "docs").mkdir(parents=True)
+        (project / "docs" / "test_plan.md").write_text(
+            "# Test Plan\n\n## Verify Gates Configuration\n\n"
+            "| Gate | Enabled | Blocking |\n|---|---|---|\n"
+            "| e2e-mobile | no | yes |\n", encoding="utf-8")
+        overrides = (verify_gates.read_gate_config(project)
+                     .get("gate_overrides") or {})
+        assert overrides.get("e2e-mobile", {}).get("enabled") is False, (
+            overrides)
+
+    @pytest.mark.parametrize("status", ["skip", "warn", "fail"])
+    def test_a_gates_qualifier_reaches_the_operator(self, status, capsys):
+        """Every qualifier this PR added was computed and then DROPPED: the
+        kit's only consumer of `run_applicable_gates` printed `r.output` on
+        `fail` alone, so "the scan did NOT complete", "N directories could not
+        be entered", "flow-shaped file(s) that could not be read" and
+        "NOT RUN: … only the flows found before it stopped" were all
+        invisible. A truncated partial run and a genuinely testless project
+        produced byte-identical operator output and both returned True."""
+        verify_checkpoint = _load("verify_checkpoint")
+        verify_gates = _load("verify_gates")
+        result = verify_gates.GateResult(
+            gate="e2e-mobile", status=status, blocking=True,
+            output="No mobile test files found — the scan did NOT complete "
+                   "(scan stopped after 10s), so this is not a statement that "
+                   "the project has no mobile test",
+            duration_s=1.0)
+        # `_run_verify_gates` does a LOCAL `import verify_gates`, so the
+        # module object in `sys.modules` is what it will pick up — patching an
+        # attribute on `verify_checkpoint` would find nothing.
+        with patch.object(verify_gates, "run_applicable_gates",
+                          return_value=[result]):
+            verify_checkpoint._run_verify_gates(".", blocking=False)
+        printed = capsys.readouterr().out
+        assert "did NOT complete" in printed, printed
+
+    @pytest.mark.parametrize("layout", [
+        "e2e/chat.test.ts",
+        "e2e/tests/chat.test.ts",
+        "apps/mobile/e2e/specs/chat.test.ts",
+    ])
+    def test_every_ordinary_detox_layout_is_detected(self, layout, tmp_path):
+        """`here.name.lower() != "e2e"` matched only an IMMEDIATE parent, so
+        `e2e/tests/` and `e2e/specs/` — which Detox's own jest `testMatch` of
+        `e2e/**/*.test.js` covers — returned `framework=''`: the BLOCKING gate
+        reported "No mobile test files found" and skipped, which is a pass,
+        while the checkpoint still counted the spec so nothing noticed the
+        suite never ran."""
+        verify_gates = _load("verify_gates")
+        root = tmp_path / "proj"
+        target = root / layout
+        target.parent.mkdir(parents=True)
+        target.write_text("describe('x', () => { it('y', () => {}) })\n",
+                          encoding="utf-8")
+        assert verify_gates._detect_mobile_framework(root) == "detox", layout
+
+    def test_a_symlinked_e2e_directory_is_detected_for_detox_too(self,
+                                                                 tmp_path):
+        """`followlinks=True` was added to the Maestro walk for exactly this
+        shape and not to its sibling."""
+        verify_gates = _load("verify_gates")
+        root = tmp_path / "proj"
+        (root / "shared").mkdir(parents=True)
+        (root / "shared" / "chat.test.ts").write_text(
+            "describe('x', () => { it('y', () => {}) })\n", encoding="utf-8")
+        (root / "e2e").symlink_to(root / "shared")
+        assert verify_gates._detect_mobile_framework(root) == "detox"

@@ -2883,12 +2883,22 @@ def _run_verify_gates(project_path: str, blocking: bool = False) -> bool:
         provenance = getattr(r, "interpreter", "")
         if provenance:
             print(f"        interpreter: {provenance}")
-        if r.status == "fail":
-            if r.blocking:
-                has_blocking_failure = True
-            # Show last few lines of output for failures
+        if r.status == "fail" and r.blocking:
+            has_blocking_failure = True
+        if r.status in ("fail", "skip", "warn"):
+            # `skip` and `warn` TOO. This printed on `fail` only, and it is the
+            # kit's one consumer of `run_applicable_gates` — so every qualifier
+            # the e2e-mobile gate learned to emit was computed and then
+            # dropped: "the scan did NOT complete", "N directories could not be
+            # entered", "flow-shaped file(s) that could not be read", and
+            # "NOT RUN: … these results cover only the flows found before it
+            # stopped". Measured: a truncated partial run and a genuinely
+            # testless project produced byte-identical operator output and both
+            # returned True. A skipped BLOCKING gate is a pass, so the sentence
+            # explaining why it skipped is the only thing standing between the
+            # operator and a silent one.
             lines = r.output.strip().splitlines()
-            for line in lines[-3:]:
+            for line in lines[-6:]:
                 print(f"        {line}")
 
     if has_blocking_failure:

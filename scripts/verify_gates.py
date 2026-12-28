@@ -851,13 +851,30 @@ def read_gate_config(project_path: Path) -> dict:
     #: a false pass — but "computed and empty" must not look like "could not
     #: compute", so it is reported.
     malformed: list[str] = []
-    # The rows, WITH their position: a contiguous `|`-run that starts at the
-    # section's first table is the Gate Overrides table; a later run is some
-    # other table.
+    # The rows, WITH their position. The table is the contiguous `|`-run that
+    # follows a `Gate Overrides` HEADING — not "the section's first table",
+    # which was the first attempt at this and was wrong in the other
+    # direction: a project whose gates section opens with a `### Devices`
+    # table had its real `### Gate Overrides` rows ignored entirely, so a gate
+    # the author DISABLED ran anyway and the checkpoint kept the e2e
+    # requirement — blocking work the author had exempted. Keying on the
+    # heading is the only rule that scopes both ways.
+    #
+    # If no such heading exists, every table in the section is eligible, which
+    # is the pre-heading behaviour and keeps an older `test_plan.md` working.
     table_lines: list[tuple[str, bool]] = []
-    in_first_table = False
+    has_heading = re.search(r"^#{2,6}\s+Gate Overrides\b", section,
+                            re.MULTILINE | re.IGNORECASE) is not None
+    in_first_table = not has_heading
     seen_table = False
+    under_heading = not has_heading
     for raw in section.split("\n"):
+        if re.match(r"^#{2,6}\s+", raw):
+            under_heading = bool(re.match(
+                r"^#{2,6}\s+Gate Overrides\b", raw, re.IGNORECASE))
+            seen_table = False
+            in_first_table = False
+            continue
         match = re.match(r"^\|(.+)\|$", raw)
         if match is None:
             if in_first_table:
@@ -865,7 +882,7 @@ def read_gate_config(project_path: Path) -> dict:
             continue
         if not seen_table:
             seen_table = True
-            in_first_table = True
+            in_first_table = under_heading
         table_lines.append((match.group(1), in_first_table))
     for line, in_table in table_lines:
         cols = [c.strip() for c in line.split("|")]
@@ -903,7 +920,21 @@ def read_gate_config(project_path: Path) -> dict:
         # lines that begins at the header; a blank line ends it.
         if (in_table and len(cols) <= 2 and name_cell in GATE_REGISTRY):
             malformed.append(f"| {' | '.join(cols)} |")
-        if len(cols) >= 3 and name_cell not in ("gate", "---", "----", ""):
+        # `in_table` on THIS branch too. The previous commit added the flag to
+        # scope the malformed REPORT to the overrides table and left the
+        # override PARSE unscoped — one branch below the one it fixed, the same
+        # widen-one-half-of-a-pair mistake it was written to correct. Measured
+        # end-to-end: a `### Gate timings` table carrying
+        # `| e2e-mobile | 190s | 240s |` set `enabled=False` for `e2e-mobile`
+        # AND for `unit`, with no malformed report, on a project whose Gate
+        # Overrides table says `yes` for both. The blocking gate then skipped
+        # ("Disabled by gate_overrides in test_plan.md") and the checkpoint
+        # relaxed the e2e requirement, so a UI issue with no e2e test at all
+        # exited 0 — against exit 1 for the byte-identical project without the
+        # timings table. Any 3+-column row whose first cell names a gate did
+        # it: p95 budgets, per-gate timeouts, owners.
+        if (in_table and len(cols) >= 3
+                and name_cell not in ("gate", "---", "----", "")):
             # Skip separator rows
             if cols[0].startswith("-"):
                 continue
@@ -1340,10 +1371,26 @@ _DETOX_SUFFIXES = (".test.ts", ".test.js", ".test.tsx", ".test.jsx")
 
 
 def _detox_tests(project_path: Path) -> list[Path]:
-    """Detox specs under any `e2e/` directory in the project."""
+    """Detox specs anywhere under an `e2e/` directory in the project."""
     out: list[Path] = []
-    for current, dirnames, filenames in os.walk(project_path):
+    _seen_real: dict[str, str] = {}
+    # `followlinks=True` and an ANY-ancestor `e2e` test, matching the Maestro
+    # half. Keyed on `here.name == "e2e"` with symlinks unfollowed, this half
+    # missed two ordinary Detox layouts — `e2e/tests/chat.test.ts` and
+    # `apps/mobile/e2e/specs/chat.test.ts`, which Detox's own jest `testMatch`
+    # of `e2e/**/*.test.js` covers — and a symlinked `e2e/`, which is the case
+    # `followlinks=True` was added to the Maestro walk for. Measured: all three
+    # returned `framework=''`, so the BLOCKING gate reported "No mobile test
+    # files found" and skipped, which is a pass, while the checkpoint still
+    # counted the spec so nothing noticed the suite never ran. The comment on
+    # `_DETOX_SUFFIXES` already claimed this half was "widened to match
+    # Maestro's".
+    for current, dirnames, filenames in os.walk(project_path,
+                                                followlinks=True):
         here = Path(current)
+        if mobile_e2e._revisits_an_ancestor(here, _seen_real):
+            dirnames[:] = []
+            continue
         # The PRUNE folds case too. Folding the name check and not the prune
         # left the two halves disagreeing in the opposite direction from the
         # one that was fixed: measured, `Build/pkg/e2e/x.test.ts`,
@@ -1355,7 +1402,9 @@ def _detox_tests(project_path: Path) -> list[Path]:
         # contains nothing of its own.
         dirnames[:] = [d for d in dirnames
                        if d.lower() not in mobile_e2e._EXCLUDED_FOLDED]
-        if here.name.lower() != "e2e":
+        relative_parts = [part.lower()
+                          for part in here.relative_to(project_path).parts]
+        if "e2e" not in relative_parts:
             continue
         for name in filenames:
             if not name.endswith(_DETOX_SUFFIXES):
