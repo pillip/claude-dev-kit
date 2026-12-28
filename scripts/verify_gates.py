@@ -34,6 +34,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
 
+# `mobile_e2e` is the single definition of "a Maestro flow" (ISSUE-146). Both
+# this file and its sibling import it rather than re-typing the pattern; the
+# path insert makes that work when a test loads this module by path, where
+# `scripts/` is not already on `sys.path`. `gen_skills.py` does the same.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mobile_e2e  # noqa: E402
+
+
 # ── data types ───────────────────────────────────────────────────────
 
 
@@ -783,6 +791,15 @@ DEFAULT_BLOCKING = {
 }
 
 
+def _undecorate(cell: str) -> str:
+    """A Gate Overrides cell with markdown emphasis stripped, lower-cased.
+
+    `` `no` `` is how this repository's own prose writes a literal value, and
+    both readers must agree about what it means. See the call site.
+    """
+    return cell.strip().strip("`'\"*_").strip().lower()
+
+
 def read_gate_config(project_path: Path) -> dict:
     """Read gate configuration from docs/test_plan.md.
 
@@ -844,21 +861,128 @@ def read_gate_config(project_path: Path) -> dict:
 
     # Parse Gate Overrides table
     overrides: dict[str, dict] = {}
-    table_lines = re.findall(r"^\|(.+)\|$", section, re.MULTILINE)
-    for line in table_lines:
+    #: Rows that LOOK like an override and are not parsed as one. `| e2e-mobile
+    #: | no |` has two columns, so `len(cols) >= 3` drops it: the author wrote a
+    #: negative, the gate ran anyway and the checkpoint blocked, with nothing
+    #: anywhere saying the row had been ignored. The row is still NOT honoured —
+    #: widening what may disable a blocking gate is the direction that licenses
+    #: a false pass — but "computed and empty" must not look like "could not
+    #: compute", so it is reported.
+    malformed: list[str] = []
+    # The rows, WITH their position. The table is the contiguous `|`-run that
+    # follows a `Gate Overrides` HEADING — not "the section's first table",
+    # which was the first attempt at this and was wrong in the other
+    # direction: a project whose gates section opens with a `### Devices`
+    # table had its real `### Gate Overrides` rows ignored entirely, so a gate
+    # the author DISABLED ran anyway and the checkpoint kept the e2e
+    # requirement — blocking work the author had exempted. Keying on the
+    # heading is the only rule that scopes both ways.
+    #
+    # If no such heading exists, every table in the section is eligible, which
+    # is the pre-heading behaviour and keeps an older `test_plan.md` working.
+    table_lines: list[tuple[str, bool]] = []
+    has_heading = re.search(r"^#{2,6}\s+Gate Overrides\b", section,
+                            re.MULTILINE | re.IGNORECASE) is not None
+    in_first_table = not has_heading
+    seen_table = False
+    under_heading = not has_heading
+    for raw in section.split("\n"):
+        if re.match(r"^#{2,6}\s+", raw):
+            under_heading = bool(re.match(
+                r"^#{2,6}\s+Gate Overrides\b", raw, re.IGNORECASE))
+            seen_table = False
+            in_first_table = False
+            continue
+        match = re.match(r"^\|(.+)\|$", raw)
+        if match is None:
+            if in_first_table:
+                in_first_table = False
+            continue
+        if not seen_table:
+            seen_table = True
+            in_first_table = under_heading
+        table_lines.append((match.group(1), in_first_table))
+    for line, in_table in table_lines:
         cols = [c.strip() for c in line.split("|")]
-        if len(cols) >= 3 and cols[0].lower() not in ("gate", "---", "----", ""):
+        # Only a row whose first cell NAMES A GATE this kit has. The first
+        # version keyed on "two columns and not a separator", with a skip-list
+        # of `("gate","---","----","")` that no alignment form matches — so
+        # `| :--- | :--- |`, `| Device | Status |` and `| Pixel 7 | ok |` all
+        # produced "a row this kit cannot read and has IGNORED", a false claim
+        # about a GFM separator and about unrelated prose tables that happen to
+        # live in the same section. A 1-column row (`| e2e-mobile |`) was
+        # meanwhile silent in both branches, which is the gap the report exists
+        # to close.
+        # `_undecorate` on column 0 TOO. Applying it to columns 1 and 2 only —
+        # with the rationale that "`` `no` `` is how this repository's own prose
+        # writes a literal value, and both readers must agree" — and declining
+        # it for the gate NAME meant `| `e2e-mobile` | no | yes |` was stored
+        # under the key '`e2e-mobile`', so `overrides.get("e2e-mobile")` was
+        # `{}`: the runner ran the gate, the checkpoint left the requirement in
+        # force, and NOTHING warned. Measured end-to-end: the plain row WARNs
+        # and relaxes, the backticked and bolded rows exit 1 with no mention
+        # that a row was ignored. "Computed and empty" was byte-identical to
+        # "could not compute", on exactly the decoration conceded two columns
+        # over.
+        #
+        # `1 <= len(cols)` and `len(cols) < 3` were both tautologies here —
+        # `re.findall(r"^\|(.+)\|$")` guarantees at least one column, and the
+        # upper bound is already `<= 2`.
+        name_cell = _undecorate(cols[0]) if cols else ""
+        # Only inside the Gate Overrides TABLE, not anywhere in the section.
+        # `load`, `unit`, `api` and `integration` are ordinary English words, so
+        # a timings table in the same section (`| Gate | p95 |` / `| load |
+        # 1.2s |`) was reported as "a row this kit cannot read and has IGNORED
+        # … The gate's setting is unchanged" — a false claim about a row that
+        # is not an override at all. The table is the contiguous run of `|`
+        # lines that begins at the header; a blank line ends it.
+        if (in_table and len(cols) <= 2 and name_cell in GATE_REGISTRY):
+            malformed.append(f"| {' | '.join(cols)} |")
+        # `in_table` on THIS branch too. The previous commit added the flag to
+        # scope the malformed REPORT to the overrides table and left the
+        # override PARSE unscoped — one branch below the one it fixed, the same
+        # widen-one-half-of-a-pair mistake it was written to correct. Measured
+        # end-to-end: a `### Gate timings` table carrying
+        # `| e2e-mobile | 190s | 240s |` set `enabled=False` for `e2e-mobile`
+        # AND for `unit`, with no malformed report, on a project whose Gate
+        # Overrides table says `yes` for both. The blocking gate then skipped
+        # ("Disabled by gate_overrides in test_plan.md") and the checkpoint
+        # relaxed the e2e requirement, so a UI issue with no e2e test at all
+        # exited 0 — against exit 1 for the byte-identical project without the
+        # timings table. Any 3+-column row whose first cell names a gate did
+        # it: p95 budgets, per-gate timeouts, owners.
+        if (in_table and len(cols) >= 3
+                and name_cell not in ("gate", "---", "----", "")):
             # Skip separator rows
             if cols[0].startswith("-"):
                 continue
-            gate_name = cols[0].lower().strip()
-            enabled_raw = cols[1].lower().strip() if len(cols) > 1 else "yes"
-            blocking_raw = cols[2].lower().strip() if len(cols) > 2 else "yes"
+            gate_name = name_cell
+            # Decoration stripped HERE, in the runner, so both readers agree.
+            # `verify_checkpoint._e2e_gate_disabled` added `.strip("`'\"")` on
+            # its side only, which created the asymmetry that licenses a false
+            # pass: measured, `| e2e-mobile | `yes` | yes |` left the runner's
+            # `enabled` False (gate SKIPS) while the checkpoint read it as an
+            # affirmative and RELAXED the e2e requirement — exit 0 on a UI issue
+            # with no e2e test. Same for `"yes"`, `` `true` `` and `` `1` ``.
+            # The rationale round 5 gave for stripping on the checkpoint side
+            # ("a module that concedes decoration twice cannot decline it here")
+            # applies identically to the affirmative, and declining it there is
+            # the direction that licenses a false pass rather than a nag.
+            enabled_raw = _undecorate(cols[1]) if len(cols) > 1 else "yes"
+            blocking_raw = _undecorate(cols[2]) if len(cols) > 2 else "yes"
             overrides[gate_name] = {
                 "enabled": enabled_raw in ("yes", "true", "1"),
                 "blocking": blocking_raw in ("yes", "true", "1"),
+                # The cell as written. `enabled` collapses every
+                # non-affirmative value to False, which is right for a gate
+                # runner deciding whether to run, and wrong for a caller
+                # deciding whether the project SAID to turn something off —
+                # `verify_checkpoint._e2e_gate_disabled` needs the difference
+                # between `no` and an empty or unrecognised cell (ISSUE-146).
+                "enabled_raw": enabled_raw,
             }
     config["gate_overrides"] = overrides
+    config["gate_override_malformed"] = malformed
 
     return config
 
@@ -1206,7 +1330,13 @@ def _detect_mobile_framework(
 
     Priority:
     1. Explicit config from test_plan.md (mobile_test_framework)
-    2. e2e/*.yaml or e2e/*.yml → maestro
+    2. A Maestro FLOW anywhere under `e2e/` or `.maestro/` → maestro.
+       "A flow" is `scripts/mobile_e2e.py`'s answer, not a file extension: it
+       declares `appId:` and does not sit under `node_modules/` or another
+       non-project directory. Keying on the extension alone reclassified a
+       Detox project as Maestro the moment it gained an `e2e/fixtures/*.yaml`,
+       and treated `.maestro/config.yaml` — Maestro's own workspace config,
+       which contains no flow — as one.
     3. e2e/*.test.ts or e2e/*.test.js → detox
     4. '' if nothing found
     """
@@ -1215,19 +1345,97 @@ def _detect_mobile_framework(
     if explicit in ("maestro", "detox"):
         return explicit
 
-    e2e_dir = project_path / "e2e"
-    if not e2e_dir.is_dir():
-        return ""
-
-    has_yaml = bool(list(e2e_dir.glob("*.yaml")) + list(e2e_dir.glob("*.yml")))
-    if has_yaml:
+    # The flow definition is IMPORTED, never re-typed (ISSUE-146 / SPEC-146).
+    # `verify_checkpoint.py` classified a mobile e2e test one way and this
+    # function another, and the disagreement meant a BLOCKING checkpoint
+    # rejected the Maestro flow this gate would have run. A duplicated oracle
+    # drifts; this repo has the same note on `_pytest_prefix` and
+    # `_npm_watch_mode_refusal`.
+    #
+    # WIDENING, deliberately (SPEC-146 Migration step 2): this globbed
+    # `e2e/*.yaml` and `e2e/*.yml` at the top level only. Measured, it returned
+    # `''` for `.maestro/chat.yaml` and for `e2e/flows/chat.yaml` — both
+    # ordinary places to keep a flow, and `.maestro/` is Maestro's own default.
+    # The shared oracle recognises both, so this gate now detects them too.
+    # READABLE flows only. `flows_under` used to keep every state except
+    # `not-a-flow`, so `unreadable` counted: an ordinary Detox project with one
+    # stale dangling symlink (`e2e/old.yaml -> deleted.yaml`) was classified
+    # `maestro` and the runner became `maestro test e2e` instead of
+    # `npx detox test` — measured on 3.12 and 3.13 alike, and a `chmod 000`
+    # fixture did the same. A file this function could not read is not evidence
+    # of which framework the project uses.
+    if mobile_e2e.flows_under(project_path):
         return "maestro"
 
-    has_test_ts = bool(list(e2e_dir.glob("*.test.ts")) + list(e2e_dir.glob("*.test.js")))
-    if has_test_ts:
+    # No `e2e_dir.is_dir()` check. Round 5 left `if not e2e_dir.is_dir():
+    # return ""` immediately above `return ""` — a guard that cannot change the
+    # answer, which this repo forbids — and it was the ONLY line that raised
+    # out of this blocking gate: `Path.is_dir()` propagates `PermissionError`
+    # on 3.12 and 3.13 alike, so an unreadable project root crashed
+    # `run_gate_e2e_mobile` with a traceback BEFORE the "could not look"
+    # reporting that was added in the same commit could run.
+    if _detox_tests(project_path):
         return "detox"
-
     return ""
+
+
+#: Detox detection, widened to match Maestro's. The Maestro half was widened to
+#: any depth and this one was left at `project_path / "e2e"`, so the SAME
+#: monorepo was RUN for Maestro (`apps/mobile/e2e/x.yaml`) and SKIPped for
+#: Detox (`apps/mobile/e2e/chat.test.ts`) — and a skipped blocking gate is a
+#: pass. The README's new paragraph says detection is "anywhere in the
+#: project"; for one of the two frameworks that was not true.
+_DETOX_SUFFIXES = (".test.ts", ".test.js", ".test.tsx", ".test.jsx")
+
+
+def _detox_tests(project_path: Path) -> list[Path]:
+    """Detox specs anywhere under an `e2e/` directory in the project."""
+    out: list[Path] = []
+    _seen_real: dict[str, str] = {}
+    # `followlinks=True` and an ANY-ancestor `e2e` test, matching the Maestro
+    # half. Keyed on `here.name == "e2e"` with symlinks unfollowed, this half
+    # missed two ordinary Detox layouts — `e2e/tests/chat.test.ts` and
+    # `apps/mobile/e2e/specs/chat.test.ts`, which Detox's own jest `testMatch`
+    # of `e2e/**/*.test.js` covers — and a symlinked `e2e/`, which is the case
+    # `followlinks=True` was added to the Maestro walk for. Measured: all three
+    # returned `framework=''`, so the BLOCKING gate reported "No mobile test
+    # files found" and skipped, which is a pass, while the checkpoint still
+    # counted the spec so nothing noticed the suite never ran. The comment on
+    # `_DETOX_SUFFIXES` already claimed this half was "widened to match
+    # Maestro's".
+    for current, dirnames, filenames in os.walk(project_path,
+                                                followlinks=True):
+        here = Path(current)
+        if mobile_e2e._revisits_an_ancestor(here, _seen_real):
+            dirnames[:] = []
+            continue
+        # The PRUNE folds case too. Folding the name check and not the prune
+        # left the two halves disagreeing in the opposite direction from the
+        # one that was fixed: measured, `Build/pkg/e2e/x.test.ts`,
+        # `Vendor/…`, `Dist/…` and `Node_Modules/…` all returned
+        # `framework='detox'` while the Maestro half excluded every one of
+        # them. A dependency's or a build output's spec flipped a blocking
+        # gate's runner and made it RUN `npx detox test` — and `_ensure_tool`
+        # would try `npm install -D detox` — on a project the other half says
+        # contains nothing of its own.
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in mobile_e2e._EXCLUDED_FOLDED]
+        relative_parts = [part.lower()
+                          for part in here.relative_to(project_path).parts]
+        if "e2e" not in relative_parts:
+            continue
+        for name in filenames:
+            if not name.endswith(_DETOX_SUFFIXES):
+                continue
+            # CONTAINMENT, which this half had none of: measured,
+            # `e2e/x.test.ts -> /outside/theirs.test.ts` returned
+            # `framework='detox'` while the identical symlink for a `.yaml`
+            # was rejected by `mobile_e2e._within`. One predicate, both halves.
+            relative = str((here / name).relative_to(project_path))
+            if not mobile_e2e._within(project_path, relative):
+                continue
+            out.append(here / name)
+    return sorted(out)
 
 
 def run_gate_e2e_mobile(
@@ -1241,11 +1449,42 @@ def run_gate_e2e_mobile(
     # 1. Detect framework
     framework = _detect_mobile_framework(pp, config)
     if not framework:
+        # "None found" and "could not look" are different answers, and this
+        # gate is BLOCKING — a skip here is a pass. Measured: `chmod 000` on an
+        # `e2e/flows/` holding an asserting flow produced `flows_under == []`
+        # and this message, which reads as "this project has no mobile test".
+        # A flow-shaped file that could not be READ is reported for the same
+        # reason `read_flow` has an `unreadable` state at all.
+        unreadable, blind = mobile_e2e.unreadable_under(pp)
+        qualifier = ""
+        truncated = mobile_e2e.scan_was_truncated()
+        if truncated:
+            # "No mobile test files found" is a claim this gate cannot make
+            # about a tree it did not finish reading, and a `skip` on a
+            # BLOCKING gate is a pass.
+            qualifier += (f" — the scan did NOT complete ({truncated}), so "
+                          f"this is not a statement that the project has no "
+                          f"mobile test")
+        if blind:
+            qualifier += (
+                f" — {len(blind)} director{'y' if len(blind) == 1 else 'ies'} "
+                f"could not be entered, so this gate cannot say whether a flow "
+                f"is in {'it' if len(blind) == 1 else 'them'}: "
+                + ", ".join(f"{d}/" for d in blind[:4])
+                + (f" and {len(blind) - 4} more" if len(blind) > 4 else ""))
+        if unreadable:
+            qualifier += (
+                " — flow-shaped file(s) that could not be read: "
+                + ", ".join(str(f.relative_to(pp)) for f in unreadable[:4])
+                + (f" and {len(unreadable) - 4} more"
+                   if len(unreadable) > 4 else ""))
         return GateResult(
             gate="e2e-mobile",
             status="skip",
             blocking=True,
-            output="No mobile test files found (e2e/*.yaml for Maestro or e2e/*.test.ts for Detox)",
+            output=("No mobile test files found (a Maestro flow declaring "
+                    "`appId:` under e2e/, .maestro/ or maestro/, or e2e/*.test.ts for "
+                    "Detox)" + qualifier),
             duration_s=time.monotonic() - start,
         )
 
@@ -1306,8 +1545,15 @@ def run_gate_e2e_mobile(
             )
 
     # 5. Run tests
+    roots: list[str] = []
     if framework == "maestro":
-        result = _run(["maestro", "test", "e2e/"], timeout=300, cwd=str(pp))
+        # The directories the flows are actually in, from the same oracle the
+        # detection used. This was the literal `e2e/`, so widening detection to
+        # `.maestro/` turned a `.maestro/`-only project from SKIP into a
+        # blocking FAIL: the runner was pointed at a directory that does not
+        # exist, in a layout this kit's own failure message recommends.
+        roots = mobile_e2e.flow_roots(pp) or ["e2e"]
+        result = _run(["maestro", "test", *roots], timeout=300, cwd=str(pp))
     else:
         detox_config = config.get("mobile_detox_config", "ios.sim.debug")
         result = _run(
@@ -1318,6 +1564,26 @@ def run_gate_e2e_mobile(
 
     output = _tail(result.stdout + "\n" + result.stderr)
     status = "pass" if result.returncode == 0 else "fail"
+    # The SAME truncation check on the path where a flow WAS found. It used to
+    # reach the operator only through `unreadable_under`, which this function
+    # calls only in the `not framework` branch — so a scan that stopped early
+    # and still found something ran a PARTIAL suite and reported `pass`.
+    # Measured on a 5 748-directory monorepo with one asserting flow in the
+    # first-enumerated area and one in the last: `flow_roots` returned the
+    # first alone, `maestro test` was pointed at it, and nothing said the other
+    # was never executed — and which one survived was decided by `os.scandir`
+    # order, so the blocking gate's subject was nondeterministic.
+    #
+    # `warn`, not `fail`: the flows that WERE found really did run, and failing
+    # a project for being large is the direction this repo never licenses. The
+    # operator is told the subject was incomplete.
+    truncated = mobile_e2e.scan_was_truncated()
+    if truncated and status == "pass":
+        status = "warn"
+        output = (output + f"\n\nNOT RUN: the flow scan did not complete "
+                           f"({truncated}), so these results cover only the "
+                           f"flows found before it stopped: "
+                           f"{', '.join(roots) if framework == 'maestro' else 'e2e'}")
     return GateResult(
         gate="e2e-mobile",
         status=status,

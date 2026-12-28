@@ -22,6 +22,14 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
+
+# `mobile_e2e` is the single definition of "a Maestro flow" (ISSUE-146). Both
+# this file and its sibling import it rather than re-typing the pattern; the
+# path insert makes that work when a test loads this module by path, where
+# `scripts/` is not already on `sys.path`. `gen_skills.py` does the same.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mobile_e2e  # noqa: E402
+
 # ISSUE-065: the invoker's own process-start reference for the gate-handoff
 # freshness check — captured at import, not computed per call, so a handoff
 # artifact must postdate THIS checkpoint process to be ingested.
@@ -964,7 +972,9 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
     return True  # Unknown language, pass through
 
 
-def _check_ac_test_coverage(issue_id: str, wt_path: str, test_files: list[str]) -> bool:
+def _check_ac_test_coverage(issue_id: str, wt_path: str,
+                            test_files: list[str],
+                            strip_text_of=None) -> bool:
     """Check if AC items have corresponding tests. Returns True if coverage is insufficient.
 
     Matching strategy: extract meaningful keywords (5+ chars) from each AC line,
@@ -986,9 +996,16 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str, test_files: list[str]) 
         full = Path(wt_path) / tf
         if full.exists():
             try:
-                test_content += full.read_text(encoding="utf-8", errors="replace") + "\n"
+                piece = full.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
+            if strip_text_of is not None:
+                # See the call site: a Maestro command name must not satisfy an
+                # AC keyword by itself. The PATH is passed so the caller can
+                # strip per file — applying a Maestro vocabulary to a
+                # TypeScript or Python source blocked legitimate coverage.
+                piece = strip_text_of(piece, tf)
+            test_content += piece + "\n"
 
     test_content_lower = test_content.lower()
 
@@ -1039,6 +1056,149 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str, test_files: list[str]) 
 # The resolver is IMPORTED from `verify_gates`, never re-typed: it is memoised
 # there (resolution is not idempotent — probing the `uv` candidate creates
 # `.venv`) and this repo's standing lesson is that a duplicated oracle drifts.
+
+
+def _issue_platform(issue_id: str) -> str:
+    """The issue's `Platform:` field, lowercased, defaulting to ``web``.
+
+    This file read no `Platform` field at all before ISSUE-146 — verified by
+    grep. The default is `web`, i.e. the stricter pre-ISSUE-146 rule, because
+    the 147 issues that predate the field carry none: a `mobile` default would
+    silently relax every one of them.
+    """
+    block = _find_issue_block(issue_id)
+    if block is None:
+        return "web"
+    raw = (_extract_field(block, "Platform") or "web").strip().lower()
+    # The FIRST token, stripped of backticks. `templates/issues.md` documents
+    # this field as "`web` (default) | `mobile` (React Native/Expo) |
+    # `desktop` (Electron/Tauri)", and an author who copies that writes
+    # `- Platform: mobile (React Native/Expo)`. Strict equality rejected it —
+    # measured, that value and `` `mobile` `` and `Mobile (Expo)` all fell
+    # through to the web rule and failed an asserting flow, which is the exact
+    # defect this issue exists to fix surviving for the most template-shaped
+    # value.
+    token = raw.replace("`", "").split("(")[0].split(",")[0].split()
+    return token[0] if token else "web"
+
+
+#: The cells a human wrote as a NEGATIVE. This set no longer decides whether
+#: the rule relaxes — `read_gate_config`'s own answer does, because whatever it
+#: reads as disabled is what will not run. What this set decides is whether the
+#: relaxation is SILENT: `read_gate_config` computes
+#: `enabled = raw in ("yes","true","1")`, so an empty cell, `maybe`, `TBD`, an
+#: unfilled `[yes/no]` or `on` all turn the gate off, and an author who wrote
+#: one of those probably did not mean to. Those get a sentence naming the cell
+#: and asking which they meant; an explicit `no` does not need one.
+#:
+#: An earlier version of this comment said "an override turns a gate OFF only
+#: by saying so", which was the rule BEFORE the checkpoint was made to follow
+#: the runner — keying on a second, wider yes-vocabulary put the two into
+#: disagreement, and `| e2e-mobile | on | no |` made the gate skip while the
+#: checkpoint blocked, with no WARN at all.
+_EXPLICIT_OFF = frozenset({"no", "false", "0", "off", "disabled"})
+
+#: Platforms with no e2e gate at all. `GATE_REGISTRY` has `e2e-web` and
+#: `e2e-mobile`; `PLATFORM_GATES` has no `desktop` key.
+_NO_E2E_GATE = frozenset({"desktop"})
+
+#: Returned instead of a gate name when no gate exists for the platform. The
+#: first version returned the SENTENCE "no e2e gate exists for Platform:
+#: desktop" into the slot the caller interpolates as a gate name, producing
+#: "`no e2e gate exists for Platform: desktop` is disabled in
+#: docs/test_plan.md's Gate Overrides" for a project with no such file — which
+#: is the exact false assertion `_EXPLICIT_OFF` was written to remove, and
+#: "re-enable `no e2e gate exists …`" is unactionable.
+_NO_GATE = "<no-e2e-gate>"
+
+
+def _e2e_gate_disabled(platform: str, project_path: str | Path) -> str | None:
+    """The Gate Overrides row that disables this platform's e2e gate, or None.
+
+    SPEC-146 Option B. `docs/test_plan.md` can say `e2e-mobile | no`, and the
+    checkpoint then demanded an e2e file that no gate would ever execute — a
+    control blocking legitimate work, which this project's rules forbid
+    outright.
+
+    Fails CLOSED in every uncertain case: an absent `verify_gates`, an
+    unparseable `docs/test_plan.md`, or an unrecognised platform all return
+    None, which leaves the rule at its stricter pre-ISSUE-146 behaviour. A
+    relaxation reached by accident is the one outcome this must not produce,
+    because the relaxation is what lets a UI issue ship with no e2e artefact.
+    """
+    if platform in _NO_E2E_GATE:
+        # There is no `e2e-desktop` gate. `GATE_REGISTRY` has `e2e-web` and
+        # `e2e-mobile` only, and `PLATFORM_GATES` has no `desktop` key — so a
+        # desktop UI issue was blocked on an artefact ZERO gates execute, and
+        # the refusal's own advice was to change `Platform` to `mobile`.
+        # Replayed literally, that advice worked: the issue then passed with a
+        # Maestro flow for an Electron app. An engine whose remediation is
+        # "mislabel your platform" is worse than no advice.
+        #
+        # Same answer as a disabled gate, for the same reason: demanding a file
+        # nothing will run is blocking work nothing can verify.
+        return _NO_GATE
+    if platform not in ("web", "mobile"):
+        return None
+    gate = f"e2e-{platform}"
+    try:
+        import verify_gates
+    except ImportError:
+        print(f"WARN: verify_gates unavailable — could not read Gate "
+              f"Overrides, so the e2e requirement for {gate} stays in force")
+        return None
+    try:
+        # The WORKTREE's `docs/test_plan.md`, not the repo root's. The gate
+        # itself is run against the worktree (`_run_verify_gates(str(wt))`), so
+        # reading the root's copy here answered about a different file:
+        # measured, a branch that re-enabled the gate in its own worktree still
+        # got the WARN saying "nothing would run one", and a branch that
+        # disabled it could not take effect until merged.
+        config = verify_gates.read_gate_config(Path(project_path))
+    except Exception as exc:  # noqa: BLE001 - any parse failure fails closed
+        print(f"WARN: could not read Gate Overrides ({exc}) — the e2e "
+              f"requirement for {gate} stays in force")
+        return None
+    # A row that looks like an override and was not parsed as one. It is NOT
+    # honoured — see `read_gate_config` — but the author who wrote it is told,
+    # because the alternative is a blocking refusal with no mention that their
+    # row was ignored.
+    for row in (config.get("gate_override_malformed") or []):
+        print(f"WARN: docs/test_plan.md's Gate Overrides has a row this kit "
+              f"cannot read and has IGNORED: `{row}`. A row needs at least "
+              f"three columns — `| gate | enabled | blocking |`. The gate's "
+              f"setting is unchanged, so the e2e requirement still applies.")
+
+    override = (config.get("gate_overrides") or {}).get(gate) or {}
+    if override.get("enabled") is not False:
+        return None
+    # FOLLOW THE RUNNER. `read_gate_config` is the parse `run_applicable_gates`
+    # itself uses, so whatever it calls disabled is what will not run — and
+    # demanding an artefact nothing will execute is the block SPEC-146 Option B
+    # exists to remove. Keying on a second, WIDER yes-vocabulary put the
+    # checkpoint and the runner into disagreement: measured, `| e2e-mobile | on
+    # | no |` made `read_gate_config` report the gate disabled (it skips with
+    # "Disabled by gate_overrides") while this function returned None and the
+    # checkpoint BLOCKED, with no WARN at all because `on` was on the
+    # recognised-yes list.
+    #
+    # An unrecognised cell still gets its own sentence, because `[yes/no]`
+    # left unfilled reads as "off" to the runner and the author should know.
+    # Backticks stripped, like `_issue_platform` already does for `Platform:`
+    # and `_APP_ID_RE` does for a quoted `appId`. `| e2e-mobile | `no` | yes |`
+    # is how this repository's own prose writes a literal value, and it was
+    # read as unrecognised: the author wrote `no`, the gate correctly skipped,
+    # and the checkpoint then told them "Write `yes` or `no` to say which you
+    # meant". A module that concedes decoration twice cannot decline it here
+    # and then blame the author for being unclear.
+    raw = str(override.get("enabled_raw", "")).strip().strip("`'\"").lower()
+    if raw not in _EXPLICIT_OFF:
+        print(f"WARN: docs/test_plan.md's Gate Overrides row for {gate} has "
+              f"Enabled={raw!r}, which `read_gate_config` reads as DISABLED "
+              f"because it is not an explicit yes. The gate will not run, so "
+              f"the e2e requirement is relaxed. Write `yes` or `no` to say "
+              f"which you meant.")
+    return gate
 
 
 def _npm_watch_mode_refusal(project: str | Path) -> str | None:
@@ -1969,10 +2129,77 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
     # been fixed and the other left red on the same branch.
     all_test_files = _branch_test_files(all_files, wt_path)
 
-    if not all_test_files:
+    # Maestro flows are counted SEPARATELY, not folded into
+    # `_branch_test_files`. That helper also feeds `implement/red`, which RUNS
+    # what it returns; a yaml flow is not a runnable pytest/jest target, and
+    # adding it there would hand `red` a file it cannot execute. Flows are
+    # platform-gated at this call site rather than inside the oracle, so a web
+    # issue cannot satisfy its e2e rule with a flow (SPEC-146).
+    platform = _issue_platform(issue_id)
+    # Flows are found regardless of platform and FILTERED after, so the refusal
+    # below can tell "you wrote no test" from "you wrote a flow that does not
+    # count here". A message asserting the first to an author looking at the
+    # flow they just wrote is the opposite of the truth for that author.
+    #
+    # `flows_among` content-checks: a file is a flow only if it declares
+    # `appId:` as Maestro requires. Keying on the path alone accepted
+    # `.maestro/config.yaml`, `e2e/fixtures/users.yaml`,
+    # `e2e/docker-compose.yaml` and a CI workflow containing the token
+    # `assertVisible`, and excluding `node_modules/` in one half of the oracle
+    # and not the other let a DEPENDENCY's flow satisfy this blocking rule.
+    all_flows = mobile_e2e.flows_among(all_files, Path(wt_path))
+    flows = all_flows if platform == "mobile" else []
+
+    # Three states, because each needs a different sentence. A flow that only
+    # `runFlow:`s into a subflow has delegated its assertion to a file that may
+    # already be on the base branch, so this checkpoint would never see it —
+    # refusing those was measured as a false block.
+    flow_state = {f: mobile_e2e.read_flow(Path(wt_path) / f)[0] for f in flows}
+    asserting = [f for f, s in flow_state.items()
+                 if s in ("asserts", "delegates")]
+    launch_only = [f for f, s in flow_state.items() if s == "none"]
+    unreadable = [f for f, s in flow_state.items() if s == "unreadable"]
+
+    # The unlock uses the SAME set as the credit. Guarding on `flows`
+    # (every state) while everything downstream counted `asserting` let a
+    # branch whose only change was a launch-only flow reach the end and print
+    # `PASS: 0 test file(s) with real assertions:` — a blocking gate passing on
+    # zero evidence, two lines below its own "was not counted" note. Measured on
+    # a `UI: false`, `Platform: mobile` issue, which is what ISSUE-146 itself is.
+    if not all_test_files and not asserting:
+        if launch_only:
+            print(f"FAIL: Maestro flow(s) with no assertion: "
+                  f"{', '.join(launch_only)}")
+            print("  Maestro nests commands under `repeat:`, `retry:` and "
+                  "`when:`; an assertion inside one of those counts. What does "
+                  "not count is a flow built only from navigation commands.")
+            print(f"  Add one of: {', '.join(mobile_e2e.ASSERTION_COMMANDS)}, "
+                  f"or delegate with "
+                  f"{' / '.join(mobile_e2e.DELEGATION_COMMANDS)}.")
+        if unreadable:
+            print(f"FAIL: Maestro flow(s) could not be read: "
+                  f"{', '.join(unreadable)}")
+            print("  Check the file's permissions and encoding. This gate "
+                  "cannot tell whether an unreadable flow asserts anything, "
+                  "and will not assume it does.")
+        if launch_only or unreadable:
+            # BOTH causes, then return. The first version returned after the
+            # launch-only branch, so a branch carrying one of each named only
+            # the launch-only file and the author paid two round trips. The
+            # sibling site below already printed both.
+            return False
         print("FAIL: no test files were created or modified.")
         print("  Every new behavior must have at least one test.")
         print("  Expected: test_*.py, *_test.py, *.spec.ts, or files in tests/ directory")
+        if all_flows:
+            # States the fact, and stops. "Set that field if it should" was
+            # remediation advice an engine should not give: replayed literally
+            # on a `Platform: desktop` issue it made an Electron app pass with
+            # a Maestro flow. Whether this issue is mobile is the author's to
+            # know, and mislabelling it is not a fix.
+            print(f"  Found Maestro flow(s): {', '.join(all_flows)}. A flow "
+                  f"counts as an e2e test only for `Platform: mobile`, and "
+                  f"this issue is `Platform: {platform}`.")
         return False
 
     # Verify test files contain real assertions (not hollow tests)
@@ -1987,15 +2214,96 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
     # Check test type coverage based on issue characteristics
     e2e_pattern = re.compile(r"(?:^|/)(?:e2e|tests/e2e)/")
     integration_pattern = re.compile(r"(?:^|/)(?:integration|tests/integration)/")
-    e2e_files = [f for f in all_test_files if e2e_pattern.search(f)]
+    e2e_files = sorted(set(
+        [f for f in all_test_files if e2e_pattern.search(f)] + asserting))
+
+    # A non-asserting flow is only a FAILURE when a flow is the evidence being
+    # relied on. The first version refused unconditionally over every flow in
+    # the delta, before `_is_ui_issue` and before `_has_real_tests` — so a
+    # branch adding a real Playwright spec plus an `e2e/helpers/open_app.yaml`
+    # failed, and so did a `UI: false` Python-only issue that happened to touch
+    # `e2e/nav.yaml`. Four such combinations were measured passing on `main`
+    # and failing here. Blocking legitimate work has no licensable form.
+    if (launch_only or unreadable) and not e2e_files and _is_ui_issue(issue_id):
+        if unreadable:
+            # Its own sentence. A `chmod 000` flow that DID contain
+            # `- assertVisible: "Send"` was reported as "asserts nothing. Add
+            # one of: assertVisible, …" — advice to add what was already there,
+            # with no mention that the file could not be read.
+            print(f"FAIL: Maestro flow(s) could not be read: "
+                  f"{', '.join(unreadable)}")
+            print("  Check the file's permissions and encoding. This gate "
+                  "cannot tell whether an unreadable flow asserts anything, "
+                  "and will not assume it does.")
+        if launch_only:
+            print(f"FAIL: Maestro flow(s) with no assertion: "
+                  f"{', '.join(launch_only)}")
+            print("  A flow built only from navigation commands (launchApp, "
+                  "tapOn, inputText, scroll) asserts nothing.")
+            print(f"  Add one of: {', '.join(mobile_e2e.ASSERTION_COMMANDS)}, "
+                  f"or delegate with "
+                  f"{' / '.join(mobile_e2e.DELEGATION_COMMANDS)}.")
+        return False
     integration_files = [f for f in all_test_files if integration_pattern.search(f)]
 
     # UI issues should have e2e tests
     if _is_ui_issue(issue_id) and not e2e_files:
-        print(f"FAIL: {issue_id} is a UI issue but no e2e test files found")
-        print("  UI issues must include at least one e2e test.")
-        print("  Web: tests/e2e/*.spec.ts | Mobile: e2e/*.yaml or e2e/*.test.ts")
-        return False
+        # Every form named below is a form the rule ACCEPTS. The message this
+        # replaces recommended `Mobile: e2e/*.yaml`, which the rule rejected —
+        # measured: a branch adding `e2e/chat.yaml` with `assertVisible` got
+        # `FAIL: no test files were created or modified`, while an
+        # `e2e/chat.test.ts` containing only `expect(true).toBe(true)` passed.
+        # A blocking control that refuses the right artefact and accepts a
+        # hollow one teaches the agent to write the hollow one.
+        disabled_gate = _e2e_gate_disabled(platform, wt_path)
+        if disabled_gate == _NO_GATE:
+            print(f"WARN: {issue_id} is a UI issue with no e2e test, and this "
+                  f"kit has no e2e gate NAMED for `Platform: {platform}` — "
+                  f"`GATE_REGISTRY` carries `e2e-web` and `e2e-mobile` only.")
+            # NOT "so nothing would run one". Gate selection is by PROJECT
+            # DETECTION (`run_applicable_gates` -> `detect_platforms`), not by
+            # the issue's `Platform:` field: measured on an Electron project
+            # (`devDependencies.electron` + `dependencies.react`),
+            # `detect_platforms` returns `{'web'}` and `e2e-web` IS selected.
+            # The requirement is dropped here, so the premise it is dropped on
+            # must be one the code cannot contradict.
+            print(f"  A gate may still run based on what the PROJECT detects "
+                  f"as (an Electron app that ships a web bundle selects "
+                  f"`e2e-web`); what this kit does not have is a gate keyed to "
+                  f"`Platform: {platform}`.")
+            print("  The e2e requirement is NOT enforced for this issue. The "
+                  "screen is unverified: review it by hand.")
+        elif disabled_gate:
+            # SPEC-146 Option B. The project has said this gate does not run,
+            # so demanding a file for it blocks work nothing can verify. Stated
+            # rather than silently skipped, and NOT a pass the reviewer can
+            # miss: the override is named so the next reader sees why the rule
+            # relaxed instead of finding it absent.
+            print(f"WARN: {issue_id} is a UI issue with no e2e test, and "
+                  f"`{disabled_gate}` is disabled in docs/test_plan.md's Gate "
+                  f"Overrides — so nothing would run one.")
+            print(f"  The e2e requirement is NOT enforced for this issue. The "
+                  f"screen is unverified: review it by hand, or re-enable "
+                  f"`{disabled_gate}`.")
+        else:
+            print(f"FAIL: {issue_id} is a UI issue but no e2e test files found")
+            print("  UI issues must include at least one e2e test.")
+            print("  Web: tests/e2e/*.spec.ts")
+            print("  Mobile (Platform: mobile): a Maestro flow under e2e/ or "
+                  ".maestro/ (*.yaml, *.yml) with an assertion command, or "
+                  "e2e/*.test.ts")
+            if platform != "mobile" and all_flows:
+                # States the fact and stops. The deleted half of this sentence
+                # was "set `Platform: mobile` if it should", and replaying it
+                # literally made an Electron app pass with a Maestro flow. The
+                # first fix removed the site in the no-test-files branch and
+                # left this one — while its own comment declared the advice
+                # something an engine should not give.
+                print(f"  The Maestro flow(s) in this branch "
+                      f"({', '.join(all_flows)}) count as an e2e test only "
+                      f"for `Platform: mobile`, and this issue is "
+                      f"`Platform: {platform}`.")
+            return False
 
     # Issues touching high-risk flows should have integration tests
     if _test_plan_has_high_risk(_repo_root()) and not integration_files:
@@ -2004,11 +2312,44 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
         # Warning only — not all issues touch high-risk flows
 
     # AC coverage check — now blocking
-    ac_fail = _check_ac_test_coverage(issue_id, wt_path, all_test_files)
+    # Flows are included: a mobile issue whose only change is a flow would
+    # otherwise have empty test content here, and every AC would read as
+    # uncovered — a blocking fail for the artefact this issue exists to accept.
+    # Their COMMAND NAMES are stripped first: `assertVisible` contains
+    # `visible`, the commonest word in a UI acceptance criterion, and measured,
+    # ACs reading "then the retry banner is visible" were scored as covered by a
+    # flow asserting something else entirely. The command vocabulary must not be
+    # its own evidence.
+    # PER FILE, and only for the flows. `strip_text_of` used to be keyed on
+    # "does any flow assert" and then applied to every counted file, so the
+    # Maestro vocabulary was stripped out of TypeScript and Python sources too.
+    # `_SUB_KEY_RE` is line-initial-key shaped, which is exactly what a TS
+    # object literal looks like: measured on one `tests/e2e/chat.spec.ts`
+    # containing `  timeout: 30000,` and ACs mentioning "timeout" — spec alone
+    # exit 0, spec plus a LAUNCH-ONLY flow exit 0, spec plus an ASSERTING flow
+    # **exit 1** with "2 AC item(s) have no corresponding test coverage". The
+    # only variable was whether a different file asserted, and the printed
+    # cause named the wrong thing entirely. A control may never license
+    # blocking legitimate work.
+    flow_set = set(asserting)
+    ac_fail = _check_ac_test_coverage(
+        issue_id, wt_path, sorted(set(all_test_files + asserting)),
+        strip_text_of=lambda text, _path=None: (
+            mobile_e2e.strip_commands(text) if _path in flow_set else text))
     if ac_fail:
         return False
 
-    print(f"PASS: {len(all_test_files)} test file(s) with real assertions: {', '.join(all_test_files)}")
+    counted = sorted(set(all_test_files + asserting))
+    if launch_only:
+        # Not a failure here — other evidence carried the issue — but silence
+        # would read as "this flow counted".
+        print(f"  NOTE: {', '.join(launch_only)} asserted nothing and was not "
+              f"counted as an e2e test.")
+    if unreadable:
+        print(f"  NOTE: {', '.join(unreadable)} could not be read and was not "
+              f"counted as an e2e test.")
+    print(f"PASS: {len(counted)} test file(s) with real assertions: "
+          f"{', '.join(counted)}")
     if e2e_files:
         print(f"  e2e: {', '.join(e2e_files)}")
     if integration_files:
@@ -2547,13 +2888,22 @@ def _run_verify_gates(project_path: str, blocking: bool = False) -> bool:
         # Print the output on every status that CARRIES one, not just `fail`.
         # ISSUE-147 made the load and api gates skip with the install command
         # in the message — `brew install k6`, `uv tool install locust`,
-        # (the api gate still installs; ISSUE-150) — and this loop printed `GATE SKIP:
-        # load (0.0s)` while the GateResult held 367 characters of remediation
-        # the operator never saw. That is the same mistake the comment above
-        # records about `verify_gates.main()`: this is the consumer the kit
-        # actually has, so a message that only exists in the dataclass reaches
-        # nobody. A `pass` still prints nothing, because its output is the
-        # tool's own stdout and a passing gate has nothing to act on.
+        # (the api gate still installs; ISSUE-150) — and this loop printed
+        # `GATE SKIP: load (0.0s)` while the GateResult held 367 characters of
+        # remediation the operator never saw. A `pass` still prints nothing,
+        # because its output is the tool's own stdout and a passing gate has
+        # nothing to act on.
+        #
+        # ISSUE-146 needs the same widening for the same reason: every
+        # qualifier the e2e-mobile gate learned to emit — "the scan did NOT
+        # complete", "N directories could not be entered", "flow-shaped file(s)
+        # that could not be read", "NOT RUN: … only the flows found before it
+        # stopped" — was computed and then dropped. Measured there: a partial
+        # run and a genuinely testless project produced byte-identical operator
+        # output and both returned True, and a skipped BLOCKING gate is a pass,
+        # so the sentence explaining the skip is the only thing between the
+        # operator and a silent one. Both branches reached this predicate
+        # independently; this is the union of their reasons.
         if r.status in ("fail", "skip", "warn"):
             lines = r.output.strip().splitlines()
             for line in lines[-6:]:

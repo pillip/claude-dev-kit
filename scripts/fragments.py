@@ -1125,8 +1125,9 @@ def issue_fields_fragment(_skill_name: str = "") -> str:
     # reported "fresh", and the full suite stayed byte-identical — but it
     # cannot be edited to make `sprint_queue.py` stop reading `Status`.
     #
-    # One direction only. A field NO code reads (`Platform`, `Owner`, `Branch`
-    # today) is not required here, so adding a documentation-only field never
+    # One direction only. A field NO code reads (`Owner` and `Branch` today —
+    # `Platform` joined the guarded set when ISSUE-146's `_issue_platform`
+    # began reading it through this seam) is not required here, so adding a documentation-only field never
     # refuses HERE; and an unparseable consumer is skipped rather than assumed.
     # The boundary is therefore STATED: this guarantees that every CONSUMED
     # field reaches the brief, not that every field in the template does.
