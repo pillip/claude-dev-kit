@@ -2224,7 +2224,19 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
     # failed, and so did a `UI: false` Python-only issue that happened to touch
     # `e2e/nav.yaml`. Four such combinations were measured passing on `main`
     # and failing here. Blocking legitimate work has no licensable form.
-    if (launch_only or unreadable) and not e2e_files and _is_ui_issue(issue_id):
+    # ...and NOT when the gate that would run the flow is disabled. The
+    # relaxation `_e2e_gate_disabled` exists for sat BELOW this refusal, so a
+    # navigation-helper flow defeated it: measured with
+    # `| e2e-mobile | no | yes |` in the worktree's plan, a `UI: true`
+    # `Platform: mobile` issue carrying a real passing `tests/test_toast.py`
+    # AND an `e2e/open_chat.yaml` exited 1 with "Maestro flow(s) with no
+    # assertion", while the byte-identical branch with the flow DELETED exited
+    # 0. The refusal told the author to add an assertion to a gate that will
+    # never run — the block SPEC-146 Option B exists to remove, reachable only
+    # when the branch happens to carry a flow.
+    _relax = _e2e_gate_disabled(platform, wt_path)
+    if (launch_only or unreadable) and not e2e_files and not _relax \
+            and _is_ui_issue(issue_id):
         if unreadable:
             # Its own sentence. A `chmod 000` flow that DID contain
             # `- assertVisible: "Send"` was reported as "asserts nothing. Add

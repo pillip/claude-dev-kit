@@ -256,11 +256,25 @@ Bold phases = pipeline bottleneck. Must be cleared before new implements.
 Every skill phase has a mandatory checkpoint verified by `scripts/verify_checkpoint.py`.
 
 **Rules:**
-1. After completing each phase, run the corresponding checkpoint command:
+1. After completing each phase, run the corresponding checkpoint command. Use
+   the **kit-root form your invoking skill's preamble gives you** — in a plugin
+   install that is an absolute path, in the standalone layout it is the
+   relative one:
    ```bash
-   ROOT="$(bash scripts/worktree.sh root)" && python3 "$ROOT/scripts/verify_checkpoint.py" --skill <skill> --phase <phase> --issue <ISSUE-ID>
+   python3 <kit-root>/scripts/verify_checkpoint.py --skill <skill> --phase <phase> --issue <ISSUE-ID>
    ```
-2. If exit code ≠ 0: STOP immediately. Do NOT proceed to the next phase.
+   **Do not resolve the kit root with `bash scripts/worktree.sh root`.** This
+   file said to, four hundred lines above the paragraph that explains why it
+   cannot work: in a plugin install `scripts/worktree.sh` is not in the project
+   at all (**exit 127**), and where it does exist `root` returns
+   `git rev-parse --show-toplevel` of the CWD — the project under test, not the
+   kit. Combined with step 2's "STOP immediately", that made every sprint phase
+   hard-stop in the kit's own plugin distribution.
+2. If the checkpoint ran and exited ≠ 0: STOP immediately. Do NOT proceed to
+   the next phase. If it could not RUN at all — `No such file or directory`,
+   exit 127, `can't open file` — that is not a checkpoint verdict: say which
+   path you tried, name the kit root you were given, and report to `/sprint`
+   rather than treating it as a failed gate.
 3. Log the checkpoint failure in `docs/sprint_state.md` with the phase, issue ID, and error output.
 4. Only retry the failed phase — never skip ahead.
 

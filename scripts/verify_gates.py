@@ -791,6 +791,26 @@ DEFAULT_BLOCKING = {
 }
 
 
+#: A value that is still the TEMPLATE's placeholder, not a setting. The
+#: extraction patterns take everything after the label, so
+#: `templates/test_plan.md`'s own
+#: `- Mobile build command: [e.g., \`npx detox build -c ios.sim.debug\` — skip
+#: if omitted]` was read as a VALUE and then EXECUTED: measured out of the box,
+#: `_run(['[e.g.,', '`npx', 'detox', ...])` exited 127 and the e2e-mobile gate
+#: returned a blocking `fail` — with a Detox build command, for a Maestro
+#: project, whose suite then never ran. `mobile_detox_config` became `'[e.g.,'`
+#: and `mobile_test_framework` became `'[maestro/detox'` the same way.
+#:
+#: Reported, not silently dropped: an unfilled plan is something its author
+#: should hear about, and this gate already treats silence as a defect class.
+_PLACEHOLDER_RE = re.compile(r"^\s*[\[<]|\be\.g\.", re.IGNORECASE)
+
+
+def _unfilled(value: str) -> bool:
+    """Whether a config value is still the template's placeholder."""
+    return bool(value) and bool(_PLACEHOLDER_RE.search(value))
+
+
 def _undecorate(cell: str) -> str:
     """A Gate Overrides cell with markdown emphasis stripped, lower-cased.
 
@@ -824,6 +844,9 @@ def read_gate_config(project_path: Path) -> dict:
     if not section_match:
         return dict(DEFAULT_GATE_CONFIG)
     section = section_match.group(1)
+    #: Values that are still the template's placeholders. Collected so the
+    #: consumer can say the plan is unfilled instead of acting on `[e.g., …]`.
+    unfilled: list[str] = []
 
     config = dict(DEFAULT_GATE_CONFIG)
 
@@ -843,21 +866,29 @@ def read_gate_config(project_path: Path) -> dict:
     # Parse mobile fields
     mobile_fw_match = re.search(r"Mobile test framework:\s*(?:`([^`]+)`|(\S+))", section)
     if mobile_fw_match:
-        config["mobile_test_framework"] = (
-            mobile_fw_match.group(1) or mobile_fw_match.group(2) or ""
-        ).strip().lower()
+        _raw = (mobile_fw_match.group(1) or mobile_fw_match.group(2) or "").strip()
+        if _unfilled(_raw):
+            unfilled.append(f"mobile_test_framework={_raw!r}")
+        else:
+            config["mobile_test_framework"] = _raw.lower()
 
     mobile_build_match = re.search(r"Mobile build command:\s*(?:`([^`]+)`|(\S.+))", section)
     if mobile_build_match:
-        config["mobile_build_cmd"] = (
-            mobile_build_match.group(1) or mobile_build_match.group(2) or ""
-        ).strip()
+        _raw = (mobile_build_match.group(1) or mobile_build_match.group(2) or "").strip()
+        if _unfilled(_raw):
+            unfilled.append(f"mobile_build_cmd={_raw!r}")
+        else:
+            config["mobile_build_cmd"] = _raw
 
     detox_cfg_match = re.search(r"Mobile Detox config:\s*(?:`([^`]+)`|(\S+))", section)
     if detox_cfg_match:
-        config["mobile_detox_config"] = (
-            detox_cfg_match.group(1) or detox_cfg_match.group(2) or ""
-        ).strip()
+        _raw = (detox_cfg_match.group(1) or detox_cfg_match.group(2) or "").strip()
+        if _unfilled(_raw):
+            unfilled.append(f"mobile_detox_config={_raw!r}")
+        else:
+            config["mobile_detox_config"] = _raw
+
+    config["unfilled_placeholders"] = unfilled
 
     # Parse Gate Overrides table
     overrides: dict[str, dict] = {}
@@ -1111,7 +1142,30 @@ def run_gate_integration(project_path: Path, **_kwargs) -> GateResult:
         timeout=30,
         cwd=str(pp),
     )
-    if collect.returncode != 0 and "no tests ran" in (collect.stdout + collect.stderr).lower():
+    # pytest's ACTUAL no-subject signal. `--collect-only` with nothing matching
+    # the marker prints `no tests collected (N deselected)` and exits **5** — it
+    # never prints "no tests ran", which is the `-q` RUN summary. So this branch
+    # could not fire for the case it exists for, control fell through to the
+    # real run at the bottom, that exited 5, and the BLOCKING integration gate
+    # reported `fail` for a project that simply has no integration tests.
+    #
+    # Measured out of the box: `templates/test_plan.md` ships
+    # `| integration | yes | yes |`, so a kit-scaffolded Expo project with one
+    # unit test and no integration suite got `GATE FAIL integration
+    # blocking=True :: no tests ran in 0.00s` and `verify_gates` exit 1 — worse
+    # than having no test plan at all, which skips the gate entirely.
+    #
+    # Exit 5 is pytest's documented "no tests were collected". A collection
+    # ERROR is exit 2, and is deliberately NOT read as "no subject" here: that
+    # conflation is the defect ISSUE-150 carries for the api gate, and this
+    # branch must not reproduce it. Anything other than 0 or 5 still falls
+    # through to the run below.
+    _collected_nothing = (
+        collect.returncode == 5
+        or "no tests collected" in (collect.stdout + collect.stderr).lower()
+        or "no tests ran" in (collect.stdout + collect.stderr).lower()
+    )
+    if _collected_nothing:
         return GateResult(
             gate="integration",
             status="skip",
@@ -1389,37 +1443,18 @@ _DETOX_SUFFIXES = (".test.ts", ".test.js", ".test.tsx", ".test.jsx")
 
 
 def _detox_tests(project_path: Path) -> list[Path]:
-    """Detox specs anywhere under an `e2e/` directory in the project."""
+    """Detox specs anywhere under an `e2e/` directory in the project.
+
+    Walks through `mobile_e2e.bounded_walk`, which carries the dir-count and
+    wall-clock bounds, the ancestor cycle guard and the folded exclusion
+    vocabulary. This function used to copy three of those four and omit both
+    bounds, so a blocking gate's bounded flow walk handed off to an unbounded
+    sibling on the same tree: measured on the fan-out the bounds exist for,
+    `flows_under` stopped at 10.0 s while this one took 24.6 s at 10 levels,
+    265.9 s at 12 and did not return at 14.
+    """
     out: list[Path] = []
-    _seen_real: dict[str, str] = {}
-    # `followlinks=True` and an ANY-ancestor `e2e` test, matching the Maestro
-    # half. Keyed on `here.name == "e2e"` with symlinks unfollowed, this half
-    # missed two ordinary Detox layouts — `e2e/tests/chat.test.ts` and
-    # `apps/mobile/e2e/specs/chat.test.ts`, which Detox's own jest `testMatch`
-    # of `e2e/**/*.test.js` covers — and a symlinked `e2e/`, which is the case
-    # `followlinks=True` was added to the Maestro walk for. Measured: all three
-    # returned `framework=''`, so the BLOCKING gate reported "No mobile test
-    # files found" and skipped, which is a pass, while the checkpoint still
-    # counted the spec so nothing noticed the suite never ran. The comment on
-    # `_DETOX_SUFFIXES` already claimed this half was "widened to match
-    # Maestro's".
-    for current, dirnames, filenames in os.walk(project_path,
-                                                followlinks=True):
-        here = Path(current)
-        if mobile_e2e._revisits_an_ancestor(here, _seen_real):
-            dirnames[:] = []
-            continue
-        # The PRUNE folds case too. Folding the name check and not the prune
-        # left the two halves disagreeing in the opposite direction from the
-        # one that was fixed: measured, `Build/pkg/e2e/x.test.ts`,
-        # `Vendor/…`, `Dist/…` and `Node_Modules/…` all returned
-        # `framework='detox'` while the Maestro half excluded every one of
-        # them. A dependency's or a build output's spec flipped a blocking
-        # gate's runner and made it RUN `npx detox test` — and `_ensure_tool`
-        # would try `npm install -D detox` — on a project the other half says
-        # contains nothing of its own.
-        dirnames[:] = [d for d in dirnames
-                       if d.lower() not in mobile_e2e._EXCLUDED_FOLDED]
+    for here, _dirnames, filenames in mobile_e2e.bounded_walk(project_path):
         relative_parts = [part.lower()
                           for part in here.relative_to(project_path).parts]
         if "e2e" not in relative_parts:
@@ -1427,16 +1462,12 @@ def _detox_tests(project_path: Path) -> list[Path]:
         for name in filenames:
             if not name.endswith(_DETOX_SUFFIXES):
                 continue
-            # CONTAINMENT, which this half had none of: measured,
-            # `e2e/x.test.ts -> /outside/theirs.test.ts` returned
-            # `framework='detox'` while the identical symlink for a `.yaml`
-            # was rejected by `mobile_e2e._within`. One predicate, both halves.
+            # CONTAINMENT, one predicate for both halves.
             relative = str((here / name).relative_to(project_path))
             if not mobile_e2e._within(project_path, relative):
                 continue
             out.append(here / name)
     return sorted(out)
-
 
 def run_gate_e2e_mobile(
     project_path: Path, config: dict | None = None, **_kwargs
@@ -1447,6 +1478,18 @@ def run_gate_e2e_mobile(
     config = config or {}
 
     # 1. Detect framework
+    # An unfilled `docs/test_plan.md` is REPORTED, not only recorded:
+    # computing a list and discarding it is the defect this module has been
+    # bitten by twice. Defined before the first return that carries it.
+    unfilled = config.get("unfilled_placeholders") or []
+    unfilled_note = ""
+    if unfilled:
+        unfilled_note = (
+            f" — note: docs/test_plan.md still carries the template's "
+            f"placeholder for {', '.join(sorted(unfilled)[:3])}"
+            + (f" and {len(unfilled) - 3} more" if len(unfilled) > 3 else "")
+            + ", so those settings were IGNORED rather than acted on")
+
     framework = _detect_mobile_framework(pp, config)
     if not framework:
         # "None found" and "could not look" are different answers, and this
@@ -1484,7 +1527,7 @@ def run_gate_e2e_mobile(
             blocking=True,
             output=("No mobile test files found (a Maestro flow declaring "
                     "`appId:` under e2e/, .maestro/ or maestro/, or e2e/*.test.ts for "
-                    "Detox)" + qualifier),
+                    "Detox)" + qualifier + unfilled_note),
             duration_s=time.monotonic() - start,
         )
 
@@ -1577,6 +1620,8 @@ def run_gate_e2e_mobile(
     # `warn`, not `fail`: the flows that WERE found really did run, and failing
     # a project for being large is the direction this repo never licenses. The
     # operator is told the subject was incomplete.
+    if unfilled_note:
+        output = output + "\n" + unfilled_note.lstrip(" —").strip()
     truncated = mobile_e2e.scan_was_truncated()
     if truncated and status == "pass":
         status = "warn"
