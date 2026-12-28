@@ -11034,3 +11034,99 @@ it do then?
 records.
 
 ---
+
+### ISSUE-154: Below-bar findings from the final review round of PR #188 (ISSUE-146)
+
+- Track: platform
+- UI: false
+- Platform: mobile
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; filed from the final review round of PR #188)
+- References: none
+- Priority: P2
+- Estimate: 1.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-146
+
+#### Goal
+
+The final review of PR #188 ran against a stated bar — a finding counts only if
+it licenses a false pass or blocks legitimate work. Three crossed it and were
+fixed in PR #188. Seventeen did not and are recorded here rather than fixed,
+because fixing below-bar findings is what produced new Highs in three
+consecutive rounds.
+
+#### Scope (In/Out)
+
+- In, grouped, each measured by the review:
+  - **`_fold_anchor_items` is a measured regression.** Folding runs before
+    `_command_lines`, consumes line N+1 and prefixes `- `, so when line N+1 is
+    itself dash-led or sits in a block-scalar body a real command is destroyed:
+    `- &check` / `  - assertVisible: "Home"` went from `asserts` to `none`.
+    Four shapes measured; the inverse false-credit also exists.
+  - **Override-table reporting gaps**: a 3-column row whose first cell is not a
+    known gate is dropped with no malformed report; duplicate rows are
+    last-wins with no warning.
+  - **The walk's time bound is checked per DIRECTORY, not per file**, so one
+    250 MB `e2e/big.yaml` took 16.7 s with nothing reported (33.2 s for the
+    gate, which walks twice). Hypothesis: a multi-GB flow raises `MemoryError`
+    from `read_text`, which `except OSError` does not catch.
+  - **The gate's skip path walks the tree twice** and the two walks stop at
+    different directory counts, so the reported subject varies run to run.
+  - **A complete Detox run is downgraded to `warn`** and told it was partial
+    when the Maestro walk stopped early, which has no bearing on it.
+  - **A flow excluded by containment is dropped silently** — no qualifier,
+    while an unreadable file gets its own sentence.
+  - **`read_gate_config` blocks forever on a FIFO `docs/test_plan.md`**
+    (`_read_file_safe` → `read_text`). `read_flow` got a `stat.S_ISREG` guard
+    in this very PR; its sibling reader did not. Reproduces on `main`, but this
+    PR added a new blocking call site via `_e2e_gate_disabled`.
+  - **`templates/test_plan.md` ships `| e2e-mobile | yes | no |`** — Blocking =
+    no — so with the kit's unedited template a failing `maestro test` returns
+    True from `_run_verify_gates(blocking=True)`, while the README, SPEC-146
+    and the gate's own `blocking=True` all call it blocking.
+    `TestTheKitsOwnTemplateDoesNotDisableTheGates` checks only the Enabled
+    column.
+  - **`_branch_test_files` has no `node_modules/` exclusion**, so a committed
+    `node_modules/pkg/e2e/x.test.ts` satisfies the blocking UI e2e rule — the
+    hole this PR closed for flows, still open for `.test.ts`. Pre-existing.
+  - **`_detox_tests` swallows directory errors** (`onerror=None`) while the
+    flow walk reports them.
+  - **Weak tests**: `test_a_table_that_is_not_the_overrides_table_is_left_alone`
+    asserts only `gate_override_malformed == []` over 2-column fixtures, so it
+    could not see the override-parse half; the `NOT RUN` message interpolates
+    `'e2e'` for detox, a directory the run may never have used.
+  - **Prose**: the README never states the Detox rule at all; a `chmod 000`
+    root reports the blind directory as `./`.
+- Out: anything that changes what a gate DECIDES. These are message, test,
+  performance and documentation defects; the decisions beside them were
+  reviewed clean against the bar.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given `- &check` followed by a dash-led line, when `assertion_state` runs, then the command is credited.
+- [ ] Given a 250 MB flow, when the flow scan runs, then it returns within the stated bound or says it stopped early.
+- [ ] Given a FIFO `docs/test_plan.md`, when `read_gate_config` runs, then it returns rather than blocking.
+- [ ] Given the kit's unedited `templates/test_plan.md`, when a gate the docs call blocking fails, then the checkpoint blocks.
+- [ ] Given a committed `node_modules/pkg/e2e/x.test.ts`, when `tests-written` runs for a UI issue, then it is not counted as evidence.
+- [ ] Given a duplicate or unrecognised override row, when the config is read, then the author is told which row was dropped.
+
+#### Implementation Notes
+
+Every item was measured by the final review; none needs re-discovery. The
+anchor-folding regression and the per-file time bound are the two that change
+behaviour; the rest are reports, tests and prose.
+
+#### Tests
+- [ ] One test per bullet, each failing before its fix.
+
+#### Rollback
+
+`git revert`.
+
+---
