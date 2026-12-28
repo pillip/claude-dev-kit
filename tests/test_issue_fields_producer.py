@@ -900,7 +900,12 @@ class TestTheCodeDerivedOracle:
         # `--desktop`"), so dropping it makes `/implement` read a field the
         # author was never told to write. It is absent from the oracle only
         # because no `_extract_field` call reads it.
-        assert unguarded == ["Branch", "Owner", "Platform"], (
+        # `Platform` left this list when ISSUE-146 merged: its
+        # `_issue_platform` reads the field through `_extract_field`, so the
+        # oracle now guards 14 of 16 rather than 13, and the guard narrowed by
+        # itself exactly as its docstring says it would. Cause (d) below, and
+        # the message named it correctly across the merge.
+        assert unguarded == ["Branch", "Owner"], (
             f"the set of template fields no `_extract_field` call reads has "
             f"changed to {unguarded}. Check which cause, in this order:\n"
             f"  (a) a field was REMOVED FROM THE FENCE. This is the defect the "
