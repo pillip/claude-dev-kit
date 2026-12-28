@@ -1955,6 +1955,28 @@ class TestTheLoadGateLooksBeforeItInstalls:
                            if isinstance(argv, (list, tuple)) else [str(argv)])
             return _mock_run(0)
 
+        def _record_any(*args, **kwargs):
+            """RECORD, never raise.
+
+            Nine of these channels signalled by raising `AssertionError`, and
+            a best-effort installer wrapped in `try/except Exception` — the
+            normal shape, and the shape `_ensure_tool` itself has — swallowed
+            it, so the control reported success while
+            `os.posix_spawn("/bin/sh", ["sh","-c","touch <sentinel>"])` really
+            created the file. A control that signals by raising cannot see a
+            caller that catches.
+
+            Every positional argument is recorded, because the argv's position
+            differs per channel (`os.posix_spawn` takes it second,
+            `os.execve` second, `os.system` takes a string).
+            """
+            for arg in args:
+                if isinstance(arg, (list, tuple)):
+                    started.append([str(a) for a in arg])
+                else:
+                    started.append([str(arg)])
+            return 0
+
         # EVERY way a process can be started. The first version patched only
         # `_run`, `subprocess.run` and `os.system`; measured, `Popen`,
         # `check_call` and `os.spawnvp` each carried an installer past it with
@@ -1966,22 +1988,30 @@ class TestTheLoadGateLooksBeforeItInstalls:
              patch("subprocess.call", side_effect=_record), \
              patch("subprocess.check_call", side_effect=_record), \
              patch("subprocess.check_output", side_effect=_record), \
-             patch("os.system", side_effect=AssertionError("os.system")), \
-             patch("os.spawnvp", side_effect=AssertionError("os.spawnvp")), \
-             patch("os.spawnv", side_effect=AssertionError("os.spawnv")), \
-             patch("os.execvp", side_effect=AssertionError("os.execvp")), \
-             patch("os.execv", side_effect=AssertionError("os.execv")), \
-             patch("os.execve", side_effect=AssertionError("os.execve")), \
-             patch("os.execlp", side_effect=AssertionError("os.execlp")), \
-             patch("os.posix_spawn",
-                   side_effect=AssertionError("os.posix_spawn")), \
-             patch("os.posix_spawnp",
-                   side_effect=AssertionError("os.posix_spawnp")), \
-             patch("os.fork", side_effect=AssertionError("os.fork")), \
+             patch("os.system", side_effect=_record), \
+             patch("os.spawnvp", side_effect=_record_any), \
+             patch("os.spawnv", side_effect=_record_any), \
+             patch("os.execvp", side_effect=_record_any), \
+             patch("os.execv", side_effect=_record_any), \
+             patch("os.execve", side_effect=_record_any), \
+             patch("os.execlp", side_effect=_record_any), \
+             patch("os.posix_spawn", side_effect=_record_any), \
+             patch("os.posix_spawnp", side_effect=_record_any), \
+             patch("os.fork", side_effect=_record_any), \
              patch.object(vg.shutil, "which", return_value=None):
             result = vg.run_gate_load(project)
+        # Every recorded argv, and every TOKEN in it — not just the head.
+        # `_run(["sh", "-c", "pdm add --dev locust"])` has head `sh`, which is
+        # not a package manager, and it really installs.
         for argv in started:
-            assert argv and argv[0] not in PACKAGE_MANAGERS, (
+            assert argv, "a process was started with no argv at all"
+            for token in argv:
+                for word in str(token).replace("/", " ").split():
+                    assert word not in PACKAGE_MANAGERS, (
+                        f"the gate started {argv} — {word!r} is a package "
+                        f"manager, which no `git status` check can see when "
+                        f"it installs globally")
+            assert argv[0] not in PACKAGE_MANAGERS, (
                 f"the gate started {argv} — a package manager, which no "
                 f"`git status` check can see when it installs globally")
         assert result.status == "skip"
@@ -2471,11 +2501,31 @@ class TestTheApiGateDoesNotEditTheProjectEither:
             encoding="utf-8")
 
         def api(source: str) -> str:
+            # EVERY definition, not `next(...)`. `next()` returns the first in
+            # `ast.walk` order and Python's module namespace keeps the LAST, so
+            # appending a second, otherwise byte-identical `def run_gate_api`
+            # whose only change was `status = "pass"` in place of
+            # `status = "pass" if result.returncode == 0 else "fail"` left all
+            # 231 tests green while a failing API contract really returned
+            # `status='pass' blocking=True` from a `blocking=True` gate. That
+            # is the exact Critical five rounds found, reached one level up
+            # from the `ast.Assign` pin this one replaced. Dumping the whole
+            # list also makes a DELETED definition visible.
             tree = ast.parse(source)
-            return ast.dump(next(
-                node for node in ast.walk(tree)
-                if isinstance(node, ast.FunctionDef)
-                and node.name == "run_gate_api"))
+            found = [node for node in ast.walk(tree)
+                     if isinstance(node, ast.FunctionDef)
+                     and node.name == "run_gate_api"]
+            assert found, "no `run_gate_api` definition at all"
+            return "\n".join(ast.dump(node) for node in found)
+
+        # And the DISPATCH must still point at it: `run_applicable_gates`
+        # resolves the runner through `_get_gate_runner`, so
+        # `GATE_REGISTRY["api"] = "run_gate_api_v2"` plus a new function ran a
+        # replacement in production while this pin read the untouched original
+        # — 231 tests green.
+        assert vg.GATE_REGISTRY.get("api") == "run_gate_api", (
+            f"the api gate no longer dispatches to `run_gate_api`, so pinning "
+            f"that function proves nothing: {vg.GATE_REGISTRY.get('api')!r}")
 
         assert api(here) == api(main_src), (
             "`run_gate_api` differs from `main`. If that is deliberate it "
@@ -2794,3 +2844,92 @@ class TestRound6Findings:
             encoding="utf-8")
         assert "fetch-depth: 0" in workflow, (
             "the pin needs `origin/main` to exist in CI")
+
+
+class TestTheFinalRoundBarViolations:
+    """The findings the final review classified as crossing the bar."""
+
+    #: Names that start a process. A module-scope alias of any of these is
+    #: invisible to `patch("subprocess.Popen")` — `verify_gates` is imported at
+    #: collection time, so an alias bound then still points at the real
+    #: callable. Measured: `from subprocess import Popen as _ALIASED_POPEN` at
+    #: module scope plus a runtime-built argv dropped a real sentinel file on
+    #: disk with all 231 tests green. Channel enumeration cannot close that;
+    #: a static rule can.
+    PROCESS_STARTERS = frozenset({
+        "Popen", "run", "call", "check_call", "check_output", "system",
+        "spawnv", "spawnvp", "spawnve", "execv", "execve", "execvp", "execl",
+        "execlp", "posix_spawn", "posix_spawnp", "fork", "forkpty",
+    })
+
+    def test_no_process_start_primitive_is_imported_under_an_alias(self):
+        """A behavioural guard patches a NAME; an alias bound at import time is
+        a different name. This is the one escape the all-channels patch cannot
+        see, so it is checked statically over the whole module."""
+        import ast  # noqa: PLC0415
+
+        source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+        offenders = []
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if (alias.name in self.PROCESS_STARTERS
+                            and alias.asname is not None):
+                        offenders.append(
+                            f"from {node.module} import {alias.name} as "
+                            f"{alias.asname}")
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.asname and alias.name in ("subprocess", "os"):
+                        offenders.append(
+                            f"import {alias.name} as {alias.asname}")
+        assert not offenders, (
+            f"a process-start primitive is bound under an alias, which no "
+            f"`patch(...)` in the behavioural guard can intercept: {offenders}")
+
+    def test_the_installer_guard_covers_every_branch_of_the_load_gate(self):
+        """The all-channels patch lived in ONE test that reached ONE of
+        `run_gate_load`'s five branches, so an installer placed in any other
+        branch was unobserved — measured, `_run(["sh", "-c", "pdm add --dev
+        locust"])` after the locust invocation and a `write_text` into the
+        project in the k6-run branch both stayed green."""
+        import ast  # noqa: PLC0415
+
+        source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+        load = next(node for node in ast.walk(ast.parse(source))
+                    if isinstance(node, ast.FunctionDef)
+                    and node.name == "run_gate_load")
+        # EVERY list literal and every call argument in the function, not the
+        # head of the first one: `sh -c "pdm add …"` hides the manager in a
+        # later token.
+        for node in ast.walk(load):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                for word in node.value.replace("/", " ").split():
+                    assert word not in PACKAGE_MANAGERS, (
+                        f"`run_gate_load` carries the literal {node.value!r}, "
+                        f"which names the package manager {word!r} — any "
+                        f"branch of this function, not just the one the "
+                        f"behavioural guard reaches")
+
+    def test_every_k6_script_the_project_owns_is_run_or_named(self, tmp_path):
+        """A project with three `*.k6.js` files ran ONE and reported `pass`
+        with nothing said about the other two — while the same project plus a
+        locustfile got `warn` + `NOT RUN: locustfile.py was not run …`. That is
+        the exact asymmetry this function's own comment forbids: "reporting one
+        and not the other is worse than reporting neither"."""
+        project = tmp_path / "proj"
+        (project / "perf").mkdir(parents=True)
+        for name in ("login", "checkout", "search"):
+            (project / "perf" / f"{name}.k6.js").write_text(
+                "export default function(){}\n", encoding="utf-8")
+
+        with patch.object(vg, "_run", return_value=_mock_run(0)), \
+             patch.object(vg.shutil, "which", return_value="/usr/local/bin/k6"):
+            result = vg.run_gate_load(project)
+
+        assert result.status == "warn", result
+        assert "NOT RUN" in result.output, result.output
+        for name in ("login.k6.js", "checkout.k6.js", "search.k6.js"):
+            assert name in result.output, (name, result.output)

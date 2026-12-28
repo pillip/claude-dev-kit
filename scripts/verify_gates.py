@@ -1718,6 +1718,24 @@ def run_gate_load(project_path: Path, config: dict | None = None, **_kwargs) -> 
             missing.append(
                 "locustfile.py was not run: this gate runs one tool per "
                 "invocation and the k6 script took precedence.")
+        # The SIBLING k6 scripts, for the same reason. One tool per invocation
+        # also means one SCRIPT per invocation, and a project with
+        # `perf/login.k6.js`, `perf/checkout.k6.js` and `perf/search.k6.js`
+        # ran `checkout` and reported `pass` with nothing said about the other
+        # two — while the same project plus a locustfile got `warn` and a
+        # NOT RUN sentence about the locustfile. That is the asymmetry the
+        # comment above forbids: "reporting one and not the other is worse than
+        # reporting neither". `main` behaved the same way, so this extends the
+        # PR's new rule to its nearest sibling rather than fixing a regression.
+        if len(k6_scripts) > 1:
+            others = [script.name for script in k6_scripts[1:]]
+            shown = ", ".join(others[:4])
+            if len(others) > 4:
+                shown += f" and {len(others) - 4} more"
+            missing.append(
+                f"{k6_scripts[0].name} ran; {len(others)} further k6 "
+                f"script(s) did not: {shown} — this gate runs one script per "
+                f"invocation.")
         result = _run(
             ["k6", "run", "--duration", "10s", "--vus", "5",
              str(k6_scripts[0])],
