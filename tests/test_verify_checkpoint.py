@@ -1421,6 +1421,47 @@ class TestRunVerifyGates:
         monkeypatch.setattr(builtins, "__import__", fail_import)
         assert vc._run_verify_gates(str(tmp_path), blocking=False) is True
 
+    #: (status, blocking, must the output be printed?). A `pass`'s output is
+    #: the tool's own stdout and carries nothing to act on; every other status
+    #: carries a reason the operator cannot get anywhere else.
+    OUTPUT_VISIBILITY = [
+        ("fail", True, True),
+        ("fail", False, True),
+        ("skip", False, True),
+        ("skip", True, True),
+        ("warn", False, True),
+        ("pass", False, False),
+    ]
+
+    @pytest.mark.parametrize("status,blocking,shown", OUTPUT_VISIBILITY)
+    def test_the_gate_output_reaches_the_operator(self, tmp_path, capsys,
+                                                  status, blocking, shown):
+        """ISSUE-147's whole remediation lived in `GateResult.output`, and this
+        loop printed it only on `fail`.
+
+        Measured at this consumer: a project with `perf/smoke.k6.js` and
+        `locustfile.py` and neither tool on PATH printed
+        `GATE SKIP: load (0.0s)` while the GateResult carried 367 characters of
+        install instructions — `brew install k6`, `uv tool install locust`. The
+        comment forty lines above this loop already records the same mistake
+        about `verify_gates.main()`: this is the consumer the kit actually has,
+        so a message that only exists in the dataclass reaches nobody.
+        """
+        import verify_gates as vg_mod  # noqa: PLC0415
+
+        needle = "BREADCRUMB-brew-install-k6"
+        result = vg_mod.GateResult(
+            gate="load", status=status, blocking=blocking,
+            output=f"k6 is not installed. {needle}", duration_s=0.0)
+        with patch.object(vc, "_run_verify_gates_delegated", create=True), \
+             patch.object(vg_mod, "run_applicable_gates",
+                          return_value=[result]):
+            vc._run_verify_gates(str(tmp_path), blocking=False)
+        printed = capsys.readouterr().out
+        assert (needle in printed) is shown, (
+            f"status={status!r} blocking={blocking!r}: the remediation was "
+            f"{'not ' if shown else ''}printed:\n{printed}")
+
     def test_returns_true_when_no_gates(self, tmp_path):
         """Empty results → pass."""
         with patch.object(vg, "run_applicable_gates", return_value=[]):

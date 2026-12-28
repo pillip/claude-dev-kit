@@ -18,6 +18,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import verify_gates as vg
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
 
 # ── helpers ───────────────────────────────────────────────────────────
 
@@ -1900,3 +1902,1099 @@ class TestTheRefusalMessageIsBounded:
         # starting its own LINE, which is what an unescaped newline would buy.
         assert not any(line.lstrip().startswith("PASS:")
                        for line in message.split("\n")), message
+
+
+#: Anything that installs. Checked against the HEAD of every argv a gate
+#: starts. MODULE level: this lived on `TestTheApiGateDoesNotEditTheProjectEither`
+#: while `TestTheLoadGateLooksBeforeItInstalls` referenced it as
+#: `PACKAGE_MANAGERS`. In the green state the loop body never runs, so the
+#: name was never looked up and the suite stayed green — injecting one innocent
+#: `_run(["/usr/bin/true"])` raised `AttributeError: … has no attribute
+#: 'PACKAGE_MANAGERS'` instead of asserting anything. The control named in its
+#: own docstring as "the one that actually carries the weight" could not tell
+#: `/usr/bin/true` from `pip3 install`.
+PACKAGE_MANAGERS = frozenset({
+    "uv", "pip", "pip3", "pipx", "poetry", "pdm", "conda",
+    "npm", "npx", "pnpm", "yarn", "bun",
+    "brew", "apt", "apt-get", "gem", "cargo", "go", "asdf",
+})
+
+
+class TestTheLoadGateLooksBeforeItInstalls:
+    """ISSUE-147. `run_gate_load` called `shutil.which`, then auto-installed
+    BOTH tools, and only then looked for a script — so a project with no load
+    tests paid for an install it could not use. Measured by the reporter: one
+    run installed locust 2.48.0 into the system Python (5.2 s) and then reported
+    `SKIP: load`.
+    """
+
+    @pytest.fixture()
+    def project(self, tmp_path):
+        for args in ("init -q -b main", "config user.email p@e",
+                     "config user.name p", "config commit.gpgsign false"):
+            subprocess.run(["git", *args.split()], cwd=str(tmp_path),
+                           check=True, capture_output=True)
+        (tmp_path / "README.md").write_text("# p\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=str(tmp_path), check=True,
+                       capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=str(tmp_path),
+                       check=True, capture_output=True)
+        return tmp_path
+
+    def test_no_script_means_NO_subprocess_at_all(self, project):
+        """The AC is "the `_run` mock is not called", not "it is fast" — an
+        elapsed-time bound could not tell a skipped install from a cached one."""
+        with patch.object(vg, "_run") as run, \
+             patch.object(vg.shutil, "which", return_value=None) as which:
+            result = vg.run_gate_load(project)
+        assert result.status == "skip", result.output
+        assert "No load test scripts found" in result.output
+        assert run.call_count == 0, run.call_args_list
+        assert which.call_count == 0, (
+            "the tool probe ran before the script check: "
+            f"{which.call_args_list}"
+        )
+
+    def test_no_script_returns_in_under_a_second(self, project):
+        """`which` is patched: without it this passed against the OLD source on
+        any machine that happened to have k6 and locust on PATH (both are on the
+        author's), because `_ensure_tool` was then never reached. A test that is
+        hollow on exactly the machine the defect was reported from is not a
+        test."""
+        import time as _time  # noqa: PLC0415
+
+        with patch.object(vg, "_run") as run, \
+             patch.object(vg.shutil, "which", return_value=None):
+            started = _time.monotonic()
+            vg.run_gate_load(project)
+            elapsed = _time.monotonic() - started
+        assert run.call_count == 0
+        assert elapsed < 1.0, elapsed
+
+    def test_a_locustfile_without_locust_does_not_touch_the_project(
+        self, project
+    ):
+        """`_ensure_tool(..., project_path=pp)` is the MECHANISM: it is the only
+        thing here that runs an installer with `cwd` set to the project, which is
+        how `uv add --dev locust` wrote `pyproject.toml` and `uv.lock` on the
+        issue branch.
+
+        It is patched to fail rather than mocked away. The first version of this
+        test asserted `"add" not in argv` over `_run`'s calls — but `_run` was
+        itself a `MagicMock`, so no install could occur by construction and the
+        loop iterated an empty list. Measured: restoring
+        `_ensure_tool("locust", …, project_path=pp)` with `uv pip install` kept
+        all 169 tests green. `pip` is not `pip3`, so the token check never saw
+        it either.
+        """
+        (project / "locustfile.py").write_text("# flows\n", encoding="utf-8")
+        # A `pyproject.toml`, so `uv add` would have something to write. Without
+        # one, `uv add` fails before touching the tree and `git status` stays
+        # clean no matter what the gate ran — round 1's docstring conceded the
+        # fixture could not see a real install, and round 2 added an AST rule
+        # instead of these two lines.
+        (project / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0.1.0"\n'
+            'requires-python = ">=3.11"\n', encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=str(project), check=True,
+                       capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "project files"],
+                       cwd=str(project), check=True, capture_output=True)
+
+        def _forbidden(*args, **kwargs):
+            raise AssertionError(
+                f"the gate called _ensure_tool{args!r} {kwargs!r} — an "
+                f"installer run with cwd set to the project under test"
+            )
+
+        # Every way a process can be started, not just `_ensure_tool`. A
+        # GLOBAL installer — `brew install k6`, `pip3 install locust`, which is
+        # what ISSUE-147 removed from the k6 path — writes nothing into the
+        # project, so `git status --porcelain` is structurally blind to it, as
+        # is `uv pip install` (which writes only into `.venv/`, whose
+        # `.gitignore` contains `*`). The argv's head is what these pin.
+        started: list[list[str]] = []
+
+        def _record(argv, *args, **kwargs):
+            started.append([str(a) for a in argv]
+                           if isinstance(argv, (list, tuple)) else [str(argv)])
+            return _mock_run(0)
+
+        def _record_any(*args, **kwargs):
+            """RECORD, never raise.
+
+            Nine of these channels signalled by raising `AssertionError`, and
+            a best-effort installer wrapped in `try/except Exception` — the
+            normal shape, and the shape `_ensure_tool` itself has — swallowed
+            it, so the control reported success while
+            `os.posix_spawn("/bin/sh", ["sh","-c","touch <sentinel>"])` really
+            created the file. A control that signals by raising cannot see a
+            caller that catches.
+
+            Every positional argument is recorded, because the argv's position
+            differs per channel (`os.posix_spawn` takes it second,
+            `os.execve` second, `os.system` takes a string).
+            """
+            for arg in args:
+                if isinstance(arg, (list, tuple)):
+                    started.append([str(a) for a in arg])
+                else:
+                    started.append([str(arg)])
+            return 0
+
+        # EVERY way a process can be started. The first version patched only
+        # `_run`, `subprocess.run` and `os.system`; measured, `Popen`,
+        # `check_call` and `os.spawnvp` each carried an installer past it with
+        # all 229 tests green.
+        with patch.object(vg, "_run", side_effect=_record) as run, \
+             patch.object(vg, "_ensure_tool", side_effect=_forbidden), \
+             patch("subprocess.run", side_effect=_record), \
+             patch("subprocess.Popen", side_effect=_record), \
+             patch("subprocess.call", side_effect=_record), \
+             patch("subprocess.check_call", side_effect=_record), \
+             patch("subprocess.check_output", side_effect=_record), \
+             patch("os.system", side_effect=_record), \
+             patch("os.spawnvp", side_effect=_record_any), \
+             patch("os.spawnv", side_effect=_record_any), \
+             patch("os.execvp", side_effect=_record_any), \
+             patch("os.execv", side_effect=_record_any), \
+             patch("os.execve", side_effect=_record_any), \
+             patch("os.execlp", side_effect=_record_any), \
+             patch("os.posix_spawn", side_effect=_record_any), \
+             patch("os.posix_spawnp", side_effect=_record_any), \
+             patch("os.fork", side_effect=_record_any), \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_load(project)
+        # Every recorded argv, and every TOKEN in it — not just the head.
+        # `_run(["sh", "-c", "pdm add --dev locust"])` has head `sh`, which is
+        # not a package manager, and it really installs.
+        for argv in started:
+            assert argv, "a process was started with no argv at all"
+            for token in argv:
+                for word in str(token).replace("/", " ").split():
+                    assert word not in PACKAGE_MANAGERS, (
+                        f"the gate started {argv} — {word!r} is a package "
+                        f"manager, which no `git status` check can see when "
+                        f"it installs globally")
+            assert argv[0] not in PACKAGE_MANAGERS, (
+                f"the gate started {argv} — a package manager, which no "
+                f"`git status` check can see when it installs globally")
+        assert result.status == "skip"
+        assert "locust is not installed" in result.output
+        assert "uv tool install locust" in result.output, (
+            f"the skip must name what to run; the operator has no other way "
+            f"to learn it: {result.output}")
+        assert "uv add" in result.output, (
+            "the message states which install this gate will NOT run, because "
+            "`uv add --dev locust` is the obvious next thing to reach for and "
+            "it edits the project")
+        assert run.call_count == 0, run.call_args_list
+        status = subprocess.run(["git", "status", "--porcelain"],
+                                cwd=str(project), capture_output=True,
+                                text=True)
+        tracked = [l for l in status.stdout.splitlines()
+                   if "locustfile.py" not in l]
+        assert tracked == [], f"the gate changed the project: {tracked}"
+
+    def test_a_k6_script_without_k6_names_the_install_command(self, project):
+        (project / "smoke.k6.js").write_text("export default () => {};\n",
+                                             encoding="utf-8")
+        with patch.object(vg, "_run") as run, \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_load(project)
+        assert result.status == "skip"
+        assert "k6 is not installed" in result.output
+        assert "brew install k6" in result.output, result.output
+        assert run.call_count == 0, run.call_args_list
+
+    @pytest.mark.parametrize("where", ["node_modules", ".worktrees/issue-x",
+                                       ".venv/lib"])
+    def test_a_script_outside_the_project_source_does_not_count(
+        self, project, where
+    ):
+        """`pp.glob("**/*.k6.js")` walked `node_modules/` and `.worktrees/`, so
+        a dependency's bundled example — or another issue's checkout — was taken
+        for this project's load script."""
+        nested = project / where
+        nested.mkdir(parents=True)
+        (nested / "bundled.k6.js").write_text("export default () => {};\n",
+                                              encoding="utf-8")
+        with patch.object(vg, "_run") as run:
+            result = vg.run_gate_load(project)
+        assert result.status == "skip"
+        assert "No load test scripts found" in result.output
+        assert run.call_count == 0
+
+    def test_a_real_script_in_the_project_DOES_count(self, project):
+        (project / "perf").mkdir()
+        (project / "perf" / "smoke.k6.js").write_text(
+            "export default () => {};\n", encoding="utf-8")
+        with patch.object(vg, "_run", return_value=_mock_run(0)) as run, \
+             patch.object(vg.shutil, "which", return_value="/usr/bin/k6"):
+            result = vg.run_gate_load(project)
+        assert result.status == "pass", result.output
+        assert run.call_count == 1
+        assert run.call_args_list[0].args[0][0] == "k6"
+
+    #: (k6 script?, locustfile?, k6 on PATH?, locust on PATH?) -> the binary the
+    #: gate must invoke, or None when it must skip. Every row with a `None`
+    #: expectation is a legitimate refusal (nothing runnable); every row with a
+    #: binary is work the gate MUST still do.
+    RUNNABLE_MATRIX = [
+        (True, False, True, False, "k6"),
+        (True, False, False, False, None),
+        (False, True, False, True, "locust"),
+        (False, True, False, False, None),
+        # The two rows the first version of this fix broke. Each tool's
+        # missing-tool guard was an unconditional early return, so it vetoed the
+        # OTHER tool's runnable script: with both scripts present, k6 absent and
+        # locust present, `main` ran locust and passed while the new code
+        # reported `skip: k6 is not installed`. The reverse row refused a
+        # runnable k6 script because an unrelated tool was missing.
+        (True, True, False, True, "locust"),
+        (True, True, True, False, "k6"),
+        (True, True, True, True, "k6"),
+        (True, True, False, False, None),
+    ]
+
+    @pytest.mark.parametrize(
+        "has_k6_script,has_locustfile,k6_on_path,locust_on_path,expected",
+        RUNNABLE_MATRIX)
+    def test_a_missing_tool_never_vetoes_the_OTHER_tools_script(
+        self, project, has_k6_script, has_locustfile, k6_on_path,
+        locust_on_path, expected
+    ):
+        if has_k6_script:
+            (project / "smoke.k6.js").write_text("export default () => {};\n",
+                                                 encoding="utf-8")
+        if has_locustfile:
+            (project / "locustfile.py").write_text("# flows\n",
+                                                   encoding="utf-8")
+        available = {"k6": "/opt/k6" if k6_on_path else None,
+                     "locust": "/opt/locust" if locust_on_path else None}
+        with patch.object(vg, "_run", return_value=_mock_run(0)) as run, \
+             patch.object(vg.shutil, "which",
+                          side_effect=lambda name: available.get(name)):
+            result = vg.run_gate_load(project)
+        invoked = (run.call_args_list[0].args[0][0]
+                   if run.call_args_list else None)
+        assert invoked == expected, (
+            f"scripts=(k6={has_k6_script}, locust={has_locustfile}) "
+            f"path=(k6={k6_on_path}, locust={locust_on_path}): the gate "
+            f"invoked {invoked!r}, expected {expected!r} — output: "
+            f"{result.output}")
+        # `warn`, not `pass`, when a script was handed over and not run —
+        # the consumer prints output only on fail/skip/warn, so a `pass` would
+        # bury the `NOT RUN:` note. `load` is non-blocking in every phase.
+        # A script is UNRUN whenever the other subject also existed — this
+        # gate runs one tool per invocation. Keying only on "its tool was
+        # missing" left the both-tools-present case silent while the
+        # one-tool-missing case reported, so the same fact was reportable or
+        # not depending on why.
+        unrun = has_k6_script and has_locustfile
+        if expected is None:
+            assert result.status == "skip", result.output
+        elif unrun:
+            assert result.status == "warn", (
+                f"a partial run reported {result.status!r}: {result.output}")
+            assert "NOT RUN" in result.output, result.output
+        else:
+            assert result.status == "pass", result.output
+
+    #: The whole 16-state space, as the behaviour a reader can predict:
+    #: (k6 script, locustfile, k6 on PATH, locust on PATH) ->
+    #: (status, the binary invoked, whether the output names the other script).
+    #: Enumerated because four previous attempts each got one cell wrong and
+    #: each time a narrower fixture could not see it.
+    FULL_MATRIX = [
+        (True, True, True, True, "warn", "k6", True),
+        (True, True, True, False, "warn", "k6", True),
+        (True, True, False, True, "warn", "locust", True),
+        (True, True, False, False, "skip", None, None),
+        (True, False, True, True, "pass", "k6", False),
+        (True, False, True, False, "pass", "k6", False),
+        (True, False, False, True, "skip", None, None),
+        (True, False, False, False, "skip", None, None),
+        (False, True, True, True, "pass", "locust", False),
+        (False, True, True, False, "skip", None, None),
+        (False, True, False, True, "pass", "locust", False),
+        (False, True, False, False, "skip", None, None),
+        (False, False, True, True, "skip", None, None),
+        (False, False, True, False, "skip", None, None),
+        (False, False, False, True, "skip", None, None),
+        (False, False, False, False, "skip", None, None),
+    ]
+
+    @pytest.mark.parametrize(
+        "k6_js,locustfile,k6_path,locust_path,status,ran,names_other",
+        FULL_MATRIX)
+    def test_the_whole_state_space(self, project, k6_js, locustfile, k6_path,
+                                   locust_path, status, ran, names_other):
+        if k6_js:
+            (project / "smoke.k6.js").write_text("export default () => {};\n",
+                                                 encoding="utf-8")
+        if locustfile:
+            (project / "locustfile.py").write_text("# flows\n",
+                                                   encoding="utf-8")
+        available = {"k6": "/opt/k6" if k6_path else None,
+                     "locust": "/opt/locust" if locust_path else None}
+        with patch.object(vg, "_run", return_value=_mock_run(0, "ok")) as run, \
+             patch.object(vg.shutil, "which",
+                          side_effect=lambda n: available.get(n)):
+            result = vg.run_gate_load(project)
+        invoked = (run.call_args_list[0].args[0][0]
+                   if run.call_args_list else None)
+        assert (result.status, invoked) == (status, ran), (
+            f"scripts=(k6={k6_js}, locust={locustfile}) "
+            f"path=(k6={k6_path}, locust={locust_path}) -> "
+            f"({result.status!r}, {invoked!r}): {result.output}")
+        if names_other is not None:
+            other = ("locust" if invoked == "k6" else "k6")
+            assert (other in result.output.lower()) is names_other, (
+                f"the output {'must' if names_other else 'must not'} name "
+                f"{other}: {result.output}")
+        # `warn` must never block: both consumers count `status == "fail"`.
+        assert result.blocking is False
+
+    #: Directories that ARE the project's own source. Excluding one DROPS a
+    #: runnable load test and reports the project as having none.
+    @pytest.mark.parametrize("where", ["tests/env", "src/build", "src/dist",
+                                       "perf/scenarios", "app/.next-helpers",
+                                       "scripts"])
+    def test_an_ordinary_project_directory_is_still_scanned(self, project,
+                                                            where):
+        """`tests/env/` is a fixture directory and `src/build/` is a source
+        tree. The first narrowing of `_LOAD_SCAN_SKIP` matched `env` and
+        `build` at ANY depth and discarded both, and the gate then reported "No
+        load test scripts found" — a gate silently not running the test it was
+        handed."""
+        nested = project / where
+        nested.mkdir(parents=True)
+        (nested / "smoke.k6.js").write_text("export default () => {};\n",
+                                            encoding="utf-8")
+        with patch.object(vg, "_run", return_value=_mock_run(0)) as run, \
+             patch.object(vg.shutil, "which", return_value="/opt/k6"):
+            result = vg.run_gate_load(project)
+        assert result.status == "pass", result.output
+        assert run.call_count == 1
+        assert run.call_args_list[0].args[0][0] == "k6"
+
+    #: A dependency tree or a build output AT THE ROOT. A script here belongs
+    #: to something the project installed or generated, not to the project.
+    @pytest.mark.parametrize("where", [
+        "env/lib/python3.11/site-packages/k6demo",
+        ".tox/py311/lib/python3.11/site-packages/k6demo",
+        ".nox/test/lib/python3.11/site-packages/k6demo",
+        "dist/perf", "build/perf", ".next/static", ".cache/x",
+        # Any depth, not just the root — these never hold authored source.
+        "packages/web/node_modules/k6-example",
+        ".venv/lib/python3.11/site-packages/k6demo",
+        "lib/python3.11/site-packages/k6demo",
+    ])
+    def test_a_dependency_or_build_tree_is_not_the_projects_script(
+        self, project, where
+    ):
+        """Measured on the second narrowing of this set: with `env` and `.tox`
+        removed, `env/lib/python3.11/site-packages/k6demo/example.k6.js` made
+        the gate RUN k6 on a dependency's bundled example — the over-fire the
+        set exists to prevent, re-opened by closing an under-fire. Both
+        directions are now pinned here, in the same file."""
+        nested = project / where
+        nested.mkdir(parents=True)
+        (nested / "example.k6.js").write_text("export default () => {};\n",
+                                              encoding="utf-8")
+        with patch.object(vg, "_run") as run, \
+             patch.object(vg.shutil, "which", return_value="/opt/k6"):
+            result = vg.run_gate_load(project)
+        assert result.status == "skip", result.output
+        assert run.call_count == 0, run.call_args_list
+
+    def test_a_root_only_name_is_scanned_when_it_is_nested(self, project):
+        """`env` is the conventional virtualenv AT THE ROOT and an ordinary
+        fixture directory anywhere else. Depth is the whole distinction, so a
+        test that cannot see depth cannot see this rule."""
+        for where in ("env/lib", "tests/env"):
+            (project / where).mkdir(parents=True, exist_ok=True)
+            (project / where / "smoke.k6.js").write_text(
+                "export default () => {};\n", encoding="utf-8")
+        found, excluded = vg._load_scripts(project, "*.k6.js")
+        names = [str(p.relative_to(project)) for p in found]
+        assert names == ["tests/env/smoke.k6.js"], names
+        # The DIRECTORY, because the walk never entered it. `.git/` is pruned
+        # too and deliberately not reported — see `_LOAD_SCAN_SILENT`.
+        assert [path for path, _ in excluded] == ["env"], excluded
+
+    def test_the_two_skip_sets_are_exactly_these(self):
+        assert vg._LOAD_SCAN_SKIP == frozenset({
+            ".git", "node_modules", ".worktrees", ".venv", "venv",
+            "__pycache__", "site-packages",
+        }), (
+            "an entry here DROPS any load script under it AT ANY DEPTH, so it "
+            "must be a directory that never holds authored source"
+        )
+        assert vg._LOAD_SCAN_SKIP_AT_ROOT == frozenset({
+            "env", ".tox", ".nox", "dist", "build", ".next", ".cache",
+        }), (
+            "an entry here drops scripts only under the PROJECT ROOT's copy of "
+            "that name — `env/` is a virtualenv, `tests/env/` is a fixture "
+            "directory, and conflating them broke one direction or the other "
+            "twice"
+        )
+        assert not (vg._LOAD_SCAN_SKIP & vg._LOAD_SCAN_SKIP_AT_ROOT), (
+            "a name in both sets makes the root-only set dead code")
+
+    def test_the_projects_own_script_wins_over_a_deeper_copy(self, project):
+        """`sorted()` put `build/perf/smoke.k6.js` AHEAD of
+        `perf/smoke.k6.js`, and the caller runs `[0]` — so the gate
+        deterministically preferred a build output. Shallowest first."""
+        # This fixture pins the SORT, not a difference from `main`: measured,
+        # `Path.glob("**/*.k6.js")` yields shallower matches first by
+        # construction, in either creation order, so `main`'s unsorted `[0]`
+        # happens to agree and no fixture can separate them here. What it does
+        # catch is a regression to `sort(key=str)`, which ordered
+        # `aaa/...` ahead of `perf/` — the defect this sort was added for.
+        for where in ("aaa/examples/deeply/nested", "perf"):
+            (project / where).mkdir(parents=True, exist_ok=True)
+            (project / where / "smoke.k6.js").write_text(
+                "export default () => {};\n", encoding="utf-8")
+        with patch.object(vg, "_run", return_value=_mock_run(0)) as run, \
+             patch.object(vg.shutil, "which", return_value="/opt/k6"):
+            vg.run_gate_load(project)
+        argv = run.call_args_list[0].args[0]
+        assert argv[-1].endswith("perf/smoke.k6.js"), argv
+        assert "aaa" not in argv[-1], argv
+
+    def test_a_nested_node_modules_is_still_skipped(self, project):
+        """The match is at any depth on purpose: `node_modules` and `.venv`
+        nest. Narrowing the SET is what makes that safe, not narrowing depth."""
+        nested = project / "packages" / "web" / "node_modules" / "k6-example"
+        nested.mkdir(parents=True)
+        (nested / "bundled.k6.js").write_text("export default () => {};\n",
+                                              encoding="utf-8")
+        with patch.object(vg, "_run") as run, \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_load(project)
+        assert result.status == "skip"
+        assert run.call_count == 0
+
+    @pytest.mark.parametrize("where,shown", [
+        ("node_modules/k6-example", "node_modules/"),
+        (".venv/lib/python3.11/site-packages/k6demo", ".venv/"),
+        ("env/lib/k6demo", "env/"),
+        ("dist/perf", "dist/"),
+        (".worktrees/issue-9/perf", ".worktrees/"),
+    ])
+    def test_an_unscanned_directory_is_named_rather_than_passed_over(
+        self, project, where, shown
+    ):
+        """"No load test scripts found" with no qualification reads as "this
+        project has no load test" — a different and stronger statement than
+        this gate can make, because the walk is PRUNED and it never entered
+        those directories.
+
+        Each row asserts its OWN directory, so no row can be satisfied by
+        another's. An earlier version interpolated `sorted(_LOAD_SCAN_SKIP)`,
+        and changing the fixture from `node_modules/` to `.venv/lib/` left
+        `assert "node_modules" in output` passing.
+        """
+        nested = project / where
+        nested.mkdir(parents=True)
+        (nested / "bundled.k6.js").write_text("export default () => {};\n",
+                                              encoding="utf-8")
+        with patch.object(vg, "_run"), \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_load(project)
+        assert result.status == "skip"
+        assert "not scanned" in result.output, result.output
+        assert shown in result.output, (
+            f"the message does not name {shown}: {result.output}")
+
+    def test_an_unrun_script_is_reported_when_the_other_tool_ran(self,
+                                                                 project):
+        """`missing` was built and discarded whenever ONE tool was present, so
+        the gate reported `pass` while silently not running a load test the
+        project handed it. Round 2 appended the note to a `pass`, which no
+        consumer prints; round 3 deleted it, removing it from `warn` too, where
+        round 2's own consumer change had made it reach the operator. `warn` is
+        the honest status for a partial run, and `load` is non-blocking in every
+        phase."""
+        (project / "smoke.k6.js").write_text("export default () => {};\n",
+                                             encoding="utf-8")
+        (project / "locustfile.py").write_text("# flows\n", encoding="utf-8")
+        with patch.object(vg, "_run", return_value=_mock_run(0, "k6 ok")) \
+                as run, \
+             patch.object(vg.shutil, "which",
+                          side_effect=lambda n: "/opt/k6" if n == "k6"
+                          else None):
+            result = vg.run_gate_load(project)
+        assert run.call_args_list[0].args[0][0] == "k6"
+        assert result.status == "warn", (
+            f"a partial run reported {result.status!r}, and the consumer "
+            f"prints output only on fail/skip/warn — so the note would reach "
+            f"nobody: {result.output}")
+        assert "NOT RUN" in result.output, result.output
+        assert "locust is not installed" in result.output, result.output
+
+    def test_an_unreadable_directory_is_reported_not_swallowed(self, project):
+        """`os.walk`'s default swallows permission errors, so a directory the
+        walk could not read was neither scanned nor named — and the caller then
+        printed "No load test scripts found" unqualified, which its own
+        docstring says reads as "this project has no load test"."""
+        secret = project / "secret"
+        secret.mkdir()
+        (secret / "a.k6.js").write_text("x\n", encoding="utf-8")
+        secret.chmod(0o000)
+        try:
+            with patch.object(vg, "_run"), \
+                 patch.object(vg.shutil, "which", return_value=None):
+                result = vg.run_gate_load(project)
+        finally:
+            secret.chmod(0o755)
+        assert result.status == "skip"
+        assert "could not be read" in result.output, result.output
+        assert "secret/" in result.output, result.output
+
+    def test_a_long_exclusion_list_states_what_it_dropped(self, project):
+        """No silent cap. The first version showed four directories and dropped
+        the rest, so a project with six pruned directories was told about
+        `.venv/` and `build/` and not about `node_modules/` — and the reader
+        had no way to know anything was missing."""
+        for where in ("node_modules", ".venv", "venv", ".worktrees", "dist",
+                      "build"):
+            (project / where).mkdir()
+            (project / where / "a.k6.js").write_text("x\n", encoding="utf-8")
+        with patch.object(vg, "_run"), \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_load(project)
+        shown = result.output.count("/,") + result.output.count("/ and")
+        assert "and 2 more" in result.output, (
+            f"6 directories were pruned and the message names "
+            f"{shown} without saying so: {result.output}")
+
+    def test_the_walk_does_not_enter_an_excluded_directory_at_all(
+        self, project
+    ):
+        """Pruned, not filtered afterwards. `Path.rglob` descended into
+        `node_modules/` and threw the results away, and this gate runs on every
+        checkpoint of every project: measured on this repository's own root,
+        measured on this repository's own root (44 925 files, min of 5, warm),
+        ~350 ms unpruned against ~5 ms pruned."""
+        deep = project / "node_modules" / "p"
+        for level in range(6):
+            deep = deep / f"nested{level}"
+        deep.mkdir(parents=True)
+        (deep / "bundled.k6.js").write_text("x\n", encoding="utf-8")
+        found, excluded = vg._load_scripts(project, "*.k6.js")
+        assert found == []
+        assert [name for _, name in excluded] == ["node_modules"], excluded
+        assert [path for path, _ in excluded] == ["node_modules"], (
+            "the gate reported a path INSIDE a directory it never entered")
+
+class TestTheApiGateDoesNotEditTheProjectEither:
+    """The identical `uv add --dev schemathesis` call. ISSUE-147 states the rule
+    for the load gate; applying it there and leaving this one is the
+    "apply it to every sibling in the same diff" failure."""
+
+    @staticmethod
+    def _interp():
+        import types  # noqa: PLC0415
+        return types.SimpleNamespace(argv=["python3"], refusal=None,
+                                     provenance="test interpreter")
+
+    def test_run_gate_api_is_BYTE_IDENTICAL_to_main(self):
+        """ISSUE-147 does not touch this function at all.
+
+        Five review rounds each found a Critical in `run_gate_api`, and all of
+        them were one predicate: `has_api_tests` is False both when a project
+        has no `pytest -m api` tests and when they could not be collected.
+        Every repair attempted inside this issue shipped the defect from the
+        other side —
+
+        * skip whenever schemathesis is absent -> a project with a spec and a
+          FAILING api suite exited 0;
+        * gate that on `has_api_tests` -> real pytest ends a collection error
+          with `no tests collected, 1 error`, so an import error in a test
+          module produced the identical exit-0 skip;
+        * fail closed on "could not collect" -> a JS project with an OpenAPI
+          spec became a blocking FAIL on any machine whose ambient `python3`
+          lacks pytest.
+
+        The predicate needs a decision, and ISSUE-150 carries it with
+        `Spec-Required: true` — including the installer removal, which cannot
+        be done without it. This issue is the LOAD gate. Comparing the whole
+        AST, not a source substring: an earlier pin matched only `ast.Assign`
+        and an appended `has_api_tests |= …` rebound the value with all 229
+        tests passing.
+        """
+        import ast  # noqa: PLC0415
+        import subprocess  # noqa: PLC0415
+
+        # `origin/main` FIRST. Keyed on the local `main` first, the oracle was
+        # a ref the author can move: `git branch -f main HEAD` followed by
+        # deleting the `_ensure_tool` block kept all 226 tests green. A
+        # remote-tracking ref only moves on a fetch, so it is the one not
+        # written by the commit under test. (The repo's own rule: the identity
+        # a guard computes against must not be author-writable local state.)
+        import os as _os  # noqa: PLC0415
+        main_src = ""
+        for ref in ("origin/main", "main"):
+            probe = subprocess.run(
+                ["git", "show", f"{ref}:scripts/verify_gates.py"],
+                cwd=str(REPO_ROOT), capture_output=True, text=True)
+            if probe.returncode == 0:
+                main_src = probe.stdout
+                break
+        if not main_src:
+            # In CI this is a FAILURE, not a skip. `actions/checkout@v4` with
+            # no `fetch-depth` leaves neither ref, so the pin skipped on every
+            # CI run — and `uv run pytest -q` passes no `-ra` and
+            # `pyproject.toml` sets no `addopts`, so the reason never printed:
+            # it read as one more skip beside three pre-existing ones.
+            # Measured: with the pin skipped, HEAD's whole test suite against
+            # HEAD~2's `scripts/` fails ONE test — this one — so in CI the PR
+            # was test-indistinguishable from the round-4 state reviewers
+            # called Critical. The workflow now fetches the ref; if that ever
+            # regresses, this fails loudly instead of disappearing.
+            message = (
+                "no `origin/main` or `main` ref in this checkout — this pin "
+                "needs one to compare against. CI must check out with "
+                "`fetch-depth: 0` so that `origin/main` exists.")
+            if _os.environ.get("CI"):
+                raise AssertionError(message)
+            pytest.skip(message)
+        here = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+
+        def api(source: str) -> str:
+            # EVERY definition, not `next(...)`. `next()` returns the first in
+            # `ast.walk` order and Python's module namespace keeps the LAST, so
+            # appending a second, otherwise byte-identical `def run_gate_api`
+            # whose only change was `status = "pass"` in place of
+            # `status = "pass" if result.returncode == 0 else "fail"` left all
+            # 231 tests green while a failing API contract really returned
+            # `status='pass' blocking=True` from a `blocking=True` gate. That
+            # is the exact Critical five rounds found, reached one level up
+            # from the `ast.Assign` pin this one replaced. Dumping the whole
+            # list also makes a DELETED definition visible.
+            tree = ast.parse(source)
+            found = [node for node in ast.walk(tree)
+                     if isinstance(node, ast.FunctionDef)
+                     and node.name == "run_gate_api"]
+            assert found, "no `run_gate_api` definition at all"
+            return "\n".join(ast.dump(node) for node in found)
+
+        # And the DISPATCH must still point at it: `run_applicable_gates`
+        # resolves the runner through `_get_gate_runner`, so
+        # `GATE_REGISTRY["api"] = "run_gate_api_v2"` plus a new function ran a
+        # replacement in production while this pin read the untouched original
+        # — 231 tests green.
+        assert vg.GATE_REGISTRY.get("api") == "run_gate_api", (
+            f"the api gate no longer dispatches to `run_gate_api`, so pinning "
+            f"that function proves nothing: {vg.GATE_REGISTRY.get('api')!r}")
+
+        assert api(here) == api(main_src), (
+            "`run_gate_api` differs from `main`. If that is deliberate it "
+            "belongs in ISSUE-150 with a SPEC behind it — five attempts to "
+            "change it here each shipped a Critical.")
+
+
+    def test_the_load_gate_invokes_no_package_manager(self):
+        """A CHEAP structural check, and nothing more. Read its limits.
+
+        It walks every list literal in the two gates and rejects one whose
+        first element is a package manager. That catches the obvious
+        re-addition and the obvious rename. It does NOT close the class: a
+        review measured six installers that get past it —
+        `subprocess.run(("uv","add",...), cwd=str(pp))` (a tuple),
+        `os.system(f"cd {pp} && uv add …")`,
+        `_run(shlex.split("uv add --dev schemathesis"), cwd=str(pp))`,
+        `_run(["python3","-m","pip","install","schemathesis"], cwd=str(pp))`
+        (a list literal whose head is not a manager), and two more — each with
+        the full file green.
+
+        The control that actually carries the weight is behavioural:
+        `test_a_locustfile_without_locust_does_not_touch_the_project` patches
+        every process-start channel — `_run`, `subprocess.{run,Popen,call,
+        check_call,check_output}`, `os.{system,spawnvp,spawnv,execvp}` — and
+        `_ensure_tool`, and asserts no argv head is a package manager.
+
+        It does NOT rest on `git status --porcelain`. An earlier version said
+        "any installer, however spelled, dirties that tree", which is false for
+        a GLOBAL installer: `brew install k6` and `pip3 install locust` — the
+        two ISSUE-147 removed — write nothing into the project, and
+        `uv pip install` writes only into `.venv/`, whose `.gitignore` is `*`.
+        The tree check is kept as a second signal, not as the proof.
+        """
+        import ast  # noqa: PLC0415
+
+        source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+        tree = ast.parse(source)
+        functions = {node.name: node for node in ast.walk(tree)
+                     if isinstance(node, ast.FunctionDef)}
+        # `run_gate_load` only. `run_gate_api` is byte-identical to `main`,
+        # installer included — see the test above and ISSUE-150, which owns
+        # both the predicate and that installer. Asserting over a function this
+        # issue does not touch would be asserting over `main`.
+        for name in ("run_gate_load",):
+            assert name in functions, f"{name} is gone — re-point this test"
+            for node in ast.walk(functions[name]):
+                if not isinstance(node, ast.List) or not node.elts:
+                    continue
+                head = node.elts[0]
+                if not (isinstance(head, ast.Constant)
+                        and isinstance(head.value, str)):
+                    continue
+                assert head.value not in PACKAGE_MANAGERS, (
+                    f"{name} builds an argv starting with {head.value!r} — a "
+                    f"package manager invoked from inside a gate, which is "
+                    f"what ISSUE-147 removed. If this is deliberate, it needs "
+                    f"a decision and a README entry, not a passing test."
+                )
+
+    def test_the_argv_rule_classifies_the_shapes_it_claims_to(self):
+        """What the ARGV rule covers, as data — and no more than that.
+
+        An earlier version of this test called the same fragments "the six
+        defeats that got past the last guard", which was false: it had
+        substituted an INLINE literal for the module-scope constant it named,
+        and that substitution is the one shape the rule can classify. The
+        fragments below are the shapes it genuinely catches; the shapes it does
+        not are named in the docstring above and covered behaviourally.
+        """
+        import ast  # noqa: PLC0415
+
+        caught = [
+            '_provision("locust", ["locust"], [("uv", ["uv", "add", "locust"])], project_path=pp)',
+            '_run(["uv", "add", "--dev", "locust"], cwd=str(pp))',
+            '_run(["uv", f"add", "--dev", "locust"], cwd=str(pp))',
+            'globals()["_ensure_tool"]("locust", ["locust"], [("uv", ["uv", "pip", "install", "locust"])], project_path=pp)',
+            'subprocess.run(["uv", "add", "--dev", "locust"], cwd=str(pp), capture_output=True)',
+            '_ensure_tool("locust", ["locust", "--version"], [("pip", ["pip", "install", "locust"])], project_path=pp)',
+        ]
+        # Measured as getting past it. Listed so the limit is written down
+        # rather than discovered a third time.
+        not_caught = [
+            'subprocess.run(("uv", "add", "--dev", "locust"), cwd=str(pp))',
+            'os.system(f"cd {pp} && uv add --dev locust")',
+            '_run(shlex.split("uv add --dev locust"), cwd=str(pp))',
+            '_run(["python3", "-m", "pip", "install", "locust"], cwd=str(pp))',
+        ]
+        for fragment in not_caught:
+            tree = ast.parse(fragment)
+            heads = [node.elts[0].value for node in ast.walk(tree)
+                     if isinstance(node, ast.List) and node.elts
+                     and isinstance(node.elts[0], ast.Constant)
+                     and isinstance(node.elts[0].value, str)]
+            assert not (set(heads) & PACKAGE_MANAGERS), (
+                f"{fragment!r} is now classified by the ARGV rule — the "
+                f"docstring above says it is not, so one of them is wrong")
+        for fragment in caught:
+            tree = ast.parse(fragment)
+            heads = [node.elts[0].value for node in ast.walk(tree)
+                     if isinstance(node, ast.List) and node.elts
+                     and isinstance(node.elts[0], ast.Constant)
+                     and isinstance(node.elts[0].value, str)]
+            assert set(heads) & PACKAGE_MANAGERS, (
+                f"the argv rule does not classify {fragment!r} as an install — "
+                f"it would get past the guard exactly as the last one did")
+
+
+    def test_an_uncollectable_suite_with_NO_spec_still_skips(self, tmp_path):
+        """`main`'s behaviour, pinned as the BOUNDARY it is, not as a design.
+
+        With no spec and a collection this gate could not perform, it skips
+        saying "no pytest -m api tests found" — which may be false. That is
+        ISSUE-150's subject, and this row exists so the boundary is written
+        down rather than discovered: a reader who changes it here instead of
+        there will see this docstring first. It passes against `main`
+        unchanged, by construction.
+        """
+        def _collect(argv, **kwargs):
+            return _mock_run(2, stdout="ImportError: no module named x")
+
+        with patch.object(vg, "_run", side_effect=_collect), \
+             patch.object(vg, "resolve_interpreter",
+                          return_value=self._interp()), \
+             patch.object(vg.shutil, "which", return_value=None):
+            result = vg.run_gate_api(tmp_path)
+        assert result.status == "skip", result.output
+
+    def test_the_readme_discloses_the_venv_the_api_gate_still_creates(self):
+        """The README states a BOUNDARY, so the boundary has to stay real.
+
+        `run_gate_api` runs no installer of its own, but it calls
+        `resolve_interpreter`, whose `uv run python` probe creates `.venv/` in
+        the project and installs its declared dev dependencies there — measured:
+        7 packages, 693 files. `uv venv` writes `.venv/.gitignore` containing
+        `*` (measured), so the `git status --porcelain` check that proves the
+        load gate's cleanliness is structurally blind to it. Disclosing that in
+        the README and letting the call quietly disappear would leave a
+        paragraph describing something that no longer happens; disclosing it and
+        letting the DISCLOSURE disappear would leave the install undisclosed.
+        Both are pinned here.
+        """
+        import ast  # noqa: PLC0415
+
+        source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+        tree = ast.parse(source)
+        api = next(node for node in ast.walk(tree)
+                   if isinstance(node, ast.FunctionDef)
+                   and node.name == "run_gate_api")
+        called = {node.func.id for node in ast.walk(api)
+                  if isinstance(node, ast.Call)
+                  and isinstance(node.func, ast.Name)}
+        assert "resolve_interpreter" in called, (
+            "run_gate_api no longer calls resolve_interpreter — the README "
+            "paragraph disclosing the `.venv` it creates is now describing "
+            "something that does not happen; delete or rewrite it")
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        assert "still creates `.venv/`" in readme, (
+            "the README stopped disclosing the `.venv` the api gate creates "
+            "while the call that creates it is still there")
+
+    def test_the_e2e_gates_install_on_purpose_and_say_so(self):
+        """The rule is scoped, not universal. These two DO edit the project —
+        `npm install -D` with `cwd` set to it — and the README says so. A future
+        widening of the no-installer rule to e2e is a decision someone must
+        make deliberately; this fails if it happens silently in either
+        direction."""
+        import ast  # noqa: PLC0415
+
+        source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+        tree = ast.parse(source)
+        functions = {node.name: node for node in ast.walk(tree)
+                     if isinstance(node, ast.FunctionDef)}
+        for name in ("run_gate_e2e_web", "run_gate_e2e_mobile"):
+            called = {node.func.id for node in ast.walk(functions[name])
+                      if isinstance(node, ast.Call)
+                      and isinstance(node.func, ast.Name)}
+            assert "_ensure_tool" in called, (
+                f"{name} stopped installing. That may be right, but the README "
+                f"states that the e2e gates install by design — update it in "
+                f"the same change")
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        assert "The `e2e` gates do install" in readme
+
+
+class TestRound6Findings:
+    """Each row is a defect a round-6 review measured on the committed PR."""
+
+    def test_the_audit_does_not_claim_the_api_installer_is_gone(self):
+        """The module audit said the four auto-install pairs "are GONE" while
+        `run_gate_api` — reverted to `main` by this very issue — still calls
+        `_ensure_tool` with `uv add --dev schemathesis` and `pip3 install
+        schemathesis`. The block opens by declaring itself the durable carrier
+        for exactly this question, so the answer it gave was the wrong one.
+        Measured: `_ensure_tool` fires in 3 of the 12 api cells, identically on
+        HEAD and on `main`.
+
+        Prose a fix writes about itself is what its own tests cannot cover,
+        unless the prose is pinned to the code it describes. This pins it in
+        the one direction that matters: while the installer is live, the audit
+        may not say it is gone.
+        """
+        import ast  # noqa: PLC0415
+        source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+        api = next(node for node in ast.walk(ast.parse(source))
+                   if isinstance(node, ast.FunctionDef)
+                   and node.name == "run_gate_api")
+        installs = [node for node in ast.walk(api)
+                    if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "_ensure_tool"]
+        if not installs:
+            pytest.skip("`run_gate_api` no longer installs — see ISSUE-150")
+
+        # The audit block, bounded by the ISSUE-147 note it belongs to.
+        at = source.index("(ISSUE-147 note)")
+        # Strip the comment prefixes before joining: the block is a `#`
+        # comment, so a needle that spans a wrapped line reads as
+        # "`pip3 # install schemathesis`" and `in` is not a verbatim pin.
+        note = " ".join(source[at:at + 1600].replace("#", " ").split())
+        assert "are GONE" not in note, (
+            f"`run_gate_api` still calls `_ensure_tool`, and the audit says "
+            f"the installs are GONE: {note[:300]}")
+        assert "still here and still run" in note, (
+            "the audit must state that the api installer is live, because it "
+            "is the block a maintainer reads to answer that question")
+        assert "pip3 install schemathesis" in note, (
+            "the `pip3` fallback is the global mutation; naming only the "
+            "`uv add` half discloses the smaller of the two")
+
+    def test_a_partial_run_gives_one_reason_per_unrun_script(self, tmp_path):
+        """Both scripts handed over, k6 installed, locust absent. The gate
+        appended BOTH "locust is not installed, so locustfile.py was not run"
+        and "locustfile.py was not run: … the k6 script took precedence" — two
+        mutually exclusive reasons for one file, the second false. The state
+        matrix exercised this cell and passed, because its assertion was
+        `other in result.output.lower()`, which both sentences satisfy."""
+        project = tmp_path / "proj"
+        project.mkdir()
+        (project / "smoke.k6.js").write_text("export default function(){}\n",
+                                             encoding="utf-8")
+        (project / "locustfile.py").write_text("# locust\n", encoding="utf-8")
+
+        def _which(tool):
+            return "/usr/local/bin/k6" if tool == "k6" else None
+
+        with patch.object(vg, "_run", return_value=_mock_run(0)), \
+             patch.object(vg.shutil, "which", side_effect=_which):
+            result = vg.run_gate_load(project)
+
+        assert result.status == "warn", result
+        assert "locust is not installed" in result.output, result.output
+        assert "took precedence" not in result.output, (
+            f"two reasons for one unrun file, the second of them false: "
+            f"{result.output}")
+        assert result.output.count("locustfile.py was not run") == 1, (
+            result.output)
+
+    def test_an_unreadable_project_root_is_reported_not_raised(self, tmp_path):
+        """`Path.is_file()` does not swallow `EACCES`. A root without the `x`
+        bit made `run_gate_load` raise before any `which` call — and
+        `verify_checkpoint.py`'s `except Exception` turns that into "WARN:
+        verify_gates raised an error" plus `not blocking`, so during
+        `/implement` every OTHER gate's verdict is discarded with it and the
+        checkpoint passes. `main` reached this only when locust happened to be
+        on PATH, so detect-first crashed in strictly more states."""
+        project = tmp_path / "proj"
+        project.mkdir()
+        project.chmod(0o444)
+        try:
+            with patch.object(vg.shutil, "which", return_value=None):
+                result = vg.run_gate_load(project)
+        finally:
+            project.chmod(0o755)
+
+        assert result.gate == "load"
+        assert result.status == "skip", result
+        assert result.blocking is False
+        assert "could not be read" in result.output, (
+            f"an unreadable root is a thing this gate cannot look into, which "
+            f"is a state it models — not an error: {result.output!r}")
+
+    def test_the_unreadable_sentinel_cannot_collide_with_a_directory(self):
+        """The `reason` half of an exclusion otherwise holds the directory name
+        that excluded the path, so a plain `"unreadable"` string shared one
+        field with author-controlled data: a directory named `unreadable/`
+        would have been relabelled from "pruned" to "could not be read"."""
+        assert "\x00" in vg._UNREADABLE, vg._UNREADABLE
+        assert vg._UNREADABLE not in (vg._LOAD_SCAN_SKIP
+                                      | vg._LOAD_SCAN_SKIP_AT_ROOT)
+        for name in vg._LOAD_SCAN_SKIP | vg._LOAD_SCAN_SKIP_AT_ROOT:
+            assert "\x00" not in name, name
+
+    def test_the_api_pin_prefers_the_remote_ref(self):
+        """Keyed on the local `main` first, the pin's oracle was a ref the
+        author can move: `git branch -f main HEAD` plus deleting the installer
+        kept all 226 tests green. And a checkout with neither ref SKIPPED,
+        which in CI — `actions/checkout@v4` with no `fetch-depth`, `pytest -q`
+        with no `-ra` — printed no reason at all."""
+        source = (REPO_ROOT / "tests" / "test_verify_gates.py").read_text(
+            encoding="utf-8")
+        at = source.index("def test_run_gate_api_is_BYTE_IDENTICAL_to_main")
+        body = source[at:at + 6000]
+        assert 'for ref in ("origin/main", "main")' in body, (
+            "the local `main` is author-writable; the remote-tracking ref is "
+            "the one a commit cannot move")
+        assert 'environ.get("CI")' in body and "AssertionError" in body, (
+            "a missing ref must FAIL in CI, not skip: the skip reason is not "
+            "printed there")
+
+        workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8")
+        assert "fetch-depth: 0" in workflow, (
+            "the pin needs `origin/main` to exist in CI")
+
+
+class TestTheFinalRoundBarViolations:
+    """The findings the final review classified as crossing the bar."""
+
+    #: Names that start a process. A module-scope alias of any of these is
+    #: invisible to `patch("subprocess.Popen")` — `verify_gates` is imported at
+    #: collection time, so an alias bound then still points at the real
+    #: callable. Measured: `from subprocess import Popen as _ALIASED_POPEN` at
+    #: module scope plus a runtime-built argv dropped a real sentinel file on
+    #: disk with all 231 tests green. Channel enumeration cannot close that;
+    #: a static rule can.
+    PROCESS_STARTERS = frozenset({
+        "Popen", "run", "call", "check_call", "check_output", "system",
+        "spawnv", "spawnvp", "spawnve", "execv", "execve", "execvp", "execl",
+        "execlp", "posix_spawn", "posix_spawnp", "fork", "forkpty",
+    })
+
+    def test_no_process_start_primitive_is_imported_under_an_alias(self):
+        """A behavioural guard patches a NAME; an alias bound at import time is
+        a different name. This is the one escape the all-channels patch cannot
+        see, so it is checked statically over the whole module."""
+        import ast  # noqa: PLC0415
+
+        source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+        offenders = []
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if (alias.name in self.PROCESS_STARTERS
+                            and alias.asname is not None):
+                        offenders.append(
+                            f"from {node.module} import {alias.name} as "
+                            f"{alias.asname}")
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.asname and alias.name in ("subprocess", "os"):
+                        offenders.append(
+                            f"import {alias.name} as {alias.asname}")
+        assert not offenders, (
+            f"a process-start primitive is bound under an alias, which no "
+            f"`patch(...)` in the behavioural guard can intercept: {offenders}")
+
+    def test_the_installer_guard_covers_every_branch_of_the_load_gate(self):
+        """The all-channels patch lived in ONE test that reached ONE of
+        `run_gate_load`'s five branches, so an installer placed in any other
+        branch was unobserved — measured, `_run(["sh", "-c", "pdm add --dev
+        locust"])` after the locust invocation and a `write_text` into the
+        project in the k6-run branch both stayed green."""
+        import ast  # noqa: PLC0415
+
+        source = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+            encoding="utf-8")
+        load = next(node for node in ast.walk(ast.parse(source))
+                    if isinstance(node, ast.FunctionDef)
+                    and node.name == "run_gate_load")
+        # EVERY list literal and every call argument in the function, not the
+        # head of the first one: `sh -c "pdm add …"` hides the manager in a
+        # later token.
+        for node in ast.walk(load):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                for word in node.value.replace("/", " ").split():
+                    assert word not in PACKAGE_MANAGERS, (
+                        f"`run_gate_load` carries the literal {node.value!r}, "
+                        f"which names the package manager {word!r} — any "
+                        f"branch of this function, not just the one the "
+                        f"behavioural guard reaches")
+
+    def test_every_k6_script_the_project_owns_is_run_or_named(self, tmp_path):
+        """A project with three `*.k6.js` files ran ONE and reported `pass`
+        with nothing said about the other two — while the same project plus a
+        locustfile got `warn` + `NOT RUN: locustfile.py was not run …`. That is
+        the exact asymmetry this function's own comment forbids: "reporting one
+        and not the other is worse than reporting neither"."""
+        project = tmp_path / "proj"
+        (project / "perf").mkdir(parents=True)
+        for name in ("login", "checkout", "search"):
+            (project / "perf" / f"{name}.k6.js").write_text(
+                "export default function(){}\n", encoding="utf-8")
+
+        with patch.object(vg, "_run", return_value=_mock_run(0)), \
+             patch.object(vg.shutil, "which", return_value="/usr/local/bin/k6"):
+            result = vg.run_gate_load(project)
+
+        assert result.status == "warn", result
+        assert "NOT RUN" in result.output, result.output
+        for name in ("login.k6.js", "checkout.k6.js", "search.k6.js"):
+            assert name in result.output, (name, result.output)

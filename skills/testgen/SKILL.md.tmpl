@@ -120,9 +120,14 @@ If `issues.md` exists in the project root, register this work in the sprint ecos
    ```bash
    bash scripts/registry_edit.sh issues.md -- bash -c '<append issue entry>'
    ```
-   Issue fields:
+   Issue fields. This is a RETROSPECTIVE record of work already shipped, so
+   these are fixed values, not the authoring schema the issue-authoring skills
+   carry:
    - Title: same as GH Issue title
    - Track: platform
+   - UI: false — this record is never a UI issue, so write the field rather
+     than leave it absent. (`--ui-without-references` treats an absent `UI` the
+     same as `UI: false`, so this changes no listing; it completes the record.)
    - Priority: P2
    - Status: done (PR already created)
    - GH-Issue: `<number>`

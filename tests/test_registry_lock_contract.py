@@ -378,9 +378,30 @@ ISSUES_MD_MENTION_COUNTS = {
     "developer.md": 2,
     "figma-converter.md": 1,
     "issue-writer.md": 4,
-    "planner.md": 8,
+    # 8 -> 12 (ISSUE-145): the four new lines are the two copies of the
+    # pointer that replaced this agent's duplicated field list, each
+    # naming `templates/issues.md` twice. Classified: FORMAT REFERENCE,
+    # read-only — the lines tell the agent where the authoritative field
+    # list comes from and explicitly tell it NOT to read that path
+    # itself. No actor writes `issues.md` because of them, so no
+    # whitelist entry.
+    "planner.md": 12,
     "qa-designer.md": 1,
-    "team-lead.md": 9,
+    # 9 -> 10 (ISSUE-145): one line, in the rule telling team-lead to run
+    # `scripts/fragments.py --issue-fields` before each planner
+    # invocation. It names `templates/issues.md` as the source the
+    # deleted planner copy had drifted from. Classified: FORMAT
+    # REFERENCE, read-only — team-lead is told to run a script that
+    # PRINTS the list, not to read or write that file. The registry
+    # write it governs is the pre-existing `registry_edit.sh` entry
+    # immediately below it, which is already whitelisted.
+    # 10 -> 11 (ISSUE-145, round 3): one line, in the fallback the
+    # field-list rule gained — "pass the list from `templates/issues.md`
+    # if the project has one". Classified: FORMAT REFERENCE, read-only;
+    # it names the file as a source of the SCHEMA, and the registry
+    # write it governs is the `registry_edit.sh` entry already
+    # whitelisted below.
+    "team-lead.md": 11,
 }
 
 _DRIFT_FIX = (

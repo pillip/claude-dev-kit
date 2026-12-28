@@ -2885,18 +2885,26 @@ def _run_verify_gates(project_path: str, blocking: bool = False) -> bool:
             print(f"        interpreter: {provenance}")
         if r.status == "fail" and r.blocking:
             has_blocking_failure = True
+        # Print the output on every status that CARRIES one, not just `fail`.
+        # ISSUE-147 made the load and api gates skip with the install command
+        # in the message — `brew install k6`, `uv tool install locust`,
+        # (the api gate still installs; ISSUE-150) — and this loop printed
+        # `GATE SKIP: load (0.0s)` while the GateResult held 367 characters of
+        # remediation the operator never saw. A `pass` still prints nothing,
+        # because its output is the tool's own stdout and a passing gate has
+        # nothing to act on.
+        #
+        # ISSUE-146 needs the same widening for the same reason: every
+        # qualifier the e2e-mobile gate learned to emit — "the scan did NOT
+        # complete", "N directories could not be entered", "flow-shaped file(s)
+        # that could not be read", "NOT RUN: … only the flows found before it
+        # stopped" — was computed and then dropped. Measured there: a partial
+        # run and a genuinely testless project produced byte-identical operator
+        # output and both returned True, and a skipped BLOCKING gate is a pass,
+        # so the sentence explaining the skip is the only thing between the
+        # operator and a silent one. Both branches reached this predicate
+        # independently; this is the union of their reasons.
         if r.status in ("fail", "skip", "warn"):
-            # `skip` and `warn` TOO. This printed on `fail` only, and it is the
-            # kit's one consumer of `run_applicable_gates` — so every qualifier
-            # the e2e-mobile gate learned to emit was computed and then
-            # dropped: "the scan did NOT complete", "N directories could not be
-            # entered", "flow-shaped file(s) that could not be read", and
-            # "NOT RUN: … these results cover only the flows found before it
-            # stopped". Measured: a truncated partial run and a genuinely
-            # testless project produced byte-identical operator output and both
-            # returned True. A skipped BLOCKING gate is a pass, so the sentence
-            # explaining why it skipped is the only thing standing between the
-            # operator and a silent one.
             lines = r.output.strip().splitlines()
             for line in lines[-6:]:
                 print(f"        {line}")

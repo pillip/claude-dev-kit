@@ -633,7 +633,7 @@ no manual wiring required if you use the default conventions.
 | `e2e-web`     | `playwright.config.*` exists or `package.json` lists React/Vue/Svelte/Next/Angular/Nuxt         | yes              |
 | `e2e-mobile`  | `app.json` / `android/` / `ios/` exists or `package.json` lists `react-native`                  | yes              |
 | `api`         | `openapi.{yaml,json}` exists or `pyproject.toml` lists FastAPI/Flask/Django (or Express in JS)  | yes              |
-| `load`        | Locust / k6 / Artillery config present                                                          | **no** (warn)    |
+| `load`        | Always scheduled; runs only if a root `locustfile.py` or a `*.k6.js` anywhere in the project's own source exists | **no** (warn)    |
 
 **Mobile e2e: Maestro flows (ISSUE-146 / SPEC-146).** `e2e-mobile` picks its
 runner from the flows in the project, and `implement/tests-written` accepts the
@@ -705,8 +705,75 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 `KIT_CHECKPOINT_TEST_TIMEOUT` env var (seconds). See
 `docs/troubleshooting.md` ("Checkpoint times out") for details.
 
-Missing tools (Playwright browsers, Maestro, Detox) are auto-installed
-before the gate runs. Server-based gates (e2e-web, api) use
+**Gates and installing.** The rule is that a gate observes a project and does
+not change it to get a tool. Where the kit holds to that, and where it does not,
+stated rather than implied:
+
+- The **`load`** gate runs **no package-manager install**. `uv add --dev …`
+  would write `pyproject.toml` and `uv.lock` on your issue branch, and that is
+  not a gate's to do (ISSUE-147). It **skips**, naming `brew install k6` or
+  `uv tool install locust` for you to run. It runs one tool per invocation, k6
+  first, so a project that ships both a `*.k6.js` and a `locustfile.py` gets a
+  **warn** naming the one that did not run — `load` is non-blocking in every
+  phase, so the warn costs nothing but the sentence.
+- The **`api`** gate still runs `uv add --dev schemathesis` **and, if that
+  fails, `pip3 install schemathesis`** — `_ensure_tool` tries every command
+  it is given. The `pip3` fallback installs into whatever `python3` is on
+  PATH, so it is a global mutation of the machine, not of the project; a
+  reviewer running this gate really did upgrade their system `pytest` that
+  way. Both run with `cwd` set to
+  your project. Removing it cannot be done without deciding what the gate
+  reports when it cannot establish whether the project has `pytest -m api`
+  tests at all: its `has_api_tests` flag is False both when there are none and
+  when they could not be collected, and real pytest ends a collection error
+  with `no tests collected`, so neither the exit code nor the text separates
+  the two. Five attempts to remove the installer inside ISSUE-147 each shipped
+  a defect from one side or the other — a broken API contract exiting 0, or a
+  JS project with an OpenAPI spec blocked on a machine whose `python3` lacks
+  pytest. **ISSUE-150** carries the decision, with `Spec-Required: true`.
+- **`load` looks before it probes.** With no `*.k6.js` and no root
+  `locustfile.py` it returns without calling `shutil.which` at all. The walk is
+  pruned, not filtered: `.git/`, `node_modules/`, `.worktrees/`, `.venv/`,
+  `venv/`, `site-packages/` and `__pycache__/` are never entered at any depth,
+  and a root `env/`, `.tox/`, `.nox/`, `dist/`, `build/`, `.next/`, `.cache/`
+  is never entered either. The skip is REPORTED when no script was found
+  anywhere else — except for `.git/` and `__pycache__/`, which are in every
+  repository and would bury the directory that might matter. A directory the
+  walk could not read is reported separately, because this gate genuinely does
+  not know what is in it. An earlier version used `Path.rglob`, which descends
+  into all of them and discards the results. Measured on this repository's own
+  root, the pruned walk is one to two orders of magnitude faster, and the gate
+  runs on every checkpoint of every project. No figure is quoted: three sets
+  have been written here and none reproduced, each measured on a root the
+  sentence did not name. What is pinned instead is the bound — a test fails if
+  a no-script project takes more than 1 second to scan. The win is the
+  pruning, not the walker: `rglob` descends into `node_modules/`, `.venv/` and
+  `.git/` and throws the results away.
+  **`api` does not look first** — see the next point.
+- **The `api` gate still creates `.venv/`, before it knows it has anything to
+  do.** Not through an installer of its own: it calls `resolve_interpreter`
+  and runs `pytest --collect-only -m api` *before* the no-subject check, and
+  the `uv run python` probe creates the virtualenv and installs the project's
+  declared dev dependencies into it. Measured on a `pyproject.toml` + `uv.lock`
+  project with no spec and no api tests: `.venv/` created, 7 packages, 693
+  files, and the gate then reported `skip`. It is invisible to `git status`
+  because `uv venv` writes `.venv/.gitignore` containing `*` — so the
+  `git status --porcelain` check that proves the load gate's cleanliness
+  **cannot** see this one. `run_gate_unit` and `run_gate_integration` reach the
+  same probe (three gate call sites in total, plus the checkpoint's own).
+  Known and unfixed: `resolve_interpreter` is shared, and changing it is not
+  ISSUE-147's scope.
+- **The `e2e` gates do install**, by design and unchanged, and **none of it is
+  opt-in**: `npm install -D @playwright/test`, `npx playwright install
+  --with-deps` (which on Linux also runs a privileged system-package install),
+  `brew install maestro`, and `npm install -D detox`. The two `npm install -D`
+  calls run with `cwd` set to your project, so they write `package.json` and
+  its lockfile. `KIT_ALLOW_BROWSER_INSTALL` does **not** gate these — it is
+  read only by `scripts/verify_visual_diff.py` and
+  `scripts/verify_computed_styles.py` (verified by grep), and an earlier
+  version of this paragraph claimed otherwise.
+
+Server-based gates (e2e-web, api) use
 `scripts/gate_server.sh` to start the app, poll a health endpoint, run
 the test command, and clean up the process group on exit.
 
