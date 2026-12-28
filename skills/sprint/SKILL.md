@@ -267,6 +267,12 @@ Never commit these files to feature branches.
       ## Project Context
       {Content of architecture.md, data_model.md, review lessons (native memory), prd_digest.md}
 
+      ## Issue Field Schema
+      {The `Issue Field Schema` block from this brief, verbatim — team-lead
+       forwards it to the planner on every invocation. Without it the planner
+       returns without writing an issue, so a REVIEW phase that found a
+       Critical authors no follow-up at all.}
+
       Execute this phase, update docs/sprint_state.md with results, then STOP.
       Do NOT loop.
       ```
@@ -346,6 +352,39 @@ Never commit these files to feature branches.
    - New issues discovered during sprint
    - **Registered but never run** — the `stranded` IDs from the final `next-action` output: in `issues.md` backlog, never rostered, and not dispatchable (usually an unresolved `Depends-On`)
    - **Rostered but never dispatched** — the `excluded` entries from the final `next-action` output: issues that WERE in this sprint's roster and never ran. The key rides every action, so the final output carries it whether the sprint ended on `DONE` or by exhausting `--max-iterations`. Report each with its `cause`, because the three send the reader somewhere different: a `manual` issue needs a person (no future iteration will ever pick it up, so the sprint is not "nearly done" — it is blocked on a human), an `unresolved-dependency` issue names the blocker in its `detail`, and an `unrecognised-phase` row has a `Phase` cell that dispatch could not read — either because its leading word is not a phase, or, more commonly, because the cell ANNOTATES a real phase and dispatch matches the cell exactly. Read the `detail`, which says which. A cell annotating a FINISHED phase (`shipped (merged in PR #42)`, `**shipped**`) is read as finished and is never reported. A manual issue at the head of a chain silently strands everything behind it, so report the chain together rather than as unrelated line items.
+
+## Issue Field Schema
+
+Every issue the planner authors carries exactly these fields, in this order.
+Paste this block verbatim into the team-lead prompt (step 4d) — team-lead
+forwards it to the planner, which holds no `Bash` and cannot produce it.
+
+This list is GENERATED from `templates/issues.md` at skill-build time, so it
+cannot drift from the schema and no actor has to resolve a path to read it.
+`agents/team-lead.md` previously ran `bash scripts/worktree.sh root` to locate
+`scripts/fragments.py` itself; measured, in a plugin install that command is
+not present (exit 127), and where it IS present it returns the root of
+whatever repository the CWD is in — the project under test, not the kit — so
+`$ROOT/scripts/fragments.py` exited 2. A token resolved here needs neither.
+
+```markdown
+- Track: product | platform
+- UI: true | false
+- Platform: web | mobile | desktop
+- Manual: true | false
+- Spec-Required: true | false
+- Spec: docs/specs/SPEC-<NNN>.md | none
+- PRD-Ref: FR-NNN or Story-NNN
+- References: none | design/home.png, design/board.html
+- Priority: P0 | P1 | P2
+- Estimate: 0.5d | 1d | 1.5d
+- Status: backlog | doing | waiting | done | drop
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: [ISSUE-NNN list, or "none"]
+```
 
 ## Agent Selection
 
