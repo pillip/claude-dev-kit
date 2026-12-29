@@ -11628,3 +11628,137 @@ recorded lesson about.
 boundary logic is not in scope.
 
 ---
+
+### ISSUE-156: Below-bar findings from the three 0.12.0 release-readiness reviews
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; filed from the 0.12.0 release reviews)
+- References: none
+- Priority: P2
+- Estimate: 1.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+Three release-readiness reviews ran against the integrated `main` before
+0.12.0. Each returned findings sorted against a stated bar — a finding counts
+only if it licenses a false pass or blocks legitimate work. Nine crossed it and
+were fixed (five in PR #190, three in `89a7d9b`, one in PR #191). Thirty-seven
+did not and are recorded here rather than fixed, because fixing below-bar
+findings is what produced new bar-violating defects in three consecutive
+rounds of this cycle.
+
+The per-PR rounds' 51 below-bar findings are ISSUE-152..155; this issue is the
+release reviews' set.
+
+#### Scope (In/Out)
+
+- In, grouped. Each was measured by a review; none needs re-discovery.
+
+  **Reports that reach nobody.**
+  - `unfilled_placeholders` is read at exactly one site, inside
+    `run_gate_e2e_mobile`. `run_gate_api` and `run_gate_e2e_web` — the
+    consumers of `server_start_cmd`/`server_health_url` — never mention it.
+  - The e2e-mobile unfilled note is appended to `output` on the PASS path, and
+    `verify_checkpoint._run_verify_gates` prints output only for
+    `fail`/`skip`/`warn`, so it reaches nobody there either.
+  - ESC/ANSI and newline bytes from project directory names are interpolated
+    into `GateResult.output` and printed raw. Verdict forgery of the
+    `  GATE …` form is blocked by the 8-space prefix;
+    `_CONTROL_CHARS_RE` covers only the delegated path.
+
+  **Predicates that are narrower or wider than their prose.**
+  - `_PLACEHOLDER_RE` accepts `TBD`, `FIXME`, `TODO`, `CHANGEME`,
+    `(fill me in)`, `your-command-here` and `...`; none appears in the shipped
+    template, so none is its subject today. It rejects a bare `[::1]:3000`
+    health URL, `< input.txt cat`, `ios.sim.e.g.debug`, `node scripts/e.g.js`
+    and a markdown-link health URL. The two headline cases —
+    `npm run dev -- --host [::1]` and `http://[::1]:3000/health` — are
+    accepted.
+  - Two placeholder records are truncated (`mobile_test_framework=
+    '[maestro/detox'`) because those regexes capture `(\\S+)` not `(\\S.+)`.
+  - A `*.k6.js` under `vendor/`, `third_party/`, `Pods/`, `target/debug/`,
+    `.expo/`, `.pnpm-store/`, `bower_components/`, `.gradle/caches/`,
+    `coverage/` or `.pytest_cache/` is still RUN by the load gate. Narrower
+    than 0.11.0, which also walked `node_modules/`.
+  - A symlinked load-script directory produces the unqualified "No load test
+    scripts found" sentence the code's own docstring calls false — nothing was
+    pruned, so neither reported category covers it.
+
+  **Guards and tests that cannot see what they exist for.**
+  - `_LOAD_SCAN_SILENT` is unpinned while its two siblings are pinned
+    "exactly", so a name added to it that is also in a skip set silently
+    suppresses that directory's report.
+  - The new `_python_project` autouse fixture writes a `pyproject.toml` for
+    every test in `TestRunGateIntegration`, so the no-Python branch is
+    unreachable from that class.
+  - `test_a_table_that_is_not_the_overrides_table_is_left_alone` asserts only
+    `gate_override_malformed == []` over 2-column fixtures, so it could not see
+    the override-parse half that broke.
+  - A decorative variable in a cap test is computed and only interpolated into
+    the failure message.
+
+  **Prose that does not match the code.**
+  - `_load_scripts`'s docstring says "one to two orders of magnitude faster"
+    four lines above "No figure is quoted here", and re-quotes the figures it
+    retracts; README carries the same pair; a clause is duplicated in one
+    sentence; a test docstring still asserts the retracted `~350/~5 ms`.
+  - `_walk_flows`'s return annotation says `bool` for a `str`.
+  - `fragments.py` cites `.github/workflows/ci.yml:31`; `fetch-depth: 0` moved
+    that step to `:38`.
+  - README `:667-674` and `:697-699` describe behaviour the code denies
+    (a Python test is not e2e evidence for a `UI: true` issue; the desktop
+    premise; the high-risk escalation).
+  - `templates/test_plan.md` and `agents/qa-designer.md` disagree about
+    `e2e-mobile`'s Blocking column, and both ship a `Detected platform:`
+    placeholder that `detect_platforms` tokenises into all three platforms.
+  - ISSUE-148's "no skill references it" is literally false (8 skill files name
+    the path descriptively); ISSUE-154 says an unknown-gate 3-column row is
+    dropped, and it is parsed.
+  - `skills/kickoff/SKILL.md:277` names `scripts/validate_issues.py` with no
+    interpreter and no "not permitted" fallback on a blocking step;
+    `bash scripts/wt_setup.sh <branch>` is named in `/kickoff` and `/ship` and
+    granted by neither.
+  - `validate_issues.py --help` exits 2 with `Error: --help not found`.
+  - `pyproject.toml` carries an inert `version = "0.1.0"` the bumper does not
+    write.
+
+- Out: anything that changes what a gate DECIDES. Every item here is a report,
+  a test, a predicate boundary or a sentence; the decisions beside them were
+  reviewed against the bar and either passed or were fixed.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a `docs/test_plan.md` with an unfilled server command, when `run_gate_api` or `run_gate_e2e_web` runs, then the operator is told which settings were ignored.
+- [ ] Given a gate that passes with an unfilled plan, when the checkpoint reports it, then the note reaches the operator.
+- [ ] Given a directory name containing an ESC byte, when a gate's output is printed, then the control characters are neutralised.
+- [ ] Given a health URL containing an IPv6 literal in brackets, when the plan is read, then the value is honoured.
+- [ ] Given a name added to `_LOAD_SCAN_SILENT` that is in neither skip set, when the suite runs, then it fails.
+- [ ] Given every prose claim listed above, when it is re-read against the code, then it is accurate or deleted.
+
+#### Implementation Notes
+
+Fix these in small, separately reviewable batches. The cycle this issue comes
+from shows the failure mode of doing otherwise: five bar-violating findings
+were fixed in one commit, that commit introduced three more, and the commit
+fixing those introduced one. Every batch should pin both directions of whatever
+predicate it touches, in the same commit.
+
+#### Tests
+- [ ] One test per bullet, each failing before its fix.
+
+#### Rollback
+
+`git revert`. These are report, test, predicate-boundary and documentation
+changes.
+
+---

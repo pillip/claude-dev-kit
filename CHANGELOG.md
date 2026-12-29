@@ -5,6 +5,137 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.12.0 — 2026-12-29
+
+Four issues filed from running 0.11.0 against a real Expo/React Native PRD.
+Each went through independent refute-first review, and the four final per-PR
+rounds ran against a stated bar — a finding counts only if it **licenses a
+false pass** or **blocks legitimate work**. Two release-readiness reviews of
+the integrated tree followed, because three rounds running had each found that
+the previous round's FIXES introduced new defects of the same kind.
+
+Below-bar findings are filed rather than fixed, for the same reason: the 51
+from the per-PR rounds as **ISSUE-152..155**, and the 37 from the three
+release reviews as **ISSUE-156**.
+
+### Added
+
+- **`PRD-Ref` resolves a heading's own number in either separator, and
+  `--anchors` lists every anchor that resolves** (ISSUE-144). `## 5.4 Copy` and
+  `### 5-4. Chat screen` are both `#5-4`, so an author no longer guesses
+  GitHub's slug for a heading like ``### 9-1. `POST /api/chat` `` (which slugs
+  to `9-1-post-apichat`). `/kickoff --issues-only` pastes the listing into the
+  planner's prompt, because the planner holds no `Bash`. The listing is capped
+  at 60 rows and says **on stdout** how many resolving headings it withheld —
+  the brief tells the agent to paste stdout and never to read stderr.
+- **`References:` has a producer** (ISSUE-145). ISSUE-133 shipped the field
+  with five consumers and nothing that writes it. `/kickoff`, `/scan` and
+  `/issue` now instruct the planner to set it on every `UI: true` issue, and
+  `/sprint` carries the field schema into `agents/team-lead.md`'s prompt so the
+  planner gets it in sprint mode too.
+- **The issue field list has ONE source** (ISSUE-145). `templates/issues.md`
+  wraps the 16 fields in an ```` ```issue-fields ```` fence and
+  `{{ISSUE_FIELDS}}` inlines it into four briefs at build time;
+  `agents/planner.md`'s drifted copy is gone. Six guards were defeated here by
+  a one-line template edit before the seventh held: the harvest now also
+  requires every field the kit's code actually READS — harvested from
+  `_extract_field` call sites with `ast` — to be inside the fence. The template
+  can be edited to move a heading; it cannot be edited to make
+  `sprint_queue.py` stop reading `Status`. 14 of the 16 are guarded that way;
+  `Owner` and `Branch` are the stated residual, pinned by a test that fails
+  when the set changes.
+- **Maestro flows count as mobile e2e evidence** (ISSUE-146 / SPEC-146). A
+  `*.yaml` under an `e2e/`, `.maestro/` or `maestro/` directory at any depth,
+  matched case-insensitively, whose header declares `appId:` and which carries
+  an assertion command, satisfies `implement/tests-written` for a
+  `Platform: mobile`, `UI: true` issue. `scripts/mobile_e2e.py` is the single
+  oracle — the gate's runner selection and the checkpoint's evidence rule both
+  import it, because the two disagreeing is what made a blocking checkpoint
+  reject the flow the gate would have run.
+- **A disabled e2e gate relaxes the e2e requirement to a WARN** (SPEC-146
+  Option B). Demanding a file no gate will execute blocks work nothing can
+  verify. The rule is *follow the runner*: whatever `read_gate_config` reads as
+  disabled is what will not run, so the checkpoint relaxes for exactly those
+  values and names the override. `Platform: desktop` gets the same WARN.
+
+### Changed
+
+- **The `load` gate looks for a script before it probes for a tool, and
+  installs nothing** (ISSUE-147). `uv add --dev locust` — which writes
+  `pyproject.toml` and `uv.lock` on the issue branch — is gone; the gate names
+  `brew install k6` or `uv tool install locust` instead. The walk is pruned
+  rather than filtered and the pruned directories are REPORTED when nothing was
+  found, because "No load test scripts found" reads as "this project has no
+  load test". A partial run — one tool missing, or more than one script — is a
+  `warn` naming every script that did not run.
+- **`verify_checkpoint` prints a gate's output on `skip` and `warn`, not only
+  on `fail`.** It is the kit's one consumer of `run_applicable_gates`, and a
+  skipped BLOCKING gate is a pass, so the sentence explaining the skip was the
+  only thing between the operator and a silent one.
+- **A `docs/test_plan.md` that still carries the template's placeholders is
+  reported, and its placeholders are ignored rather than acted on.** Measured
+  on the verbatim shipped template, five settings were read as VALUES —
+  including `[e.g., \`npm run dev\` or \`uvicorn main:app\`]`, which
+  `gate_server.sh` passed to `eval`, where command substitution executed the
+  backticked contents.
+
+### Fixed
+
+- **The api gate's installer and collect predicate are explicitly NOT fixed**,
+  and `run_gate_api` is byte-identical to 0.11.0. Five attempts to remove the
+  installer inside ISSUE-147 each shipped a defect from the other side, because
+  `has_api_tests` is False both when a project has no `pytest -m api` tests and
+  when they could not be collected, and real pytest ends a collection error
+  with `no tests collected`. **ISSUE-150** carries the decision with
+  `Spec-Required: true`; a test pins the whole function against `origin/main`,
+  including against an appended duplicate `def`.
+- The **integration** gate reported `skip` — a pass, on a blocking gate — for
+  a project whose integration suite was broken, and `fail` for projects whose
+  suite pytest finds and runs. It now asks pytest and keys on exit 5, with
+  "pytest could not be run" reported as its own state.
+- `prd_section.py` reported "resolves outside the project root" for a path that
+  could not be resolved at all, and exited 1 with a traceback for a symlink
+  loop on Python 3.11 and 3.12 — where `Path.resolve()` raises `RuntimeError`
+  and 3.13 does not, so a local `uv run` could never see it.
+- `--anchors` listed the `#`-prefixed lines of any file inside the project,
+  `.env` included, into the channel a brief pastes into a subagent's prompt.
+- An anchor whose numeric key equalled its own slug (`## 5-4`, `## 2026-12-28`)
+  was advertised twice by `--anchors` and by the ambiguity refusal.
+- The flow oracle credited text the app TYPES as an assertion — a block
+  scalar's body, a YAML comment on the block header or on the document
+  separator, a bare command name used as a scalar value — and separately erased
+  REAL assertions nested under a comment line. Both directions are pinned.
+- An unreadable or symlinked-out flow no longer chooses the runner; a symlinked
+  `e2e/` is seen by both halves of the oracle; a FIFO no longer makes the scan
+  block forever; the walk is bounded in time, any early stop is reported, and
+  one walk no longer erases another's record.
+- A decorated Gate Overrides cell (`` `no` ``, `**yes**`) — including the gate
+  NAME column — is read the same way by the gate runner and by the checkpoint.
+- A table in the gates section that is not the Gate Overrides table no longer
+  becomes one: a `### Gate timings` row naming a gate disabled it.
+- `agents/team-lead.md`'s mandatory checkpoint protocol prescribed the exact
+  path resolution the same file documents as exit 127 in a plugin install, with
+  "STOP immediately" on non-zero — so every sprint phase hard-stopped there.
+- A non-regular `*.py` under `scripts/` no longer hangs the skill build, and a
+  field name the fence cannot hold is no longer demanded of it — both were
+  refusals no edit could satisfy.
+
+### Known and deferred
+
+`Spec-Required: true`, each because narrowing a predicate repeatedly shipped
+defects from alternating sides: **ISSUE-149** (what a "real assertion" means in
+JS — `expect(true).toBe(true)` and `expect(1).toBe(1)` both satisfy the
+blocking gate, measured), **ISSUE-150** (the api gate's subject and installer),
+**ISSUE-151** (parsing a Maestro flow's command list — a dash-led string inside
+a nested sequence VALUE is credited, stated in SPEC-146). **ISSUE-148** records
+that `agents/issue-writer.md` cites `templates/issues.md`, which a plugin
+install does not place in the project. **ISSUE-152..155** carry the below-bar
+review findings.
+
+The `e2e-mobile` gate installs Maestro (`brew install maestro`) and the
+`e2e-web`/`e2e-mobile` gates install Playwright and Detox into your project —
+by design, and disclosed in README's "Gates and installing".
+
 ## 0.11.0 — 2026-12-27
 
 Four issues filed to make the kit usable on a real Expo/RN project, plus the
