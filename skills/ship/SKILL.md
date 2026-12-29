@@ -1,6 +1,7 @@
 ---
 name: ship
 description: Finalizes tests/docs/changelog and merges the PR to make it deployment-ready.
+argument-hint: '[ISSUE-number]'
 disable-model-invocation: true
 allowed-tools: Read, Glob, Grep, Write, Edit, Task, Bash(bash scripts/checkpoint.sh *), Bash(bash scripts/wt_cleanup.sh *), Bash(bash scripts/registry_edit.sh *), Bash(bash scripts/flock_edit.sh *), Bash(bash scripts/worktree.sh *), Bash(python3 scripts/*), Bash(git *), Bash(gh *), Bash(pytest *), Bash(npm *), Bash(bash ${CLAUDE_PLUGIN_ROOT}/scripts/*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/*)
 ---
@@ -55,6 +56,10 @@ bash scripts/registry_edit.sh issues.md -- bash -c '<update command>'
 ```
 Never commit these files to feature branches.
 Steps:
+0) `$ARGUMENTS` is the issue id (`ISSUE-NNN`) — invoke as `/ship ISSUE-NNN`. If it is
+   empty, STOP and ask the user for the issue id: every checkpoint below passes
+   `--issue $ARGUMENTS`, and an empty value fails the first one with
+   `FAIL:  not found in issues.md`.
 1) Identify PR to merge (current branch or most recent done issue PR).
 2) Ensure tests pass locally and PR checks are green.
 
@@ -112,10 +117,14 @@ Steps:
 > Run: `bash scripts/checkpoint.sh --skill ship --phase cleanup --issue $ARGUMENTS`
 > If exit code ≠ 0: STOP immediately and report the failure. Do NOT proceed.
 
-6) Post-merge smoke test on main (MANDATORY):
+6) Post-merge smoke test on the default branch (MANDATORY). The default branch
+   is the one `origin/HEAD` names (`git symbolic-ref --short refs/remotes/origin/HEAD`,
+   without the `origin/` prefix); it is not always `main`. Check it out and pull:
    ```bash
-   git checkout main && git pull
+   git checkout <default-branch> && git pull
    ```
+   The smoke checkpoint resolves the same branch and, if you are on another one,
+   refuses and prints the exact `git checkout … && git pull` to run.
    - Python: `pytest -q --tb=short`
    - JS/TS: `npm test`
    - **Platform gates**: `verify_gates.py` runs automatically via checkpoint
@@ -153,14 +162,14 @@ These are registry files managed only on main. Always use `bash scripts/registry
   3. PR must not be in draft state.
   If any check fails: stop and report which check failed.
 - If `gh pr merge` fails: report the error (e.g., merge conflicts, branch protection rules).
-- If post-merge smoke test fails on main:
+- If post-merge smoke test fails on the default branch:
   1. Immediately alert the user with the failing test output.
   2. Suggest `git revert -m 1 <merge_commit>` to revert the merge.
   3. Do NOT auto-revert without user confirmation.
 
 ## Rollback
 - If merge must be reverted:
-  1. `git revert -m 1 <merge_commit_sha>` on main.
+  1. `git revert -m 1 <merge_commit_sha>` on the default branch.
   2. Push the revert commit.
   3. Update CHANGELOG.md with a revert entry.
   4. Update STATUS.md to reflect the reverted state.
