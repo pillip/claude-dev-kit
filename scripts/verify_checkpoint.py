@@ -2931,6 +2931,140 @@ def _run_verify_gates(project_path: str, blocking: bool = False) -> bool:
     return True
 
 
+#: stderr markers of an install refused because the lockfile and the manifest
+#: disagree. A bare `EUSAGE` is npm's code for ANY usage error, so it is not
+#: enough on its own: the out-of-sync sentence would then be asserted for a
+#: failure it does not describe. npm's pair is the 10.9.9 text measured in the
+#: ISSUE-157 field run; pnpm's was measured with 10.14.0. Yarn's are the
+#: documented messages and were NOT measured.
+_LOCK_OUT_OF_SYNC_MARKERS = {
+    "npm": ("in sync", "from lock file"),
+    "pnpm": ("ERR_PNPM_OUTDATED_LOCKFILE",),
+    "yarn": ("Your lockfile needs to be updated", "YN0028"),
+}
+
+
+def _yarn_major(wt: Path, cwd: str | None) -> int | None:
+    """The yarn major this worktree would run, or None if it cannot be told.
+
+    `packageManager` in package.json wins — corepack honours it over the yarn
+    on PATH. Otherwise ask the `yarn` that would run.
+    """
+    try:
+        pm = json.loads((wt / "package.json").read_text(encoding="utf-8")).get(
+            "packageManager", "")
+    except (OSError, ValueError, AttributeError):
+        pm = ""
+    m = re.match(r"yarn@(\d{1,3})\.", pm) if isinstance(pm, str) else None
+    if m:
+        return int(m.group(1))
+    result = _run(["yarn", "--version"], cwd=cwd, timeout=30)
+    m = re.match(r"(\d{1,3})\.", (result.stdout or "").strip())
+    if result.returncode == 0 and m:
+        return int(m.group(1))
+    return None
+
+
+def _js_install_cmd(wt: Path, cwd: str | None) -> list[str] | None:
+    """The install argv that refuses to write the project's lockfile.
+
+    None when no such form can be chosen (a yarn whose major is unknown): not
+    installing is recoverable, and a lockfile rewritten on the issue branch is
+    the defect this exists to prevent (ISSUE-157).
+    """
+    if (wt / "pnpm-lock.yaml").exists():
+        return ["pnpm", "install", "--frozen-lockfile"]
+    if (wt / "yarn.lock").exists():
+        major = _yarn_major(wt, cwd)
+        if major is None:
+            return None
+        if major >= 2:
+            return ["yarn", "install", "--immutable"]
+        return ["yarn", "install", "--frozen-lockfile"]
+    if (wt / "package-lock.json").exists() or (wt / "npm-shrinkwrap.json").exists():
+        return ["npm", "ci"]
+    return ["npm", "install", "--no-package-lock"]
+
+
+def _tree_snapshot(cwd: str | None) -> dict[str, str] | None:
+    """Every non-ignored path `git status` lists, mapped to its status AND content.
+
+    The status line alone cannot see a second write to a path that was already
+    modified (` M` before and after), so a file's blob hash is part of the
+    value. None when git could not answer — distinct from `{}`, a clean tree.
+    """
+    result = _run(["git", "status", "--porcelain=v1", "-z",
+                   "--untracked-files=normal"], cwd=cwd, timeout=30)
+    if result.returncode != 0:
+        return None
+    entries = (result.stdout or "").split("\0")
+    snap: dict[str, str] = {}
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        status, path = entry[:2], entry[3:]
+        if "R" in status or "C" in status:
+            i += 1  # porcelain -z: the rename source follows as its own field
+        full = Path(cwd or ".") / path
+        digest = ""
+        if full.is_file():
+            h = _run(["git", "hash-object", "--", path], cwd=cwd, timeout=30)
+            digest = h.stdout.strip() if h.returncode == 0 else "?"
+        snap[path] = f"{status}:{digest}"
+    return snap
+
+
+def _install_js_deps(wt: Path, cwd: str | None) -> bool:
+    """Install from the lockfile, never writing it; report what the install touched.
+
+    The first version ran `npm install --legacy-peer-deps`, which rewrote
+    `package-lock.json` on the issue branch and dropped every auto-installed
+    peer from it; the next `npm ci` refused that lockfile (ISSUE-157).
+    """
+    install_cmd = _js_install_cmd(wt, cwd)
+    if install_cmd is None:
+        print("  WARN: yarn.lock found but the yarn major could not be "
+              "determined, so no install ran — `--frozen-lockfile` (1.x) and "
+              "`--immutable` (2+) are not interchangeable, and a guess could "
+              "rewrite yarn.lock")
+        return False
+
+    before = _tree_snapshot(cwd)
+    print(f"  Installing JS dependencies in worktree ({' '.join(install_cmd)})...")
+    result = _run(install_cmd, cwd=cwd, timeout=120)
+    after = _tree_snapshot(cwd)
+    if before is None or after is None:
+        print("  NOTE: git status could not be read, so whether the install "
+              "changed tracked files was not checked")
+    else:
+        touched = sorted(p for p in after if before.get(p) != after[p])
+        if touched:
+            print(f"  WARN: the dependency install changed or created "
+                  f"{', '.join(touched)} — the install did this, not your "
+                  f"change; nothing was restored")
+
+    if result.returncode == 0:
+        return True
+    manager = install_cmd[0]
+    print(f"  WARN: {' '.join(install_cmd)} failed (exit {result.returncode})")
+    err = (result.stderr or "") + (result.stdout or "")
+    markers = _LOCK_OUT_OF_SYNC_MARKERS.get(manager, ())
+    if (manager != "npm" or "EUSAGE" in err) and any(m in err for m in markers):
+        print(f"  The lockfile and package.json are out of sync, so {manager} "
+              f"refused to install from the lockfile. Remedy: run the "
+              f"project's own `{manager} install` where package.json was "
+              f"changed, and commit the lockfile it writes.")
+        if manager == "npm":
+            print("  If the lockfile was written by `npm install "
+                  "--legacy-peer-deps`, it lacks the peers `npm ci` expects: "
+                  "set `legacy-peer-deps=true` in the project's .npmrc, or "
+                  "reinstall without the flag and commit the result.")
+    return False
+
+
 def _ensure_deps_installed(wt: Path, cwd: str | None) -> bool:
     """Install dependencies in worktree if not already present.
 
@@ -2938,19 +3072,10 @@ def _ensure_deps_installed(wt: Path, cwd: str | None) -> bool:
     """
     ok = True
 
-    # JS/TS: install node_modules if package.json exists but node_modules doesn't.
-    # Honor the repo's package manager (lockfile) instead of forcing npm.
+    # JS/TS: install node_modules if package.json exists but node_modules
+    # doesn't — from the lockfile, never writing it (ISSUE-157).
     if (wt / "package.json").exists() and not (wt / "node_modules").is_dir():
-        if (wt / "pnpm-lock.yaml").exists():
-            install_cmd = ["pnpm", "install"]
-        elif (wt / "yarn.lock").exists():
-            install_cmd = ["yarn", "install"]
-        else:
-            install_cmd = ["npm", "install", "--legacy-peer-deps"]
-        print(f"  Installing JS dependencies in worktree ({install_cmd[0]})...")
-        result = _run(install_cmd, cwd=cwd, timeout=120)
-        if result.returncode != 0:
-            print(f"  WARN: {install_cmd[0]} install failed (exit {result.returncode})")
+        if not _install_js_deps(wt, cwd):
             ok = False
 
     # Python: install if pyproject.toml exists

@@ -709,6 +709,23 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 not change it to get a tool. Where the kit holds to that, and where it does not,
 stated rather than implied:
 
+- **`/implement`'s `test` phase installs JS dependencies** when the issue
+  worktree has `package.json` and no `node_modules/`, and installs them from
+  the lockfile without writing it (ISSUE-157): `npm ci` with a
+  `package-lock.json` or `npm-shrinkwrap.json`, `npm install
+  --no-package-lock` with neither, `pnpm install --frozen-lockfile`, and for
+  `yarn.lock` `yarn install --frozen-lockfile` (1.x) or `--immutable` (2+) —
+  the major is taken from `packageManager`, else from `yarn --version`, and
+  when neither answers nothing is installed. No `--legacy-peer-deps` is
+  passed; a project that needs it sets `legacy-peer-deps=true` in its own
+  `.npmrc`. One consequence: a lockfile that an earlier `npm install
+  --legacy-peer-deps` wrote lacks the peers `npm ci` expects, so `npm ci`
+  refuses it — the install WARNs with that cause and both remedies, and the
+  phase continues as before. The phase also compares `git status` and file
+  contents before and after the install and WARNs naming any non-ignored path
+  the install changed; it restores nothing. Pinned by
+  `tests/test_deps_install.py`. The Python branch (`uv sync`, then
+  `pip install -e .`) is unchanged.
 - The **`load`** gate runs **no package-manager install**. `uv add --dev …`
   would write `pyproject.toml` and `uv.lock` on your issue branch, and that is
   not a gate's to do (ISSUE-147). It **skips**, naming `brew install k6` or
