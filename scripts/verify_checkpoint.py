@@ -2320,7 +2320,12 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
     # Issues touching high-risk flows should have integration tests
     if _test_plan_has_high_risk(_repo_root()) and not integration_files:
         print(f"WARN: High-risk flows in test_plan.md but no integration tests found")
-        print("  Consider adding tests in tests/integration/ with @pytest.mark.integration")
+        # ISSUE-159: the advice names what this check COUNTS — a test file
+        # under an `integration/` directory (`integration_pattern`). It used
+        # to name a pytest marker, which this check never reads, in every
+        # project including JS-only ones.
+        print("  Consider adding a test file under an `integration/` directory "
+              "(e.g. tests/integration/) — that path is what this check counts")
         # Warning only — not all issues touch high-risk flows
 
     # AC coverage check — now blocking
@@ -3743,7 +3748,7 @@ def verify_ship_merge(issue_id: str, **_) -> bool:
 
 
 def verify_ship_smoke(issue_id: str, **_) -> bool:
-    """Post-merge smoke test: run tests on main branch to verify no regression."""
+    """Post-merge smoke test: run tests on the default branch to verify no regression."""
     # Verify we're on the default branch
     result = _run(["git", "branch", "--show-current"])
     if result.returncode != 0:
@@ -3757,7 +3762,7 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
         print(f"  Run: git checkout {default} && git pull")
         return False
 
-    # Run tests on main
+    # Run tests on the default branch
     root = _repo_root()
     has_python = (
         (root / "pyproject.toml").exists()
@@ -3792,7 +3797,7 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
             return False
         result = _run([*smoke_argv, "-m", "pytest", "-q", "--tb=short"], cwd=str(root), timeout=timeout)
         if result.returncode != 0:
-            print("FAIL: post-merge smoke test failed on main")
+            print(f"FAIL: post-merge smoke test failed on {default}")
             _print_interpreter(smoke_interp)
             if result.stdout:
                 print(result.stdout[-500:])
@@ -3807,7 +3812,7 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
         else:
             result = _run(["npm", "test", "--", "--passWithNoTests"], cwd=str(root), timeout=timeout)
             if result.returncode != 0:
-                print("FAIL: npm test failed on main")
+                print(f"FAIL: npm test failed on {default}")
                 if result.stdout:
                     print(result.stdout[-500:])
                 ok = False
@@ -3818,7 +3823,7 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
 
     if ok:
         _print_interpreter(smoke_interp)
-        print("PASS: post-merge smoke test passed on main")
+        print(f"PASS: post-merge smoke test passed on {default}")
     return ok
 
 

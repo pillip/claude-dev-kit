@@ -57,7 +57,7 @@ Start with an idea, validate it, write a PRD, generate planning docs, design the
 
 ### 2. Implement a single feature
 ```
-/implement ISSUE-001 → /review ISSUE-001 → /ship
+/implement ISSUE-001 → /review ISSUE-001 → /ship ISSUE-001
 ```
 Pick an issue from `issues.md`, implement it with TDD, review with security audit, and merge.
 
@@ -69,9 +69,9 @@ Team-lead picks up all ready issues, implements them in parallel, reviews each P
 
 ### 4. Fix a bug
 ```
-/diagnose "TypeError in auth.py line 42" → /review → /ship
+/diagnose "TypeError in auth.py line 42" → /review ISSUE-NNN → /ship ISSUE-NNN
 ```
-Trace the root cause, apply a minimal fix with regression test, review, and ship.
+Trace the root cause, apply a minimal fix with regression test, review, and ship. `ISSUE-NNN` is the issue `/diagnose` registers in `issues.md`; `/review` and `/ship` both take it.
 
 ### 5. Improve test coverage
 ```
@@ -113,7 +113,7 @@ Auto-detects that this spans multiple screens/modules, estimates issue count, up
 
 **Single issue:**
 ```
-/implement ISSUE-001 → /review ISSUE-001 → /ship
+/implement ISSUE-001 → /review ISSUE-001 → /ship ISSUE-001
 ```
 
 **Add a feature to existing product:**
@@ -176,7 +176,7 @@ START
  │   └─ Single issue → /implement ISSUE-001
  │
  ├─ PR is ready for review?
- │   └─ YES → /review ISSUE-001 → /ship
+ │   └─ YES → /review ISSUE-001 → /ship ISSUE-001
  │
  ├─ Bug occurred?
  │   └─ YES → /diagnose "error description"
@@ -460,7 +460,7 @@ Runs the delegation idiom end to end: the correctness pass is delegated to runti
 ### Ship — Deploy
 
 ```
-/ship
+/ship ISSUE-001
 ```
 
 Verifies tests pass, updates documentation, merges the PR, and reports test coverage gaps in shipped code with suggestions to run `/testgen`.

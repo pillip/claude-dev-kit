@@ -464,6 +464,37 @@ class TestVerifyImplementTestsWrittenStrengthened:
             assert vc.verify_implement_tests_written("ISSUE-001") is True
 
 
+    def test_integration_advice_names_the_counted_path_not_a_pytest_marker(
+            self, repo_root, tmp_path, capsys):
+        """ISSUE-159 item 2. A JS-only project with a High-risk test plan got
+        "with @pytest.mark.integration" — a marker this check never reads.
+        The advice must name what it counts: a file under `integration/`."""
+        wt_path = tmp_path / "wt" / "issue" / "issue-001-slug"
+        (wt_path / "__tests__").mkdir(parents=True)
+        (wt_path / "package.json").write_text('{"scripts": {"test": "jest"}}')
+        (wt_path / "__tests__" / "sum.test.ts").write_text(
+            "it('adds', () => { expect(1 + 1).toBe(2); });\n")
+
+        def side_effect(cmd, **kwargs):
+            if cmd[:2] == ["git", "worktree"]:
+                return _mock_run(0, stdout=f"worktree {wt_path}\n")
+            if cmd[:2] == ["git", "diff"] and "main" in cmd:
+                return _mock_run(0, stdout="__tests__/sum.test.ts\n")
+            return _mock_run(0, stdout="")
+
+        _setup_issues(repo_root, "### ISSUE-001: Test\n- Status: doing\n")
+        with patch.object(vc, "_run", side_effect=side_effect), \
+                patch.object(vc, "_test_plan_has_high_risk", return_value=True):
+            vc.verify_implement_tests_written("ISSUE-001")
+
+        out = capsys.readouterr().out
+        assert "no integration tests found" in out, out
+        advice = [l for l in out.splitlines() if "Consider adding" in l]
+        assert len(advice) == 1, out
+        assert "`integration/` directory" in advice[0], advice
+        assert "pytest" not in advice[0], advice
+
+
 class TestVerifyImplementTest:
     def test_pass_when_pytest_succeeds(self, tmp_path):
         wt_path = str(tmp_path)
@@ -1213,6 +1244,40 @@ class TestVerifyShipSmoke:
             "a failing smoke printed the PASS line — the literal six shipped "
             "sprint rows quote as evidence"
         )
+
+
+    @pytest.mark.parametrize("failing", [None, "pytest", "npm"])
+    def test_every_smoke_message_names_the_resolved_default_branch(
+            self, tmp_path, monkeypatch, capsys, failing):
+        """ISSUE-159 item 3. On a `master` repository the smoke phase passed
+        and printed "passed on main". Every message that names a branch must
+        name the one `_default_branch()` resolved."""
+        monkeypatch.setattr(vc, "_repo_root", lambda: tmp_path)
+        monkeypatch.setattr(vc, "_default_branch", lambda: "master")
+        monkeypatch.setattr(vc, "_run_verify_gates", lambda *a, **k: True)
+        (tmp_path / "pyproject.toml").write_text("[tool.pytest]\n")
+        (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}')
+
+        def side_effect(cmd, **kwargs):
+            if cmd == ["git", "branch", "--show-current"]:
+                return _mock_run(0, stdout="master\n")
+            if failing == "pytest" and "pytest" in cmd:
+                return _mock_run(1, stdout="FAILED")
+            if failing == "npm" and cmd[:2] == ["npm", "test"]:
+                return _mock_run(1, stdout="FAILED")
+            return _mock_run(0)
+
+        with patch.object(vc, "_run", side_effect=side_effect):
+            assert vc.verify_ship_smoke("ISSUE-001") is (failing is None)
+
+        out = capsys.readouterr().out
+        expected = {
+            None: "PASS: post-merge smoke test passed on master",
+            "pytest": "FAIL: post-merge smoke test failed on master",
+            "npm": "FAIL: npm test failed on master",
+        }[failing]
+        assert expected in out, out
+        assert "on main" not in out, out
 
 
 class TestVerifyShipChecks:
