@@ -703,8 +703,22 @@ _SCAN_TRUNCATED: list[str] = []
 
 
 def scan_was_truncated() -> str:
-    """Why the last flow scan stopped early, or `""` if it completed."""
+    """Why a scan in this gate invocation stopped early, or `""`.
+
+    ACCUMULATES across walks and is reset by the gate, not by each walk.
+    `bounded_walk` used to `clear()` on entry, and `_detect_mobile_framework`
+    runs `flows_under` (walk A) and then `_detox_tests` (walk B) on the same
+    tree — so B erased A's record before the gate read it. Measured with
+    `read_flow` slowed and the bound lowered: walk A recorded "scan stopped
+    after 0s (12 directories)" and walk B reset it to `""`, so on the detox
+    path a truncated FLOW scan raised no `warn` at all.
+    """
     return _SCAN_TRUNCATED[0] if _SCAN_TRUNCATED else ""
+
+
+def reset_scan_state() -> None:
+    """Forget previous walks. Called once per gate invocation."""
+    _SCAN_TRUNCATED.clear()
 
 
 def bounded_walk(project_path: Path, onerror=None):
@@ -723,7 +737,6 @@ def bounded_walk(project_path: Path, onerror=None):
     visited = 0
     started = time.monotonic()
     seen_real: dict[str, str] = {}
-    _SCAN_TRUNCATED.clear()
     for current, dirnames, filenames in os.walk(project_path, onerror=onerror,
                                                 followlinks=True):
         here = Path(current)
@@ -738,14 +751,18 @@ def bounded_walk(project_path: Path, onerror=None):
             # Detox list makes `_detect_mobile_framework` return `''`, which
             # makes the BLOCKING `e2e-mobile` gate `skip`, which is a pass. The
             # qualifier that exists to stop exactly that is driven by this flag.
-            _SCAN_TRUNCATED.append(
+            _note = (
                 f"scan stopped after {_WALK_DIR_LIMIT} directories")
+            if _note not in _SCAN_TRUNCATED:
+                _SCAN_TRUNCATED.append(_note)
             dirnames[:] = []
             return
         if time.monotonic() - started > _WALK_SECONDS_LIMIT:
-            _SCAN_TRUNCATED.append(
+            _note = (
                 f"scan stopped after {_WALK_SECONDS_LIMIT:.0f}s "
                 f"({visited} directories)")
+            if _note not in _SCAN_TRUNCATED:
+                _SCAN_TRUNCATED.append(_note)
             dirnames[:] = []
             return
         dirnames[:] = [d for d in dirnames

@@ -1904,6 +1904,10 @@ class TestRound5Findings:
         (root / "area_25" / "e2e" / "checkout.yaml").write_text(
             'appId: com.x\n---\n- assertVisible: "Pay"\n', encoding="utf-8")
 
+        # The record ACCUMULATES and is reset by the gate, not by each walk —
+        # clearing per walk is what let the Detox walk erase the flow walk's
+        # stop. A test that reads it directly declares its own boundary.
+        mobile_e2e.reset_scan_state()
         found = [str(f.relative_to(root)) for f in mobile_e2e.flows_under(root)]
         assert found == ["area_25/e2e/checkout.yaml"], found
         assert mobile_e2e.scan_was_truncated() == "", (
@@ -2542,9 +2546,15 @@ class TestTheSecondReleaseReview:
             encoding="utf-8")
         (project / "src" / "app.ts").write_text("export const x = 1\n",
                                                 encoding="utf-8")
-        result = verify_gates.run_gate_integration(project)
+        # The guard is keyed on pytest being unrunnable, not on the project's
+        # layout — a layout heuristic skipped four projects whose integration
+        # suite pytest collects fine. Here pytest genuinely cannot run.
+        with patch.object(verify_gates, "_run", return_value=type("R", (), {
+                "returncode": 1, "stdout": "",
+                "stderr": "/usr/bin/python3: No module named pytest"})()):
+            result = verify_gates.run_gate_integration(project)
         assert result.status == "skip", result
-        assert "No Python project detected" in result.output
+        assert "could not be run" in result.output, result.output
         assert result.interpreter, (
             "a skip with no provenance leaves a reader unable to tell "
             "'nothing ran' from 'this interpreter collected nothing'")
@@ -2658,3 +2668,100 @@ class TestTheSecondReleaseReview:
         assert "scan stopped" in mobile_e2e.scan_was_truncated(), (
             "a Detox-walk truncation is invisible to scan_was_truncated(), so "
             "the gate's 'scan did NOT complete' qualifier never fires")
+
+    @pytest.mark.parametrize("layout,want", [
+        ({"setup.py": "from setuptools import setup\nsetup()\n",
+          "test/test_api.py": "PASS"}, "pass"),
+        ({"requirements.txt": "requests\n",
+          "integration/test_api.py": "PASS"}, "pass"),
+        ({"setup.cfg": "[metadata]\nname=x\n",
+          "src/pkg/tests/test_api.py": "PASS"}, "pass"),
+        ({"setup.py": "from setuptools import setup\nsetup()\n",
+          "test/test_i.py": "FAIL"}, "fail"),
+    ])
+    def test_a_layout_heuristic_does_not_decide_whether_tests_exist(
+            self, layout, want, tmp_path):
+        """The no-Python guard used `pyproject.toml` / `tests/` / `test_*.py`
+        as a proxy for has-tests. Those are BUILD-SYSTEM markers. Measured,
+        four projects whose integration suite pytest finds and collects
+        (`rc 0, 1 test collected`) were declared "No Python project detected"
+        and the BLOCKING gate returned `skip`, which is a pass — including a
+        project whose integration suite FAILS. pytest answers correctly for
+        all four; the guess did not. The guard now keys on pytest being
+        unrunnable, which is the symptom it was written for."""
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        project.mkdir()
+        (project / "pytest.ini").write_text(
+            "[pytest]\nmarkers =\n    integration: marks\n", encoding="utf-8")
+        body = {"PASS": "import pytest\n\n\n@pytest.mark.integration\n"
+                        "def test_i():\n    assert True\n",
+                "FAIL": "import pytest\n\n\n@pytest.mark.integration\n"
+                        "def test_i():\n    assert False\n"}
+        for rel, kind in layout.items():
+            target = project / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(body.get(kind, kind), encoding="utf-8")
+        result = verify_gates.run_gate_integration(project)
+        assert result.status == want, (layout, result.status,
+                                       result.output[:160])
+
+    def test_pytest_being_unrunnable_is_not_a_verdict_about_the_project(
+            self, tmp_path):
+        """The direction the guard exists for: a JS/Expo project reaches this
+        gate because the template's own unfilled `Detected platform:` line is
+        tokenised into `{api, mobile, web}`, and on a host without a global
+        pytest the collect came back `No module named pytest` — rc 1, matching
+        no branch — so the gate FAILed."""
+        import json  # noqa: PLC0415
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "src").mkdir(parents=True)
+        (project / "package.json").write_text(
+            json.dumps({"name": "a", "dependencies": {"react": "18"}}),
+            encoding="utf-8")
+        (project / "src" / "app.ts").write_text("export const x = 1\n",
+                                                encoding="utf-8")
+        with patch.object(verify_gates, "_run", return_value=type("R", (), {
+                "returncode": 1, "stdout": "",
+                "stderr": "/usr/bin/python3: No module named pytest"})()):
+            result = verify_gates.run_gate_integration(project)
+        assert result.status == "skip", result
+        assert "could not be run" in result.output, result.output
+        assert result.interpreter, "the skip must carry its provenance"
+
+    def test_a_second_walk_does_not_erase_the_first_s_truncation(self,
+                                                                 tmp_path):
+        """`bounded_walk` cleared `_SCAN_TRUNCATED` on entry, and
+        `_detect_mobile_framework` runs `flows_under` then `_detox_tests` on
+        the same tree — so the second walk erased the first's record before the
+        gate read it. Measured with `read_flow` slowed and the bound lowered:
+        walk A recorded a stop and walk B reset it to `""`, so on the detox
+        path a truncated FLOW scan raised no `warn` at all."""
+        import time as _time  # noqa: PLC0415
+        verify_gates = _load("verify_gates")
+        root = tmp_path / "proj"
+        for index in range(40):
+            target = root / f"pkg{index}" / "e2e"
+            target.mkdir(parents=True)
+            (target / "f.yaml").write_text(
+                'appId: com.x\n---\n- assertVisible: "Send"\n',
+                encoding="utf-8")
+        (root / "e2e").mkdir()
+        (root / "e2e" / "chat.test.ts").write_text(
+            "describe('x', () => {})\n", encoding="utf-8")
+
+        real_read = mobile_e2e.read_flow
+        mobile_e2e.reset_scan_state()
+        with patch.object(mobile_e2e, "read_flow",
+                          side_effect=lambda q: (_time.sleep(0.02),
+                                                 real_read(q))[1]), \
+             patch.object(mobile_e2e, "_WALK_SECONDS_LIMIT", 0.1):
+            mobile_e2e.flows_under(root)
+            first = mobile_e2e.scan_was_truncated()
+            verify_gates._detox_tests(root)
+            second = mobile_e2e.scan_was_truncated()
+        assert first, "the flow walk did not stop early — re-tune the fixture"
+        assert second == first, (
+            f"the Detox walk erased the flow walk's record: {first!r} -> "
+            f"{second!r}")

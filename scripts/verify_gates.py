@@ -1151,34 +1151,6 @@ def run_gate_integration(project_path: Path, **_kwargs) -> GateResult:
             interpreter=interp.provenance,
         )
 
-    # A project with NO Python at all cannot have `pytest -m integration`
-    # tests, so asking pytest is not a question about this project. The unit
-    # gate already makes this distinction (`pyproject.toml` / `tests/` /
-    # `test_*.py` decides pytest vs `npm test`); this gate went straight to
-    # pytest, so on a host whose ambient `python3` lacks pytest a JS/Expo
-    # project got `fail blocking=True :: No module named pytest` — measured.
-    # It reaches this gate at all only because `detect_platforms` tokenised
-    # the template's own unfilled `- Detected platform: web | mobile |
-    # API-only | web + mobile` line into `{api, mobile, web}`; that half is
-    # fixed by `_unfilled`, and this half means the gate is right even when
-    # something else selects it wrongly.
-    if not ((pp / "pyproject.toml").is_file() or (pp / "tests").is_dir()
-            or list(pp.glob("test_*.py"))):
-        return GateResult(
-            gate="integration",
-            status="skip",
-            blocking=True,
-            output=("No Python project detected (no pyproject.toml, tests/ or "
-                    "test_*.py), so there are no `pytest -m integration` "
-                    "tests to run"),
-            duration_s=time.monotonic() - start,
-            # Provenance on THIS skip too. `TestTheIntegrationSkipNamesItsInterpreter`
-            # exists because a skip without it leaves a reader unable to tell
-            # "nothing ran" from "this interpreter collected nothing", and a
-            # new skip branch inherits that obligation.
-            interpreter=interp.provenance,
-        )
-
     # Check if there are integration-marked tests
     collect = _run(
         [*interp.argv, "-m", "pytest", "--collect-only", "-q", "-m", "integration"],
@@ -1200,6 +1172,36 @@ def run_gate_integration(project_path: Path, **_kwargs) -> GateResult:
     # that exit 2 is "deliberately NOT read as 'no subject' … that conflation
     # is the defect ISSUE-150 carries for the api gate, and this branch must
     # not reproduce it" — and then reproduced it.
+    # pytest itself could not RUN. This is the symptom the previous version
+    # tried to pre-empt with a layout heuristic — `pyproject.toml` or `tests/`
+    # or `test_*.py` — and a layout heuristic is a BUILD-SYSTEM test, not a
+    # has-tests test. Measured, four projects whose integration suite pytest
+    # finds and collects (`rc 0, 1 test collected`) were declared "No Python
+    # project detected" and the BLOCKING gate returned `skip`, which is a pass:
+    # `setup.py` + `test/` (no s), `requirements.txt` + `integration/`,
+    # `setup.cfg` + `src/pkg/tests/`, and — the sharp one — a `setup.py`
+    # project whose integration suite FAILS. pytest answers correctly for all
+    # four; the guess did not.
+    #
+    # So ask the oracle and key on its actual failure. `_run` maps an OSError
+    # to 127 and a timeout to 124, and a missing pytest comes back as rc 1 with
+    # `No module named pytest` — none of which is a verdict about the project.
+    _collect_output = (collect.stdout + collect.stderr).lower()
+    if (collect.returncode == 127
+            or "no module named pytest" in _collect_output
+            or "command not found" in _collect_output):
+        return GateResult(
+            gate="integration",
+            status="skip",
+            blocking=True,
+            output=("pytest could not be run in this project, so this gate "
+                    "cannot say whether it has `pytest -m integration` tests: "
+                    + (collect.stderr or collect.stdout).strip().splitlines()[-1]
+                    if (collect.stderr or collect.stdout).strip() else
+                    "pytest could not be run in this project"),
+            duration_s=time.monotonic() - start,
+            interpreter=interp.provenance,
+        )
     if collect.returncode == 5:
         return GateResult(
             gate="integration",
@@ -1513,6 +1515,12 @@ def run_gate_e2e_mobile(
     config = config or {}
 
     # 1. Detect framework
+    # Forget any previous invocation's walks before the first one here, so
+    # `scan_was_truncated()` answers about THIS gate run. The reset used to
+    # live inside `bounded_walk`, which meant the second walk erased the
+    # first's record.
+    mobile_e2e.reset_scan_state()
+
     # An unfilled `docs/test_plan.md` is REPORTED, not only recorded:
     # computing a list and discarding it is the defect this module has been
     # bitten by twice. Defined before the first return that carries it.
