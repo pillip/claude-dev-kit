@@ -629,7 +629,7 @@ no manual wiring required if you use the default conventions.
 | Gate          | Detected when…                                                                                  | Default blocking |
 |---------------|-------------------------------------------------------------------------------------------------|------------------|
 | `unit`        | `tests/` directory or `test_*.py` / `*.test.ts` / `*.spec.ts` files exist                       | yes              |
-| `integration` | `tests/integration/` directory exists                                                           | yes              |
+| `integration` | an **api** platform is detected (see the `api` row) — NOT `tests/integration/`, which `detect_platforms` never reads | yes              |
 | `e2e-web`     | `playwright.config.*` exists or `package.json` lists React/Vue/Svelte/Next/Angular/Nuxt         | yes              |
 | `e2e-mobile`  | `app.json` / `android/` / `ios/` exists or `package.json` lists `react-native`                  | yes              |
 | `api`         | `openapi.{yaml,json}` exists or `pyproject.toml` lists FastAPI/Flask/Django (or Express in JS)  | yes              |

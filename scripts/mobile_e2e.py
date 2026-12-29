@@ -707,6 +707,38 @@ def scan_was_truncated() -> str:
     return _SCAN_TRUNCATED[0] if _SCAN_TRUNCATED else ""
 
 
+def bounded_walk(project_path: Path, onerror=None):
+    """`os.walk` with this module's bounds, for any caller that needs them.
+
+    `verify_gates._detox_tests` copied `followlinks=True`, the ancestor cycle
+    guard and the folded exclusion vocabulary and copied NEITHER bound, so the
+    bounded flow walk handed off to an unbounded sibling inside the same
+    blocking gate. Measured on the two-symlink-per-level fan-out these bounds
+    exist for: at 10 levels `flows_under` stopped at 10.0 s and `_detox_tests`
+    took 24.6 s; at 12 levels, 265.9 s; at 14 it did not return in 170 s.
+
+    Exported rather than re-implemented, because "copy three of the four
+    guards" is exactly how that happened.
+    """
+    visited = 0
+    started = time.monotonic()
+    seen_real: dict[str, str] = {}
+    for current, dirnames, filenames in os.walk(project_path, onerror=onerror,
+                                                followlinks=True):
+        here = Path(current)
+        if _revisits_an_ancestor(here, seen_real):
+            dirnames[:] = []
+            continue
+        visited += 1
+        if visited > _WALK_DIR_LIMIT or (
+                time.monotonic() - started > _WALK_SECONDS_LIMIT):
+            dirnames[:] = []
+            return
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in _EXCLUDED_FOLDED]
+        yield here, dirnames, filenames
+
+
 def _walk_flows(
     project_path: Path,
 ) -> tuple[list[Path], list[Path], list[str], bool]:

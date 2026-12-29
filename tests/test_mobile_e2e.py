@@ -2332,3 +2332,144 @@ class TestTheFinalRoundBarViolations:
             "describe('x', () => { it('y', () => {}) })\n", encoding="utf-8")
         (root / "e2e").symlink_to(root / "shared")
         assert verify_gates._detect_mobile_framework(root) == "detox"
+
+
+class TestTheReleaseBlockers:
+    """Findings the 0.12.0 release-readiness review classified as crossing the
+    bar. Three of the five are in this file's subject."""
+
+    def test_the_kits_own_template_does_not_fail_a_scaffolded_project(
+            self, tmp_path):
+        """`templates/test_plan.md` ships `| integration | yes | yes |` (this
+        release flipped it from `[yes/no]`, which `read_gate_config` read as
+        DISABLED), and `run_gate_integration`'s no-subject branch tested for
+        "no tests ran" — the `-q` RUN summary. `--collect-only` prints
+        `no tests collected (N deselected)` and exits 5, so the branch could
+        not fire, control fell to the real run, and the BLOCKING gate reported
+        `fail` for a project that simply has no integration tests. Measured out
+        of the box, the kit's template made a project WORSE than having no test
+        plan at all."""
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "tests").mkdir(parents=True)
+        (project / "pyproject.toml").write_text(
+            '[project]\nname="app"\nversion="0.1"\n', encoding="utf-8")
+        (project / "tests" / "test_unit.py").write_text(
+            "def test_u():\n    assert True\n", encoding="utf-8")
+
+        result = verify_gates.run_gate_integration(project)
+        assert result.status == "skip", (
+            f"a project with no integration tests must SKIP, not {result.status}: "
+            f"{result.output!r}")
+        assert "No integration tests found" in result.output
+
+    def test_an_integration_suite_still_runs(self, tmp_path):
+        """The opposite direction, in the same commit: exit 5 is pytest's
+        no-tests-collected code, and a project that HAS the tests must not be
+        read as having none."""
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "tests").mkdir(parents=True)
+        (project / "pyproject.toml").write_text(
+            '[project]\nname="app"\nversion="0.1"\n\n'
+            '[tool.pytest.ini_options]\nmarkers=["integration"]\n',
+            encoding="utf-8")
+        (project / "tests" / "test_i.py").write_text(
+            "import pytest\n\n\n@pytest.mark.integration\ndef test_i():\n"
+            "    assert True\n", encoding="utf-8")
+        assert verify_gates.run_gate_integration(project).status == "pass"
+
+    @pytest.mark.parametrize("key", ["mobile_build_cmd", "mobile_detox_config",
+                                     "mobile_test_framework"])
+    def test_the_templates_placeholders_are_not_read_as_settings(self, key,
+                                                                 tmp_path):
+        """The extraction patterns take everything after the label, so the
+        kit's own `- Mobile build command: [e.g., \\`npx detox build -c
+        ios.sim.debug\\` — skip if omitted]` was read as a VALUE and then
+        EXECUTED: `_run(['[e.g.,', '\\`npx', 'detox', ...])` exited 127 and
+        `e2e-mobile` returned a blocking `fail` — a Detox build command, for a
+        Maestro project, whose suite then never ran. Because the same template
+        ships `| e2e-mobile | yes | no |`, the checkpoint PASSED while the
+        suite never executed."""
+        import shutil  # noqa: PLC0415
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "docs").mkdir(parents=True)
+        shutil.copy(KIT_ROOT / "templates" / "test_plan.md",
+                    project / "docs" / "test_plan.md")
+        config = verify_gates.read_gate_config(project)
+        value = config.get(key, "")
+        assert "e.g." not in value and not value.startswith("["), (
+            f"{key} was read as {value!r} — the template's placeholder")
+        assert any(key in entry
+                   for entry in config.get("unfilled_placeholders") or []), (
+            f"{key} was dropped without saying so: "
+            f"{config.get('unfilled_placeholders')}")
+
+    def test_a_real_build_command_is_still_honoured(self, tmp_path):
+        """The guard must not swallow a filled-in plan."""
+        import shutil  # noqa: PLC0415
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "docs").mkdir(parents=True)
+        plan = project / "docs" / "test_plan.md"
+        shutil.copy(KIT_ROOT / "templates" / "test_plan.md", plan)
+        plan.write_text(plan.read_text(encoding="utf-8").replace(
+            "- Mobile build command: [e.g., `npx detox build -c "
+            "ios.sim.debug` — skip if omitted]",
+            "- Mobile build command: `npm run build:ios`"), encoding="utf-8")
+        assert verify_gates.read_gate_config(project)["mobile_build_cmd"] == (
+            "npm run build:ios")
+
+    def test_the_detox_walk_shares_the_flow_walk_s_bound(self, tmp_path):
+        """`_detox_tests` copied `followlinks=True`, the ancestor cycle guard
+        and the folded exclusion vocabulary and copied NEITHER bound, so a
+        blocking gate's bounded flow walk handed off to an unbounded sibling on
+        the same tree: measured on the fan-out the bounds exist for,
+        `flows_under` stopped at 10.0 s while this took 24.6 s at 10 levels,
+        265.9 s at 12 and did not return at 14."""
+        import time as _time  # noqa: PLC0415
+        verify_gates = _load("verify_gates")
+        root = tmp_path / "proj"
+        (root / "e2e").mkdir(parents=True)
+        current = root / "e2e"
+        for index in range(12):
+            nxt = current / f"d{index}"
+            nxt.mkdir()
+            (current / f"a{index}").symlink_to(nxt)
+            (current / f"b{index}").symlink_to(nxt)
+            current = nxt
+        (current / "chat.test.ts").write_text(
+            "describe('x', () => { it('y', () => {}) })\n", encoding="utf-8")
+
+        with patch.object(mobile_e2e, "_WALK_SECONDS_LIMIT", 0.5):
+            started = _time.monotonic()
+            verify_gates._detox_tests(root)
+            elapsed = _time.monotonic() - started
+        assert elapsed < 5.0, (
+            f"the Detox walk is not bounded: {elapsed:.1f}s")
+
+    def test_a_disabled_gate_relaxes_even_when_a_flow_is_present(self,
+                                                                tmp_path):
+        """The relaxation `_e2e_gate_disabled` exists for sat BELOW the
+        launch-only refusal, so a navigation-helper flow defeated it: measured
+        with `| e2e-mobile | no | yes |`, a `UI: true` `Platform: mobile` issue
+        carrying a real passing test AND an `e2e/open_chat.yaml` exited 1 with
+        "Maestro flow(s) with no assertion", while the byte-identical branch
+        with the flow DELETED exited 0. The refusal told the author to assert
+        in a gate that will never run."""
+        root, _ = _project(
+            tmp_path,
+            {"tests/test_toast.py": (
+                "def test_send_message_control_appears():\n"
+                "    assert 'Send message'\n\n"
+                "def test_message_list_renders():\n"
+                "    assert 'message list'\n"),
+             "e2e/open_chat.yaml": "appId: com.x\n---\n- launchApp\n"},
+            test_plan=GATE_OFF)
+        result = _tests_written(root)
+        assert result.returncode == 0, (
+            f"a navigation-helper flow defeated the disabled-gate "
+            f"relaxation:\n{result.stdout}")
+        assert "is disabled in docs/test_plan.md" in result.stdout, (
+            result.stdout)
