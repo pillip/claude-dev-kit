@@ -946,6 +946,15 @@ optional — the defaults are safe for local and CI runs:
 
 ### Configuring gates via `docs/test_plan.md`
 
+**Which copy is read (SPEC-158).** `/implement`'s `tests-written` and `test`
+checkpoints read the issue **worktree's** `docs/test_plan.md`, the copy the
+branch carries, so an edit takes effect once it is committed on the branch the
+worktree is cut from. `test-plan` prints `WARN` instead of `PASS` when the copy
+on disk is not the one a worktree will read; later phases print which copy they
+read when the two differ. When the worktree has no copy, the Risk Matrix (which
+decides whether gates block) is still read from the main checkout's. Tests:
+`tests/test_test_plan_one_copy.py`.
+
 `qa-designer` generates a `## Verify Gates Configuration` section in
 `docs/test_plan.md`. Users can edit it to override defaults without
 touching Python:
