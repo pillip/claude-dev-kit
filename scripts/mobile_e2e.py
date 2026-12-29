@@ -723,6 +723,7 @@ def bounded_walk(project_path: Path, onerror=None):
     visited = 0
     started = time.monotonic()
     seen_real: dict[str, str] = {}
+    _SCAN_TRUNCATED.clear()
     for current, dirnames, filenames in os.walk(project_path, onerror=onerror,
                                                 followlinks=True):
         here = Path(current)
@@ -730,8 +731,21 @@ def bounded_walk(project_path: Path, onerror=None):
             dirnames[:] = []
             continue
         visited += 1
-        if visited > _WALK_DIR_LIMIT or (
-                time.monotonic() - started > _WALK_SECONDS_LIMIT):
+        if visited > _WALK_DIR_LIMIT:
+            # RECORDED, not a silent `return`. The first version stopped
+            # without touching `_SCAN_TRUNCATED`, so a `_detox_tests`
+            # truncation was invisible to `scan_was_truncated()` — and an empty
+            # Detox list makes `_detect_mobile_framework` return `''`, which
+            # makes the BLOCKING `e2e-mobile` gate `skip`, which is a pass. The
+            # qualifier that exists to stop exactly that is driven by this flag.
+            _SCAN_TRUNCATED.append(
+                f"scan stopped after {_WALK_DIR_LIMIT} directories")
+            dirnames[:] = []
+            return
+        if time.monotonic() - started > _WALK_SECONDS_LIMIT:
+            _SCAN_TRUNCATED.append(
+                f"scan stopped after {_WALK_SECONDS_LIMIT:.0f}s "
+                f"({visited} directories)")
             dirnames[:] = []
             return
         dirnames[:] = [d for d in dirnames
@@ -746,21 +760,13 @@ def _walk_flows(
     readable: list[Path] = []
     unreadable: list[Path] = []
     blind: list[str] = []
-    visited = 0
-    truncated = ""
-    started = time.monotonic()
-    seen_real: dict[str, str] = {}
-    _SCAN_TRUNCATED.clear()
 
     def _onerror(error: OSError) -> None:
         # No `<unnamed: …>` arm. Across five error classes — EACCES on a
         # `chmod 000` directory, ENOENT from one removed mid-walk, ENOTDIR, a
         # missing top, ENAMETOOLONG — on both 3.12.7 and 3.13.6, `os.walk`
         # hands `onerror` an error whose `filename` is always non-empty, so the
-        # arm could not fire and had no test. `str(name)` is the fallback and
-        # `None` would read as a directory called `None/`, which is why
-        # `getattr`'s default is the empty string: an empty entry is dropped by
-        # the caller rather than printed as a path.
+        # arm could not fire and had no test.
         name = getattr(error, "filename", "") or ""
         if not name:
             return
@@ -769,48 +775,15 @@ def _walk_flows(
         except (TypeError, ValueError):
             blind.append(str(name))
 
-    # `followlinks=True`: `os.walk` does not follow directory symlinks and
-    # `read_flow` does, so the two halves answered differently for a project
-    # keeping its flows behind a symlinked `e2e/` — a normal monorepo pattern,
-    # and one `maestro test e2e` follows. Measured: `flows_under` returned `[]`
-    # while `flows_among(["e2e/x.yaml"])` returned the file. Sharing
-    # `is_flow_path` never addressed this: the divergence was in the
-    # ENUMERATION, not the predicate, so "cannot diverge by construction" was
-    # false. Today's practical result is a false RED plus a silent SKIP.
-    #
-    # A cycle guard is what `followlinks=True` requires — a directory loop
-    # would otherwise walk forever — and `_within` still excludes anything
-    # resolving outside the project, so following a link cannot widen the
-    # subject beyond the repository.
-    #
-    # The guard tests ANCESTORS, not a global seen-set. Deduplicating by
-    # realpath treats an ALIAS as a cycle: with `e2e -> shared_flows`, the
-    # target sorts first, so `e2e/` was pruned as "already seen" and its flows
-    # stayed invisible — the very false RED this change exists to close.
-    for current, dirnames, filenames in os.walk(project_path,
-                                                onerror=_onerror,
-                                                followlinks=True):
-        here = Path(current)
-        if _revisits_an_ancestor(here, seen_real):
-            dirnames[:] = []
-            continue
-        visited += 1
-        if visited > _WALK_DIR_LIMIT:
-            truncated = (f"scan stopped after {_WALK_DIR_LIMIT} directories")
-            dirnames[:] = []
-            break
-        if time.monotonic() - started > _WALK_SECONDS_LIMIT:
-            truncated = (f"scan stopped after {_WALK_SECONDS_LIMIT:.0f}s "
-                         f"({visited} directories)")
-            dirnames[:] = []
-            break
+    # ONE bound, consumed — not a second copy. `bounded_walk` carries
+    # `followlinks=True`, the ancestor cycle guard, the folded exclusion
+    # vocabulary, both limits and the truncation record; this function used to
+    # carry its own copy of all of it while `_detox_tests` consumed the
+    # exported one, so "both halves use it" was false and the two could drift
+    # exactly as the halves this module exists to unify once did.
+    for here, _dirnames, filenames in bounded_walk(project_path,
+                                                   onerror=_onerror):
         relative_dir = here.relative_to(project_path)
-        # Folded, like `is_excluded`. Unfolded, a `Build/` or `Node_Modules/`
-        # tree was walked in full — the files were rejected by `is_flow_path`,
-        # so the verdict was right, but the directory BUDGET was spent on a
-        # dependency tree.
-        dirnames[:] = [d for d in dirnames
-                       if d.lower() not in _EXCLUDED_FOLDED]
         for name in filenames:
             relative = str(relative_dir / name)
             if not is_flow_path(relative):
@@ -827,10 +800,8 @@ def _walk_flows(
     # single file, so `flow_roots` named both and `maestro test .maestro e2e`
     # ran it twice. The shortest path wins, then alphabetical, so the answer is
     # deterministic.
-    if truncated:
-        _SCAN_TRUNCATED.append(truncated)
     return (_one_path_per_file(readable), _one_path_per_file(unreadable),
-            sorted(set(blind)), truncated)
+            sorted(set(blind)), scan_was_truncated())
 
 
 def _one_path_per_file(paths: list[Path]) -> list[Path]:

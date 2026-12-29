@@ -2473,3 +2473,188 @@ class TestTheReleaseBlockers:
             f"relaxation:\n{result.stdout}")
         assert "is disabled in docs/test_plan.md" in result.stdout, (
             result.stdout)
+
+
+class TestTheSecondReleaseReview:
+    """The three findings the second release review measured. All three were
+    introduced by the commit that closed the FIRST review's five."""
+
+    @pytest.mark.parametrize("case,want", [
+        ("none", "skip"),      # no integration tests at all
+        ("present", "pass"),   # they exist and pass
+        ("broken", "fail"),    # the integration module fails to IMPORT
+        ("other-broken", "fail"),  # a NON-integration module errors
+    ])
+    def test_a_collection_error_is_not_read_as_no_subject(self, case, want,
+                                                          tmp_path):
+        """The no-subject predicate ORed `returncode == 5` with two UNGATED
+        substring tests, and pytest prints `no tests collected (1 deselected),
+        1 error` at rc **2** when the only integration-marked module fails to
+        import — so a project whose integration suite is BROKEN was reported
+        `skip` on a blocking gate, which is a pass. The commit that added those
+        substrings said in its own message that exit 2 is "deliberately NOT
+        read as 'no subject' … this branch must not reproduce it", and then
+        reproduced it. Exit 5 is pytest's documented NO_TESTS_COLLECTED and
+        cannot coexist with an error."""
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "tests").mkdir(parents=True)
+        (project / "pyproject.toml").write_text(
+            '[project]\nname="x"\nversion="0.1"\n\n'
+            '[tool.pytest.ini_options]\nmarkers=["integration: marks"]\n',
+            encoding="utf-8")
+        (project / "tests" / "test_u.py").write_text(
+            "def test_u():\n    assert True\n", encoding="utf-8")
+        integration = ("import pytest\n\n\n@pytest.mark.integration\n"
+                       "def test_i():\n    assert True\n")
+        if case == "present":
+            (project / "tests" / "test_i.py").write_text(integration,
+                                                         encoding="utf-8")
+        elif case == "broken":
+            (project / "tests" / "test_i.py").write_text(
+                "import pytest\nimport nonexistent_module_xyz\n\n\n"
+                "@pytest.mark.integration\ndef test_i():\n    assert True\n",
+                encoding="utf-8")
+        elif case == "other-broken":
+            (project / "tests" / "test_i.py").write_text(integration,
+                                                         encoding="utf-8")
+            (project / "tests" / "test_b.py").write_text(
+                "import nonexistent_module_xyz\n", encoding="utf-8")
+
+        result = verify_gates.run_gate_integration(project)
+        assert result.status == want, (case, result.status, result.output[:200])
+
+    def test_a_project_with_no_python_is_not_asked_about_pytest(self,
+                                                                tmp_path):
+        """`templates/test_plan.md`'s own unfilled `- Detected platform: web |
+        mobile | API-only | web + mobile` is tokenised by `detect_platforms`
+        into `{api, mobile, web}`, so `integration` is selected for every
+        project that copies the template — including a JS/Expo one. On a host
+        whose ambient `python3` lacks pytest that was `fail blocking=True ::
+        No module named pytest`. A project with no Python marker cannot have
+        `pytest -m integration` tests, so the question is not about it."""
+        import json  # noqa: PLC0415
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "src").mkdir(parents=True)
+        (project / "package.json").write_text(
+            json.dumps({"name": "a", "dependencies": {"react": "18"}}),
+            encoding="utf-8")
+        (project / "src" / "app.ts").write_text("export const x = 1\n",
+                                                encoding="utf-8")
+        result = verify_gates.run_gate_integration(project)
+        assert result.status == "skip", result
+        assert "No Python project detected" in result.output
+        assert result.interpreter, (
+            "a skip with no provenance leaves a reader unable to tell "
+            "'nothing ran' from 'this interpreter collected nothing'")
+
+    @pytest.mark.parametrize("key", [
+        "server_start_cmd", "server_health_url", "mobile_build_cmd",
+        "mobile_detox_config", "mobile_test_framework",
+    ])
+    def test_every_extracted_setting_rejects_a_placeholder(self, key,
+                                                           tmp_path):
+        """The guard was applied to the three `mobile_*` fields by hand and
+        left `server_start_cmd` and `server_health_url` out — the two that
+        reach `gate_server.sh`, which runs `eval "$START_CMD"`. Measured on the
+        verbatim template: both were truthy, so `run_gate_api` and
+        `run_gate_e2e_web` took the `_run_with_server` branch and handed
+        `[e.g., \\`npm run dev\\` or \\`uvicorn main:app\\`]` to that eval, where
+        COMMAND SUBSTITUTION executed the backticked contents, the test command
+        never ran, and the gate returned a blocking `fail`. Strictly worse than
+        the `_run(argv)` case the guard was written for, in the same file."""
+        import shutil  # noqa: PLC0415
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "docs").mkdir(parents=True)
+        shutil.copy(KIT_ROOT / "templates" / "test_plan.md",
+                    project / "docs" / "test_plan.md")
+        config = verify_gates.read_gate_config(project)
+        assert not config.get(key) or "e.g." not in config[key], (
+            f"{key} was read as {config.get(key)!r}")
+        assert any(entry.startswith(f"{key}=")
+                   for entry in config.get("unfilled_placeholders") or []), (
+            f"{key} was dropped without saying so: "
+            f"{config.get('unfilled_placeholders')}")
+
+    def test_the_shipped_template_never_reaches_the_server_eval(self,
+                                                                tmp_path):
+        """The consequence, asserted at the branch that would take it."""
+        import json  # noqa: PLC0415
+        import shutil  # noqa: PLC0415
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "docs").mkdir(parents=True)
+        (project / "tests" / "e2e").mkdir(parents=True)
+        shutil.copy(KIT_ROOT / "templates" / "test_plan.md",
+                    project / "docs" / "test_plan.md")
+        (project / "package.json").write_text(
+            json.dumps({"name": "a",
+                        "devDependencies": {"@playwright/test": "1"}}),
+            encoding="utf-8")
+        (project / "tests" / "e2e" / "a.spec.ts").write_text(
+            "test('x', async () => {})\n", encoding="utf-8")
+        config = verify_gates.read_gate_config(project)
+        assert not (config.get("server_start_cmd")
+                    and config.get("server_health_url")), (
+            "the shipped template still takes the _run_with_server branch")
+
+    def test_a_filled_server_command_is_still_honoured(self, tmp_path):
+        """The guard must not swallow a filled-in plan."""
+        import shutil  # noqa: PLC0415
+        verify_gates = _load("verify_gates")
+        project = tmp_path / "proj"
+        (project / "docs").mkdir(parents=True)
+        plan = project / "docs" / "test_plan.md"
+        shutil.copy(KIT_ROOT / "templates" / "test_plan.md", plan)
+        plan.write_text(plan.read_text(encoding="utf-8")
+                        .replace("- Server start command: [e.g., `npm run dev`"
+                                 " or `uvicorn main:app`]",
+                                 "- Server start command: `npm run dev`")
+                        .replace("- Server health URL: [e.g., "
+                                 "`http://localhost:3000/health`]",
+                                 "- Server health URL: "
+                                 "`http://localhost:3000/health`"),
+                        encoding="utf-8")
+        config = verify_gates.read_gate_config(project)
+        assert config["server_start_cmd"] == "npm run dev"
+        assert config["server_health_url"] == "http://localhost:3000/health"
+
+    def test_one_bound_is_consumed_by_both_walks(self, tmp_path):
+        """`bounded_walk` was a SECOND implementation: `_walk_flows` kept its
+        own copy while `_detox_tests` consumed the exported one, so "both
+        halves use it" was false and the two could drift exactly as the halves
+        this module exists to unify once did. `bounded_walk` also stopped
+        without touching `_SCAN_TRUNCATED`, so a `_detox_tests` truncation was
+        invisible to `scan_was_truncated()` — and an empty Detox list makes
+        `_detect_mobile_framework` return `''`, which makes the BLOCKING gate
+        `skip`, which is a pass."""
+        import ast as _ast  # noqa: PLC0415
+        source = (KIT_ROOT / "scripts" / "mobile_e2e.py").read_text(
+            encoding="utf-8")
+        walk = next(node for node in _ast.walk(_ast.parse(source))
+                    if isinstance(node, _ast.FunctionDef)
+                    and node.name == "_walk_flows")
+        body = _ast.dump(walk)
+        assert "bounded_walk" in body, (
+            "_walk_flows carries its own copy of the bound again")
+        assert "_WALK_DIR_LIMIT" not in body and "_WALK_SECONDS_LIMIT" not in body
+
+        verify_gates = _load("verify_gates")
+        root = tmp_path / "proj"
+        (root / "e2e").mkdir(parents=True)
+        current = root / "e2e"
+        for index in range(6):
+            nxt = current / f"d{index}"
+            nxt.mkdir()
+            (current / f"a{index}").symlink_to(nxt)
+            (current / f"b{index}").symlink_to(nxt)
+            current = nxt
+        (current / "chat.test.ts").write_text("describe('x', () => {})\n",
+                                              encoding="utf-8")
+        with patch.object(mobile_e2e, "_WALK_DIR_LIMIT", 3):
+            verify_gates._detox_tests(root)
+        assert "scan stopped" in mobile_e2e.scan_was_truncated(), (
+            "a Detox-walk truncation is invisible to scan_was_truncated(), so "
+            "the gate's 'scan did NOT complete' qualifier never fires")

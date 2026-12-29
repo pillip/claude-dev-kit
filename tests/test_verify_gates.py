@@ -428,6 +428,21 @@ class TestTimeoutContract:
 
 class TestRunGateIntegration:
     @pytest.fixture(autouse=True)
+    def _python_project(self, tmp_path):
+        """These tests pin the gate's docker/pytest SEQUENCE, so the project
+        has to be one the gate will ask pytest about at all.
+
+        The gate now returns early for a project with no Python marker — no
+        `pyproject.toml`, no `tests/`, no `test_*.py` — because on a host whose
+        ambient `python3` lacks pytest a JS/Expo project got
+        `fail blocking=True :: No module named pytest`. A bare `tmp_path`
+        fixture is exactly that project, so it reached the sequence these tests
+        assert only because the gate used to ask pytest unconditionally.
+        """
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname="x"\nversion="0.1"\n', encoding="utf-8")
+
+    @pytest.fixture(autouse=True)
     def _pin_interpreter(self):
         """Isolate these gates from interpreter resolution (ISSUE-118).
 
@@ -449,7 +464,15 @@ class TestRunGateIntegration:
 
     @patch.object(vg, "_run")
     def test_skips_when_no_integration_markers(self, mock_run, tmp_path):
-        mock_run.return_value = _mock_run(1, "", "no tests ran")
+        # pytest's ACTUAL no-subject signal, not a fiction. `--collect-only`
+        # with nothing matching the marker exits **5** and prints `no tests
+        # collected (N deselected)`; it never exits 1 with "no tests ran",
+        # which is the `-q` RUN summary. The gate keyed on that text at any
+        # exit code, and pytest prints the same substring at rc **2** when the
+        # integration module itself fails to IMPORT — so a project whose
+        # integration suite is broken was reported `skip` on a blocking gate.
+        mock_run.return_value = _mock_run(
+            5, "no tests collected (1 deselected) in 0.00s", "")
         result = vg.run_gate_integration(tmp_path)
         assert result.status == "skip"
 
@@ -1623,7 +1646,19 @@ class TestTheIntegrationSkipNamesItsInterpreter:
     def test_skip_carries_the_provenance_of_the_interpreter_that_collected(
         self, mock_run, tmp_path
     ):
-        mock_run.return_value = _mock_run(1, "", "no tests ran")
+        # pytest's ACTUAL no-subject signal, not a fiction. `--collect-only`
+        # with nothing matching the marker exits **5** and prints `no tests
+        # collected (N deselected)`; it never exits 1 with "no tests ran",
+        # which is the `-q` RUN summary. The gate keyed on that text at any
+        # exit code, and pytest prints the same substring at rc **2** when the
+        # integration module itself fails to IMPORT — so a project whose
+        # integration suite is broken was reported `skip` on a blocking gate.
+        mock_run.return_value = _mock_run(
+            5, "no tests collected (1 deselected) in 0.00s", "")
+        # A Python project, or the gate returns early on the no-Python branch
+        # and this test measures that branch instead of the collect one.
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname="x"\nversion="0.1"\n', encoding="utf-8")
         with patch.object(
             vg, "resolve_interpreter",
             return_value=vg.Interpreter(["python3"], "test-pinned"),

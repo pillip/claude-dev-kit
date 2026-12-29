@@ -844,20 +844,44 @@ def read_gate_config(project_path: Path) -> dict:
     if not section_match:
         return dict(DEFAULT_GATE_CONFIG)
     section = section_match.group(1)
+
     #: Values that are still the template's placeholders. Collected so the
     #: consumer can say the plan is unfilled instead of acting on `[e.g., …]`.
     unfilled: list[str] = []
-
     config = dict(DEFAULT_GATE_CONFIG)
+
+    def _set(key: str, value: str) -> None:
+        """Store `value` under `key`, or record it as an unfilled placeholder.
+
+        EVERY extracted string value goes through this. The first version of
+        the guard was applied to the three `mobile_*` fields by hand and left
+        `server_start_cmd` and `server_health_url` out — the two that reach
+        `scripts/gate_server.sh`, which runs `eval "$START_CMD"`. Measured on
+        the verbatim shipped template: both were truthy, so `run_gate_api` and
+        `run_gate_e2e_web` took the `_run_with_server` branch and handed
+        `[e.g., `npm run dev` or `uvicorn main:app`]` to that eval, where
+        COMMAND SUBSTITUTION executed the backticked contents, the test command
+        never ran, and the gate returned `fail` with `blocking=True`. Strictly
+        worse than the `_run(argv)` case the guard was written for, in the same
+        file, ten lines above the fix.
+
+        A future field is covered by using this rather than by remembering to.
+        """
+        value = (value or "").strip()
+        if _unfilled(value):
+            unfilled.append(f"{key}={value!r}")
+            return
+        if value:
+            config[key] = value
 
     # Parse fields
     cmd_match = re.search(r"Server start command:\s*(?:`([^`]+)`|(\S.+))", section)
     if cmd_match:
-        config["server_start_cmd"] = (cmd_match.group(1) or cmd_match.group(2) or "").strip()
+        _set("server_start_cmd", cmd_match.group(1) or cmd_match.group(2) or "")
 
     url_match = re.search(r"Server health URL:\s*(?:`([^`]+)`|(\S.+))", section)
     if url_match:
-        config["server_health_url"] = (url_match.group(1) or url_match.group(2) or "").strip()
+        _set("server_health_url", url_match.group(1) or url_match.group(2) or "")
 
     timeout_match = re.search(r"Server startup timeout:\s*(\d+)", section)
     if timeout_match:
@@ -866,27 +890,18 @@ def read_gate_config(project_path: Path) -> dict:
     # Parse mobile fields
     mobile_fw_match = re.search(r"Mobile test framework:\s*(?:`([^`]+)`|(\S+))", section)
     if mobile_fw_match:
-        _raw = (mobile_fw_match.group(1) or mobile_fw_match.group(2) or "").strip()
-        if _unfilled(_raw):
-            unfilled.append(f"mobile_test_framework={_raw!r}")
-        else:
-            config["mobile_test_framework"] = _raw.lower()
+        _set("mobile_test_framework",
+             (mobile_fw_match.group(1) or mobile_fw_match.group(2) or "").lower())
 
     mobile_build_match = re.search(r"Mobile build command:\s*(?:`([^`]+)`|(\S.+))", section)
     if mobile_build_match:
-        _raw = (mobile_build_match.group(1) or mobile_build_match.group(2) or "").strip()
-        if _unfilled(_raw):
-            unfilled.append(f"mobile_build_cmd={_raw!r}")
-        else:
-            config["mobile_build_cmd"] = _raw
+        _set("mobile_build_cmd",
+             mobile_build_match.group(1) or mobile_build_match.group(2) or "")
 
     detox_cfg_match = re.search(r"Mobile Detox config:\s*(?:`([^`]+)`|(\S+))", section)
     if detox_cfg_match:
-        _raw = (detox_cfg_match.group(1) or detox_cfg_match.group(2) or "").strip()
-        if _unfilled(_raw):
-            unfilled.append(f"mobile_detox_config={_raw!r}")
-        else:
-            config["mobile_detox_config"] = _raw
+        _set("mobile_detox_config",
+             detox_cfg_match.group(1) or detox_cfg_match.group(2) or "")
 
     config["unfilled_placeholders"] = unfilled
 
@@ -1136,36 +1151,56 @@ def run_gate_integration(project_path: Path, **_kwargs) -> GateResult:
             interpreter=interp.provenance,
         )
 
+    # A project with NO Python at all cannot have `pytest -m integration`
+    # tests, so asking pytest is not a question about this project. The unit
+    # gate already makes this distinction (`pyproject.toml` / `tests/` /
+    # `test_*.py` decides pytest vs `npm test`); this gate went straight to
+    # pytest, so on a host whose ambient `python3` lacks pytest a JS/Expo
+    # project got `fail blocking=True :: No module named pytest` — measured.
+    # It reaches this gate at all only because `detect_platforms` tokenised
+    # the template's own unfilled `- Detected platform: web | mobile |
+    # API-only | web + mobile` line into `{api, mobile, web}`; that half is
+    # fixed by `_unfilled`, and this half means the gate is right even when
+    # something else selects it wrongly.
+    if not ((pp / "pyproject.toml").is_file() or (pp / "tests").is_dir()
+            or list(pp.glob("test_*.py"))):
+        return GateResult(
+            gate="integration",
+            status="skip",
+            blocking=True,
+            output=("No Python project detected (no pyproject.toml, tests/ or "
+                    "test_*.py), so there are no `pytest -m integration` "
+                    "tests to run"),
+            duration_s=time.monotonic() - start,
+            # Provenance on THIS skip too. `TestTheIntegrationSkipNamesItsInterpreter`
+            # exists because a skip without it leaves a reader unable to tell
+            # "nothing ran" from "this interpreter collected nothing", and a
+            # new skip branch inherits that obligation.
+            interpreter=interp.provenance,
+        )
+
     # Check if there are integration-marked tests
     collect = _run(
         [*interp.argv, "-m", "pytest", "--collect-only", "-q", "-m", "integration"],
         timeout=30,
         cwd=str(pp),
     )
-    # pytest's ACTUAL no-subject signal. `--collect-only` with nothing matching
-    # the marker prints `no tests collected (N deselected)` and exits **5** — it
-    # never prints "no tests ran", which is the `-q` RUN summary. So this branch
-    # could not fire for the case it exists for, control fell through to the
-    # real run at the bottom, that exited 5, and the BLOCKING integration gate
-    # reported `fail` for a project that simply has no integration tests.
+    # `returncode == 5` ONLY. Exit 5 is pytest's documented
+    # NO_TESTS_COLLECTED and it cannot coexist with an error: a collection
+    # failure is 2 (INTERRUPTED), 3 or 4. The previous version ORed in two
+    # UNGATED substring tests, and pytest prints `no tests collected
+    # (1 deselected), 1 error` at rc 2 when the only integration-marked module
+    # fails to import — so a project whose integration suite is BROKEN was
+    # reported `skip` on a blocking gate, which is a pass.
     #
-    # Measured out of the box: `templates/test_plan.md` ships
-    # `| integration | yes | yes |`, so a kit-scaffolded Expo project with one
-    # unit test and no integration suite got `GATE FAIL integration
-    # blocking=True :: no tests ran in 0.00s` and `verify_gates` exit 1 — worse
-    # than having no test plan at all, which skips the gate entirely.
-    #
-    # Exit 5 is pytest's documented "no tests were collected". A collection
-    # ERROR is exit 2, and is deliberately NOT read as "no subject" here: that
-    # conflation is the defect ISSUE-150 carries for the api gate, and this
-    # branch must not reproduce it. Anything other than 0 or 5 still falls
-    # through to the run below.
-    _collected_nothing = (
-        collect.returncode == 5
-        or "no tests collected" in (collect.stdout + collect.stderr).lower()
-        or "no tests ran" in (collect.stdout + collect.stderr).lower()
-    )
-    if _collected_nothing:
+    # Measured, four cases: no integration tests rc 5; tests present rc 0;
+    # the integration module errors rc 2 with the substring present; a
+    # NON-integration module errors rc 2 without it. Only the first is "no
+    # subject". The commit that added those substrings said in its own message
+    # that exit 2 is "deliberately NOT read as 'no subject' … that conflation
+    # is the defect ISSUE-150 carries for the api gate, and this branch must
+    # not reproduce it" — and then reproduced it.
+    if collect.returncode == 5:
         return GateResult(
             gate="integration",
             status="skip",
