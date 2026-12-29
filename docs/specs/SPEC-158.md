@@ -107,32 +107,48 @@ state. It also makes a tracked file look like a gitignored one to
      is. Identical copies print nothing new.
    - When copies differ, the "gates are BLOCKING" line names the file the
      decision was read from.
-   - **One fail-closed exception.** When the worktree has NO copy and the main
-     checkout has one, the blocking decision in `test` (and the integration-test
-     WARN in `tests-written`) uses the main checkout's Risk Matrix, as 0.12.0
-     did. Reading "no Risk Matrix" as "no High risks" would turn blocking gates
-     non-blocking because a file is missing — a relaxation reached by accident.
+   - **One fail-closed exception.** When the worktree has NO copy, or a copy
+     whose Risk Matrix has no data rows, and the main checkout has one, the
+     blocking decision in `test` (and the integration-test WARN in
+     `tests-written`) uses the main checkout's Risk Matrix, as 0.12.0 did.
+     Reading "no Risk Matrix" as "no High risks" would turn blocking gates
+     non-blocking because rows are missing — a relaxation reached by accident.
+     A worktree copy WITH rows and no High row stays authoritative: that is a
+     downgrade the branch made, visible in its diff.
      Gate Overrides are not affected: the gates read the worktree, which has
      none, so they run with defaults, which is the stricter configuration.
      The line from 1. says so.
 2. **`test-plan` checks the copy the worktree will be read from**, and prints
    `WARN:` instead of `PASS:` — exit 0 either way — when it differs from the
-   main checkout's file. The comparison target depends on how `worktree.sh
-   create` will source the branch:
+   main checkout's file. Comparisons are byte-for-byte (`git show` output is
+   not decoded, so a non-ASCII plan compares equal under any locale). The
+   target depends on how `worktree.sh create` will source the branch:
 
-   | state | worktree.sh source | compared against |
-   |---|---|---|
-   | an issue worktree already exists | — | that worktree's `docs/test_plan.md` on disk |
-   | a local `issue/<ISSUE-ID>…` branch exists | `local-ref` | `git show <branch>:docs/test_plan.md` |
-   | only `origin/issue/<ISSUE-ID>…` exists | `remote-tip` | `git show origin/<branch>:docs/test_plan.md` |
-   | neither | `new-from-base` | `HEAD`: `git ls-files --error-unmatch`, then `git diff --quiet HEAD --` |
+   | state | compared against |
+   |---|---|
+   | an issue worktree already exists | that worktree's `docs/test_plan.md` on disk |
+   | the issue's `Branch:` is set and that branch exists (local, else origin) | that branch only (`local-ref` / `remote-tip`) |
+   | the issue's `Branch:` is set and does not exist yet | the base (`new-from-base`) |
+   | no `Branch:` recorded | every `issue/<ISSUE-ID>…` branch (local preferred over origin) **and** the base |
 
-   Branches are matched on `issue/<ISSUE-ID>` followed by `-`, `/` or the end
-   of the name (the slug boundary `_find_worktree_path` uses). When several
-   branches match — a Spec-Required issue has `-spec` and an implementation
-   branch — each is compared, and the WARN names every one that differs. A
-   comparison that cannot be made (a `git` call fails) is a WARN, never a PASS.
-   Risk Matrix validation (FAIL on missing file or empty matrix) is unchanged.
+   - **The base** is what `worktree.sh` cuts a new branch from:
+     `git symbolic-ref --short HEAD`, or `main` when HEAD is detached — the
+     same fallback `worktree.sh` uses. A plan absent at the base is "not
+     committed"; one that differs from the base's is "on disk differs from the
+     committed version".
+   - **Why the base is compared even when branches match.** With no `Branch:`
+     recorded, `/implement` may reuse a matching branch or cut a new one. A
+     stale matching branch that happens to carry the plan must not vouch for a
+     new branch that will not. The base divergence is then phrased
+     conditionally: "if /implement creates a NEW branch for this issue…".
+   - **Origin-only branches** are compared against the cached
+     `refs/remotes/origin/<branch>`. The checkpoint does not fetch;
+     `worktree.sh` resolves the live remote tip at creation (and refuses when
+     it is gone). The output says the comparison used the cached ref.
+   - Branches are matched on `issue/<ISSUE-ID>` followed by `-`, `/` or the end
+     of the name (the slug boundary `_find_worktree_path` uses). A comparison
+     that cannot be made (a `git` call fails) is a WARN, never a PASS. Risk
+     Matrix validation (FAIL on missing file or empty matrix) is unchanged.
 3. **`/kickoff`'s final report** lists the files it wrote that `/implement`
    reads from the issue branch, and says to commit them on the base branch
    before `/implement`. Kickoff does not commit.
