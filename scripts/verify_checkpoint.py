@@ -2991,14 +2991,23 @@ def _tree_snapshot(cwd: str | None) -> dict[str, str] | None:
 
     The status line alone cannot see a second write to a path that was already
     modified (` M` before and after), so a file's blob hash is part of the
-    value. None when git could not answer — distinct from `{}`, a clean tree.
+    value. `--untracked-files=all` lists each file inside an untracked
+    directory, so a write into one is a key of its own rather than a collapsed
+    `dir/` entry whose value never changes. Paths are relative to the
+    repository root, so they are hashed from there, in ONE `git hash-object
+    --stdin-paths` call. None when git could not answer — distinct from `{}`,
+    a clean tree.
     """
+    top = _run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, timeout=30)
+    if top.returncode != 0:
+        return None
+    root = top.stdout.strip()
     result = _run(["git", "status", "--porcelain=v1", "-z",
-                   "--untracked-files=normal"], cwd=cwd, timeout=30)
+                   "--untracked-files=all"], cwd=root, timeout=60)
     if result.returncode != 0:
         return None
     entries = (result.stdout or "").split("\0")
-    snap: dict[str, str] = {}
+    status_of: dict[str, str] = {}
     i = 0
     while i < len(entries):
         entry = entries[i]
@@ -3008,13 +3017,23 @@ def _tree_snapshot(cwd: str | None) -> dict[str, str] | None:
         status, path = entry[:2], entry[3:]
         if "R" in status or "C" in status:
             i += 1  # porcelain -z: the rename source follows as its own field
-        full = Path(cwd or ".") / path
-        digest = ""
-        if full.is_file():
-            h = _run(["git", "hash-object", "--", path], cwd=cwd, timeout=30)
-            digest = h.stdout.strip() if h.returncode == 0 else "?"
-        snap[path] = f"{status}:{digest}"
-    return snap
+        status_of[path] = status
+    files = [p for p in status_of if (Path(root) / p).is_file()]
+    digests: dict[str, str] = {}
+    if files:
+        h = _run(["git", "hash-object", "--stdin-paths"], cwd=root, timeout=60,
+                 input="\n".join(files) + "\n")
+        lines = (h.stdout or "").split()
+        if h.returncode != 0 or len(lines) != len(files):
+            return None
+        digests = dict(zip(files, lines))
+    return {p: f"{st}:{digests.get(p, '')}" for p, st in status_of.items()}
+
+
+#: How many changed paths the WARN names before summarising the rest — a
+#: project that does not ignore `node_modules/` would otherwise print
+#: thousands of them.
+_TOUCHED_SHOWN = 20
 
 
 def _install_js_deps(wt: Path, cwd: str | None) -> bool:
@@ -3040,10 +3059,15 @@ def _install_js_deps(wt: Path, cwd: str | None) -> bool:
         print("  NOTE: git status could not be read, so whether the install "
               "changed tracked files was not checked")
     else:
-        touched = sorted(p for p in after if before.get(p) != after[p])
+        touched = sorted(p for p in set(before) | set(after)
+                         if before.get(p) != after.get(p))
         if touched:
-            print(f"  WARN: the dependency install changed or created "
-                  f"{', '.join(touched)} — the install did this, not your "
+            shown = ", ".join(touched[:_TOUCHED_SHOWN])
+            more = len(touched) - _TOUCHED_SHOWN
+            if more > 0:
+                shown += f" and {more} more"
+            print(f"  WARN: the dependency install changed, created or "
+                  f"removed {shown} — the install did this, not your "
                   f"change; nothing was restored")
 
     if result.returncode == 0:
@@ -3062,6 +3086,10 @@ def _install_js_deps(wt: Path, cwd: str | None) -> bool:
                   "--legacy-peer-deps`, it lacks the peers `npm ci` expects: "
                   "set `legacy-peer-deps=true` in the project's .npmrc, or "
                   "reinstall without the flag and commit the result.")
+    elif manager == "npm" and "ERESOLVE" in err:
+        print("  npm could not resolve the project's peer dependencies. The "
+              "kit no longer passes `--legacy-peer-deps`; a project that "
+              "relies on it sets `legacy-peer-deps=true` in its own .npmrc.")
     return False
 
 

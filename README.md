@@ -721,9 +721,11 @@ stated rather than implied:
   `.npmrc`. One consequence: a lockfile that an earlier `npm install
   --legacy-peer-deps` wrote lacks the peers `npm ci` expects, so `npm ci`
   refuses it — the install WARNs with that cause and both remedies, and the
-  phase continues as before. The phase also compares `git status` and file
-  contents before and after the install and WARNs naming any non-ignored path
-  the install changed; it restores nothing. Pinned by
+  phase continues as before. A peer conflict (`ERESOLVE`) gets the `.npmrc`
+  remedy too. The phase also compares `git status --untracked-files=all` and
+  file contents before and after the install and WARNs naming the
+  non-ignored paths the install changed, created or removed (the first 20,
+  then a count); it restores nothing. Pinned by
   `tests/test_deps_install.py`. The Python branch (`uv sync`, then
   `pip install -e .`) is unchanged.
 - The **`load`** gate runs **no package-manager install**. `uv add --dev …`

@@ -172,6 +172,15 @@ class TestOutOfSyncAdvice:
         assert _REMEDY not in out
         assert "commit the lockfile" not in out
 
+    def test_eresolve_names_the_npmrc_remedy(self, tmp_path, capsys):
+        calls: list = []
+        _call(_project(tmp_path, "package-lock.json"),
+              _record(calls, install_rc=1,
+                      install_stderr="npm error code ERESOLVE\nnpm error ERESOLVE could not resolve\n"))
+        out = capsys.readouterr().out
+        assert "legacy-peer-deps=true" in out
+        assert "out of sync" not in out
+
 
 # ------------------------------------------- tree-change report, real git
 
@@ -206,6 +215,18 @@ def _install_doing(effect):
 
 def _warn_lines(out: str) -> list[str]:
     return [line for line in out.splitlines() if "the dependency install changed" in line]
+
+
+def _run_from(cwd_dir: Path, wt_arg, fake):
+    """Call the helper with the PROCESS cwd at `cwd_dir` (cwd=None case)."""
+    import os
+    old = os.getcwd()
+    os.chdir(cwd_dir)
+    try:
+        with patch.object(vc, "_run", side_effect=fake):
+            return vc._ensure_deps_installed(Path(cwd_dir), wt_arg)
+    finally:
+        os.chdir(old)
 
 
 class TestTreeChangeReport:
@@ -255,3 +276,56 @@ class TestTreeChangeReport:
         out = capsys.readouterr().out
         assert "was not checked" in out
         assert _warn_lines(out) == []
+
+    def test_write_inside_an_already_untracked_directory_is_seen(self, repo, capsys):
+        """`?? dir/` collapses a directory; a write inside it must still show."""
+        (repo / "generated").mkdir()
+        (repo / "generated" / "a.txt").write_text("before\n")
+
+        def effect():
+            (repo / "generated" / "b.txt").write_text("new\n")
+
+        _call(repo, _install_doing(effect))
+        warns = _warn_lines(capsys.readouterr().out)
+        assert len(warns) == 1 and "generated/b.txt" in warns[0]
+
+    def test_rewrite_of_an_existing_untracked_file_is_seen(self, repo, capsys):
+        (repo / "local.cfg").write_text("v1\n")
+        _call(repo, _install_doing(lambda: (repo / "local.cfg").write_text("v2\n")))
+        warns = _warn_lines(capsys.readouterr().out)
+        assert len(warns) == 1 and "local.cfg" in warns[0]
+
+    def test_removed_untracked_file_is_seen(self, repo, capsys):
+        (repo / "issue-added.cfg").write_text("x\n")
+        _call(repo, _install_doing(lambda: (repo / "issue-added.cfg").unlink()))
+        warns = _warn_lines(capsys.readouterr().out)
+        assert len(warns) == 1 and "issue-added.cfg" in warns[0]
+
+    def test_paths_are_hashed_from_the_repo_root_not_the_process_cwd(self, repo, capsys):
+        """cwd=None from a subdirectory: porcelain paths are root-relative."""
+        app = repo / "app"
+        app.mkdir()
+        (app / "package.json").write_text('{"name":"a"}\n')
+        (app / "package-lock.json").write_text("v0\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "app")
+        (app / "package-lock.json").write_text("issue edit\n")  # already ` M`
+
+        def effect():
+            (app / "package-lock.json").write_text("install rewrite\n")
+
+        _run_from(app, None, _install_doing(effect))
+        warns = _warn_lines(capsys.readouterr().out)
+        assert len(warns) == 1 and "app/package-lock.json" in warns[0]
+
+    def test_a_flood_of_paths_is_capped(self, repo, capsys):
+        def effect():
+            (repo / "flood").mkdir()
+            for n in range(30):
+                (repo / "flood" / f"f{n:02d}.js").write_text("x\n")
+
+        _call(repo, _install_doing(effect))
+        warns = _warn_lines(capsys.readouterr().out)
+        assert len(warns) == 1
+        assert warns[0].count("flood/") == vc._TOUCHED_SHOWN
+        assert "and 10 more" in warns[0]
