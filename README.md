@@ -725,7 +725,11 @@ stated rather than implied:
   remedy too. The phase also compares `git status --untracked-files=all` and
   file contents before and after the install and WARNs naming the
   non-ignored paths the install changed, created or removed (the first 20,
-  then a count); it restores nothing. Pinned by
+  then a count); it restores nothing. Each git call of that comparison may
+  take `KIT_DEPS_SNAPSHOT_TIMEOUT` seconds (default 120); when one times out
+  the phase says so instead of WARNing. The `yarn --version` probe runs with
+  `COREPACK_ENABLE_AUTO_PIN=0` and between the two snapshots, so a write it
+  makes is still reported. Pinned by
   `tests/test_deps_install.py`. The Python branch (`uv sync`, then
   `pip install -e .`) is unchanged.
 - The **`load`** gate runs **no package-manager install**. `uv add --dev …`

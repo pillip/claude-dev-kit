@@ -2958,7 +2958,11 @@ def _yarn_major(wt: Path, cwd: str | None) -> int | None:
     m = re.match(r"yarn@(\d{1,3})\.", pm) if isinstance(pm, str) else None
     if m:
         return int(m.group(1))
-    result = _run(["yarn", "--version"], cwd=cwd, timeout=30)
+    # corepack can write `packageManager` into package.json (auto-pin) or
+    # block on a download prompt when yarn is merely asked its version.
+    env = {**os.environ, "COREPACK_ENABLE_AUTO_PIN": "0",
+           "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"}
+    result = _run(["yarn", "--version"], cwd=cwd, timeout=30, env=env)
     m = re.match(r"(\d{1,3})\.", (result.stdout or "").strip())
     if result.returncode == 0 and m:
         return int(m.group(1))
@@ -2986,7 +2990,8 @@ def _js_install_cmd(wt: Path, cwd: str | None) -> list[str] | None:
     return ["npm", "install", "--no-package-lock"]
 
 
-def _tree_snapshot(cwd: str | None) -> dict[str, str] | None:
+def _tree_snapshot(cwd: str | None,
+                   hash_only: set[str] | None = None) -> dict[str, str] | None:
     """Every non-ignored path `git status` lists, mapped to its status AND content.
 
     The status line alone cannot see a second write to a path that was already
@@ -2995,16 +3000,24 @@ def _tree_snapshot(cwd: str | None) -> dict[str, str] | None:
     directory, so a write into one is a key of its own rather than a collapsed
     `dir/` entry whose value never changes. Paths are relative to the
     repository root, so they are hashed from there, in ONE `git hash-object
-    --stdin-paths` call. None when git could not answer — distinct from `{}`,
-    a clean tree.
+    --stdin-paths` call. With `hash_only`, only those paths are hashed: a
+    path that is new after the install is already a new key, so hashing it
+    adds nothing, and a project that does not ignore `node_modules/` would
+    otherwise hash every file `npm ci` wrote. None when git could not answer —
+    distinct from `{}`, a clean tree; `_SNAPSHOT_FAILURE` then says why.
     """
+    global _SNAPSHOT_FAILURE
+    _SNAPSHOT_FAILURE = ""
     top = _run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, timeout=30)
     if top.returncode != 0:
+        _SNAPSHOT_FAILURE = _snapshot_failure(top)
         return None
     root = top.stdout.strip()
     result = _run(["git", "status", "--porcelain=v1", "-z",
-                   "--untracked-files=all"], cwd=root, timeout=60)
+                   "--untracked-files=all"], cwd=root,
+                  timeout=_snapshot_timeout())
     if result.returncode != 0:
+        _SNAPSHOT_FAILURE = _snapshot_failure(result)
         return None
     entries = (result.stdout or "").split("\0")
     status_of: dict[str, str] = {}
@@ -3018,16 +3031,41 @@ def _tree_snapshot(cwd: str | None) -> dict[str, str] | None:
         if "R" in status or "C" in status:
             i += 1  # porcelain -z: the rename source follows as its own field
         status_of[path] = status
-    files = [p for p in status_of if (Path(root) / p).is_file()]
+    files = [p for p in status_of if (hash_only is None or p in hash_only)
+             and (Path(root) / p).is_file()]
     digests: dict[str, str] = {}
     if files:
-        h = _run(["git", "hash-object", "--stdin-paths"], cwd=root, timeout=60,
-                 input="\n".join(files) + "\n")
+        h = _run(["git", "hash-object", "--stdin-paths"], cwd=root,
+                 timeout=_snapshot_timeout(), input="\n".join(files) + "\n")
         lines = (h.stdout or "").split()
         if h.returncode != 0 or len(lines) != len(files):
+            _SNAPSHOT_FAILURE = _snapshot_failure(h)
             return None
         digests = dict(zip(files, lines))
     return {p: f"{st}:{digests.get(p, '')}" for p, st in status_of.items()}
+
+
+#: Why the last `_tree_snapshot` returned None, for the NOTE that says so.
+_SNAPSHOT_FAILURE = ""
+
+#: Seconds each git call of the tree snapshot may take by default. A project
+#: that does not ignore `node_modules/` lists every installed file.
+_DEFAULT_SNAPSHOT_TIMEOUT = 120
+
+
+def _snapshot_timeout() -> int:
+    """KIT_DEPS_SNAPSHOT_TIMEOUT (seconds, 1-99999), else the default."""
+    raw = os.environ.get("KIT_DEPS_SNAPSHOT_TIMEOUT", "").strip()
+    if re.fullmatch(r"[1-9][0-9]{0,4}", raw):
+        return int(raw)
+    return _DEFAULT_SNAPSHOT_TIMEOUT
+
+
+def _snapshot_failure(result: subprocess.CompletedProcess) -> str:
+    if _synthesised_reason(result) == _SYNTHESISED_TIMEOUT:
+        return (f"git timed out after {_snapshot_timeout()}s "
+                f"(KIT_DEPS_SNAPSHOT_TIMEOUT)")
+    return "git status could not be read"
 
 
 #: How many changed paths the WARN names before summarising the rest — a
@@ -3043,6 +3081,9 @@ def _install_js_deps(wt: Path, cwd: str | None) -> bool:
     `package-lock.json` on the issue branch and dropped every auto-installed
     peer from it; the next `npm ci` refused that lockfile (ISSUE-157).
     """
+    # Taken FIRST: choosing the command can itself run `yarn --version`, and
+    # anything that writes must fall between the two snapshots.
+    before = _tree_snapshot(cwd)
     install_cmd = _js_install_cmd(wt, cwd)
     if install_cmd is None:
         print("  WARN: yarn.lock found but the yarn major could not be "
@@ -3051,13 +3092,12 @@ def _install_js_deps(wt: Path, cwd: str | None) -> bool:
               "rewrite yarn.lock")
         return False
 
-    before = _tree_snapshot(cwd)
     print(f"  Installing JS dependencies in worktree ({' '.join(install_cmd)})...")
     result = _run(install_cmd, cwd=cwd, timeout=120)
-    after = _tree_snapshot(cwd)
+    after = _tree_snapshot(cwd, hash_only=set(before) if before is not None else None)
     if before is None or after is None:
-        print("  NOTE: git status could not be read, so whether the install "
-              "changed tracked files was not checked")
+        print(f"  NOTE: {_SNAPSHOT_FAILURE or 'git status could not be read'}, "
+              f"so whether the install changed tracked files was not checked")
     else:
         touched = sorted(p for p in set(before) | set(after)
                          if before.get(p) != after.get(p))

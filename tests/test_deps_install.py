@@ -329,3 +329,85 @@ class TestTreeChangeReport:
         assert len(warns) == 1
         assert warns[0].count("flood/") == vc._TOUCHED_SHOWN
         assert "and 10 more" in warns[0]
+
+
+# ------------------------------------------------- review round 2
+
+class TestSnapshotOrderingAndTimeout:
+    def test_yarn_probe_runs_between_the_snapshots_with_auto_pin_off(self, tmp_path):
+        seen: list = []
+
+        def fake(cmd, **kwargs):
+            seen.append((list(cmd), kwargs.get("env")))
+            if cmd[:2] == ["yarn", "--version"]:
+                return _cp(cmd, 0, "1.22.22\n")
+            if cmd[:2] == ["git", "rev-parse"]:
+                return _cp(cmd, 0, str(tmp_path) + "\n")
+            return _cp(cmd, 0, "")
+
+        _call(_project(tmp_path, "yarn.lock"), fake)
+        argvs = [c for c, _ in seen]
+        statuses = [i for i, c in enumerate(argvs) if c[:2] == ["git", "status"]]
+        probe = argvs.index(["yarn", "--version"])
+        assert len(statuses) == 2 and statuses[0] < probe < statuses[1]
+        env = seen[probe][1]
+        assert env["COREPACK_ENABLE_AUTO_PIN"] == "0"
+        assert env["COREPACK_ENABLE_DOWNLOAD_PROMPT"] == "0"
+
+    def test_probe_write_to_package_json_is_reported(self, repo, capsys):
+        (repo / "yarn.lock").write_text("# yarn lockfile v1\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "yarn")
+
+        def fake(cmd, **kwargs):
+            if cmd[:2] == ["yarn", "--version"]:
+                (repo / "package.json").write_text('{"name":"p","packageManager":"yarn@1.22.22"}\n')
+                return _cp(cmd, 0, "1.22.22\n")
+            if cmd and cmd[0] in _INSTALLERS:
+                return _cp(cmd, 0)
+            return _REAL_RUN(cmd, **kwargs)
+
+        _call(repo, fake)
+        warns = _warn_lines(capsys.readouterr().out)
+        assert len(warns) == 1 and "package.json" in warns[0]
+
+    def test_new_files_after_the_install_are_not_hashed(self, repo):
+        hashed: list = []
+
+        def fake(cmd, **kwargs):
+            if cmd and cmd[0] in _INSTALLERS:
+                (repo / "node_modules").mkdir()
+                for n in range(5):
+                    (repo / "node_modules" / f"m{n}.js").write_text("x\n")
+                return _cp(cmd, 0)
+            if cmd[:2] == ["git", "hash-object"]:
+                hashed.append(kwargs.get("input", ""))
+            return _REAL_RUN(cmd, **kwargs)
+
+        (repo / "package-lock.json").write_text("issue edit\n")
+        _call(repo, fake)
+        assert all("node_modules/" not in batch for batch in hashed)
+        assert any("package-lock.json" in batch for batch in hashed)
+
+    def test_a_timed_out_snapshot_says_timed_out(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setenv("KIT_DEPS_SNAPSHOT_TIMEOUT", "7")
+
+        def fake(cmd, **kwargs):
+            if cmd[:2] == ["git", "status"]:
+                assert kwargs.get("timeout") == 7
+                r = _cp(cmd, 124, "", "git: timed out after 7s")
+                setattr(r, vc._SYNTHESISED_ATTR, vc._SYNTHESISED_TIMEOUT)
+                return r
+            if cmd[:2] == ["git", "rev-parse"]:
+                return _cp(cmd, 0, str(tmp_path) + "\n")
+            return _cp(cmd, 0, "")
+
+        _call(_project(tmp_path, "package-lock.json"), fake)
+        out = capsys.readouterr().out
+        assert "git timed out after 7s" in out
+        assert "could not be read" not in out
+
+    @pytest.mark.parametrize("raw", ["", "0", "-5", "abc", "1e9", "123456", " 9 x"])
+    def test_snapshot_timeout_rejects_malformed_values(self, monkeypatch, raw):
+        monkeypatch.setenv("KIT_DEPS_SNAPSHOT_TIMEOUT", raw)
+        assert vc._snapshot_timeout() == vc._DEFAULT_SNAPSHOT_TIMEOUT
