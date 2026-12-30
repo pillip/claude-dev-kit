@@ -874,8 +874,11 @@ def _legacy_risk_rows(content: str) -> list[str]:
     """0.12.0's count, minus the rows of the template's own NON-risk tables
     (Test Cases, Load, Dependency Failure, Gate Overrides). ISSUE-163: those
     tables come pre-filled or are filled for other reasons, so an unfilled
-    matrix passed on Gate Overrides' six rows. Only rows are removed, never
-    added, so this still passes no plan 0.12.0 failed."""
+    matrix passed on Gate Overrides' six rows. A table is dropped by its
+    header (ISSUE-163) or as the first table directly under a template
+    heading with no risk-named cell (ISSUE-164); see `_template_table_spans`.
+    Every other five-cell row counts, including one that 0.12.0's cross-line
+    match swallowed. Pinned by `TestIssue163` and `TestIssue164`."""
     # Cut the excluded tables out and match each remaining piece on its own
     # (PR #200 review round 2): dropping whole-text matches lost a real row
     # that a match starting in an excluded table had swallowed. The property
@@ -915,8 +918,10 @@ _ATX_TEXT_RE = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 
 def _template_table_spans(content: str) -> list[tuple[int, int]]:
     """Character ranges of the tables in `content` that are the template's
-    non-risk tables — by header, or by the template heading above them
-    (`_TEMPLATE_NON_RISK_TABLES`) — each ending at its first line that is not a
+    non-risk tables — by header, or as the FIRST table directly under (blank
+    lines only between) a template heading when its header has no
+    risk-named cell (`_TEMPLATE_NON_RISK_TABLES`; PR #203
+    review: anything wider dropped real risk rows) — each ending at its first line that is not a
     separator or a row of the header's cell count. `_legacy_risk_rows` cuts
     them out before 0.12.0's pattern runs. Lines split on `\n` only, as the
     pattern's `^` does, so CRLF offsets stay aligned (PR #200 review round 1)."""
@@ -925,13 +930,18 @@ def _template_table_spans(content: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     pos = 0
     start = None
-    under = ""  # the plain, lower-cased text of the nearest ATX heading above
+    # The template heading whose first table may come next: set by an ATX
+    # heading, cleared by any other non-blank line — so a fence's own lines,
+    # prose, a setext heading's text or another table all end it.
+    under = ""
     for line in content.split("\n") + [""]:
         end = pos + len(line) + 1
         is_row = line.strip().startswith("|") and _indent(line) < 4
-        heading = _ATX_TEXT_RE.match(line)  # a CRLF `\r` is stripped by `_plain`
-        if heading:
+        heading = _ATX_TEXT_RE.match(line)
+        if heading:  # a CRLF `\r` is stripped by `_plain`
             under = _plain(heading.group(1)).lower()
+        elif line.strip() and not is_row:
+            under = ""
         if start is not None:
             # The excluded table ends at the first line that is not a row of
             # ITS shape — a separator or a row with the header's cell count —
@@ -946,8 +956,11 @@ def _template_table_spans(content: str) -> list[tuple[int, int]]:
             key = _table_key(line.strip())
             # By its header, or — for a table whose header was translated or
             # edited — by the template heading it sits under (ISSUE-164).
-            if key in excluded or under in headings:
+            if key in excluded or (under in headings
+                                   and not _risk_columns(line.strip())):
                 start, width = pos, len(key)
+        if is_row:
+            under = ""
         pos = end
     return spans
 

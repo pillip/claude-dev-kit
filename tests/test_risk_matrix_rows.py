@@ -735,3 +735,27 @@ class TestIssue164:
         assert vc._legacy_risk_rows(TEMPLATE) == []
         assert len(vc._legacy_risk_rows(_filled_template(
             "| Login | High | High | Critical | unit + e2e |"))) == 1
+
+    # ── PR #203 review round 1: the heading marks ONE table, narrowly ──
+
+    ROW = "| 결제 | 높음 | 높음 | 높음 | e2e |\n"
+
+    @pytest.mark.parametrize("text", [
+        "### Gate Overrides\n| Gate | Enabled | Blocking | Notes |\n|---|---|---|---|\n"
+        "| a | b | c | d |\n\n리스크\n======\n" + ROW,
+        "### Test Cases\nSee below.\n\n" + ROW,
+        "### Gate Overrides\n| Gate | Enabled | Blocking | Notes |\n|---|---|---|---|\n\n"
+        "Our real matrix:\n\n" + ROW,
+        "### Gate Overrides\n\n| Flow area | Likelihood | Impact | Risk | Tests |\n"
+        "|---|---|---|---|---|\n" + ROW,
+        "```yaml\n# gate overrides\n```\n" + ROW,
+        "```\n## Test Cases\n```\n\n" + ROW,
+    ], ids=["after-a-setext-heading", "after-prose", "a-later-table",
+            "a-risk-table-under-the-heading", "yaml-comment-in-a-fence",
+            "heading-in-a-fence"])
+    def test_a_real_risk_row_near_a_template_heading_is_counted(self, text):
+        assert any("결제" in r for r in vc._legacy_risk_rows(text)), text
+
+    def test_blank_lines_between_heading_and_table_still_mark_it(self):
+        text = "### Gate Overrides\n\n\n" + self.KO_GATES
+        assert vc._legacy_risk_rows(text) == []
