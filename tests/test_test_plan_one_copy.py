@@ -91,6 +91,9 @@ class TestTestPlanPhase:
         assert "WARN: docs/test_plan.md" in r.stdout
         assert "not committed on `main`" in r.stdout
         assert "will not contain it" in r.stdout
+        # ISSUE-162 item 6: the WARN must not imply only the worktree's copy
+        # decides the gates (SPEC-158 round 3: High in EITHER copy blocks).
+        assert "reads BOTH copies" in r.stdout
         assert "Remedy: commit docs/test_plan.md" in r.stdout
 
     def test_tracked_but_modified_plan_is_a_WARN(self, tmp_path):

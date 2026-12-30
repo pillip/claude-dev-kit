@@ -303,13 +303,23 @@ def _worktree_lookup(issue_id: str) -> tuple[str | None, str | None]:
         rf"{re.escape(slug)}{_SLUG_BOUNDARY}", re.IGNORECASE
     )
 
+    # ISSUE-162 item 2: git lists worktrees by NAME, not creation order, so a
+    # Spec-Required issue's `issue-ISSUE-NNN-spec` worktree comes first
+    # whenever the implementation slug sorts after "spec" (measured: `-tighten-x`
+    # lost to `-spec` in both creation orders). The implementation worktree is
+    # the one every phase means; the -spec one is used only when it is alone.
+    spec_name = re.compile(rf"{re.escape(slug)}-spec$", re.IGNORECASE)
+    spec_match = None
     for line in result.stdout.splitlines():
         if line.startswith("worktree "):
             path = line.split(" ", 1)[1]
             if wt_pattern.search(path):
+                if spec_name.search(path.rstrip("/").rsplit("/", 1)[-1]):
+                    spec_match = spec_match or path
+                    continue
                 return path, None
 
-    return None, None
+    return spec_match, None
 
 
 def _find_worktree_path(issue_id: str) -> str | None:
@@ -976,6 +986,8 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
               f"/implement's tests-written and test phases will read:")
         for line in divergences:
             print(f"  - {line}")
+        print("  The `test` phase's gate decision reads BOTH copies: a High or "
+              "Critical flow in either one makes the gates blocking.")
         print("  Remedy: commit docs/test_plan.md where the worktree is "
               "sourced from (the branch named above), then re-run this "
               "checkpoint.")
