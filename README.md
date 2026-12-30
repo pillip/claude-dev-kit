@@ -705,6 +705,15 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 `KIT_CHECKPOINT_TEST_TIMEOUT` env var (seconds). See
 `docs/troubleshooting.md` ("Checkpoint times out") for details.
 
+Which command the `unit` gate runs: pytest when there is a `pyproject.toml`,
+a root `test_*.py` or a Python-signalling `tests/` directory, otherwise
+`npm test` when there is a `package.json`. A `tests/` directory signals
+Python unless `package.json` declares `scripts.test`. In that case it
+signals Python only if it holds a `*.py` file (ISSUE-169): a JS project's
+`tests/integration/x.test.ts` runs under `npm test`, not under a pytest
+that collects nothing. `/ship`'s post-merge smoke applies the same rule.
+Tests: `tests/test_js_tests_dir.py`.
+
 **Gates and installing.** The rule is that a gate observes a project and does
 not change it to get a tool. Where the kit holds to that, and where it does not,
 stated rather than implied:

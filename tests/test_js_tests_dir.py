@@ -1,0 +1,158 @@
+"""ISSUE-169: a `tests/` directory in a project with a declared JS test
+runner is not a Python signal unless it holds Python.
+
+`run_gate_unit` and `verify_ship_smoke` used to read any `tests/` as Python,
+so a JS-only project that followed tests-written's own advice
+(`tests/integration/`) had pytest collect nothing and fail a passing Jest
+suite — and the smoke then recommended reverting a good merge. Every other
+layout runs what 0.13.1 ran; the table below pins both directions.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import verify_checkpoint as vc  # noqa: E402
+import verify_gates as vg  # noqa: E402
+
+JS = {"scripts": {"test": "jest --ci"}}
+NO_TEST_SCRIPT = {"scripts": {"start": "expo start"}}
+
+
+def _layout(root: Path, files: dict[str, str | dict | None]) -> Path:
+    for rel, body in files.items():
+        p = root / rel
+        if body is None:  # a directory
+            p.mkdir(parents=True, exist_ok=True)
+            continue
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(body) if isinstance(body, dict) else body)
+    return root
+
+
+# (id, files, unit gate runs pytest?, smoke runs pytest?)
+LAYOUTS = [
+    ("js+empty-tests", {"package.json": JS, "tests": None}, False, False),
+    ("js+tests/integration/x.test.ts",
+     {"package.json": JS, "tests/integration/x.test.ts": "test()"}, False, False),
+    ("js+tests/test_a.py",
+     {"package.json": JS, "tests/test_a.py": ""}, True, True),
+    ("js+tests/sub/conftest.py",
+     {"package.json": JS, "tests/sub/conftest.py": ""}, True, True),
+    ("js+root-test_x.py", {"package.json": JS, "test_x.py": ""}, True, False),
+    ("pyproject+js+empty-tests",
+     {"pyproject.toml": "", "package.json": JS, "tests": None}, True, True),
+    ("setup.py+js", {"setup.py": "", "package.json": JS}, False, True),
+    ("setup.py+js+tests/test_a.py",
+     {"setup.py": "", "package.json": JS, "tests/test_a.py": ""}, True, True),
+    ("package.json-without-test-script+tests",
+     {"package.json": NO_TEST_SCRIPT, "tests": None}, True, True),
+    ("no-package.json+tests/test_a.py", {"tests/test_a.py": ""}, True, True),
+    ("no-package.json+empty-tests", {"tests": None}, True, True),
+    ("js-only", {"package.json": JS}, False, False),
+]
+IDS = [x[0] for x in LAYOUTS]
+
+
+def _unit_cmds(root: Path) -> list[list[str]]:
+    cmds: list[list[str]] = []
+
+    def run(cmd, **_):
+        cmds.append(list(cmd))
+        return MagicMock(returncode=0, stdout="ok\n", stderr="")
+
+    interp = MagicMock(refusal="", argv=["python3"], provenance="")
+    with patch.object(vg, "_run", side_effect=run), \
+         patch.object(vg, "resolve_interpreter", return_value=interp):
+        vg.run_gate_unit(root)
+    return cmds
+
+
+def _smoke(root: Path, *, npm_rc: int = 0) -> tuple[bool, list[list[str]], str]:
+    cmds: list[list[str]] = []
+
+    def run(cmd, **_):
+        cmds.append(list(cmd))
+        if cmd == ["git", "branch", "--show-current"]:
+            return MagicMock(returncode=0, stdout="main\n", stderr="")
+        rc = npm_rc if cmd[:2] == ["npm", "test"] else 0
+        return MagicMock(returncode=rc, stdout="", stderr="")
+
+    with patch.object(vc, "_run", side_effect=run), \
+         patch.object(vc, "_repo_root", return_value=root), \
+         patch.object(vc, "_default_branch", return_value="main"), \
+         patch.object(vc, "_pytest_prefix", return_value=(["python3"], "", "")), \
+         patch.object(vc, "_run_verify_gates", return_value=True):
+        ok = vc.verify_ship_smoke("ISSUE-001")
+    return ok, cmds[1:], ""
+
+
+def _ran_pytest(cmds) -> bool:
+    return any("pytest" in c for c in cmds)
+
+
+@pytest.mark.parametrize("_id,files,unit_py,_smoke_py", LAYOUTS, ids=IDS)
+def test_the_unit_gate_chooses_its_runner(tmp_path, _id, files, unit_py,
+                                          _smoke_py):
+    cmds = _unit_cmds(_layout(tmp_path, files))
+    assert _ran_pytest(cmds) is unit_py, cmds
+    if not unit_py:
+        assert cmds == [["npm", "test"]]
+
+
+@pytest.mark.parametrize("_id,files,_unit_py,smoke_py", LAYOUTS, ids=IDS)
+def test_the_ship_smoke_chooses_its_runners(tmp_path, _id, files, _unit_py,
+                                            smoke_py, capsys):
+    ok, cmds, _ = _smoke(_layout(tmp_path, files))
+    assert _ran_pytest(cmds) is smoke_py, cmds
+    assert ok
+    assert "Consider reverting" not in capsys.readouterr().out
+
+
+def test_a_JS_only_smoke_reports_npms_verdict_not_a_revert(tmp_path, capsys):
+    root = _layout(tmp_path, {"package.json": JS,
+                              "tests/integration/x.test.ts": "test()"})
+    ok, cmds, _ = _smoke(root, npm_rc=1)
+    out = capsys.readouterr().out
+    assert not ok and not _ran_pytest(cmds)
+    assert "FAIL: npm test failed on main" in out
+    assert "Consider reverting" not in out
+
+
+def test_the_two_sites_agree_with_the_gate_helper_on_tests_dir(tmp_path):
+    """The smoke's inline rule and `tests_dir_signals_python` are one rule:
+    for every layout with no packaging metadata and no root `*.py`, the
+    smoke runs pytest exactly when the helper says `tests/` is Python."""
+    for i, (_id, files, _u, smoke_py) in enumerate(LAYOUTS):
+        if any(k in files for k in ("pyproject.toml", "setup.py", "test_x.py")):
+            continue
+        root = _layout(tmp_path / str(i), files)
+        assert vg.tests_dir_signals_python(root) is smoke_py, _id
+
+
+def test_the_unit_gate_end_to_end_runs_npm_on_a_JS_only_tests_dir(tmp_path):
+    """The real CLI and real subprocesses: `npm` is a stub on PATH that
+    records it ran; pytest must never be reached."""
+    root = _layout(tmp_path / "p", {"package.json": JS,
+                                    "tests/integration/x.test.ts": "test()"})
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "npm.log"
+    npm = bin_dir / "npm"
+    npm.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\necho 'Tests: 1 passed'\n")
+    npm.chmod(0o755)
+    import os
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    r = subprocess.run(
+        [sys.executable, str(Path(vg.__file__)), "--project", str(root),
+         "--gates", "unit"],
+        capture_output=True, text=True, env=env, timeout=120)
+    assert log.read_text().split() == ["test"], r.stdout + r.stderr
+    assert "no tests ran" not in r.stdout + r.stderr
+    assert r.returncode == 0, r.stdout + r.stderr

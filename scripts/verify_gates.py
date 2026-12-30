@@ -1075,14 +1075,42 @@ def _run_with_server(
 # ── individual gate runners ──────────────────────────────────────────
 
 
+def _declares_js_test_script(pp: Path) -> bool:
+    """Whether `package.json` declares `scripts.test` — the JS signal
+    `verify_checkpoint._detect_test_runners` uses."""
+    try:
+        data = json.loads((pp / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    return isinstance(scripts, dict) and "test" in scripts
+
+
+def tests_dir_signals_python(pp: Path) -> bool:
+    """ISSUE-169: whether `pp/tests/` is a Python signal.
+
+    Without a declared JS test runner, any `tests/` directory is (0.13.1's
+    rule, unchanged). With one, only a `tests/` that holds a `*.py` file is:
+    JS repos routinely have `tests/` (`tests/integration/x.test.ts`), and
+    pytest then collected nothing and failed a JS suite that passes. A
+    mixed project's Python tests under `tests/` still count, whatever
+    packaging metadata it has or lacks.
+    """
+    tests = pp / "tests"
+    if not tests.is_dir():
+        return False
+    return not _declares_js_test_script(pp) or any(tests.rglob("*.py"))
+
+
 def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
     """Run unit tests (pytest or npm test)."""
     start = time.monotonic()
     pp = project_path
 
-    # Decide: pytest or npm test
+    # Decide: pytest or npm test (ISSUE-169: `tests_dir_signals_python`).
     pkg_json = pp / "package.json"
-    if (pp / "pyproject.toml").exists() or (pp / "tests").is_dir() or list(pp.glob("test_*.py")):
+    if ((pp / "pyproject.toml").exists() or tests_dir_signals_python(pp)
+            or list(pp.glob("test_*.py"))):
         interp = resolve_interpreter(pp)
         if interp.refusal:
             return GateResult(
