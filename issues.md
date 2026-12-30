@@ -12288,7 +12288,7 @@ empty Risk Matrix pass). Fix both with one parser.
 - Platform: web
 - Manual: false
 - Spec-Required: false
-- Spec: none
+- Spec: docs/specs/SPEC-162.md (item 1)
 - PRD-Ref: none (kit self-development; filed from the PR #193–#195 review rounds)
 - References: none
 - Priority: P2
