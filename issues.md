@@ -125,6 +125,7 @@
 - [x] ISSUE-160: A worktree under `.worktrees/` resolves Node modules from the main checkout, so a JS test phase can pass on dependencies the branch does not have _(track: platform, P1, 1d, Spec-Required — measured 2026-12-29: `require.resolve` found `@react-native/jest-preset` in the main checkout while the worktree lacked it, and the unit gate PASSed; the same tree outside the checkout failed; depends on none)_
 - [ ] ISSUE-161: `test-plan`'s Risk Matrix count drops every row whose flow name contains `Flow`, so a filled plan can FAIL as "Risk Matrix is empty" _(track: platform, P2, 0.5d — read during PR #195 review round 2; pre-existing in 0.12.0; sibling of ISSUE-141; depends on none)_
 - [ ] ISSUE-162: Below-bar findings from the review rounds of PRs #193, #194 and #195 (ISSUE-157, 158, 159) _(track: platform, P2, 1d — 9 review rounds; every bar-crossing finding was fixed before merge, these six were not; depends on none)_
+- [ ] ISSUE-163: Risk Matrix shapes PR #198 left at 0.12.0 verdict — a fallback that still passes an unfilled plan _(track: platform, P2, 0.5d — PR #198 review round 8, owner stopping rule 2026-12-30; depends on none)_
 
 ### Doing
 
@@ -12349,6 +12350,66 @@ made without a new measurement.
 #### Tests
 
 Per item.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-163: Risk Matrix shapes PR #198 left at 0.12.0's verdict — a fallback that still passes an unfilled plan
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; PR #198 review round 8)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+`implement/test-plan` does not pass a plan whose Risk Matrix is unfilled,
+in the shapes where PR #198 deliberately kept 0.12.0's verdict.
+
+#### Context
+
+PR #198 (ISSUE-141, ISSUE-161) ran eight review rounds. By owner decision
+(2026-12-30), findings that are no worse than 0.12.0 became this issue
+rather than more rounds. When a plan has no table with a usable `Risk`
+column, the count falls back to 0.12.0's rule. That rule counts five-cell
+rows of ANY table, and runs over the whole document when no heading is
+exactly `Risk Matrix`.
+
+Reproduced in round 8: a title `# Test Plan and Risk Matrix`, the matrix
+renamed `## Risk Assessment` with its table replaced by `TBD`. The rest of
+the template is left as is. The check passes with a WARN and "6
+risk-assessed flow(s)": the Gate Overrides rows. 0.12.0 passed the same
+plan, so this is not a regression. It is still a false pass.
+
+#### Scope (In/Out)
+
+- In: narrow the fallback without failing any plan 0.12.0 passed that
+  really has a matrix. For example, exclude tables whose header matches
+  the template's own non-risk tables (Gate Overrides, Test Cases, Load,
+  Dependency Failure), or count only the first table after the heading.
+- Out: the blocking decision. PR #198 already keeps it at or above 0.12.0
+  for every shape.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given the round-8 reproduction above, when `--phase test-plan` runs, then it FAILs as empty.
+- [ ] Given a Korean-headed five-column matrix with one row, when `--phase test-plan` runs, then it still passes with the WARN.
+- [ ] Given the change, when `tests/test_risk_matrix_rows.py` runs, then it is green.
 
 #### Rollback
 
