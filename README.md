@@ -950,10 +950,14 @@ optional — the defaults are safe for local and CI runs:
 checkpoints read the issue **worktree's** `docs/test_plan.md`, the copy the
 branch carries, so an edit takes effect once it is committed on the branch the
 worktree is cut from. `test-plan` prints `WARN` instead of `PASS` when the copy
-on disk is not the one a worktree will read; later phases print which copy they
-read when the two differ. When the worktree has no copy, the Risk Matrix (which
-decides whether gates block) is still read from the main checkout's. Tests:
-`tests/test_test_plan_one_copy.py`.
+on disk is not the one a worktree will read. It compares against the issue's
+recorded `Branch:` (or, before that branch exists, the base a new branch is cut
+from), and with no `Branch:` recorded, against every matching `issue/<ID>…`
+branch and the base. An origin-only branch is compared against the cached
+`origin/…` ref, and the output says so. Later phases print which copy they read
+when the two differ. When the worktree has no copy, or a copy with no Risk
+Matrix rows, the Risk Matrix (which decides whether gates block) is still read
+from the main checkout's. Tests: `tests/test_test_plan_one_copy.py`.
 
 `qa-designer` generates a `## Verify Gates Configuration` section in
 `docs/test_plan.md`. Users can edit it to override defaults without

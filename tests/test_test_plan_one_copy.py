@@ -38,7 +38,7 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
 
 
 def _repo(tmp_path: Path, plan: str | None = None, *,
-          commit_plan: bool = True) -> Path:
+          commit_plan: bool = True, branch_field: str = "") -> Path:
     root = tmp_path / "repo"
     root.mkdir()
     for args in (("init", "-q", "-b", "main"),
@@ -50,7 +50,8 @@ def _repo(tmp_path: Path, plan: str | None = None, *,
         "### ISSUE-001: Build the thing\n"
         "- Track: product\n- UI: false\n- Platform: web\n"
         "- Priority: P1\n- Estimate: 1d\n- Status: doing\n"
-        "- PRD-Ref: none\n- References: none\n- Depends-On: none\n\n"
+        "- PRD-Ref: none\n- References: none\n"
+        f"- Branch: {branch_field}\n- Depends-On: none\n\n"
         "#### Acceptance Criteria (DoD)\n"
         "- [ ] Given a number, when doubled, then it is twice as big\n",
         encoding="utf-8")
@@ -131,9 +132,9 @@ class TestTestPlanPhase:
         assert "branch `issue/ISSUE-001-thing`" in r.stdout
         assert "different docs/test_plan.md" in r.stdout
 
-    def test_local_branch_matching_the_disk_PASSES_though_HEAD_differs(
+    def test_recorded_branch_matching_the_disk_PASSES_though_HEAD_differs(
             self, tmp_path):
-        root = _repo(tmp_path, LOW)
+        root = _repo(tmp_path, LOW, branch_field="issue/ISSUE-001-thing")
         _git(root, "branch", "issue/ISSUE-001-thing")
         _git(root, "checkout", "-q", "issue/ISSUE-001-thing")
         _set_plan(root, HIGH)
@@ -141,6 +142,75 @@ class TestTestPlanPhase:
         _git(root, "checkout", "-q", "main")
         _set_plan(root, HIGH)  # uncommitted on main, == the branch's copy
         r = _checkpoint(root, "test-plan")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert r.stdout.startswith("PASS:"), r.stdout
+
+    # -- review round 1, finding 3: a stale matching branch must not vouch
+    # for the NEW branch /implement may cut from the base.
+
+    def test_stale_branch_with_the_plan_does_not_hide_an_untracked_plan(
+            self, tmp_path):
+        root = _repo(tmp_path, HIGH)
+        _git(root, "branch", "issue/ISSUE-001-old")  # has the plan
+        _git(root, "rm", "-q", "docs/test_plan.md")
+        _git(root, "commit", "-qm", "drop plan on main")
+        _set_plan(root, HIGH)  # untracked on main, == the stale branch's
+        r = _checkpoint(root, "test-plan")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "PASS:" not in r.stdout, r.stdout
+        assert ("if /implement creates a NEW branch for this issue, it is "
+                "cut from `main`'s committed tip") in r.stdout
+        assert "not committed on `main`" in r.stdout
+        assert "branch `issue/ISSUE-001-old`" not in r.stdout, r.stdout
+
+    def test_recorded_branch_that_does_not_exist_yet_compares_the_base(
+            self, tmp_path):
+        root = _repo(tmp_path, HIGH, commit_plan=False,
+                     branch_field="issue/ISSUE-001-new")
+        _git(root, "branch", "issue/ISSUE-001-old")  # unrelated, stale
+        r = _checkpoint(root, "test-plan")
+        assert "PASS:" not in r.stdout, r.stdout
+        assert "not committed on `main`" in r.stdout
+        assert "if /implement creates" not in r.stdout, r.stdout
+        assert "issue/ISSUE-001-old" not in r.stdout, r.stdout
+
+    # -- finding 4: a detached HEAD compares against `main`, as worktree.sh
+    # cuts a new branch from `main` then.
+
+    def test_detached_HEAD_compares_against_main_agreeing(self, tmp_path):
+        root = _repo(tmp_path, None)
+        _set_plan(root, HIGH)
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", "plan")
+        _git(root, "checkout", "-q", "--detach", "HEAD~1")  # no plan here
+        _set_plan(root, HIGH)  # == main's committed copy
+        r = _checkpoint(root, "test-plan")
+        assert r.stdout.startswith("PASS:"), r.stdout
+
+    def test_detached_HEAD_compares_against_main_differing(self, tmp_path):
+        root = _repo(tmp_path, LOW)
+        _git(root, "checkout", "-q", "--detach")
+        _set_plan(root, HIGH)
+        r = _checkpoint(root, "test-plan")
+        assert "PASS:" not in r.stdout, r.stdout
+        assert "committed on `main`" in r.stdout, r.stdout
+        assert "`HEAD`" not in r.stdout, r.stdout
+
+    # -- finding 5: bytes, not locale-decoded text.
+
+    def test_non_ascii_plan_on_a_matching_branch_PASSES_under_latin1_locale(
+            self, tmp_path):
+        korean = HIGH.replace("Login", "로그인")
+        root = _repo(tmp_path, korean, branch_field="issue/ISSUE-001-thing")
+        _git(root, "branch", "issue/ISSUE-001-thing")
+        env = {**ENV, "LC_ALL": "en_US.ISO8859-1", "LANG": "en_US.ISO8859-1",
+               "PYTHONUTF8": "0", "PYTHONIOENCODING": "utf-8"}
+        r = subprocess.run(
+            [sys.executable, str(SCRIPTS / "verify_checkpoint.py"),
+             "--skill", "implement", "--phase", "test-plan",
+             "--issue", "ISSUE-001"],
+            cwd=str(root), capture_output=True, text=True, env=env,
+            timeout=180)
         assert r.returncode == 0, r.stdout + r.stderr
         assert r.stdout.startswith("PASS:"), r.stdout
 
@@ -168,6 +238,10 @@ class TestTestPlanPhase:
         r = _checkpoint(root, "test-plan")
         assert "PASS:" not in r.stdout, r.stdout
         assert "branch `issue/ISSUE-001-thing`" in r.stdout
+        # finding 2: the comparison is against the CACHED ref, and says so.
+        assert ("compared against the cached `origin/issue/ISSUE-001-thing` "
+                "ref, without fetching") in r.stdout
+        assert "live remote tip" in r.stdout
 
     def test_an_existing_worktree_is_compared_directly(self, tmp_path):
         root = _repo(tmp_path, HIGH)
@@ -270,6 +344,22 @@ class TestTestPhaseReadsTheGatesCopy:
         out = capsys.readouterr().out
         assert gates.call_args.kwargs == {"blocking": True}
         assert "the worktree has none" in out
+        assert (f"High-risk flows detected in "
+                f"{root / 'docs' / 'test_plan.md'} — gates are BLOCKING") in out
+
+    def test_worktree_copy_without_risk_rows_fails_closed_to_main(
+            self, tmp_path, capsys):
+        """Review round 1, finding 1: a copy with no Risk Matrix rows is read
+        like no copy. (A copy WITH rows and no High is the branch's own
+        downgrade: `test_worktree_LOW_main_HIGH_does_not_block`.)"""
+        root = _repo(tmp_path, HIGH)
+        wt = _worktree(root, "# Test Plan\n\n## Risk Matrix\n\n"
+                             "| Flow | Likelihood | Impact | Risk | "
+                             "Coverage Level |\n|---|---|---|---|---|\n")
+        gates = _run_test_phase(root, wt)
+        out = capsys.readouterr().out
+        assert gates.call_args.kwargs == {"blocking": True}
+        assert "the worktree's copy has no Risk Matrix rows" in out
         assert (f"High-risk flows detected in "
                 f"{root / 'docs' / 'test_plan.md'} — gates are BLOCKING") in out
 

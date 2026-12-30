@@ -683,12 +683,50 @@ def verify_implement_references(issue_id: str, **_) -> bool:
 
 _TEST_PLAN_REL = Path("docs") / "test_plan.md"
 
+# The Risk Matrix row shape `verify_implement_test_plan` has always counted:
+# | Flow | Likelihood | Impact | Risk | Coverage Level |
+_RISK_ROW_RE = re.compile(r"^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|",
+                          re.MULTILINE)
 
-def _read_text_or_none(path: Path) -> str | None:
+
+def _risk_matrix_data_rows(content: str) -> list[str]:
+    """Risk Matrix rows that are neither the header nor the separator."""
+    return [r for r in _RISK_ROW_RE.findall(content)
+            if "Flow" not in r and "---" not in r and r.strip("| \n-")]
+
+
+def _read_bytes_or_none(path: Path) -> bytes | None:
     try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        return path.read_bytes()
+    except OSError:
         return None
+
+
+def _git_bytes(root: Path, *args: str) -> subprocess.CompletedProcess:
+    """`git -C root …` with BYTES output.
+
+    `_run` decodes with the locale's encoding, and the plan on disk is read
+    as bytes; comparing a locale-decoded `git show` against it reports a
+    difference for any non-ASCII plan under a non-UTF-8 locale.
+    """
+    cmd = ["git", "-C", str(root), *args]
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=30)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return subprocess.CompletedProcess(cmd, 1, b"", str(exc).encode())
+
+
+def _ref_plan_state(root: Path, ref: str, on_disk: bytes) -> str | None:
+    """`None` when `<ref>:docs/test_plan.md` is byte-identical to `on_disk`;
+    otherwise `"absent"`, `"different"`, or `"unreadable: <reason>"`."""
+    spec = f"{ref}:{_TEST_PLAN_REL.as_posix()}"
+    if _git_bytes(root, "cat-file", "-e", spec).returncode != 0:
+        return "absent"
+    shown = _git_bytes(root, "show", spec)
+    if shown.returncode != 0:
+        reason = shown.stderr.decode("utf-8", errors="replace").strip()
+        return f"unreadable: {reason}"
+    return None if shown.stdout == on_disk else "different"
 
 
 def _issue_branches(root: Path, issue_id: str) -> list[tuple[str, str]]:
@@ -718,65 +756,124 @@ def _issue_branches(root: Path, issue_id: str) -> list[tuple[str, str]]:
     return sorted(merged.items())
 
 
-def _test_plan_copy_divergences(issue_id: str, root: Path,
-                                on_disk: str) -> list[str]:
-    """SPEC-158 §2: how the copy a worktree will read differs from `on_disk`.
+def _resolve_branch(root: Path, name: str) -> str | None:
+    """The ref `worktree.sh create` would source branch `name` from, if any."""
+    for ref in (f"refs/heads/{name}", f"refs/remotes/origin/{name}"):
+        if _git_bytes(root, "show-ref", "--verify", "--quiet",
+                      ref).returncode == 0:
+            return ref
+    return None
 
-    Empty when they are identical. A comparison that cannot be made is
-    returned as a divergence, never as agreement.
+
+def _issue_branch_field(root: Path, issue_id: str) -> str:
+    """The issue block's `Branch:` value, read quietly (`""` when unset).
+
+    Not `_find_issue_block`: that prints `FAIL:` lines, and this is a WARN-only
+    comparison inside a checkpoint that does not otherwise need `issues.md`.
+    """
+    try:
+        text = (root / "issues.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    match = re.search(rf"^### {re.escape(issue_id)}:[^\n]*(?:\n(?!### ).*)*",
+                      text, re.MULTILINE)
+    if not match:
+        return ""
+    return _extract_field(match.group(0), "Branch").strip("` ")
+
+
+def _new_branch_base(root: Path) -> str:
+    """The base `worktree.sh create` cuts a NEW branch from.
+
+    Mirrors `git symbolic-ref --short HEAD 2>/dev/null || echo main` there, so
+    a detached HEAD compares against `main`, as the new branch will be cut.
+    """
+    head = _run(["git", "-C", str(root), "symbolic-ref", "--short", "HEAD"])
+    name = head.stdout.strip() if head.returncode == 0 else ""
+    return name or "main"
+
+
+def _test_plan_copy_divergences(issue_id: str, root: Path,
+                                on_disk: bytes) -> tuple[list[str], list[str]]:
+    """SPEC-158 §2: `(divergences, notes)` for the copies a worktree may read.
+
+    `divergences` is empty when every candidate is byte-identical to
+    `on_disk`. A comparison that cannot be made is a divergence, never
+    agreement. `notes` qualify a comparison without being a divergence.
     """
     wt = _find_worktree_path(issue_id)
     if wt and Path(wt).resolve() != root.resolve():
-        theirs = _read_text_or_none(Path(wt) / _TEST_PLAN_REL)
+        theirs = _read_bytes_or_none(Path(wt) / _TEST_PLAN_REL)
         if theirs is None:
-            return [f"the issue worktree {wt} has no docs/test_plan.md"]
+            return [f"the issue worktree {wt} has no docs/test_plan.md"], []
         if theirs != on_disk:
             return [f"the issue worktree {wt} has a different "
-                    f"docs/test_plan.md"]
-        return []
+                    f"docs/test_plan.md"], []
+        return [], []
+
+    out: list[str] = []
+    notes: list[str] = []
+
+    def check_branch(name: str, ref: str) -> None:
+        if ref.startswith("refs/remotes/"):
+            notes.append(f"`{name}` exists only on origin: compared against "
+                         f"the cached `origin/{name}` ref, without fetching; "
+                         f"worktree.sh will create the worktree from the "
+                         f"live remote tip.")
+        state = _ref_plan_state(root, ref, on_disk)
+        if state == "absent":
+            out.append(f"branch `{name}` (existing, so a worktree for it is "
+                       f"created from it) has no docs/test_plan.md")
+        elif state == "different":
+            out.append(f"branch `{name}` (existing, so a worktree for it is "
+                       f"created from it) has a different docs/test_plan.md")
+        elif state:
+            out.append(f"could not read docs/test_plan.md from branch "
+                       f"`{name}` ({state})")
+
+    def check_base(conditional: bool) -> None:
+        base = _new_branch_base(root)
+        state = _ref_plan_state(root, base, on_disk)
+        lead = (f"if /implement creates a NEW branch for this issue, it is "
+                f"cut from `{base}`'s committed tip — and "
+                if conditional else "")
+        if state == "absent":
+            out.append(f"{lead}docs/test_plan.md is not committed on "
+                       f"`{base}`, so a new issue worktree (cut from "
+                       f"`{base}`'s committed tip) will not contain it")
+        elif state == "different":
+            out.append(f"{lead}docs/test_plan.md on disk differs from the "
+                       f"version committed on `{base}` (uncommitted changes, "
+                       f"or a checkout that is not `{base}`), so a new issue "
+                       f"worktree will get the committed version")
+        elif state:
+            out.append(f"{lead}could not compare docs/test_plan.md with "
+                       f"`{base}` ({state})")
+
+    field = _issue_branch_field(root, issue_id)
+    if field:
+        # The registry names the branch /implement will use: that one, or the
+        # base when it does not exist yet. Other matching branches are not
+        # what the worktree will be created from.
+        ref = _resolve_branch(root, field)
+        if ref:
+            check_branch(field, ref)
+        else:
+            check_base(conditional=False)
+        return out, notes
 
     try:
         branches = _issue_branches(root, issue_id)
     except RuntimeError as exc:
-        return [f"could not list issue branches to compare against ({exc})"]
-    if branches:
-        out = []
-        for name, ref in branches:
-            spec = f"{ref}:{_TEST_PLAN_REL.as_posix()}"
-            if _run(["git", "-C", str(root), "cat-file", "-e",
-                     spec]).returncode != 0:
-                out.append(f"branch `{name}` (an existing branch, which a "
-                           f"worktree is created from) has no "
-                           f"docs/test_plan.md")
-                continue
-            shown = _run(["git", "-C", str(root), "show", spec])
-            if shown.returncode != 0:
-                out.append(f"could not read docs/test_plan.md from branch "
-                           f"`{name}` ({shown.stderr.strip()})")
-            elif shown.stdout != on_disk:
-                out.append(f"branch `{name}` (an existing branch, which a "
-                           f"worktree is created from) has a different "
-                           f"docs/test_plan.md")
-        return out
-
-    rel = _TEST_PLAN_REL.as_posix()
-    head = _run(["git", "-C", str(root), "symbolic-ref", "--short", "HEAD"])
-    base = head.stdout.strip() if head.returncode == 0 else "HEAD"
-    tracked = _run(["git", "-C", str(root), "ls-files", "--error-unmatch",
-                    "--", rel])
-    if tracked.returncode != 0:
-        return [f"docs/test_plan.md is not committed on `{base}`, so a new "
-                f"issue worktree (cut from `{base}`'s committed tip) will "
-                f"not contain it"]
-    diff = _run(["git", "-C", str(root), "diff", "--quiet", "HEAD", "--", rel])
-    if diff.returncode == 1:
-        return [f"docs/test_plan.md has uncommitted changes, so a new issue "
-                f"worktree (cut from `{base}`'s committed tip) will get the "
-                f"committed version"]
-    if diff.returncode != 0:
-        return [f"could not compare docs/test_plan.md with `{base}` "
-                f"({diff.stderr.strip()})"]
-    return []
+        return [f"could not list issue branches to compare against "
+                f"({exc})"], []
+    # With no `Branch:` recorded, /implement may reuse any matching branch or
+    # cut a new one from the base — so every candidate is compared, the base
+    # included. A stale matching branch must not vouch for a new one.
+    for name, ref in branches:
+        check_branch(name, ref)
+    check_base(conditional=bool(branches))
+    return out, notes
 
 
 def _worktree_test_plan_root(wt: Path) -> tuple[Path, list[str]]:
@@ -784,9 +881,11 @@ def _worktree_test_plan_root(wt: Path) -> tuple[Path, list[str]]:
     against worktree `wt` reads its Risk Matrix from, and the lines to print.
 
     The worktree's copy, which is the one the gates read. One fail-closed
-    exception: when the worktree has NO copy and the main checkout has one,
-    the main checkout's — reading "no Risk Matrix" as "no High risks" would
-    make blocking gates non-blocking because a file is missing.
+    exception: when the worktree has NO copy, or a copy with no Risk Matrix
+    rows, and the main checkout has one, the main checkout's — reading "no
+    Risk Matrix" as "no High risks" would make blocking gates non-blocking
+    because rows are missing. A worktree copy WITH rows is authoritative,
+    including when it has no High row: that is the branch's own downgrade.
     """
     root = _repo_root()
     try:
@@ -795,29 +894,33 @@ def _worktree_test_plan_root(wt: Path) -> tuple[Path, list[str]]:
         same = False
     if same:
         return wt, []
-    ours = _read_text_or_none(wt / _TEST_PLAN_REL)
-    theirs = _read_text_or_none(root / _TEST_PLAN_REL)
-    if ours is None and theirs is not None:
+    ours = _read_bytes_or_none(wt / _TEST_PLAN_REL)
+    theirs = _read_bytes_or_none(root / _TEST_PLAN_REL)
+    if theirs is None or ours == theirs:
+        return wt, []
+    ours_rows = (_risk_matrix_data_rows(ours.decode("utf-8", errors="replace"))
+                 if ours is not None else [])
+    if not ours_rows:
+        why = ("the worktree has none" if ours is None
+               else "the worktree's copy has no Risk Matrix rows")
         return root, [
             f"WARN: docs/test_plan.md: the gate configuration is read from "
-            f"the issue worktree, and the worktree has none "
+            f"the issue worktree, and {why} "
             f"({wt / _TEST_PLAN_REL}); the other copy is "
             f"{root / _TEST_PLAN_REL}, which this branch does not carry.",
-            "  Gate Overrides therefore fall back to defaults. The Risk "
-            "Matrix is still read from the main checkout's copy, so gates do "
-            "not stop blocking over a missing file. Commit the plan and bring "
-            "it into this branch.",
+            "  The Risk Matrix is therefore read from the main checkout's "
+            "copy, so gates do not stop blocking over missing rows; Gate "
+            "Overrides still come from the worktree. Commit the plan and "
+            "bring it into this branch.",
         ]
-    if ours is not None and theirs is not None and ours != theirs:
-        return wt, [
-            f"WARN: docs/test_plan.md: read the issue worktree's copy "
-            f"({wt / _TEST_PLAN_REL}); the main checkout's copy "
-            f"({root / _TEST_PLAN_REL}) differs and is not read.",
-            "  The worktree's copy is the one this branch merges with. If the "
-            "main checkout's edits should apply, commit them and bring them "
-            "into this branch.",
-        ]
-    return wt, []
+    return wt, [
+        f"WARN: docs/test_plan.md: read the issue worktree's copy "
+        f"({wt / _TEST_PLAN_REL}); the main checkout's copy "
+        f"({root / _TEST_PLAN_REL}) differs and is not read.",
+        "  The worktree's copy is the one this branch merges with. If the "
+        "main checkout's edits should apply, commit them and bring them "
+        "into this branch.",
+    ]
 
 
 def verify_implement_test_plan(issue_id: str, **_) -> bool:
@@ -833,27 +936,18 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
         print("  Run /kickoff first to generate a test plan, or create one manually.")
         return False
 
-    content = test_plan.read_text(encoding="utf-8")
+    on_disk = test_plan.read_bytes()
+    content = on_disk.decode("utf-8")
 
     # Check Risk Matrix has at least one data row (not just the header)
-    # The template has: | Flow | Likelihood | Impact | Risk | Coverage Level |
     # A filled row would be: | Login | High | High | Critical | unit + e2e |
-    risk_rows = re.findall(
-        r"^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|",
-        content,
-        re.MULTILINE,
-    )
-    # Filter out header and separator rows
-    data_rows = [
-        r for r in risk_rows
-        if "Flow" not in r and "---" not in r and r.strip("| \n-")
-    ]
+    data_rows = _risk_matrix_data_rows(content)
     if not data_rows:
         print("FAIL: docs/test_plan.md exists but Risk Matrix is empty")
         print("  Fill in the Risk Matrix so developers know which flows need deep testing.")
         return False
 
-    divergences = _test_plan_copy_divergences(issue_id, root, content)
+    divergences, notes = _test_plan_copy_divergences(issue_id, root, on_disk)
     if divergences:
         # SPEC-158 §2. WARN, not FAIL: the documented flow (kickoff, then
         # /implement, nothing committed) reaches here every time, and refusing
@@ -868,9 +962,13 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
         print("  Remedy: commit docs/test_plan.md where the worktree is "
               "sourced from (the branch named above), then re-run this "
               "checkpoint.")
+        for line in notes:
+            print(f"  note: {line}")
         return True
 
     print(f"PASS: test_plan.md exists with {len(data_rows)} risk-assessed flow(s)")
+    for line in notes:
+        print(f"  note: {line}")
     return True
 
 
