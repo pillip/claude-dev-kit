@@ -2936,6 +2936,235 @@ def _run_verify_gates(project_path: str, blocking: bool = False) -> bool:
     return True
 
 
+#: stderr markers of an install refused because the lockfile and the manifest
+#: disagree. A bare `EUSAGE` is npm's code for ANY usage error, so it is not
+#: enough on its own: the out-of-sync sentence would then be asserted for a
+#: failure it does not describe. npm's pair is the 10.9.9 text measured in the
+#: ISSUE-157 field run; pnpm's was measured with 10.14.0. Yarn's are the
+#: documented messages and were NOT measured.
+_LOCK_OUT_OF_SYNC_MARKERS = {
+    "npm": ("in sync", "from lock file"),
+    "pnpm": ("ERR_PNPM_OUTDATED_LOCKFILE",),
+    "yarn": ("Your lockfile needs to be updated", "YN0028"),
+}
+
+
+def _corepack_env() -> dict[str, str]:
+    """The environment for every package-manager call the kit makes.
+
+    corepack writes `packageManager` into package.json (auto-pin) the first
+    time a shimmed yarn or pnpm runs in a project without one, and can block
+    on a download prompt. Both the probe and the install run with both off.
+    """
+    return {**os.environ, "COREPACK_ENABLE_AUTO_PIN": "0",
+            "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"}
+
+
+#: Why the last `_yarn_major` returned None, for the WARN that says so.
+_YARN_PROBE_FAILURE = ""
+
+
+def _yarn_major(wt: Path, cwd: str | None) -> int | None:
+    """The major of the `yarn` that the install will actually run, or None.
+
+    Always asked, never read from `packageManager`: that field says what
+    corepack WOULD run, but with corepack off a global yarn 1.x runs instead,
+    and handing it the 2+ flag `--immutable` leaves it free to rewrite
+    yarn.lock. With corepack on, the shim answers with the pinned version.
+    """
+    global _YARN_PROBE_FAILURE
+    _YARN_PROBE_FAILURE = ""
+    result = _run(["yarn", "--version"], cwd=cwd, timeout=_deps_check_timeout(),
+                  env=_corepack_env())
+    # A shim may print a notice before the version; take the first line that
+    # IS a version, not the first line.
+    m = re.search(r"^\s*(\d{1,3})\.\d{1,4}", result.stdout or "", re.MULTILINE)
+    if result.returncode == 0 and m:
+        return int(m.group(1))
+    if _synthesised_reason(result) == _SYNTHESISED_TIMEOUT:
+        _YARN_PROBE_FAILURE = (f"`yarn --version` timed out after "
+                               f"{_deps_check_timeout()}s (KIT_DEPS_CHECK_TIMEOUT)")
+    else:
+        _YARN_PROBE_FAILURE = (f"`yarn --version` did not report a version "
+                               f"(exit {result.returncode})")
+    return None
+
+
+def _js_install_cmd(wt: Path, cwd: str | None) -> list[str] | None:
+    """The install argv that refuses to write the project's lockfile.
+
+    None when no such form can be chosen (a yarn whose major is unknown): not
+    installing is recoverable, and a lockfile rewritten on the issue branch is
+    the defect this exists to prevent (ISSUE-157).
+    """
+    if (wt / "pnpm-lock.yaml").exists():
+        return ["pnpm", "install", "--frozen-lockfile"]
+    if (wt / "yarn.lock").exists():
+        major = _yarn_major(wt, cwd)
+        if major is None:
+            return None
+        if major >= 2:
+            return ["yarn", "install", "--immutable"]
+        return ["yarn", "install", "--frozen-lockfile"]
+    if (wt / "package-lock.json").exists() or (wt / "npm-shrinkwrap.json").exists():
+        return ["npm", "ci"]
+    return ["npm", "install", "--no-package-lock"]
+
+
+def _tree_snapshot(cwd: str | None,
+                   hash_only: set[str] | None = None) -> dict[str, str] | None:
+    """Every non-ignored path `git status` lists, mapped to its status AND content.
+
+    The status line alone cannot see a second write to a path that was already
+    modified (` M` before and after), so a file's blob hash is part of the
+    value. `--untracked-files=all` lists each file inside an untracked
+    directory, so a write into one is a key of its own rather than a collapsed
+    `dir/` entry whose value never changes. Paths are relative to the
+    repository root, so they are hashed from there, in ONE `git hash-object
+    --stdin-paths` call. With `hash_only`, only those paths are hashed: a
+    path that is new after the install is already a new key, so hashing it
+    adds nothing, and a project that does not ignore `node_modules/` would
+    otherwise hash every file `npm ci` wrote. None when git could not answer —
+    distinct from `{}`, a clean tree; `_SNAPSHOT_FAILURE` then says why.
+    """
+    global _SNAPSHOT_FAILURE
+    _SNAPSHOT_FAILURE = ""
+    top = _run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, timeout=30)
+    if top.returncode != 0:
+        _SNAPSHOT_FAILURE = _snapshot_failure(top)
+        return None
+    root = top.stdout.strip()
+    result = _run(["git", "status", "--porcelain=v1", "-z",
+                   "--untracked-files=all"], cwd=root,
+                  timeout=_deps_check_timeout())
+    if result.returncode != 0:
+        _SNAPSHOT_FAILURE = _snapshot_failure(result)
+        return None
+    entries = (result.stdout or "").split("\0")
+    status_of: dict[str, str] = {}
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        status, path = entry[:2], entry[3:]
+        if "R" in status or "C" in status:
+            i += 1  # porcelain -z: the rename source follows as its own field
+        status_of[path] = status
+    files = [p for p in status_of if (hash_only is None or p in hash_only)
+             and (Path(root) / p).is_file()]
+    digests: dict[str, str] = {}
+    if files:
+        h = _run(["git", "hash-object", "--stdin-paths"], cwd=root,
+                 timeout=_deps_check_timeout(), input="\n".join(files) + "\n")
+        lines = (h.stdout or "").split()
+        if h.returncode != 0 or len(lines) != len(files):
+            _SNAPSHOT_FAILURE = _snapshot_failure(h)
+            return None
+        digests = dict(zip(files, lines))
+    return {p: f"{st}:{digests.get(p, '')}" for p, st in status_of.items()}
+
+
+#: Why the last `_tree_snapshot` returned None, for the NOTE that says so.
+_SNAPSHOT_FAILURE = ""
+
+#: Seconds each check around the install may take by default: every git call
+#: of the tree snapshot (a project that does not ignore `node_modules/` lists
+#: every installed file) and the `yarn --version` probe (a corepack shim may
+#: download the pinned yarn first).
+_DEFAULT_DEPS_CHECK_TIMEOUT = 120
+
+
+def _deps_check_timeout() -> int:
+    """KIT_DEPS_CHECK_TIMEOUT (seconds, 1-99999), else the default."""
+    raw = os.environ.get("KIT_DEPS_CHECK_TIMEOUT", "").strip()
+    if re.fullmatch(r"[1-9][0-9]{0,4}", raw):
+        return int(raw)
+    return _DEFAULT_DEPS_CHECK_TIMEOUT
+
+
+def _snapshot_failure(result: subprocess.CompletedProcess) -> str:
+    if _synthesised_reason(result) == _SYNTHESISED_TIMEOUT:
+        return (f"git timed out after {_deps_check_timeout()}s "
+                f"(KIT_DEPS_CHECK_TIMEOUT)")
+    return "git status could not be read"
+
+
+#: How many changed paths the WARN names before summarising the rest — a
+#: project that does not ignore `node_modules/` would otherwise print
+#: thousands of them.
+_TOUCHED_SHOWN = 20
+
+
+def _report_tree_change(before: dict[str, str] | None, cwd: str | None) -> None:
+    """WARN naming every non-ignored path changed since `before`."""
+    # A failed first snapshot leaves nothing to compare with, so the second is
+    # not taken: it would only cost time and overwrite the reason.
+    after = None if before is None else _tree_snapshot(cwd, hash_only=set(before))
+    if before is None or after is None:
+        print(f"  NOTE: {_SNAPSHOT_FAILURE or 'git status could not be read'}, "
+              f"so whether the install changed tracked files was not checked")
+        return
+    touched = sorted(p for p in set(before) | set(after)
+                     if before.get(p) != after.get(p))
+    if touched:
+        shown = ", ".join(touched[:_TOUCHED_SHOWN])
+        more = len(touched) - _TOUCHED_SHOWN
+        if more > 0:
+            shown += f" and {more} more"
+        print(f"  WARN: the dependency install changed, created or removed "
+              f"{shown} — the install did this, not your change; nothing was "
+              f"restored")
+
+
+def _install_js_deps(wt: Path, cwd: str | None) -> bool:
+    """Install from the lockfile, never writing it; report what the install touched.
+
+    The first version ran `npm install --legacy-peer-deps`, which rewrote
+    `package-lock.json` on the issue branch and dropped every auto-installed
+    peer from it; the next `npm ci` refused that lockfile (ISSUE-157).
+    """
+    # Taken FIRST: choosing the command can itself run `yarn --version`, and
+    # anything that writes must fall between the two snapshots — on EVERY
+    # path out of here, including the one that installs nothing.
+    before = _tree_snapshot(cwd)
+    install_cmd = _js_install_cmd(wt, cwd)
+    if install_cmd is None:
+        print(f"  WARN: yarn.lock found but the yarn major could not be "
+              f"determined ({_YARN_PROBE_FAILURE}), so no install ran — "
+              f"`--frozen-lockfile` (1.x) and `--immutable` (2+) are not "
+              f"interchangeable, and a guess could rewrite yarn.lock")
+        _report_tree_change(before, cwd)
+        return False
+
+    print(f"  Installing JS dependencies in worktree ({' '.join(install_cmd)})...")
+    result = _run(install_cmd, cwd=cwd, timeout=120, env=_corepack_env())
+    _report_tree_change(before, cwd)
+
+    if result.returncode == 0:
+        return True
+    manager = install_cmd[0]
+    print(f"  WARN: {' '.join(install_cmd)} failed (exit {result.returncode})")
+    err = (result.stderr or "") + (result.stdout or "")
+    markers = _LOCK_OUT_OF_SYNC_MARKERS.get(manager, ())
+    if (manager != "npm" or "EUSAGE" in err) and any(m in err for m in markers):
+        print(f"  The lockfile and package.json are out of sync, so {manager} "
+              f"refused to install from the lockfile. Remedy: run the "
+              f"project's own `{manager} install` where package.json was "
+              f"changed, and commit the lockfile it writes.")
+        if manager == "npm":
+            print("  If the lockfile was written by `npm install "
+                  "--legacy-peer-deps`, it lacks the peers `npm ci` expects: "
+                  "set `legacy-peer-deps=true` in the project's .npmrc, or "
+                  "reinstall without the flag and commit the result.")
+    elif manager == "npm" and "ERESOLVE" in err:
+        print("  npm could not resolve the project's peer dependencies. The "
+              "kit no longer passes `--legacy-peer-deps`; a project that "
+              "relies on it sets `legacy-peer-deps=true` in its own .npmrc.")
+    return False
+
+
 def _ensure_deps_installed(wt: Path, cwd: str | None) -> bool:
     """Install dependencies in worktree if not already present.
 
@@ -2943,19 +3172,10 @@ def _ensure_deps_installed(wt: Path, cwd: str | None) -> bool:
     """
     ok = True
 
-    # JS/TS: install node_modules if package.json exists but node_modules doesn't.
-    # Honor the repo's package manager (lockfile) instead of forcing npm.
+    # JS/TS: install node_modules if package.json exists but node_modules
+    # doesn't — from the lockfile, never writing it (ISSUE-157).
     if (wt / "package.json").exists() and not (wt / "node_modules").is_dir():
-        if (wt / "pnpm-lock.yaml").exists():
-            install_cmd = ["pnpm", "install"]
-        elif (wt / "yarn.lock").exists():
-            install_cmd = ["yarn", "install"]
-        else:
-            install_cmd = ["npm", "install", "--legacy-peer-deps"]
-        print(f"  Installing JS dependencies in worktree ({install_cmd[0]})...")
-        result = _run(install_cmd, cwd=cwd, timeout=120)
-        if result.returncode != 0:
-            print(f"  WARN: {install_cmd[0]} install failed (exit {result.returncode})")
+        if not _install_js_deps(wt, cwd):
             ok = False
 
     # Python: install if pyproject.toml exists
