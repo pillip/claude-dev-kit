@@ -454,3 +454,30 @@ class TestRound5:
         """A risk table under ANY heading blocks: no section quirk un-blocks."""
         assert _high(tmp_path, "## Something else\n| Flow | Risk | C |\n"
                                "|---|---|---|\n| Pay | Critical | e2e |\n")
+
+
+# --------------------------------------------------- review round 6 repros
+
+class TestRound6:
+    def test_a_comment_between_rows_does_not_split_the_table(self, tmp_path):
+        plan = ("## Risk Matrix\n" + TEMPLATE_MATRIX + "<!-- TODO -->\n"
+                "| a | b | c | High | d |\n")
+        assert vc._risk_matrix_rows(plan) == ["| a | b | c | High | d |"]
+        two_col = ("## Risk Matrix\n| Flow | Risk |\n|---|---|\n<!-- x\ny -->\n"
+                   "| Pay | Critical |\n")
+        assert _high(tmp_path, two_col)
+
+    def test_a_fence_between_rows_still_ends_the_table(self):
+        plan = ("## Risk Matrix\n" + TEMPLATE_MATRIX + "| A | H | H | High | e |\n"
+                "```\nx\n```\n| B | L | L | Low | u |\n")
+        assert vc._risk_matrix_rows(plan) == ["| A | H | H | High | e |"]
+
+    @pytest.mark.parametrize("indent", ["\t", "  \t", " \t"])
+    def test_a_tab_indented_table_is_code(self, indent):
+        plan = (f"## Risk Matrix\nExample:\n\n{indent}| Flow | Risk |\n"
+                f"{indent}|---|---|\n{indent}| Pay | High |\n")
+        assert vc._risk_matrix_rows(plan) == []
+
+    def test_a_two_space_indent_is_still_a_table(self):
+        plan = "## Risk Matrix\n  | Flow | Risk |\n  |---|---|\n  | Pay | High |\n"
+        assert vc._risk_matrix_rows(plan) == ["| Pay | High |"]

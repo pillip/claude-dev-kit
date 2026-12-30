@@ -731,11 +731,16 @@ def _unfenced_lines(content: str):
     CommonMark fences close only on the SAME character, at least as long as
     they opened, and a backtick fence's info string has no backtick (so
     ```` ```x``` ```` is inline code, not a fence) — PR #198 review rounds 2-3.
+    `index` counts source lines EXCEPT comment lines: a comment does not
+    render, so it must not split the table around it (round 6), while a fence
+    line still leaves a gap and ends a table.
     """
     fence: str | None = None
     comment = False
+    hidden = 0
     for i, line in enumerate(content.splitlines()):
         if comment:
+            hidden += 1
             if "-->" in line:
                 comment = False
             continue
@@ -747,11 +752,26 @@ def _unfenced_lines(content: str):
             stripped = line.strip()
             if stripped.startswith("<!--"):
                 comment = "-->" not in stripped[4:]
+                hidden += 1
                 continue
-            yield i, line
+            yield i - hidden, line
         elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
                 and not line.strip()[len(m.group(1)):].strip():
             fence = None
+
+
+def _indent(line: str) -> int:
+    """Leading indentation in columns, a tab advancing to the next multiple
+    of 4 as in CommonMark (review round 6: `\t| … |` is a code block)."""
+    width = 0
+    for ch in line:
+        if ch == " ":
+            width += 1
+        elif ch == "\t":
+            width += 4 - width % 4
+        else:
+            break
+    return width
 
 
 def _risk_matrix_tables(content: str) -> list[tuple[str, list[str]]] | None:
@@ -815,7 +835,7 @@ def _is_paragraph_line(line: str) -> bool:
     """Whether `line` can be setext heading text: non-blank, indented < 4, and
     not a list item, ATX heading, blockquote, table row or HTML line — under
     those a `---` is a thematic break (review round 5)."""
-    return bool(line.strip()) and len(line) - len(line.lstrip(" ")) < 4 \
+    return bool(line.strip()) and _indent(line) < 4 \
         and not _NOT_PARAGRAPH_RE.match(line)
 
 
@@ -853,7 +873,7 @@ def _risk_tables_in_section(lines, start: int, level: int
             if (1 if setext.group(1)[0] == "=" else 2) <= level:
                 break
         stripped = line.strip()
-        indent = len(line) - len(line.lstrip(" "))
+        indent = _indent(line)
         last_text = (idx, stripped) if _is_paragraph_line(line) else None
         if stripped.startswith("|") and indent < 4:  # round 4: 4+ is code
             if prev is not None and idx == prev + 1 and tables:
