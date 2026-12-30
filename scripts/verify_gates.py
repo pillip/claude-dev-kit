@@ -1150,44 +1150,19 @@ def _holds_python_test_module(top: Path) -> bool:
 
 
 def python_test_signal(pp: Path) -> bool:
-    """ISSUE-170: whether `pp` is a Python project for test running — the ONE
-    decision the unit gate and the ship smoke share.
+    """ISSUE-170: whether to run pytest — the decision the unit gate and the
+    ship smoke share: `pyproject.toml`, a root `test_*.py`, or a `tests/`
+    that `tests_dir_signals_python` reads as Python.
 
-    `pyproject.toml`, `setup.py`, a root `test_*.py`, or a `tests/` that
-    `tests_dir_signals_python` reads as Python. Before ISSUE-170 the gate
-    did not count `setup.py` and the smoke did not count a root
-    `test_*.py`, so the two picked different runners for one tree.
+    `setup.py` is deliberately absent, as it always was from the gate: a
+    `setup.py` beside a JS suite (`npm test`) is not a Python test suite,
+    and counting it made pytest collect nothing and fail a good tree
+    (PR #209 review: every attempt to count it here regressed a layout
+    0.13.2's gate ran under `npm test`). The smoke adds `setup.py` only
+    when there is no `package.json`, where 0.13.2 ran pytest for it.
     """
-    return ((pp / "pyproject.toml").exists() or (pp / "setup.py").exists()
-            or any(pp.glob("test_*.py")) or tests_dir_signals_python(pp))
-
-
-def python_signal_is_packaging_only(pp: Path) -> bool:
-    """ISSUE-170 review: whether `setup.py` is the ONLY Python signal — no
-    `pyproject.toml`, no root `test_*.py`, no Python `tests/`, and no pytest
-    configuration (`pytest.ini`, `.pytest.ini`, `tox.ini`, `conftest.py`,
-    a `setup.cfg` with `[tool:pytest]`). Only then is a pytest that yields
-    no verdict "no Python suite" rather than a broken one: a bad
-    `testpaths` in a pytest config must still fail loudly (round 2)."""
-    if not (pp / "setup.py").exists() or (pp / "pyproject.toml").exists():
-        return False
-    if any(pp.glob("test_*.py")) or tests_dir_signals_python(pp):
-        return False
-    if any((pp / n).exists()
-           for n in ("pytest.ini", ".pytest.ini", "tox.ini", "conftest.py")):
-        return False
-    return "[tool:pytest]" not in _read_file_safe(pp / "setup.cfg")
-
-
-def pytest_gave_no_verdict(returncode: int, output: str) -> bool:
-    """pytest collected nothing (exit 5) or could not run at all (127, or no
-    pytest module) — no statement about a Python suite."""
-    return (returncode in (PYTEST_NO_TESTS, 127)
-            or "no module named pytest" in output.lower())
-
-
-#: pytest's documented exit status for "no tests collected".
-PYTEST_NO_TESTS = 5
+    return ((pp / "pyproject.toml").exists() or any(pp.glob("test_*.py"))
+            or tests_dir_signals_python(pp))
 
 
 def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
@@ -1196,25 +1171,11 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
     pp = project_path
 
     # Decide: pytest or npm test (ISSUE-170: `python_test_signal`, shared
-    # with the ship smoke). One runner, as before;
-    # `npm test` runs for any `package.json`, as in 0.13.2.
-    # When `setup.py` is the only Python signal and pytest collects NOTHING,
-    # there is no Python suite: `npm test` decides when there is a
-    # `package.json` (what 0.13.2 ran there), otherwise the gate skips as it
-    # did before `setup.py` counted.
-    result = None
-    provenance = ""
-    note = ""
-    # Review round 2: when `setup.py` is the only signal, a pytest that
-    # cannot run (interpreter refusal, no pytest) is also "no Python suite"
-    # — 0.13.2's gate never ran pytest there.
-    packaging_only = python_signal_is_packaging_only(pp)
+    # with the ship smoke).
+    pkg_json = pp / "package.json"
     if python_test_signal(pp):
         interp = resolve_interpreter(pp)
-        if interp.refusal and packaging_only:
-            note = ("pytest could not be run (setup.py is the only Python "
-                    "signal); npm test decides\n")
-        elif interp.refusal:
+        if interp.refusal:
             return GateResult(
                 gate="unit",
                 status="fail",
@@ -1223,20 +1184,13 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
                 duration_s=time.monotonic() - start,
                 interpreter=interp.provenance,
             )
-        else:
-            result = _run(
-                [*interp.argv, "-m", "pytest", "-q", "--tb=short"],
-                timeout=_test_timeout(),
-                cwd=str(pp),
-            )
-            provenance = interp.provenance
-            if packaging_only and pytest_gave_no_verdict(
-                    result.returncode, result.stdout + result.stderr):
-                # No package.json: falls through to the skip below.
-                result = None
-                note = ("pytest gave no verdict (setup.py is the only "
-                        "Python signal); npm test decides\n")
-    if result is None and (pp / "package.json").exists():
+        result = _run(
+            [*interp.argv, "-m", "pytest", "-q", "--tb=short"],
+            timeout=_test_timeout(),
+            cwd=str(pp),
+        )
+        provenance = interp.provenance
+    elif pkg_json.exists():
         # Before spawning, not after timing out: a watch command consumes the
         # full `_test_timeout()` and then reports a timeout that does not name
         # the cause.
@@ -1250,7 +1204,8 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
                 duration_s=time.monotonic() - start,
             )
         result = _run(["npm", "test"], timeout=_test_timeout(), cwd=str(pp))
-    if result is None:
+        provenance = ""
+    else:
         return GateResult(
             gate="unit",
             status="skip",
@@ -1259,7 +1214,7 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
             duration_s=time.monotonic() - start,
         )
 
-    output = note + _tail(result.stdout + "\n" + result.stderr)
+    output = _tail(result.stdout + "\n" + result.stderr)
     status = "pass" if result.returncode == 0 else "fail"
     return GateResult(
         gate="unit",

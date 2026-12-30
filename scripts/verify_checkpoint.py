@@ -5118,6 +5118,13 @@ def verify_ship_merge(issue_id: str, **_) -> bool:
     return True
 
 
+def _read_text_or_empty(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def verify_ship_smoke(issue_id: str, **_) -> bool:
     """Post-merge smoke test: run tests on the default branch to verify no regression."""
     # Verify we're on the default branch
@@ -5135,30 +5142,29 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
 
     # Run tests on the default branch
     root = _repo_root()
-    # ISSUE-170: the unit gate's own decisions, not copies, so the smoke and
-    # the gate pick runners from one rule.
+    # ISSUE-170: the unit gate's own decision (`python_test_signal`), not a
+    # copy, plus `setup.py`, which this site has always counted (the gate
+    # does not). When `setup.py` is the ONLY Python signal and a JS suite is
+    # present, a pytest that collects nothing (exit 5) means there is no
+    # Python suite — the JS suite still runs below and decides; any other
+    # pytest outcome is the verdict it was in 0.13.2.
+    has_js = (root / "package.json").exists()
     try:
-        from verify_gates import (pytest_gave_no_verdict,
-                                  python_signal_is_packaging_only,
-                                  python_test_signal)
+        from verify_gates import python_test_signal
     except ImportError:  # as the sibling sites: fall back, never crash
         print("WARN: verify_gates.py not importable — runners chosen with "
               "0.13.1's rule")
 
         def python_test_signal(p: Path) -> bool:
-            return ((p / "pyproject.toml").exists()
-                    or (p / "setup.py").exists() or (p / "tests").is_dir())
-
-        def python_signal_is_packaging_only(p: Path) -> bool:
-            return False
-
-        def pytest_gave_no_verdict(rc: int, out: str) -> bool:
-            return False
-    has_python = python_test_signal(root)
-    # `npm test` runs for any package.json, as in 0.13.2 and as the unit
-    # gate does.
-    has_js = (root / "package.json").exists()
-    handed_off = False
+            return (p / "pyproject.toml").exists() or (p / "tests").is_dir()
+    python_signal = python_test_signal(root)
+    has_python = python_signal or (root / "setup.py").exists()
+    # A pytest config makes an empty run a BROKEN suite (a typo'd
+    # `testpaths`), so it is not "no Python suite" (PR #209 review).
+    pytest_config = any((root / n).exists() for n in (
+        "pytest.ini", ".pytest.ini", "tox.ini", "conftest.py")) or (
+        "[tool:pytest]" in _read_text_or_empty(root / "setup.cfg"))
+    setup_py_only_beside_js = has_js and not python_signal and not pytest_config
 
     ok = True
     timeout = _test_timeout()
@@ -5178,28 +5184,16 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
         # `docs/sprint_state.md` records an orchestrator having to override.
         smoke_argv, smoke_interp, smoke_refusal = _pytest_prefix(
             root, gate="ship/smoke")
-        # ISSUE-170: `setup.py` is the only Python signal and a JS suite is
-        # present — a pytest that cannot run or collects nothing means there
-        # is no Python suite, not a regression; npm decides, and must RUN
-        # something (no `--passWithNoTests` on that path).
-        may_hand_off = has_js and python_signal_is_packaging_only(root)
-        if smoke_refusal and may_hand_off:
-            print("  note: pytest could not be run (setup.py is the only "
-                  "Python signal); the JS suite below decides the smoke")
-            handed_off = True
-        elif smoke_refusal:
+        if smoke_refusal:
             print(f"FAIL: {smoke_refusal}")
             _print_interpreter(smoke_interp)
             print("  The merge has already landed; this refusal holds up no "
                   "work. Fix the environment and re-run the smoke phase.")
             return False
-    if has_python and not handed_off:
         result = _run([*smoke_argv, "-m", "pytest", "-q", "--tb=short"], cwd=str(root), timeout=timeout)
-        if may_hand_off and pytest_gave_no_verdict(
-                result.returncode, result.stdout + result.stderr):
-            print("  note: pytest gave no verdict (setup.py is the only "
+        if result.returncode == 5 and setup_py_only_beside_js:
+            print("  note: pytest collected no tests (setup.py is the only "
                   "Python signal); the JS suite below decides the smoke")
-            handed_off = True
         elif result.returncode != 0:
             print(f"FAIL: post-merge smoke test failed on {default}")
             _print_interpreter(smoke_interp)
@@ -5214,9 +5208,7 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
             print(f"FAIL: {watch_refusal}")
             ok = False
         else:
-            npm = ["npm", "test"] if handed_off else \
-                ["npm", "test", "--", "--passWithNoTests"]
-            result = _run(npm, cwd=str(root), timeout=timeout)
+            result = _run(["npm", "test", "--", "--passWithNoTests"], cwd=str(root), timeout=timeout)
             if result.returncode != 0:
                 print(f"FAIL: npm test failed on {default}")
                 if result.stdout:

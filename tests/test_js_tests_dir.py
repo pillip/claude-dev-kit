@@ -88,7 +88,7 @@ LAYOUTS = [
     ("js+root-test_x.py", {"package.json": JS, "test_x.py": ""}, True, True),
     ("pyproject+js+empty-tests",
      {"pyproject.toml": "", "package.json": JS, "tests": None}, True, True),
-    ("setup.py+js", {"setup.py": "", "package.json": JS}, True, True),
+    ("setup.py+js", {"setup.py": "", "package.json": JS}, False, True),
     ("setup.py+js+tests/test_a.py",
      {"setup.py": "", "package.json": JS, "tests/test_a.py": ""}, True, True),
     ("package.json-without-test-script+tests",
@@ -189,13 +189,13 @@ def test_a_non_UTF8_package_json_does_not_crash_the_smoke(tmp_path):
     assert _ran_pytest(_unit_cmds(root)) is True
 
 
-def test_the_two_sites_agree_on_every_layout(tmp_path):
-    """ISSUE-170: one `python_test_signal` decides for both sites, so the
-    table's two columns are equal on every row, and equal to it."""
+def test_the_two_sites_decide_from_one_signal(tmp_path):
+    """ISSUE-170: the gate runs pytest exactly on `python_test_signal`; the
+    smoke on that signal or a `setup.py` (which it has always counted)."""
     for i, (_id, files, unit_py, smoke_py) in enumerate(LAYOUTS):
-        assert unit_py is smoke_py, _id
         root = _layout(tmp_path / str(i), files)
-        assert vg.python_test_signal(root) is smoke_py, _id
+        assert vg.python_test_signal(root) is unit_py, _id
+        assert smoke_py is (unit_py or "setup.py" in files), _id
 
 
 def test_the_unit_gate_end_to_end_runs_npm_on_a_JS_only_tests_dir(tmp_path):
