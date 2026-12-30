@@ -11233,16 +11233,16 @@ install.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-150.md
 - PRD-Ref: none (kit self-development; split out of ISSUE-147 after two failed repairs)
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-150-api-gate-subject
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/214
 - Depends-On: none
 
 #### Goal
@@ -11329,11 +11329,11 @@ pin that no longer existed.)
 - Out: anything in `run_gate_load`.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes with at least two options and a measurable trade-off per option.
-- [ ] Given a project with an OpenAPI spec and a FAILING `pytest -m api` suite, when the gate runs, then it reports `fail` with `blocking=True` and `main()` exits 1 — for every collectable and uncollectable variant in the table above.
-- [ ] Given a JS project with an OpenAPI spec and no Python at all, when the gate runs on a machine whose `python3` lacks pytest, then it does NOT report a blocking failure.
-- [ ] Given a project with no spec and no api tests, when the gate runs, then it skips, and the message does not claim more than was established.
-- [ ] Given the test matrix, when it runs, then each row's collector output comes from a real `pytest --collect-only` invocation rather than a literal.
+- [x] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes with at least two options and a measurable trade-off per option.
+- [x] Given a project with an OpenAPI spec and a FAILING `pytest -m api` suite, when the gate runs, then it reports `fail` with `blocking=True` and `main()` exits 1 — for every collectable and uncollectable variant in the table above.
+- [x] Given a JS project with an OpenAPI spec and no Python at all, when the gate runs on a machine whose `python3` lacks pytest, then it does NOT report a blocking failure.
+- [x] Given a project with no spec and no api tests, when the gate runs, then it skips, and the message does not claim more than was established.
+- [x] Given the test matrix, when it runs, then each row's collector output comes from a real `pytest --collect-only` invocation rather than a literal.
 
 #### Implementation Notes
 
@@ -11342,12 +11342,14 @@ option: both previous attempts chose a rule and then wrote fixtures that agreed
 with it.
 
 #### Tests
-- [ ] A real-pytest exit-code oracle covering: no api tests, api tests present, api-module import error, syntax error, unregistered marker, unrelated import error, conftest error, broken ini.
+- [x] A real-pytest exit-code oracle covering: no api tests, api tests present, api-module import error, syntax error, unregistered marker, unrelated import error, conftest error, broken ini.
 
 #### Rollback
 
 `git revert`. The predicate returns to `main`'s form, which is where
 ISSUE-147 left it.
+
+Delivered (PR #214, SPEC-150 Option A): `run_gate_api` classifies the collect by exit code — 0 present, 5 absent, 2/3/4 (or 1 with pytest's own error report) broken, 127 / `No module named pytest` unavailable, else unknown — reading pytest's text only to move a state toward "not established", never to `present`. A broken suite is a blocking FAIL in a project with a positive Python sign, and a warn (or schemathesis's verdict) otherwise; a spec nothing tested is a warn naming `uv tool install schemathesis`; the installer is gone. Eleven review rounds; the oracle (17 real-pytest project rows plus a no-pytest interpreter) landed in the same commit as the first implementation rather than before it. Remaining 0.13.3-equivalent shapes: ISSUE-175.
 
 ---
 
@@ -13230,3 +13232,62 @@ regression.
 #### Rollback
 
 `git revert`. The route returns to ISSUE-137's form.
+
+---
+
+### ISSUE-175: The api gate's remaining 0.13.3-equivalent blind spots after ISSUE-150
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; PR #214 review rounds 3-11, SPEC-150 Open Questions)
+- References: none
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-150
+
+#### Goal
+
+ISSUE-150 classifies `pytest --collect-only -q -m api` by its exit code. The
+shapes below were found in PR #214's reviews. Each one gives the same verdict
+as 0.13.3, so none of them blocked the merge. Each is a way a broken or
+untested api suite can still pass, or a verdict that depends on something it
+should not.
+
+#### Context
+
+- **pytest cannot run, spec, schemathesis passes:** PASS. For a Python
+  project that leaves an api suite that was never collected. Lifting this to
+  `warn` would also warn every JS project with a spec (SPEC-150 Open
+  Questions).
+- **Server config + schemathesis on PATH:** a collected `pytest -m api`
+  suite is not run (one server lifecycle, as on 0.13.3).
+- **Through `uv run` / `poetry run`:** a pytest exit 2 with no error summary
+  (`pytest.exit()` in a conftest) is a `warn`, while a direct interpreter
+  gives a FAIL.
+- **A hook forcing exit 0 plus `addopts = -q` (verbosity -2):** stdout ends
+  with `Interrupted: N error during collection`, or is empty when no tests
+  match, so the state reads `present` and the forced-0 api run PASSes.
+  Measured in round 11. A summary-less exit 0 cannot simply be `unknown`,
+  because a healthy run at verbosity -2 also prints no summary.
+  - Candidate: run the collect with `-o addopts=` or an explicit `-q` count,
+    so the summary line is always printed.
+- **A bare `.venv/` with api tests outside the root and `tests/`:** this is
+  not a Python sign (PR #157's rule), so a broken suite there is a `warn`.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a project whose hook forces exit 0, with `-q` in addopts and an api module that fails to import, when the api gate runs, then it does not PASS, measured with real pytest.
+- [ ] Given a server config, schemathesis on PATH and a failing `pytest -m api` suite, when the gate runs, then the failure is not hidden.
+- [ ] Given each remaining row above, when it is decided, then the decision is recorded in SPEC-150 together with its oracle row.
+
+#### Rollback
+
+`git revert`.
