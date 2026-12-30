@@ -834,7 +834,9 @@ stated rather than implied:
     the same, except that the skip says api tests were not looked for. A
     JS project with a spec is never blocked because the machine's `python3`
     lacks pytest.
-  - A collect timeout is a **warn**. A declared but unusable project
+  - A collect timeout is a **warn**, even if schemathesis passes. An exit 2
+    from `uv run`/`poetry run` with no pytest error summary is also a warn,
+    because the wrapper failed, not the tests. A declared but unusable project
     interpreter is still a blocking FAIL when there is a spec (ISSUE-118).
 
   Each exit code comes from a real-pytest oracle in

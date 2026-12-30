@@ -1793,6 +1793,16 @@ def _classify_api_collect(interp: Interpreter,
         return "present", ""
     if rc == 5:
         return "absent", ""
+    wrapper = bool(interp.argv) and Path(interp.argv[0]).name in ("uv", "poetry")
+    if (rc == 2 and wrapper
+            and not re.search(r"\b\d+ errors?\b", collect.stdout)):
+        # `uv run` exits 2 on its own failures too (measured: a bad flag, a
+        # broken pyproject.toml), with nothing on stdout; pytest's exit 2
+        # always ends stdout with its `N error(s)` summary. Unconfirmed, it is
+        # not blamed on the project's tests (PR #214 review).
+        return "unknown", (
+            f"{interp.argv[0]} exited 2 without pytest reporting a collection "
+            f"error")
     if rc in (2, 3, 4):
         return "broken", f"pytest could not collect this project's tests (exit {rc})"
     if rc == 127 or (rc == 1 and "No module named pytest" in collect.stderr):
@@ -1904,6 +1914,12 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
 
     output = _tail("\n".join(f"{r.stdout}\n{r.stderr}" for r in runs))
     status = "pass" if all(r.returncode == 0 for r in runs) else "fail"
+    if status == "pass" and state == "unknown":
+        # schemathesis passing says nothing about a pytest suite whose
+        # collection could not be established (PR #214 review).
+        status = "warn"
+        output = _tail(f"{why}; whether api tests exist is not established, "
+                       f"so schemathesis alone passed.\n{output}")
     return result(status, output, "; ".join(provenances))
 
 

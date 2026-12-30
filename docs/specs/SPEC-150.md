@@ -70,7 +70,12 @@ reopened here.
     were not looked for.
 
   A timeout (124) or any other exit is `warn`: not established, not blocking.
-  The installer is deleted.
+  A passing schemathesis does not lift an `unknown` state to `pass`. Exit 2
+  from a wrapper argv (`uv run … python`, `poetry run python`) counts as
+  `broken` only when stdout carries pytest's `N error(s)` summary, because
+  `uv run` also exits 2 on its own failures (measured: a bad flag, a broken
+  `pyproject.toml`, with stdout empty). Otherwise it is `unknown` (PR #214
+  review). The installer is deleted.
 - **Pros**: every row of the oracle has one stated verdict. The two
   Criticals are closed by construction: a broken suite cannot skip, and a
   machine without pytest cannot produce a blocking FAIL. No text probe

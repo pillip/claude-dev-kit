@@ -262,3 +262,50 @@ def test_schemathesis_on_path_is_not_consulted_without_a_spec(
         result = _gate(pp, schemathesis=tool)
     assert result.status == "skip", result.output
     assert "schemathesis ran" not in result.output
+
+
+def test_a_collect_timeout_with_a_passing_schemathesis_is_still_a_warn(
+        tmp_path, fake_schemathesis):
+    """PR #214 review: with the state unknown, schemathesis alone must not
+    turn the gate PASS — a failing api suite may be behind the timeout."""
+    pp = _project(tmp_path, ORACLE["api tests failing"][0], spec=True)
+    tool = fake_schemathesis(0)
+
+    def run(cmd, **kw):
+        if "--collect-only" in cmd:
+            return subprocess.CompletedProcess(cmd, 124, "", "timed out after 30s")
+        return _with_tool(tool)(cmd, **kw)
+
+    with patch.object(vg, "_run", side_effect=run):
+        result = _gate(pp, schemathesis=tool)
+    assert result.status == "warn", result.output
+    assert "schemathesis alone passed" in result.output
+
+
+@pytest.mark.parametrize("wrapper", ["uv", "poetry"])
+def test_a_wrapper_exit_2_without_pytest_output_is_not_blamed_on_the_tests(
+        tmp_path, wrapper):
+    """PR #214 review: `uv run` exits 2 on its own failures (measured: a bad
+    flag, a broken pyproject.toml) with an empty stdout. A wrapper is faked
+    here, since its failure is what is under test; pytest's exit 2 below is
+    real."""
+    fake = tmp_path / "bin" / wrapper
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\necho 'error: broken' >&2\nexit 2\n")
+    fake.chmod(0o755)
+    pp = _project(tmp_path, ORACLE["no api tests"][0], spec=False)
+    result = _gate(pp, argv=[str(fake), "run", "python"])
+    assert result.status == "warn", result.output
+    assert "without pytest reporting a collection error" in result.output
+
+
+def test_a_wrapper_running_a_real_collection_error_still_fails(tmp_path):
+    """The arm direction: through a wrapper, pytest's own exit 2 still names
+    its `N error` summary and stays a blocking FAIL."""
+    fake = tmp_path / "bin" / "uv"
+    fake.parent.mkdir()
+    fake.write_text(f'#!/bin/sh\nshift 2\nexec "{sys.executable}" "$@"\n')
+    fake.chmod(0o755)
+    pp = _project(tmp_path, ORACLE["api module import error"][0], spec=False)
+    result = _gate(pp, argv=[str(fake), "run", "python"])
+    assert result.status == "fail", result.output
