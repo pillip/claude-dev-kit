@@ -12849,13 +12849,16 @@ SDK 58 with `"test": "jest --ci"`, no Python file and a High-risk plan.
 - In:
   - A JS test runner means `package.json` declares `scripts.test`
     (`_detect_test_runners`'s JS signal).
-  - When a JS test runner is present, a `tests/` directory and a root
-    `test_*.py` stop being Python signals at both sites. In every other
-    case each site keeps its 0.13.1 rule.
-  - So the unit gate still treats `pyproject.toml` alone as Python. It
-    does NOT start treating `setup.py` as Python: doing so would move a
-    `setup.py` + JS project from `npm test` to pytest.
-  - The smoke still counts `pyproject.toml` and `setup.py`.
+  - When a JS test runner is present, a `tests/` directory is a Python
+    signal at both sites only if it holds a `*.py` file (any depth). In
+    every other case each site keeps its 0.13.1 rule: a root `test_*.py`,
+    `pyproject.toml` and (smoke) `setup.py` count as before.
+  - Implementation review (2026-12-31): the first draft, "with a JS test
+    runner, `tests/` and a root `test_*.py` stop counting", would have
+    dropped pytest for a mixed project whose Python tests live under
+    `tests/` with only `setup.py` or `requirements.txt`. Keying on the
+    directory's CONTENT changes only the JS-only layouts this issue
+    measured.
 - Out:
   - Running both suites in a mixed project.
   - The wording of tests-written's advice.
@@ -12863,8 +12866,6 @@ SDK 58 with `"test": "jest --ci"`, no Python file and a High-risk plan.
   - Adopting `_detect_test_runners` verbatim. Its last resort reads only
     root `*.py`, so a project with `tests/test_*.py`, no packaging and no
     `package.json` would lose pytest.
-- Boundary: a JS project's root `test_*.py` no longer runs pytest in the
-  unit gate. This is the detector's own judgement.
 
 #### Acceptance Criteria (DoD)
 
@@ -12872,7 +12873,7 @@ SDK 58 with `"test": "jest --ci"`, no Python file and a High-risk plan.
 - [ ] Given the same project with `tests/integration/x.test.ts`, when `implement --phase test` runs on a High-risk plan, then the unit gate reports npm's verdict.
 - [ ] Given the same project on its default branch, when `ship --phase smoke` runs, then pytest is not invoked and no revert is suggested when `npm test` passes.
 - [ ] Given a project with `pyproject.toml`, with or without `package.json`, when either site runs, then its commands are the ones 0.13.1 runs.
-- [ ] Given `setup.py` and `package.json` with `scripts.test`, when the unit gate runs, then it runs `npm test` as in 0.13.1.
+- [ ] Given `setup.py` and `package.json` with `scripts.test`, with or without `tests/test_*.py`, when the unit gate runs, then its command is the one 0.13.1 runs.
 - [ ] Given `package.json` without `scripts.test` and a `tests/` directory, when either site runs, then its commands are the ones 0.13.1 runs.
 - [ ] Given no `package.json` and `tests/test_*.py`, when the unit gate or the smoke runs, then pytest still runs.
 - [ ] Given the change, when `tests/test_verify_gates.py` and the ship smoke tests run, then they are green.
