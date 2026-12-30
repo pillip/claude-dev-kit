@@ -5,6 +5,34 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.13.3 — 2026-12-31
+
+### Fixed
+
+- **`setup.py` beside Jest no longer makes the post-merge smoke recommend a
+  revert** (ISSUE-170, ISSUE-172). The unit gate and the smoke now choose
+  pytest from one helper, `verify_gates.python_test_signal`. The smoke also
+  counts `setup.py`, as it always has.
+  - When `setup.py` is the only Python signal, a `package.json` is present
+    and there is no pytest config, a pytest that collects no tests is a
+    note. The JS suite runs and decides.
+  - With a pytest config (`pytest.ini`, `.pytest.ini`, `pytest.toml`,
+    `.pytest.toml`, `conftest.py`, a `tox.ini` `[pytest]` or a `setup.cfg`
+    `[tool:pytest]`), an empty collection still fails. A mistyped
+    `testpaths` is not hidden.
+  - `setup.py` no longer makes a JS-only `tests/` read as Python beside a
+    declared JS test script. It cannot name test modules, so the unit gate
+    no longer runs a pytest that collects nothing there.
+  - `pytest.toml` and `.pytest.toml` now count as pytest config. A Jest
+    project naming its Python modules through them keeps its suite.
+- **`/implement`'s test phase runs the Python tests the gate and the smoke
+  run** (ISSUE-171). A JS project's `tests/test_*.py` or root `test_*.py`
+  was ignored there.
+  - It now runs plain pytest. Beside a JS suite with no pytest config, an
+    empty collection is a note.
+  - The JS signal, the coverage floor and every other verdict are 0.13.2's.
+  - A plain-pytest FAIL also prints stderr.
+
 ## 0.13.2 — 2026-12-31
 
 ### Fixed
