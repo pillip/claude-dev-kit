@@ -32,22 +32,23 @@ def _rc(pytest_rc: int, npm_rc: int):
     return rc
 
 
-def _unit(root: Path, pytest_rc=0, npm_rc=0):
+def _unit(root: Path, pytest_rc=0, npm_rc=0, refusal="", pytest_err=""):
     cmds = []
     rc = _rc(pytest_rc, npm_rc)
 
     def run(cmd, **_):
         cmds.append(list(cmd))
-        return MagicMock(returncode=rc(cmd), stdout="", stderr="")
+        err = pytest_err if "pytest" in cmd else ""
+        return MagicMock(returncode=rc(cmd), stdout="", stderr=err)
 
-    interp = MagicMock(refusal="", argv=["python3"], provenance="")
+    interp = MagicMock(refusal=refusal, argv=["python3"], provenance="")
     with patch.object(vg, "_run", side_effect=run), \
          patch.object(vg, "resolve_interpreter", return_value=interp):
         res = vg.run_gate_unit(root)
     return res, cmds
 
 
-def _smoke(root: Path, pytest_rc=0, npm_rc=0):
+def _smoke(root: Path, pytest_rc=0, npm_rc=0, refusal="", pytest_err=""):
     cmds = []
     rc = _rc(pytest_rc, npm_rc)
 
@@ -55,12 +56,14 @@ def _smoke(root: Path, pytest_rc=0, npm_rc=0):
         cmds.append(list(cmd))
         if cmd == ["git", "branch", "--show-current"]:
             return MagicMock(returncode=0, stdout="main\n", stderr="")
-        return MagicMock(returncode=rc(cmd), stdout="", stderr="")
+        err = pytest_err if "pytest" in cmd else ""
+        return MagicMock(returncode=rc(cmd), stdout="", stderr=err)
 
     with patch.object(vc, "_run", side_effect=run), \
          patch.object(vc, "_repo_root", return_value=root), \
          patch.object(vc, "_default_branch", return_value="main"), \
-         patch.object(vc, "_pytest_prefix", return_value=(["python3"], "", "")), \
+         patch.object(vc, "_pytest_prefix",
+                      return_value=(["python3"], "", refusal)), \
          patch.object(vc, "_run_verify_gates", return_value=True):
         ok = vc.verify_ship_smoke("ISSUE-001")
     return ok, cmds[1:]
@@ -81,7 +84,7 @@ def test_setup_py_beside_Jest_with_no_Python_test_gives_npms_verdict(
     out = capsys.readouterr().out
     assert ok is (npm_rc == 0)
     assert "Consider reverting" not in out
-    assert "pytest collected no tests" in out
+    assert "pytest gave no verdict" in out
 
 
 def test_setup_py_and_a_scriptless_package_json_hand_off_to_npm(tmp_path):
@@ -132,7 +135,7 @@ def test_the_handoff_is_visible_and_runs_npm_without_passWithNoTests(
         tmp_path):
     root = _layout(tmp_path, {"setup.py": "", "package.json": JS})
     res, _ = _unit(root, pytest_rc=5)
-    assert res.output.startswith("pytest collected no tests")
+    assert res.output.startswith("pytest gave no verdict")
     _, cmds = _smoke(root, pytest_rc=5)
     assert ["npm", "test"] in cmds
     assert not any("--passWithNoTests" in c for c in cmds)
@@ -160,3 +163,69 @@ def test_a_root_test_module_beside_Jest_runs_pytest_at_both_sites(tmp_path):
     _, unit_cmds = _unit(root)
     _, smoke_cmds = _smoke(root)
     assert _ran_pytest(unit_cmds) and _ran_pytest(smoke_cmds)
+
+
+# ------------------------------------------------ review round 2
+
+@pytest.mark.parametrize("how", ["refusal", "no-pytest-module", "rc127"])
+def test_setup_py_beside_Jest_when_pytest_cannot_run_gives_npms_verdict(
+        tmp_path, how, capsys):
+    """0.13.2's gate never ran pytest for `setup.py` + package.json; an
+    environment without pytest must not now fail a passing Jest suite."""
+    root = _layout(tmp_path, {"setup.py": "", "package.json": JS})
+    kw = {"refusal": "REFUSED: no interpreter"} if how == "refusal" else \
+        {"pytest_rc": 1, "pytest_err": "No module named pytest"} \
+        if how == "no-pytest-module" else {"pytest_rc": 127}
+    res, cmds = _unit(root, **kw)
+    assert res.status == "pass" and _ran_npm(cmds), res.output
+    if how == "refusal":
+        ok, cmds = _smoke(root, refusal="REFUSED: no interpreter")
+    else:
+        ok, cmds = _smoke(root, pytest_rc=kw["pytest_rc"],
+                          pytest_err=kw.get("pytest_err", ""))
+    out = capsys.readouterr().out
+    assert ok and ["npm", "test"] in cmds, out
+    assert "Consider reverting" not in out
+
+
+@pytest.mark.parametrize("how", ["refusal", "rc127"])
+def test_setup_py_alone_when_pytest_cannot_run_skips_the_gate(tmp_path, how):
+    root = _layout(tmp_path, {"setup.py": ""})
+    kw = {"refusal": "REFUSED"} if how == "refusal" else {"pytest_rc": 127}
+    res, _ = _unit(root, **kw)
+    assert res.status == "skip"
+
+
+@pytest.mark.parametrize("files", [
+    {"pytest.ini": "[pytest]\ntestpaths = tset\n"},
+    {".pytest.ini": ""}, {"tox.ini": ""}, {"conftest.py": ""},
+    {"setup.cfg": "[tool:pytest]\ntestpaths = tset\n"},
+], ids=["pytest.ini", ".pytest.ini", "tox.ini", "conftest.py",
+        "setup.cfg[tool:pytest]"])
+def test_a_pytest_config_makes_an_empty_pytest_a_failure(tmp_path, files,
+                                                          capsys):
+    """Review round 2: a typo'd `testpaths` collects 0 tests — that is a
+    broken Python suite, not a missing one."""
+    root = _layout(tmp_path, {"setup.py": "", "package.json": JS, **files})
+    res, cmds = _unit(root, pytest_rc=5)
+    assert res.status == "fail" and not _ran_npm(cmds)
+    ok, _ = _smoke(root, pytest_rc=5)
+    assert not ok and "Consider reverting" in capsys.readouterr().out
+
+
+def test_a_plain_setup_cfg_is_packaging_not_pytest_config(tmp_path):
+    root = _layout(tmp_path, {"setup.py": "", "package.json": JS,
+                              "setup.cfg": "[metadata]\nname = x\n"})
+    res, cmds = _unit(root, pytest_rc=5)
+    assert res.status == "pass" and _ran_npm(cmds)
+
+
+def test_a_root_test_module_beside_Jest_fails_both_sites_alike(tmp_path,
+                                                                capsys):
+    """Review round 2: the smoke now runs pytest here. 0.13.2's smoke
+    already ran the blocking unit gate, which ran pytest on this tree, so
+    the smoke's verdict is unchanged; both sites now say so directly."""
+    root = _layout(tmp_path, {"package.json": JS, "test_x.py": ""})
+    res, _ = _unit(root, pytest_rc=5)
+    ok, _ = _smoke(root, pytest_rc=5)
+    assert res.status == "fail" and not ok

@@ -708,9 +708,12 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 Which command the `unit` gate runs: pytest when there is a `pyproject.toml`,
 a `setup.py`, a root `test_*.py` or a Python-signalling `tests/` directory,
 otherwise `npm test` when there is a `package.json`. When `setup.py` is the
-only Python signal and pytest collects no tests (exit 5), there is no Python
-suite: `npm test` runs instead if there is a `package.json` and its verdict
-is the gate's, otherwise the gate skips (ISSUE-170). Any other empty pytest
+only Python signal (no pytest config such as `pytest.ini`, `tox.ini`,
+`conftest.py` or a `setup.cfg` `[tool:pytest]`), a pytest that gives no
+verdict means there is no Python suite. That covers a pytest that collects
+no tests (exit 5), is not installed, or is refused an interpreter. In that
+case `npm test` runs instead if there is a `package.json` and its verdict is
+the gate's, otherwise the gate skips (ISSUE-170). Any other empty pytest
 still fails. A `tests/` directory signals
 Python unless `package.json` declares a real `scripts.test` (not `npm
 init`'s "no test specified" placeholder) and the root has no `setup.py`,
@@ -724,8 +727,8 @@ a JS project's `tests/integration/x.test.ts`, or a `conftest.py` or
 fixture script there, runs under `npm test`, not under a pytest that
 collects nothing. `/ship`'s post-merge smoke picks pytest with the same
 `python_test_signal` and runs `npm test` for any `package.json`, like the
-gate. The same `setup.py`-only exit 5 beside a `package.json` is a note,
-not a regression, and npm then runs without `--passWithNoTests`. Tests: `tests/test_js_tests_dir.py`,
+gate. The same `setup.py`-only no-verdict pytest beside a `package.json` is
+a note, not a regression, and npm then runs without `--passWithNoTests`. Tests: `tests/test_js_tests_dir.py`,
 `tests/test_shared_runner_signals.py`.
 
 **Gates and installing.** The rule is that a gate observes a project and does

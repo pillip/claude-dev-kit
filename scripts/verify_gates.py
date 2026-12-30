@@ -1164,12 +1164,26 @@ def python_test_signal(pp: Path) -> bool:
 
 def python_signal_is_packaging_only(pp: Path) -> bool:
     """ISSUE-170 review: whether `setup.py` is the ONLY Python signal — no
-    `pyproject.toml`, no root `test_*.py`, no Python `tests/`. Only then is
-    a pytest that collects nothing "no Python suite" rather than a broken
-    one (a bad `testpaths` must still fail loudly)."""
-    return ((pp / "setup.py").exists() and not (pp / "pyproject.toml").exists()
-            and not any(pp.glob("test_*.py"))
-            and not tests_dir_signals_python(pp))
+    `pyproject.toml`, no root `test_*.py`, no Python `tests/`, and no pytest
+    configuration (`pytest.ini`, `.pytest.ini`, `tox.ini`, `conftest.py`,
+    a `setup.cfg` with `[tool:pytest]`). Only then is a pytest that yields
+    no verdict "no Python suite" rather than a broken one: a bad
+    `testpaths` in a pytest config must still fail loudly (round 2)."""
+    if not (pp / "setup.py").exists() or (pp / "pyproject.toml").exists():
+        return False
+    if any(pp.glob("test_*.py")) or tests_dir_signals_python(pp):
+        return False
+    if any((pp / n).exists()
+           for n in ("pytest.ini", ".pytest.ini", "tox.ini", "conftest.py")):
+        return False
+    return "[tool:pytest]" not in _read_file_safe(pp / "setup.cfg")
+
+
+def pytest_gave_no_verdict(returncode: int, output: str) -> bool:
+    """pytest collected nothing (exit 5) or could not run at all (127, or no
+    pytest module) — no statement about a Python suite."""
+    return (returncode in (PYTEST_NO_TESTS, 127)
+            or "no module named pytest" in output.lower())
 
 
 #: pytest's documented exit status for "no tests collected".
@@ -1191,9 +1205,16 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
     result = None
     provenance = ""
     note = ""
+    # Review round 2: when `setup.py` is the only signal, a pytest that
+    # cannot run (interpreter refusal, no pytest) is also "no Python suite"
+    # — 0.13.2's gate never ran pytest there.
+    packaging_only = python_signal_is_packaging_only(pp)
     if python_test_signal(pp):
         interp = resolve_interpreter(pp)
-        if interp.refusal:
+        if interp.refusal and packaging_only:
+            note = ("pytest could not be run (setup.py is the only Python "
+                    "signal); npm test decides\n")
+        elif interp.refusal:
             return GateResult(
                 gate="unit",
                 status="fail",
@@ -1202,18 +1223,19 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
                 duration_s=time.monotonic() - start,
                 interpreter=interp.provenance,
             )
-        result = _run(
-            [*interp.argv, "-m", "pytest", "-q", "--tb=short"],
-            timeout=_test_timeout(),
-            cwd=str(pp),
-        )
-        provenance = interp.provenance
-        if result.returncode == PYTEST_NO_TESTS \
-                and python_signal_is_packaging_only(pp):
-            # No package.json: falls through to the skip below.
-            result = None
-            note = ("pytest collected no tests (setup.py is the only Python "
-                    "signal); npm test decides\n")
+        else:
+            result = _run(
+                [*interp.argv, "-m", "pytest", "-q", "--tb=short"],
+                timeout=_test_timeout(),
+                cwd=str(pp),
+            )
+            provenance = interp.provenance
+            if packaging_only and pytest_gave_no_verdict(
+                    result.returncode, result.stdout + result.stderr):
+                # No package.json: falls through to the skip below.
+                result = None
+                note = ("pytest gave no verdict (setup.py is the only "
+                        "Python signal); npm test decides\n")
     if result is None and (pp / "package.json").exists():
         # Before spawning, not after timing out: a watch command consumes the
         # full `_test_timeout()` and then reports a timeout that does not name

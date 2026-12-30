@@ -5138,7 +5138,9 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
     # ISSUE-170: the unit gate's own decisions, not copies, so the smoke and
     # the gate pick runners from one rule.
     try:
-        from verify_gates import python_signal_is_packaging_only, python_test_signal
+        from verify_gates import (pytest_gave_no_verdict,
+                                  python_signal_is_packaging_only,
+                                  python_test_signal)
     except ImportError:  # as the sibling sites: fall back, never crash
         print("WARN: verify_gates.py not importable — runners chosen with "
               "0.13.1's rule")
@@ -5148,6 +5150,9 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
                     or (p / "setup.py").exists() or (p / "tests").is_dir())
 
         def python_signal_is_packaging_only(p: Path) -> bool:
+            return False
+
+        def pytest_gave_no_verdict(rc: int, out: str) -> bool:
             return False
     has_python = python_test_signal(root)
     # `npm test` runs for any package.json, as in 0.13.2 and as the unit
@@ -5173,20 +5178,26 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
         # `docs/sprint_state.md` records an orchestrator having to override.
         smoke_argv, smoke_interp, smoke_refusal = _pytest_prefix(
             root, gate="ship/smoke")
-        if smoke_refusal:
+        # ISSUE-170: `setup.py` is the only Python signal and a JS suite is
+        # present — a pytest that cannot run or collects nothing means there
+        # is no Python suite, not a regression; npm decides, and must RUN
+        # something (no `--passWithNoTests` on that path).
+        may_hand_off = has_js and python_signal_is_packaging_only(root)
+        if smoke_refusal and may_hand_off:
+            print("  note: pytest could not be run (setup.py is the only "
+                  "Python signal); the JS suite below decides the smoke")
+            handed_off = True
+        elif smoke_refusal:
             print(f"FAIL: {smoke_refusal}")
             _print_interpreter(smoke_interp)
             print("  The merge has already landed; this refusal holds up no "
                   "work. Fix the environment and re-run the smoke phase.")
             return False
+    if has_python and not handed_off:
         result = _run([*smoke_argv, "-m", "pytest", "-q", "--tb=short"], cwd=str(root), timeout=timeout)
-        if result.returncode == 5 and has_js \
-                and python_signal_is_packaging_only(root):
-            # ISSUE-170: `setup.py` is the only Python signal and pytest
-            # collected nothing beside a declared JS suite — there is no
-            # Python suite, not a regression; npm decides, and must RUN
-            # something (no `--passWithNoTests` on this path).
-            print("  note: pytest collected no tests (setup.py is the only "
+        if may_hand_off and pytest_gave_no_verdict(
+                result.returncode, result.stdout + result.stderr):
+            print("  note: pytest gave no verdict (setup.py is the only "
                   "Python signal); the JS suite below decides the smoke")
             handed_off = True
         elif result.returncode != 0:
