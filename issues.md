@@ -12904,11 +12904,11 @@ SDK 58 with `"test": "jest --ci"`, no Python file and a High-risk plan.
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-170-shared-runner-signals
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/209
 - Depends-On: ISSUE-169
 
 #### Goal
@@ -12973,9 +12973,9 @@ sites, also unchanged since 0.13.1:
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given `setup.py`, `package.json` with `scripts.test` and no Python test module, when the smoke runs, then it suggests no revert when `npm test` passes, and its verdict is npm's.
-- [ ] Given a root `test_*.py` and `package.json` with `scripts.test`, when both sites run, then they choose the same runners.
-- [ ] Given the change, when `tests/test_js_tests_dir.py` runs, then the gate's column equals `python_test_signal` on every layout and the smoke's equals it or `setup.py`.
+- [x] Given `setup.py`, `package.json` with `scripts.test` and no Python test module, when the smoke runs, then it suggests no revert when `npm test` passes, and its verdict is npm's.
+- [x] Given a root `test_*.py` and `package.json` with `scripts.test`, when both sites run, then they choose the same runners.
+- [x] Given the change, when `tests/test_js_tests_dir.py` runs, then the gate's column equals `python_test_signal` on every layout and the smoke's equals it or `setup.py`.
 
 #### Rollback
 
