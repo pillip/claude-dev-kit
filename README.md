@@ -71,7 +71,7 @@ Team-lead picks up all ready issues, implements them in parallel, reviews each P
 ```
 /diagnose "TypeError in auth.py line 42" → /review ISSUE-NNN → /ship ISSUE-NNN
 ```
-Trace the root cause, apply a minimal fix with regression test, review, and ship. `ISSUE-NNN` is the issue `/diagnose` registers in `issues.md`; `/review` and `/ship` both take it.
+Trace the root cause, apply a minimal fix with regression test, review, and ship. When `issues.md` exists, `/diagnose` registers the work there as `ISSUE-NNN`, the id `/review` and `/ship` both take; without `issues.md` it registers nothing.
 
 ### 5. Improve test coverage
 ```

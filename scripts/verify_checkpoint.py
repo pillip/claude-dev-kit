@@ -303,13 +303,37 @@ def _worktree_lookup(issue_id: str) -> tuple[str | None, str | None]:
         rf"{re.escape(slug)}{_SLUG_BOUNDARY}", re.IGNORECASE
     )
 
+    # ISSUE-162 item 2: git lists worktrees by NAME, not creation order, so a
+    # Spec-Required issue's `issue-ISSUE-NNN-spec` worktree came first
+    # whenever the implementation slug sorted after "spec" (measured:
+    # `-tighten-x` lost to `-spec` in both creation orders).
+    # - The implementation worktree wins, for every phase; a -spec one is used
+    #   when it is the only one. The one layout this gets wrong is reviewing
+    #   the SPEC PR while the implementation worktree already exists, which
+    #   /spec's own instruction (spec review "before `/implement` runs")
+    #   places outside the documented flow. The issue's `Branch:` field cannot
+    #   decide it: /implement fills that field only when empty, so a spec-phase
+    #   value outlives the spec phase (PR #199 review rounds 1-3).
+    # - A worktree git marks `prunable` (its directory is gone) is no
+    #   candidate.
+    matches: list[str] = []
+    current = None
     for line in result.stdout.splitlines():
         if line.startswith("worktree "):
             path = line.split(" ", 1)[1]
-            if wt_pattern.search(path):
-                return path, None
-
-    return None, None
+            current = path if wt_pattern.search(path) else None
+            if current is not None:
+                matches.append(current)
+        elif current is not None and line.startswith("prunable"):
+            matches.remove(current)
+            current = None
+    if not matches:
+        return None, None
+    spec_name = re.compile(rf"{re.escape(slug)}-spec$", re.IGNORECASE)
+    for wt_path in matches:
+        if not spec_name.search(wt_path.rstrip("/").rsplit("/", 1)[-1]):
+            return wt_path, None
+    return matches[0], None
 
 
 def _find_worktree_path(issue_id: str) -> str | None:
@@ -1172,6 +1196,8 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
               f"/implement's tests-written and test phases will read:")
         for line in divergences:
             print(f"  - {line}")
+        print("  The `test` phase's gate decision reads BOTH copies: a High or "
+              "Critical flow in either one makes the gates blocking.")
         print("  Remedy: commit docs/test_plan.md where the worktree is "
               "sourced from (the branch named above), then re-run this "
               "checkpoint.")

@@ -71,7 +71,9 @@ Steps:
 
 6) Post-merge smoke test on the default branch (MANDATORY). The default branch
    is the one `origin/HEAD` names (`git symbolic-ref --short refs/remotes/origin/HEAD`,
-   without the `origin/` prefix); it is not always `main`. Check it out and pull:
+   without the `origin/` prefix); it is not always `main`. When `origin/HEAD`
+   is not set, it is `main` if that local branch exists, else `master` if that
+   one does, else `main`. Check it out and pull:
    ```bash
    git checkout <default-branch> && git pull
    ```
