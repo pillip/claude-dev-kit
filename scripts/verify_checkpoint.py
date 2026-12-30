@@ -709,34 +709,6 @@ def _risk_matrix_data_rows(content: str) -> list[str]:
             if "Flow" not in r and "---" not in r and r.strip("| \n-")]
 
 
-_HEADING_RE = re.compile(r"^#{1,6}\s")
-_RISK_HEADING_RE = re.compile(r"^##\s+Risk Matrix\b", re.IGNORECASE)
-_SEPARATOR_RE = re.compile(r"^\|(?:\s*:?-+:?\s*\|)+$")
-
-
-def _risk_matrix_section_rows(content: str) -> list[str]:
-    """Data rows of the table under `## Risk Matrix`, and nowhere else.
-
-    The section ends at the next heading of any level. Header and separator
-    are recognised by POSITION and SHAPE (the first table row; a row of
-    dashes and colons), not by substring, so `| Checkout Flow | … |` counts.
-    """
-    rows: list[str] = []
-    inside = False
-    for line in content.splitlines():
-        if _HEADING_RE.match(line):
-            if inside:
-                break
-            inside = bool(_RISK_HEADING_RE.match(line))
-            continue
-        if inside and line.lstrip().startswith("|"):
-            rows.append(line.strip())
-    body = rows[1:]
-    if body and _SEPARATOR_RE.match(body[0]):
-        body = body[1:]
-    return [r for r in body if r.strip("| ")]
-
-
 def _read_bytes_or_none(path: Path) -> bytes | None:
     try:
         return path.read_bytes()
@@ -932,51 +904,39 @@ def _test_plan_copy_divergences(issue_id: str, root: Path,
     return out, notes
 
 
-def _worktree_test_plan_root(wt: Path) -> tuple[Path, list[str]]:
-    """SPEC-158 §1: the directory whose `docs/test_plan.md` a phase run
-    against worktree `wt` reads its Risk Matrix from, and the lines to print.
+def _plan_risk_decision(wt: Path) -> tuple[bool, list[Path], list[str]]:
+    """SPEC-158 §1: whether gates block for worktree `wt`, the plan file(s)
+    whose Risk Matrix said so, and the lines to print.
 
-    The worktree's copy, which is the one the gates read. One fail-closed
-    exception: when the worktree has NO copy, or a copy with no Risk Matrix
-    rows, and the main checkout has one, the main checkout's — reading "no
-    Risk Matrix" as "no High risks" would make blocking gates non-blocking
-    because rows are missing. A worktree copy WITH rows is authoritative,
-    including when it has no High row: that is the branch's own downgrade.
+    One copy (or two identical ones): that copy decides, and `[]`/`[]` keep
+    0.12.0's output. When the worktree's copy and the main checkout's differ,
+    or the worktree has none, gates block if EITHER lists a High/Critical
+    flow. The gates read the worktree's copy, but a branch must not be able
+    to lower the risk the main checkout records by editing its own plan:
+    that would let the implementing agent switch its own blocking gates to
+    non-blocking (review round 3). A downgrade lands on the base branch first.
     """
     root = _repo_root()
     try:
         same = wt.resolve() == root.resolve()
     except OSError:
         same = False
-    if same:
-        return wt, []
     ours = _read_bytes_or_none(wt / _TEST_PLAN_REL)
-    theirs = _read_bytes_or_none(root / _TEST_PLAN_REL)
-    if theirs is None or ours == theirs:
-        return wt, []
-    ours_rows = (_risk_matrix_section_rows(
-                     ours.decode("utf-8", errors="replace"))
-                 if ours is not None else [])
-    if not ours_rows:
-        why = ("the worktree has none" if ours is None
-               else "the worktree's copy has no Risk Matrix rows")
-        return root, [
-            f"WARN: docs/test_plan.md: the gate configuration is read from "
-            f"the issue worktree, and {why} "
-            f"({wt / _TEST_PLAN_REL}); the other copy is "
-            f"{root / _TEST_PLAN_REL}, which this branch does not carry.",
-            "  The Risk Matrix is therefore read from the main checkout's "
-            "copy, so gates do not stop blocking over missing rows; Gate "
-            "Overrides still come from the worktree. Commit the plan and "
-            "bring it into this branch.",
-        ]
-    return wt, [
-        f"WARN: docs/test_plan.md: read the issue worktree's copy "
-        f"({wt / _TEST_PLAN_REL}); the main checkout's copy "
-        f"({root / _TEST_PLAN_REL}) differs and is not read.",
-        "  The worktree's copy is the one this branch merges with. If the "
-        "main checkout's edits should apply, commit them and bring them "
-        "into this branch.",
+    theirs = None if same else _read_bytes_or_none(root / _TEST_PLAN_REL)
+    if same or theirs is None or ours == theirs:
+        return _test_plan_has_high_risk(wt), [], []
+    high_in = [d / _TEST_PLAN_REL for d in (wt, root)
+               if _test_plan_has_high_risk(d)]
+    ours_where = ("the worktree has none" if ours is None
+                  else "the worktree's copy differs")
+    return bool(high_in), high_in, [
+        f"WARN: docs/test_plan.md: the gate configuration is read from the "
+        f"issue worktree ({wt / _TEST_PLAN_REL}), and {ours_where} from the "
+        f"main checkout's copy ({root / _TEST_PLAN_REL}).",
+        "  Gates block if EITHER copy's Risk Matrix lists a High or Critical "
+        "flow, so a branch cannot lower the risk the main checkout records; "
+        "Gate Overrides come from the worktree only. To change either, commit "
+        "the plan on the base branch and bring it into this branch.",
     ]
 
 
@@ -2427,7 +2387,7 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
         print(f"FAIL: no worktree found for {issue_id}")
         return False
 
-    plan_root, plan_note = _worktree_test_plan_root(Path(wt_path))
+    plan_high, _, plan_note = _plan_risk_decision(Path(wt_path))
     for line in plan_note:
         print(line)
 
@@ -2633,7 +2593,7 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
             return False
 
     # Issues touching high-risk flows should have integration tests
-    if _test_plan_has_high_risk(plan_root) and not integration_files:
+    if plan_high and not integration_files:
         print(f"WARN: High-risk flows in test_plan.md but no integration tests found")
         print("  Consider adding tests in tests/integration/ with @pytest.mark.integration")
         # Warning only — not all issues touch high-risk flows
@@ -3331,14 +3291,13 @@ def verify_implement_test(issue_id: str, **_) -> bool:
 
     # Run verify_gates — blocking if test_plan.md has High/Critical risk flows
     if ok:
-        plan_root, plan_note = _worktree_test_plan_root(wt)
+        has_high_risk, high_in, plan_note = _plan_risk_decision(wt)
         for line in plan_note:
             print(line)
-        has_high_risk = _test_plan_has_high_risk(plan_root)
         if has_high_risk:
             # Named only when the copies differ: with one copy the 0.12.0
             # wording is unambiguous and stays byte-identical.
-            where = (str(plan_root / _TEST_PLAN_REL) if plan_note
+            where = (" and ".join(str(p) for p in high_in) if plan_note
                      else "test_plan.md")
             print(f"  High-risk flows detected in {where} — gates are BLOCKING")
             ok = ok and _run_verify_gates(str(wt), blocking=True)

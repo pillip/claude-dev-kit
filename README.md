@@ -955,9 +955,11 @@ recorded `Branch:` (or, before that branch exists, the base a new branch is cut
 from), and with no `Branch:` recorded, against every matching `issue/<ID>…`
 branch and the base. An origin-only branch is compared against the cached
 `origin/…` ref, and the output says so. Later phases print which copy they read
-when the two differ. When the worktree has no copy, or a copy with no Risk
-Matrix rows, the Risk Matrix (which decides whether gates block) is still read
-from the main checkout's. Tests: `tests/test_test_plan_one_copy.py`.
+when the two differ. When they differ, or the worktree has none, gates block
+if EITHER copy's Risk Matrix lists a High or Critical flow: a branch cannot
+lower the risk the main checkout records by editing its own plan — commit a
+downgrade on the base branch first. Gate Overrides come from the worktree's
+copy only. Tests: `tests/test_test_plan_one_copy.py`.
 
 `qa-designer` generates a `## Verify Gates Configuration` section in
 `docs/test_plan.md`. Users can edit it to override defaults without

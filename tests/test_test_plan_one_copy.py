@@ -342,6 +342,13 @@ class TestTestsWrittenSaysWhichCopy:
         assert str(wt / "docs" / "test_plan.md") in notes[0]
         assert str(root / "docs" / "test_plan.md") in notes[0]
 
+    def test_main_checkouts_High_still_asks_for_integration_tests(self, tmp_path):
+        """The branch's LOW copy does not silence the advisory either."""
+        root = _repo(tmp_path, HIGH)
+        _worktree(root, LOW)
+        r = _checkpoint(root, "tests-written")
+        assert "High-risk flows in test_plan.md but no integration tests" in r.stdout, r.stdout
+
     def test_identical_copies_print_no_note(self, tmp_path):
         root = _repo(tmp_path, HIGH)
         _worktree(root, HIGH)
@@ -379,15 +386,28 @@ class TestTestPhaseReadsTheGatesCopy:
         assert (f"High-risk flows detected in {wt / 'docs' / 'test_plan.md'}"
                 f" — gates are BLOCKING") in out
 
-    def test_worktree_LOW_main_HIGH_does_not_block(self, tmp_path, capsys):
-        root = _repo(tmp_path, LOW)
+    def test_a_branch_cannot_lower_the_main_checkouts_risk(self, tmp_path, capsys):
+        """Review round 3: the worktree's copy says LOW, the main checkout's
+        HIGH. Taking the worktree's alone let a branch switch its own blocking
+        gates to non-blocking by editing its plan."""
+        root = _repo(tmp_path, HIGH)
         wt = _worktree(root, LOW)
-        _set_plan(root, HIGH)  # uncommitted edit in the main checkout
+        gates = _run_test_phase(root, wt)
+        out = capsys.readouterr().out
+        assert gates.call_args.kwargs == {"blocking": True}
+        assert (f"High-risk flows detected in {root / 'docs' / 'test_plan.md'}"
+                f" — gates are BLOCKING") in out
+        assert "a branch cannot lower the risk" in out
+
+    def test_differing_copies_with_no_High_in_either_do_not_block(
+            self, tmp_path, capsys):
+        root = _repo(tmp_path, LOW)
+        wt = _worktree(root, LOW.replace("| Login |", "| Checkout Flow |"))
         gates = _run_test_phase(root, wt)
         out = capsys.readouterr().out
         assert gates.call_args.kwargs == {"blocking": False}
         assert "gates are BLOCKING" not in out
-        assert "differs and is not read" in out
+        assert "the worktree's copy differs" in out
 
     def test_worktree_without_a_plan_fails_closed_to_the_main_risk_matrix(
             self, tmp_path, capsys):
@@ -402,9 +422,8 @@ class TestTestPhaseReadsTheGatesCopy:
 
     def test_worktree_copy_without_risk_rows_fails_closed_to_main(
             self, tmp_path, capsys):
-        """Review round 1, finding 1: a copy with no Risk Matrix rows is read
-        like no copy. (A copy WITH rows and no High is the branch's own
-        downgrade: `test_worktree_LOW_main_HIGH_does_not_block`.)"""
+        """Review round 1, finding 1: a copy with no Risk Matrix rows cannot
+        turn the main checkout's High into non-blocking gates."""
         root = _repo(tmp_path, HIGH)
         wt = _worktree(root, "# Test Plan\n\n## Risk Matrix\n\n"
                              "| Flow | Likelihood | Impact | Risk | "
@@ -412,7 +431,6 @@ class TestTestPhaseReadsTheGatesCopy:
         gates = _run_test_phase(root, wt)
         out = capsys.readouterr().out
         assert gates.call_args.kwargs == {"blocking": True}
-        assert "the worktree's copy has no Risk Matrix rows" in out
         assert (f"High-risk flows detected in "
                 f"{root / 'docs' / 'test_plan.md'} — gates are BLOCKING") in out
 
@@ -434,18 +452,14 @@ class TestTestPhaseReadsTheGatesCopy:
         gates = _run_test_phase(root, wt)
         out = capsys.readouterr().out
         assert gates.call_args.kwargs == {"blocking": True}
-        assert "the worktree's copy has no Risk Matrix rows" in out
 
-    def test_a_data_row_naming_a_Flow_is_a_row(self, tmp_path, capsys):
-        """Finding 2: header and separator by position and shape, not by the
-        substrings `Flow` / `---` — a `| Checkout Flow | … |` row with no High
-        is the branch's own downgrade, and stays authoritative."""
+    def test_both_copies_with_High_name_both_files(self, tmp_path, capsys):
         root = _repo(tmp_path, HIGH)
-        wt = _worktree(root, LOW.replace("| Login |", "| Checkout Flow |"))
-        gates = _run_test_phase(root, wt)
+        wt = _worktree(root, HIGH.replace("| Login |", "| Signup |"))
+        _run_test_phase(root, wt)
         out = capsys.readouterr().out
-        assert gates.call_args.kwargs == {"blocking": False}
-        assert "differs and is not read" in out
+        assert (f"High-risk flows detected in {wt / 'docs' / 'test_plan.md'} and "
+                f"{root / 'docs' / 'test_plan.md'} — gates are BLOCKING") in out
 
     def test_identical_copies_keep_the_0_12_0_line(self, tmp_path, capsys):
         root = _repo(tmp_path, HIGH)
