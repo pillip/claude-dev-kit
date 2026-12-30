@@ -722,13 +722,12 @@ collects nothing.
 
 `/ship`'s post-merge smoke and `/implement`'s `test` phase pick pytest with
 the same helper, `python_test_signal`, and also count `setup.py`, as they
-always have. `/implement` runs JS tests for a real `scripts.test` only, not `npm init`'s
-"no test specified" placeholder, and keeps its last resort of any root
-`*.py` when no runner is found (ISSUE-171). It enforces the coverage floor
+always have. `/implement` keeps its JS signal, any `scripts.test`, and its last resort
+of any root `*.py` when no runner is found (ISSUE-171). It enforces the coverage floor
 where it did before: a `pyproject.toml` or `setup.py`, or a root `*.py` with
 no JS test script. A Python run ISSUE-171 added runs plain pytest. Beside a
-JS suite, a pytest that collects nothing there is a note. Its RED phase
-still treats any `scripts.test` as the JS signal. In
+JS suite and with no pytest config, a pytest that collects nothing there
+is a note. In
 the smoke, when
 `setup.py` is the only Python signal, a `package.json` is present and there
 is no pytest config (`pytest.ini`, `.pytest.ini`, `pytest.toml`,

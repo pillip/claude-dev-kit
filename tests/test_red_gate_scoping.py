@@ -2688,10 +2688,8 @@ class TestPolyglotRepoRoutesByTheBranchDelta:
 
     def test_a_placeholder_test_script_still_routes_a_js_delta_to_npm(
             self, tmp_path):
-        """PR #210 review: ISSUE-171 made `_detect_test_runners` ignore
-        `npm init`'s placeholder for the GREEN phase; the RED leg keeps
-        any `scripts.test` as its JS signal, so a `.ts` delta is not moved
-        onto the pytest leg."""
+        """PR #210 review: any `scripts.test`, placeholder included, keeps
+        a `.ts` delta on the npm leg rather than the pytest leg."""
         wt = self._polyglot_worktree(tmp_path)
         (wt / "package.json").write_text(
             '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}')

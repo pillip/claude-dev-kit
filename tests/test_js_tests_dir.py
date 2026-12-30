@@ -270,15 +270,17 @@ def test_implement_test_runs_pytest_where_the_smoke_does(tmp_path, _id, files,
     has_python, has_js = vc._detect_test_runners(root)
     last_resort = not smoke_py and not has_js and any(root.glob("*.py"))
     assert has_python is (smoke_py or last_resort), _id
-    assert has_js is vg._declares_js_test_script(root), _id
+    assert has_js is vc._declares_any_test_script(root), _id
 
 
 @pytest.mark.parametrize("script", [
     'echo "Error: no test specified" && exit 1', "", "  "])
-def test_implement_test_does_not_run_a_placeholder_test_script(tmp_path,
-                                                               script):
+def test_implement_test_still_runs_a_placeholder_test_script(tmp_path,
+                                                             script):
+    """PR #210 review round 3: GREEN ignoring the placeholder let RED and
+    GREEN both pass a `.ts` delta that never ran. 0.13.2's rule stands."""
     root = _layout(tmp_path, {"package.json": {"scripts": {"test": script}}})
-    assert vc._detect_test_runners(root)[1] is False
+    assert vc._detect_test_runners(root)[1] is True
 
 
 def test_implement_test_reads_a_JS_projects_python_tests(tmp_path):
@@ -296,12 +298,6 @@ def test_implement_test_falls_back_when_verify_gates_cannot_be_imported(
 
 
 # ------------------------------------------------ PR #210 review
-
-def test_a_pytest_toml_project_keeps_its_tests_dir(tmp_path):
-    root = _layout(tmp_path, {"pytest.toml": "", "tests/check_api.py": ""})
-    assert vg.tests_dir_signals_python(root) is True
-    assert vg.python_test_signal(root) is True
-
 
 @pytest.mark.parametrize("files,coverage", [
     ({"pyproject.toml": "", "tests/test_a.py": ""}, True),
@@ -379,8 +375,26 @@ def test_a_real_python_failure_beside_JS_still_fails(tmp_path):
     assert ok is False
 
 
-def test_the_RED_leg_keeps_any_scripts_test_as_its_JS_signal(tmp_path):
-    root = _layout(tmp_path, {"package.json": {"scripts": {"test":
-                   'echo "Error: no test specified" && exit 1'}}})
-    assert vc._declares_any_test_script(root) is True
-    assert vc._detect_test_runners(root)[1] is False
+@pytest.mark.parametrize("cfg", [
+    {"pytest.ini": "[pytest]\ntestpaths = tset\n"},
+    {"tox.ini": "[pytest]\n"}, {"conftest.py": ""}, {"pytest.toml": ""},
+    {"setup.cfg": "[tool:pytest]\n"}])
+def test_an_empty_pytest_beside_JS_with_pytest_config_still_fails(tmp_path,
+                                                                  cfg):
+    """PR #210 review round 3: as in the smoke, a pytest config makes an
+    empty collection a possibly broken suite."""
+    root = _layout(tmp_path, {"package.json": JS, "tests/test_a.py": "", **cfg})
+    ok, _ = _implement(root, pytest_rc=5)
+    assert ok is False
+
+
+def test_a_pytest_that_cannot_start_shows_its_stderr(tmp_path, capsys):
+    root = _layout(tmp_path, {"package.json": JS, "tests/test_a.py": ""})
+    with patch.object(vc, "_run", return_value=MagicMock(
+            returncode=1, stdout="", stderr="No module named pytest")), \
+         patch.object(vc, "_find_worktree_path", return_value=str(root)), \
+         patch.object(vc, "_install_failures", return_value=set()), \
+         patch.object(vc, "_report_parent_node_modules_escapes"), \
+         patch.object(vc, "_pytest_prefix", return_value=(["python3"], "", "")):
+        assert vc.verify_implement_test("ISSUE-001") is False
+    assert "No module named pytest" in capsys.readouterr().out

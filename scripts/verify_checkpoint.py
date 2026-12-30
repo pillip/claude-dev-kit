@@ -2535,11 +2535,7 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     #    UsageError at exit 4, which is refused as a no-run code. Fail-closed,
     #    inside the declared boundary, and deliberately not closed — closing it
     #    means validating path shapes, which ADDS a refusal.
-    # The RED leg keeps its own JS signal, any `scripts.test` (PR #210
-    # review): ISSUE-171 changed which suites the GREEN phase runs, and a
-    # placeholder script must not move a `.ts` delta onto the pytest leg.
-    has_python, _ = _detect_test_runners(wt)
-    has_js = _declares_any_test_script(wt)
+    has_python, has_js = _detect_test_runners(wt)
 
     timeout = _test_timeout()
 
@@ -3575,6 +3571,17 @@ def _python_coverage_applies(wt: Path, has_js: bool) -> bool:
             or (not has_js and any(wt.glob("*.py"))))
 
 
+def _has_pytest_config(root: Path) -> bool:
+    """A pytest configuration at the root: one whose `testpaths` or
+    `python_files` can make an empty collection a broken suite, not an
+    absent one (ISSUE-170)."""
+    return any((root / n).exists() for n in (
+        "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml",
+        "conftest.py")) or (
+        "[pytest]" in _read_text_or_empty(root / "tox.ini")) or (
+        "[tool:pytest]" in _read_text_or_empty(root / "setup.cfg"))
+
+
 def _detect_test_runners(wt: Path) -> tuple[bool, bool]:
     """Decide which test runners apply, from explicit project signals.
 
@@ -3582,9 +3589,10 @@ def _detect_test_runners(wt: Path) -> tuple[bool, bool]:
 
     ISSUE-171: built on the decision the unit gate and the ship smoke share,
     so the implement phase runs the suites the later phases run.
-    - JS: `package.json` declares a real ``scripts.test`` — not `npm init`'s
-      "no test specified" placeholder or an empty script
-      (`verify_gates._declares_js_test_script`).
+    - JS: `package.json` declares a ``scripts.test`` entry, whatever it
+      holds. A placeholder still runs, and fails, as before: ignoring it let
+      RED certify a `.ts` delta off the placeholder's exit 1 while GREEN never
+      ran npm at all (PR #210 review round 3).
     - Python: `verify_gates.python_test_signal` (``pyproject.toml``, a root
       ``test_*.py``, or a ``tests/`` that holds Python or sits beside Python
       packaging), plus ``setup.py``, which this site and the smoke have
@@ -3594,18 +3602,12 @@ def _detect_test_runners(wt: Path) -> tuple[bool, bool]:
     - Last resort, only when neither is found: any root ``*.py``, for
       script-style Python projects without packaging metadata.
     """
+    has_js = _declares_any_test_script(wt)
     try:
-        from verify_gates import _declares_js_test_script, python_test_signal
+        from verify_gates import python_test_signal
     except ImportError:  # the pre-ISSUE-171 rule, never a crash
-        has_js = False
-        try:
-            data = json.loads((wt / "package.json").read_text(encoding="utf-8"))
-            has_js = isinstance(data, dict) and "test" in (data.get("scripts") or {})
-        except (OSError, ValueError, AttributeError, TypeError):
-            has_js = False
         has_python = (wt / "pyproject.toml").exists() or (wt / "setup.py").exists()
     else:
-        has_js = _declares_js_test_script(wt)
         has_python = python_test_signal(wt) or (wt / "setup.py").exists()
     if not has_python and not has_js:
         has_python = any(wt.glob("*.py"))
@@ -4371,15 +4373,19 @@ def verify_implement_test(issue_id: str, **_) -> bool:
     elif has_python:
         result = _run([*test_argv, "-m", "pytest", "-q", "--tb=short"],
                       cwd=cwd, timeout=_test_timeout())
-        if result.returncode == 5 and has_js:
+        if result.returncode == 5 and has_js and not _has_pytest_config(wt):
             # PR #210 review: before ISSUE-171 this tree ran `npm test` alone;
             # a pytest that collects nothing is not a Python suite failing.
+            # With a pytest config it may be one (a mistyped `testpaths`), as
+            # in the smoke.
             print("  note: pytest collected no tests; the JS suite below "
                   "decides")
         elif result.returncode != 0:
             print(f"FAIL: pytest failed (exit {result.returncode})")
             if result.stdout:
                 print(result.stdout[-500:])
+            if result.stderr:
+                print(result.stderr[-500:])
             _attribute_to_failed_install("python", failed_installs)
             ok = False
 
@@ -5206,11 +5212,7 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
     # `testpaths`), so it is not "no Python suite" (PR #209 review).
     # `tox.ini` and `setup.cfg` only when they carry pytest's own section,
     # as pytest itself reads them (a tox-only `tox.ini` is packaging).
-    pytest_config = any((root / n).exists() for n in (
-        "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml",
-        "conftest.py")) or (
-        "[pytest]" in _read_text_or_empty(root / "tox.ini")) or (
-        "[tool:pytest]" in _read_text_or_empty(root / "setup.cfg"))
+    pytest_config = _has_pytest_config(root)
     setup_py_only_beside_js = has_js and not python_signal and not pytest_config
 
     ok = True
