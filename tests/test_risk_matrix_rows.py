@@ -589,3 +589,105 @@ class TestRound8:
                 "| Low | unit ok |\n")
         assert vc._risk_matrix_rows(plan) == []
         assert _checkpoint(tmp_path, plan).returncode == 1
+
+
+# ------------------------------------ ISSUE-163: the fallback skips template tables
+
+def _unfilled_renamed(title: str) -> str:
+    """The template with its matrix renamed and emptied: the round-8 repro."""
+    return (TEMPLATE.replace("# Test Plan", title, 1)
+            .replace("## Risk Matrix\n" + TEMPLATE_MATRIX, "## Risk Assessment\nTBD\n"))
+
+
+class TestIssue163:
+    def test_AC1_the_round_8_reproduction_fails_as_empty(self, tmp_path):
+        r = _checkpoint(tmp_path, _unfilled_renamed("# Test Plan and Risk Matrix"))
+        assert r.returncode == 1, r.stdout
+        assert "Risk Matrix is empty" in r.stdout
+
+    def test_an_unfilled_plan_with_no_matrix_heading_fails_too(self, tmp_path):
+        r = _checkpoint(tmp_path, _unfilled_renamed("# Test Plan"))
+        assert r.returncode == 1, r.stdout
+        assert "no Risk Matrix section" in r.stdout
+
+    def test_AC2_a_Korean_matrix_still_passes_with_the_WARN(self, tmp_path):
+        plan = (_unfilled_renamed("# 테스트 계획") +
+                "\n## 리스크 매트릭스\n| 플로우 | 가능성 | 영향 | 위험도 | 커버리지 |\n"
+                "|---|---|---|---|---|\n| 결제 | 높음 | 높음 | 높음 | e2e |\n")
+        r = _checkpoint(tmp_path, plan)
+        assert r.returncode == 0, r.stdout
+        assert "with 0.12.0's rule" in r.stdout
+        # 0.12.0's rule counts the Korean header too (it has no "Flow"), so
+        # 2 — and not 8: Gate Overrides' six rows are no longer among them.
+        assert "counted 2 row(s)" in r.stdout
+
+    def test_the_excluded_headers_are_read_from_the_template(self):
+        keys = vc._template_non_risk_headers()
+        assert ("gate", "enabled", "blocking", "notes") in keys
+        assert not any("risk" in k for k in keys)  # the matrix is never excluded
+        expected = {vc._table_key(l.strip()) for l in TEMPLATE.splitlines()
+                    if l.strip().startswith("| ") and "---" not in l} - {
+            vc._table_key(TEMPLATE_MATRIX.splitlines()[0])}
+        # every table header the template has, data rows of Gate Overrides aside
+        assert keys <= expected and len(keys) == 4
+
+    def test_an_unreadable_template_leaves_0_12_0s_count(self, tmp_path,
+                                                         monkeypatch):
+        monkeypatch.setattr(vc, "_template_non_risk_headers", frozenset)
+        assert len(vc._legacy_risk_rows(TEMPLATE)) == 6
+
+    @pytest.mark.parametrize("text", [
+        "| Dependency | Failure Mode | Expected Behavior |\n|---|---|---|\n"
+        "|---|---|\ntext\n| p | q | r | s | t |\n",
+        "x\x0c| p | q | r | s | t |\n",
+        TEMPLATE,
+        _filled_template("| Login | High | High | Critical | unit + e2e |"),
+    ], ids=["swallowed-row", "form-feed", "template", "filled-template"])
+    def test_every_counted_row_is_a_row_outside_the_template_tables(self, text):
+        """The property kept (rounds 1-2): what is counted is a real row of
+        five or more cells that does not belong to a template table — never a
+        cross-line splice that starts inside one."""
+        rows = vc._legacy_risk_rows(text)
+        spans = vc._template_table_spans(text)
+        for r in rows:
+            first = r.split("\n", 1)[0]
+            at = text.find(first)
+            assert at != -1 and not any(a <= at < b for a, b in spans), r
+
+    @pytest.mark.parametrize("text", [
+        "| Dependency | Failure Mode | Expected Behavior |\n|---|---|---|\n"
+        "| DB | down | retry |\n| 결제 | 높음 | 높음 | 높음 | e2e |\n",
+        "| Dependency | Failure Mode | Expected Behavior |\n|---|---|---|\n"
+        "| DB | down | retry |\n\n| 결제 | 높음 | 높음 | 높음 | e2e |\n",
+        "| Endpoint | Expected RPS | Latency P95 | Tool |\n|---|---|---|---|\n"
+        "| 결제 | 높음 | 높음 | 높음 | e2e |\n| 로그인 | 높음 | 중간 | 높음 | e2e |\n",
+    ], ids=["swallowed-by-last-row", "after-a-blank", "pasted-under-a-table"])
+    def test_a_real_risk_row_next_to_a_template_table_is_counted(self, text):
+        """Round 2: excluding a template table must not take a real row
+        with it."""
+        rows = vc._legacy_risk_rows(text)
+        assert any("결제" in r for r in rows), rows
+
+    def test_an_unread_template_says_so(self, tmp_path, monkeypatch, capsys):
+        """PR #200 review: the exclusion turning itself off must be visible."""
+        monkeypatch.setattr(vc, "_template_non_risk_headers", frozenset)
+        vc._warn_if_template_unread()
+        assert "templates/test_plan.md could not be read" in capsys.readouterr().out
+
+    def test_a_read_template_is_silent(self, capsys):
+        vc._warn_if_template_unread()
+        assert capsys.readouterr().out == ""
+
+    def test_a_CRLF_plan_excludes_the_template_tables_too(self):
+        """Offsets are computed on `\\n` splits, so `\\r\\n` lines do not drift
+        the excluded ranges off the tables (a Windows-saved plan)."""
+        crlf = TEMPLATE.replace(TEMPLATE_MATRIX, "").replace("\n", "\r\n")
+        assert vc._legacy_risk_rows(crlf) == []
+        assert vc._legacy_risk_rows(TEMPLATE.replace(TEMPLATE_MATRIX, "")) == []
+
+    def test_a_short_separator_stays_inside_the_template_table(self):
+        """A separator of another width is still the template table's line;
+        ending the span there would let it splice onto the real row below."""
+        text = ("| Dependency | Failure Mode | Expected Behavior |\n|---|---|---|\n"
+                "|---|---|\ntext\n| p | q | r | s | t |\n")
+        assert vc._legacy_risk_rows(text) == ["| p | q | r | s | t |"]

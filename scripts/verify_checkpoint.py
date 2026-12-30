@@ -871,8 +871,88 @@ _LEGACY_RISK_ROW_RE = re.compile(r"^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|",
 
 
 def _legacy_risk_rows(content: str) -> list[str]:
-    return [r for r in _LEGACY_RISK_ROW_RE.findall(content)
+    """0.12.0's count, minus the rows of the template's own NON-risk tables
+    (Test Cases, Load, Dependency Failure, Gate Overrides). ISSUE-163: those
+    tables come pre-filled or are filled for other reasons, so an unfilled
+    matrix passed on Gate Overrides' six rows. Only rows are removed, never
+    added, so this still passes no plan 0.12.0 failed."""
+    # Cut the excluded tables out and match each remaining piece on its own
+    # (PR #200 review round 2): dropping whole-text matches lost a real row
+    # that a match starting in an excluded table had swallowed. The property
+    # kept is that every counted row starts OUTSIDE the template's tables.
+    # A real five-cell row that 0.12.0's cross-line match swallowed is now
+    # counted — 0.12.0's miss, not a new pass on nothing.
+    pieces, pos = [], 0
+    for a, b in _template_table_spans(content):
+        pieces.append(content[pos:a])
+        pos = b
+    pieces.append(content[pos:])
+    return [r for piece in pieces for r in _LEGACY_RISK_ROW_RE.findall(piece)
             if "Flow" not in r and "---" not in r and r.strip("| \n-")]
+
+
+def _warn_if_template_unread() -> None:
+    if not _template_non_risk_headers():
+        print("  WARN: templates/test_plan.md could not be read next to this "
+              "script, so the template's own tables (Gate Overrides, Test "
+              "Cases, …) are counted as 0.12.0 counted them (ISSUE-163)")
+
+
+def _table_key(header: str) -> tuple[str, ...]:
+    return tuple(_plain(c).lower() for c in _cells(header))
+
+
+def _template_non_risk_headers() -> frozenset[tuple[str, ...]]:
+    """Headers of every table in the kit's `templates/test_plan.md` except
+    its Risk Matrix, read from the template (it sits beside `scripts/` in the
+    repo and in a plugin install). Empty when the template is unreadable:
+    the count then is exactly 0.12.0's."""
+    path = Path(__file__).resolve().parents[1] / "templates" / "test_plan.md"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return frozenset()
+    keys = set()
+    prev_pipe = False
+    for line in text.splitlines():
+        is_pipe = line.strip().startswith("|")
+        if is_pipe and not prev_pipe:
+            keys.add(_table_key(line.strip()))
+        prev_pipe = is_pipe
+    return frozenset(k for k in keys if not _risk_columns("|" + "|".join(k) + "|"))
+
+
+def _template_table_spans(content: str) -> list[tuple[int, int]]:
+    """Character ranges of the tables in `content` whose header is one of the
+    template's non-risk headers, each ending at its first line that is not a
+    separator or a row of the header's cell count. `_legacy_risk_rows` cuts
+    them out before 0.12.0's pattern runs. Lines split on `\n` only, as the
+    pattern's `^` does, so CRLF offsets stay aligned (PR #200 review round 1)."""
+    excluded = _template_non_risk_headers()
+    if not excluded:
+        return []
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    start = None
+    for line in content.split("\n") + [""]:
+        end = pos + len(line) + 1
+        is_row = line.strip().startswith("|") and _indent(line) < 4
+        if start is not None:
+            # The excluded table ends at the first line that is not a row of
+            # ITS shape — a separator or a row with the header's cell count —
+            # so a risk row pasted directly below it is not swallowed (round 2).
+            stripped = line.strip()
+            own = is_row and (_TABLE_SEPARATOR_RE.match(stripped)
+                              or len(_cells(stripped)) == width)
+            if not own:
+                spans.append((start, pos))
+                start = None
+        if start is None and is_row:
+            key = _table_key(line.strip())
+            if key in excluded:
+                start, width = pos, len(key)
+        pos = end
+    return spans
 
 
 _NOT_PARAGRAPH_RE = re.compile(r"^ {0,3}(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>|\||<)")
@@ -1250,6 +1330,7 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
     section = _risk_matrix_section(content)
     if section is None:
         data_rows = _legacy_risk_rows(content)
+        _warn_if_template_unread()
         if not data_rows:
             print("FAIL: docs/test_plan.md has no Risk Matrix section")
             print("  Add a `## Risk Matrix` heading with a table of flows and "
@@ -1265,6 +1346,7 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
         data_rows = [r for _, rows in tables for r in rows]
         if not tables:
             fallback = _fallback_rows(content, section)
+            _warn_if_template_unread()
             if fallback:
                 print(f"WARN: no table under `{heading}` has a `Risk` column; "
                       f"counted {len(fallback)} row(s) with 0.12.0's rule "
