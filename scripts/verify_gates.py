@@ -1857,10 +1857,12 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
 
     if state == "broken":
         # Not a skip: a suite pytest cannot collect may hold the api tests.
-        return result("fail", _tail(
+        # The reason goes LAST and outside the truncation: `_tail` keeps the
+        # end, and `main()` prints a FAIL's last five lines (PR #214 review).
+        return result("fail", (
+            f"{_tail(collect.stdout + chr(10) + collect.stderr, 1600)}\n"
             f"{why}, so whether `pytest -m api` tests exist — and whether "
-            f"they pass — is not established.\n"
-            f"{collect.stdout}\n{collect.stderr}"), interp.provenance)
+            f"they pass — is not established."), interp.provenance)
 
     schemathesis = shutil.which("schemathesis") if has_openapi else None
     if state != "present" and not schemathesis:
@@ -1879,7 +1881,7 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
             f"is not on PATH and {found}. Install schemathesis (e.g. `uv add "
             f"--dev schemathesis`) or add `pytest -m api` tests."))
 
-    runs: list[subprocess.CompletedProcess] = []
+    runs: list[tuple[str, subprocess.CompletedProcess]] = []
     provenances: list[str] = []
     if state == "present":
         # This branch really does run through the resolved interpreter, so it
@@ -1890,13 +1892,14 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
             # quoted rather than joined with spaces — a venv path can contain
             # one, and a split there would silently run a different program.
             test_cmd = shlex.join([*interp.argv, "-m", "pytest", "-q", "--tb=short", "-m", "api"])
-            runs.append(_run_with_server(pp, config, test_cmd, timeout=120))
+            runs.append(("pytest -m api",
+                         _run_with_server(pp, config, test_cmd, timeout=120)))
         else:
-            runs.append(_run(
+            runs.append(("pytest -m api", _run(
                 [*interp.argv, "-m", "pytest", "-q", "--tb=short", "-m", "api"],
                 timeout=120,
                 cwd=str(pp),
-            ))
+            )))
     if schemathesis:
         # `schemathesis` is resolved from PATH, so the project's interpreter
         # did NOT produce this verdict and must not be reported as if it had.
@@ -1904,23 +1907,33 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
         spec_file = "openapi.yaml" if (pp / "openapi.yaml").exists() else "openapi.json"
         if config.get("server_start_cmd") and config.get("server_health_url"):
             test_cmd = f"schemathesis run {spec_file} --base-url {config['server_health_url']}"
-            runs.append(_run_with_server(pp, config, test_cmd, timeout=180))
+            runs.append(("schemathesis",
+                         _run_with_server(pp, config, test_cmd, timeout=180)))
         else:
-            runs.append(_run(
+            runs.append(("schemathesis", _run(
                 ["schemathesis", "run", str(pp / spec_file)],
                 timeout=120,
                 cwd=str(pp),
-            ))
+            )))
 
-    output = _tail("\n".join(f"{r.stdout}\n{r.stderr}" for r in runs))
-    status = "pass" if all(r.returncode == 0 for r in runs) else "fail"
-    if status == "pass" and state == "unknown":
+    # Each run is truncated on its own and the verdict line closes the
+    # output: one long passing log must not push another run's failure, or
+    # the reason, out of `_tail` (PR #214 review round 2).
+    budget = 1800 // len(runs)
+    parts = [f"--- {label} (exit {r.returncode}) ---\n"
+             f"{_tail(r.stdout + chr(10) + r.stderr, budget)}"
+             for label, r in runs]
+    failed = [label for label, r in runs if r.returncode != 0]
+    status = "fail" if failed else "pass"
+    if failed:
+        parts.append(f"api gate FAIL: {', '.join(failed)} failed")
+    elif state == "unknown":
         # schemathesis passing says nothing about a pytest suite whose
         # collection could not be established (PR #214 review).
         status = "warn"
-        output = _tail(f"{why}; whether api tests exist is not established, "
-                       f"so schemathesis alone passed.\n{output}")
-    return result(status, output, "; ".join(provenances))
+        parts.append(f"{why}; whether api tests exist is not established, "
+                     f"so schemathesis alone passed.")
+    return result(status, "\n".join(parts), "; ".join(provenances))
 
 
 #: Directories that never hold the project's own source, matched at ANY depth.

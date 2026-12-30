@@ -309,3 +309,34 @@ def test_a_wrapper_running_a_real_collection_error_still_fails(tmp_path):
     pp = _project(tmp_path, ORACLE["api module import error"][0], spec=False)
     result = _gate(pp, argv=[str(fake), "run", "python"])
     assert result.status == "fail", result.output
+
+
+def test_a_long_passing_log_cannot_push_out_a_failure_or_its_reason(
+        tmp_path):
+    """PR #214 review round 2: the runs were joined and `_tail`ed as one, so
+    a schemathesis log over 2000 chars hid the failing pytest run; the
+    reasons were prepended and cut first. `main()` prints a FAIL's last five
+    lines, so the verdict line must be last."""
+    pp = _project(tmp_path, ORACLE["api tests failing"][0], spec=True)
+    tool = tmp_path / "bin" / "schemathesis"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\nyes 'schemathesis ok' | head -n 400\nexit 0\n")
+    tool.chmod(0o755)
+    with patch.object(vg, "_run", side_effect=_with_tool(str(tool))):
+        result = _gate(pp, schemathesis=str(tool))
+    assert result.status == "fail"
+    assert "--- pytest -m api (exit 1) ---" in result.output
+    assert "assert False" in result.output
+    assert result.output.splitlines()[-1] == "api gate FAIL: pytest -m api failed"
+    assert len(result.output) <= 2100, len(result.output)
+
+
+def test_a_long_collector_traceback_keeps_the_reason_last(tmp_path):
+    body = "".join(f"import nope_{i}\n" for i in range(1)) + "x = 1\n" * 2000
+    pp = _project(tmp_path, {"pytest.ini": INI,
+                             "tests/test_api.py": body + "def (:\n"}, spec=False)
+    result = _gate(pp)
+    assert result.status == "fail"
+    assert result.output.splitlines()[-1].startswith(
+        "pytest could not collect this project's tests (exit 2)")
+    assert len(result.output) <= 2100, len(result.output)
