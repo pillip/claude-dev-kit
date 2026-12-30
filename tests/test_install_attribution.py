@@ -30,6 +30,8 @@ def _failed(deps_ok, runners):
 
 def _phase(tmp_path, capsys, *, deps_ok, tests_ok, runners=(False, True),
            refusal="", failed=None):
+    # A Python project, so the Python run is the coverage one (ISSUE-171).
+    (tmp_path / "pyproject.toml").write_text("")
     failed = _failed(deps_ok, runners) if failed is None else failed
     with patch.object(vc, "_find_worktree_path", return_value=str(tmp_path)), \
          patch.object(vc, "_install_failures", return_value=failed), \
@@ -160,6 +162,8 @@ def test_python_uv_and_pip_both_failing_with_passing_tests_WARNs(tmp_path, capsy
 ], ids=["js-install-python-fail", "python-install-js-fail"])
 def test_a_FAIL_is_not_blamed_on_the_other_ecosystems_install(
         tmp_path, capsys, failed, runners, py_ok, js_ok):
+    # A Python project, so the Python run is the coverage one (ISSUE-171).
+    (tmp_path / "pyproject.toml").write_text("")
     with patch.object(vc, "_find_worktree_path", return_value=str(tmp_path)), \
          patch.object(vc, "_install_failures", return_value=failed), \
          patch.object(vc, "_detect_test_runners", return_value=runners), \

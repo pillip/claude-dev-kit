@@ -708,25 +708,27 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 Which command the `unit` gate runs: pytest when there is a `pyproject.toml`,
 a root `test_*.py` or a Python-signalling `tests/` directory, otherwise
 `npm test` when there is a `package.json`. A `tests/` directory signals
-Python when the root has Python packaging or pytest configuration
-(`setup.py`, `setup.cfg`, `pytest.ini`, `.pytest.ini`, `pytest.toml`,
-`.pytest.toml`, `tox.ini`, `Pipfile`, `conftest.py`, `requirements*.txt` or
-`requirements/`). It also signals
-Python when it holds a Python test module, `test_*.py` or `*_test.py`,
-outside `node_modules`, `site-packages`, dot-folders and Python environments
-(folders with `pyvenv.cfg` or `conda-meta/`) (ISSUE-169, ISSUE-171). So a
-JS project's `tests/integration/x.test.ts`, a `conftest.py` or fixture
-script there, or a Go repo's `tests/` does not start a pytest that collects
-nothing.
+Python unless `package.json` declares a real `scripts.test` (not `npm
+init`'s "no test specified" placeholder) and the root has no `setup.py`,
+`setup.cfg`, `pytest.ini`, `.pytest.ini`, `tox.ini`, `Pipfile`,
+`conftest.py`, `requirements*.txt` or `requirements/`. In that case it
+signals Python only if it holds a Python test module, `test_*.py` or
+`*_test.py`, outside `node_modules`, `site-packages`, dot-folders and Python
+environments (folders with `pyvenv.cfg` or
+`conda-meta/`) (ISSUE-169). So
+a JS project's `tests/integration/x.test.ts`, or a `conftest.py` or
+fixture script there, runs under `npm test`, not under a pytest that
+collects nothing.
 
 `/ship`'s post-merge smoke and `/implement`'s `test` phase pick pytest with
 the same helper, `python_test_signal`, and also count `setup.py`, as they
-always have. `/implement` runs JS tests for a real `scripts.test` only, not
-`npm init`'s "no test specified" placeholder, and keeps its last resort of
-any root `*.py` when no runner is found (ISSUE-171). It enforces the
-coverage floor only for a Python project (`pyproject.toml`, `setup.py`) or
-that last resort. When the only Python signal is test files, it runs plain
-pytest. Its RED phase still treats any `scripts.test` as the JS signal. In
+always have. `/implement` runs JS tests for a real `scripts.test` only, not `npm init`'s
+"no test specified" placeholder, and keeps its last resort of any root
+`*.py` when no runner is found (ISSUE-171). It enforces the coverage floor
+where it did before: a `pyproject.toml` or `setup.py`, or a root `*.py` with
+no JS test script. A Python run ISSUE-171 added runs plain pytest. Beside a
+JS suite, a pytest that collects nothing there is a note. Its RED phase
+still treats any `scripts.test` as the JS signal. In
 the smoke, when
 `setup.py` is the only Python signal, a `package.json` is present and there
 is no pytest config (`pytest.ini`, `.pytest.ini`, `pytest.toml`,

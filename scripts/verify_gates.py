@@ -1093,25 +1093,28 @@ def _declares_js_test_script(pp: Path) -> bool:
 
 
 def tests_dir_signals_python(pp: Path) -> bool:
-    """ISSUE-169 / ISSUE-171: whether `pp/tests/` is a Python signal.
+    """ISSUE-169: whether `pp/tests/` is a Python signal.
 
-    It is when the root has Python packaging or pytest configuration (such a
-    project may name its modules through `python_files`, `check_*.py`), or
-    when `tests/` holds a Python TEST MODULE (`test_*.py` / `*_test.py`,
-    outside `node_modules`, dot-folders and Python environments). A `tests/`
-    with neither is not: JS repos routinely have one
-    (`tests/integration/x.test.ts`, a fixture script, a stray `conftest.py`),
-    and so do Go or Rust repos, and pytest then collected nothing and failed
-    a tree whose own suite passes. Without configuration pytest collects
-    only those default names, so nothing it would run is lost.
-
-    ISSUE-171: the JS-runner condition ISSUE-169 had here is gone — the
-    content rule is right with or without one, and `_detect_test_runners`
-    (implement/test) now reads `tests/` through this too.
+    Without a declared JS test runner, any `tests/` directory is (0.13.1's
+    rule, unchanged), and so does a project with Python packaging or pytest
+    configuration at its root. Otherwise only a `tests/` that holds a Python
+    TEST MODULE (`test_*.py` / `*_test.py`, outside `node_modules` and
+    Python environments) is: JS repos routinely have `tests/`
+    (`tests/integration/x.test.ts`, a fixture-generating `gen_data.py`, a
+    stray `conftest.py`), and pytest then collected nothing and failed a JS
+    suite that passes. A mixed project's Python tests under `tests/` still
+    count, whatever packaging metadata it has or lacks. Both the unit gate
+    and the ship smoke reach this through `python_test_signal`.
     """
     tests = pp / "tests"
     if not tests.is_dir():
         return False
+    if not _declares_js_test_script(pp):
+        return True
+    # Review round 2: any Python packaging or pytest configuration at the
+    # root keeps 0.13.1's rule — such a project may name its modules
+    # through `python_files` (`check_*.py`), and the JS-only projects this
+    # issue measured have none of these files.
     if any((pp / name).exists() for name in _PYTHON_PROJECT_FILES) \
             or any(pp.glob("requirements*.txt")) \
             or (pp / "requirements").is_dir():
@@ -1120,8 +1123,7 @@ def tests_dir_signals_python(pp: Path) -> bool:
 
 
 _PYTHON_PROJECT_FILES = ("setup.py", "setup.cfg", "pytest.ini", ".pytest.ini",
-                         "pytest.toml", ".pytest.toml", "tox.ini", "Pipfile",
-                         "conftest.py")
+                         "tox.ini", "Pipfile", "conftest.py")
 _NOT_PROJECT_DIRS = frozenset({"node_modules", "__pycache__", "site-packages"})
 
 

@@ -73,18 +73,16 @@ LAYOUTS = [
     ("requirements/+js+empty-tests",
      {"requirements/base.txt": "", "package.json": JS, "tests": None},
      True, True),
-    # ISSUE-171: a `tests/` with no Python test module and no Python
-    # packaging is not Python, JS runner or not.
     ("npm-init-placeholder+empty-tests",
      {"package.json": {"scripts": {"test":
       'echo "Error: no test specified" && exit 1'}}, "tests": None},
-     False, False),
+     True, True),
     ("npm-init-placeholder+tests/test_a.py",
      {"package.json": {"scripts": {"test":
       'echo "Error: no test specified" && exit 1'}}, "tests/test_a.py": ""},
      True, True),
     ("empty-test-script+empty-tests",
-     {"package.json": {"scripts": {"test": " "}}, "tests": None}, False, False),
+     {"package.json": {"scripts": {"test": " "}}, "tests": None}, True, True),
     ("js+tests/.cache/test_x.py",
      {"package.json": JS, "tests/.cache/test_x.py": ""}, False, False),
     ("pytest.ini+js+empty-tests",
@@ -98,12 +96,9 @@ LAYOUTS = [
     ("setup.py+js+tests/test_a.py",
      {"setup.py": "", "package.json": JS, "tests/test_a.py": ""}, True, True),
     ("package.json-without-test-script+empty-tests",
-     {"package.json": NO_TEST_SCRIPT, "tests": None}, False, False),
+     {"package.json": NO_TEST_SCRIPT, "tests": None}, True, True),
     ("no-package.json+tests/test_a.py", {"tests/test_a.py": ""}, True, True),
-    ("no-package.json+empty-tests (a Go or Rust repo)", {"tests": None},
-     False, False),
-    ("no-package.json+tests/data.json", {"tests/data.json": "{}"},
-     False, False),
+    ("no-package.json+empty-tests", {"tests": None}, True, True),
     ("no-package.json+requirements.txt+empty-tests",
      {"requirements.txt": "", "tests": None}, True, True),
     ("js-only", {"package.json": JS}, False, False),
@@ -312,27 +307,31 @@ def test_a_pytest_toml_project_keeps_its_tests_dir(tmp_path):
     ({"pyproject.toml": "", "tests/test_a.py": ""}, True),
     ({"setup.py": "", "package.json": JS}, True),
     ({"script.py": ""}, True),  # the root-*.py last resort, as before
+    ({"app.py": "", "tests/test_app.py": ""}, True),
+    ({"app.py": "", "test_app.py": ""}, True),
     ({"package.json": JS, "tests/test_tooling.py": ""}, False),
     ({"tests/test_a.py": ""}, False),
     ({"package.json": JS, "test_x.py": ""}, False),
-], ids=["pyproject", "setup.py", "last-resort", "js+tests/test_tooling.py",
-        "tests-only", "js+root-test"])
+], ids=["pyproject", "setup.py", "last-resort", "script+tests/",
+        "script+root-test", "js+tests/test_tooling.py", "tests-only",
+        "js+root-test"])
 def test_the_coverage_floor_applies_only_where_it_did(tmp_path, files,
                                                       coverage):
     """PR #210 review: a tree whose only Python signal is test files ran
     plain pytest (or none) before ISSUE-171; `--cov=.` there would add a
     failure."""
-    assert vc._python_coverage_applies(_layout(tmp_path, files)) is coverage
+    root = _layout(tmp_path, files)
+    assert vc._python_coverage_applies(
+        root, vc._detect_test_runners(root)[1]) is coverage
 
 
-def test_implement_test_runs_plain_pytest_without_the_floor(tmp_path,
-                                                            capsys):
-    root = _layout(tmp_path, {"package.json": JS, "tests/test_tooling.py": ""})
+def _implement(root, pytest_rc=0):
     cmds = []
 
     def run(cmd, **_):
         cmds.append(list(cmd))
-        return MagicMock(returncode=0, stdout="", stderr="")
+        return MagicMock(returncode=pytest_rc if "pytest" in cmd else 0,
+                         stdout="", stderr="")
 
     with patch.object(vc, "_find_worktree_path", return_value=str(root)), \
          patch.object(vc, "_install_failures", return_value=set()), \
@@ -342,9 +341,42 @@ def test_implement_test_runs_plain_pytest_without_the_floor(tmp_path,
          patch.object(vc, "_run_js_tests_in_worktree", return_value=True), \
          patch.object(vc, "_plan_risk_decision", return_value=(False, [], [])), \
          patch.object(vc, "_run_verify_gates", return_value=True):
-        assert vc.verify_implement_test("ISSUE-001") is True
+        return vc.verify_implement_test("ISSUE-001"), cmds
+
+
+def test_implement_test_runs_plain_pytest_without_the_floor(tmp_path):
+    root = _layout(tmp_path, {"package.json": JS, "tests/test_tooling.py": ""})
+    ok, cmds = _implement(root)
     pytest_runs = [c for c in cmds if "pytest" in c]
-    assert pytest_runs and not any("--cov=." in c for c in pytest_runs)
+    assert ok and pytest_runs and not any("--cov=." in c for c in pytest_runs)
+
+
+def test_a_script_project_with_tests_keeps_the_floor(tmp_path):
+    root = _layout(tmp_path, {"app.py": "", "tests/test_app.py": ""})
+    ok, cmds = _implement(root)
+    assert any("--cov=." in c for c in cmds if "pytest" in c)
+
+
+def test_an_added_empty_pytest_beside_JS_is_a_note(tmp_path, capsys):
+    """PR #210 review round 2: Jest + `requirements.txt` + a JS-only
+    `tests/` ran `npm test` alone before ISSUE-171."""
+    root = _layout(tmp_path, {"package.json": JS, "requirements.txt": "",
+                              "tests/integration/x.test.ts": ""})
+    ok, _ = _implement(root, pytest_rc=5)
+    assert ok is True
+    assert "collected no tests" in capsys.readouterr().out
+
+
+def test_an_empty_pytest_without_JS_still_fails(tmp_path):
+    root = _layout(tmp_path, {"requirements.txt": "", "tests": None})
+    ok, _ = _implement(root, pytest_rc=5)
+    assert ok is False
+
+
+def test_a_real_python_failure_beside_JS_still_fails(tmp_path):
+    root = _layout(tmp_path, {"package.json": JS, "tests/test_a.py": ""})
+    ok, _ = _implement(root, pytest_rc=1)
+    assert ok is False
 
 
 def test_the_RED_leg_keeps_any_scripts_test_as_its_JS_signal(tmp_path):

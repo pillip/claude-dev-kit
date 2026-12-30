@@ -3565,20 +3565,14 @@ def _declares_any_test_script(wt: Path) -> bool:
         return False
 
 
-def _python_coverage_applies(wt: Path) -> bool:
-    """PR #210 review: whether implement/test enforces the coverage floor on
-    the Python run. Yes for a Python project (`pyproject.toml`, `setup.py`)
-    and for the root-`*.py` last resort, as before ISSUE-171. No when the
-    only Python signal is test files (`tests/test_*.py`, a root `test_*.py`)
-    — before ISSUE-171 such a tree ran plain pytest (no runner found) or no
-    pytest at all (beside JS), so `--cov=.` over it would ADD a failure."""
-    if (wt / "pyproject.toml").exists() or (wt / "setup.py").exists():
-        return True
-    try:
-        from verify_gates import python_test_signal
-    except ImportError:
-        return True
-    return not python_test_signal(wt)
+def _python_coverage_applies(wt: Path, has_js: bool) -> bool:
+    """PR #210 review: whether implement/test enforces the coverage floor —
+    exactly where it did before ISSUE-171: a Python project (`pyproject.toml`,
+    `setup.py`) or, with no JS test script, any root `*.py`. A Python run
+    that ISSUE-171 ADDED (test files beside a JS suite, a `tests/` with no
+    root `*.py`) runs plain pytest, so the floor adds no failure."""
+    return ((wt / "pyproject.toml").exists() or (wt / "setup.py").exists()
+            or (not has_js and any(wt.glob("*.py"))))
 
 
 def _detect_test_runners(wt: Path) -> tuple[bool, bool]:
@@ -4370,14 +4364,19 @@ def verify_implement_test(issue_id: str, **_) -> bool:
             _attribute_to_failed_install("python", failed_installs)
             return False
 
-    if has_python and _python_coverage_applies(wt):
+    if has_python and _python_coverage_applies(wt, has_js):
         ok = _run_python_tests_with_coverage(cwd, test_argv)
         if not ok:
             _attribute_to_failed_install("python", failed_installs)
     elif has_python:
         result = _run([*test_argv, "-m", "pytest", "-q", "--tb=short"],
                       cwd=cwd, timeout=_test_timeout())
-        if result.returncode != 0:
+        if result.returncode == 5 and has_js:
+            # PR #210 review: before ISSUE-171 this tree ran `npm test` alone;
+            # a pytest that collects nothing is not a Python suite failing.
+            print("  note: pytest collected no tests; the JS suite below "
+                  "decides")
+        elif result.returncode != 0:
             print(f"FAIL: pytest failed (exit {result.returncode})")
             if result.stdout:
                 print(result.stdout[-500:])
