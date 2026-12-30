@@ -188,6 +188,10 @@ def test_a_single_command_keeps_its_exact_argv(tmp_path, capsys, script):
     ("jest -t '|' | tap-spec", "npm"), ("jest a\\ b | tap-spec", "npm"),
     ("NODE_OPTIONS=--a jest --ci=true | tap-spec", "direct"),
     ("jest 2>&1 | tap-spec", "npm"), ("jest &> out | tap-spec", "npm"),
+    # PR #213 review round 5: a first runner before a trailing subshell runs
+    # directly; with a fallback reason, the trailing subshell still declines
+    ("jest && (echo done)", "direct"), ("jest | (tap-spec)", "direct"),
+    ("jest $X && (echo done)", "cannot"),
     ("jest\n", "npm"), ("a && b", "npm"), ("echo $(x) | jest", "npm"),
     ('jest "unterminated', "npm"), ("", "npm"),
 ])
@@ -280,3 +284,38 @@ def test_a_trailing_separator_keeps_the_verdict_0_13_3_gave(
     assert ok is verdict, out
     assert runs[-1][0][:2] == ["npm", "test"]
     assert "no command receives it" in out
+
+
+@needs_npm
+def test_npm_node_options_keep_npm(tmp_path):
+    """PR #213 review round 5: npm passes `.npmrc` node-options to the script
+    as NODE_OPTIONS; a direct run would not, and an ESM jest that crashes
+    without it would read as RED."""
+    (tmp_path / "package.json").write_text(json.dumps(
+        {"name": "p", "version": "1.0.0",
+         "scripts": {"test": "jest | tap-spec"}}))
+    (tmp_path / ".npmrc").write_text("node-options=--experimental-vm-modules\n")
+    route, _, note = vc._red_npm_route(tmp_path)
+    assert route == "npm" and "node-options" in note
+
+
+def test_npm_that_cannot_be_asked_keeps_npm(tmp_path):
+    (tmp_path / "package.json").write_text(json.dumps(
+        {"scripts": {"test": "jest | tap-spec"}}))
+    with patch.object(vc, "_npm_node_options", return_value=None):
+        route, _, note = vc._red_npm_route(tmp_path)
+    assert route == "npm" and "could not read" in note
+
+
+@pytest.mark.parametrize("stdout,want", [
+    ("null\n", ""), ("undefined\n", ""), ("\n", ""),
+    ("--experimental-vm-modules\n", "--experimental-vm-modules")])
+def test_the_node_options_reading(tmp_path, stdout, want):
+    done = subprocess.CompletedProcess([], 0, stdout, "")
+    with patch.object(vc.subprocess, "run", return_value=done):
+        assert vc._npm_node_options(tmp_path) == want
+    with patch.object(vc.subprocess, "run",
+                      return_value=subprocess.CompletedProcess([], 1, "", "")):
+        assert vc._npm_node_options(tmp_path) is None
+    with patch.object(vc.subprocess, "run", side_effect=OSError("no npm")):
+        assert vc._npm_node_options(tmp_path) is None

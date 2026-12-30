@@ -3684,6 +3684,21 @@ def _last_command_binary(script: str) -> tuple[str, list[str]] | None:
 _RED_JS_RUNNERS = ("jest", "vitest", "mocha", "_mocha")
 
 
+def _npm_node_options(wt: Path) -> str | None:
+    """npm's effective `node-options` config for `wt`: "" when unset, None
+    when npm could not be asked. Read through npm itself, so a project, user
+    and global `.npmrc` are all counted the way `npm test` counts them."""
+    try:
+        r = subprocess.run(["npm", "config", "get", "node-options"], cwd=wt,
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    value = r.stdout.strip()
+    return "" if value in ("", "null", "undefined") else value
+
+
 def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
     """ISSUE-137 / SPEC-137: how the RED leg delivers its scope.
 
@@ -3713,14 +3728,16 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
     commands, ops = split
     if len(commands) == 1:
         return "npm", None, ""
-    if ops and ops[-1] == ")" and not commands[-1]:
-        # The script ENDS inside a subshell: npm appends the scope after the
-        # `)`, a shell syntax error. A subshell earlier, before a last
-        # command, is left alone (PR #213 review).
-        return "cannot", None, (
-            "scripts.test ends in a subshell, which receives no forwarded "
-            "argv (measured: exit 2, a shell syntax error)")
-    if not commands[-1]:
+    # A script ENDING in a subshell: npm appends the scope after the `)`, a
+    # shell syntax error, and no test runs. A first-command runner can still
+    # be run directly (`jest && (echo done)`), so that is decided first; a
+    # subshell earlier, before a last command, is left alone (PR #213 review
+    # rounds 1 and 5).
+    ends_in_subshell = bool(ops) and ops[-1] == ")" and not commands[-1]
+    subshell = ("cannot", None, (
+        "scripts.test ends in a subshell, which receives no forwarded argv "
+        "(measured: exit 2, a shell syntax error)"))
+    if not commands[-1] and not ends_in_subshell:
         # npm turns the scope into a command of its own here (`; ./a.test.js`,
         # or `; --passWithNoTests …`). The verdict that produces is 0.13.3's
         # — exit 127 when the flag goes first, 126 when it is withheld and the
@@ -3730,7 +3747,8 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
         return "npm", None, (
             "scripts.test ends in `;`, `&` or a newline, so npm runs the scope "
             "as a command of its own after the script, and no command receives it")
-    last_text = _quote_child_stderr(shlex.join(commands[-1]))
+    last_text = (_quote_child_stderr(shlex.join(commands[-1])) if commands[-1]
+                 else "a closing `)`, which is a shell syntax error")
     binaries = [_command_binary(c) for c in commands]
     last = binaries[-1]
     if last is not None and last[0] in _RED_JS_RUNNERS:
@@ -3775,7 +3793,17 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
             why = "sits in text the kit rewrites to parse it"
         elif hooks:
             why = f"would skip scripts.{hooks[0]}, which npm runs"
+        elif (node_options := _npm_node_options(wt)) != "":
+            # npm hands its `node-options` config (`.npmrc`, user or global)
+            # to the script as NODE_OPTIONS; a direct run would not, and a
+            # runner that then crashes before running a test reads as RED
+            # (PR #213 review round 5). None: npm could not be asked.
+            why = ("would lose npm's `node-options` config"
+                   if node_options else "would run without npm's config, "
+                   "which the kit could not read")
         if why:
+            if ends_in_subshell:
+                return subshell
             return "npm", None, (
                 f"scripts.test is compound and its runner command, {shown}, "
                 f"is not its last, but it {why}, so it is not run directly; "
@@ -3785,6 +3813,8 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
             f"is not its last: npm would hand the scope to {last_text} "
             f"and return that command's status. The runner command is run "
             f"directly (no pretest/posttest)")
+    if ends_in_subshell:
+        return subshell
     if found:
         return "npm", None, (
             f"scripts.test is compound and its runner is not its first "

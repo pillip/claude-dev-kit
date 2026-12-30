@@ -760,7 +760,8 @@ mocha and the last does not (`jest | tap-spec`, `jest && echo done`), the
 RED phase runs that runner command directly with the scope. Every ancestor's
 `node_modules/.bin` goes on `PATH`, as npm does. It then reads the runner's
 own exit status, not the pipeline's. That direct run skips `pretest` and
-`posttest`, so a project that defines either stays on npm. So does a runner
+`posttest`, so a project that defines either stays on npm, as does one whose
+npm config sets `node-options`. So does a runner
 after a prefix such as `cd pkg &&` or `tsc &&`, or one whose words the kit
 cannot re-join exactly: any quote or backslash in the script, a word the
 shell would expand (`$JOBS`, a glob, a brace), a redirection, or `2>&1`. A script ending inside a subshell is declined

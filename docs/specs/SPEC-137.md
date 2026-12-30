@@ -150,7 +150,14 @@ wrong today, and its fallback for anything it cannot read is today's path.
   round 2). The direct command is re-joined from parsed words, so it runs only
   when that re-join reproduces the script's text: a quoted assignment
   (`NODE_OPTIONS="a b"`), a quoted operator (`-t "&&"`) or a glued
-  redirection (`--json>out.json`) keeps npm (round 3).
+  redirection (`--json>out.json`) keeps npm (round 3). A first-command runner before a
+  trailing subshell (`jest && (echo done)`) is run directly rather than
+  declined, and npm's own `node-options` config (read with `npm config get
+  node-options`, so project, user and global `.npmrc` all count) sends the
+  route back to npm, because a direct run would not pass it as NODE_OPTIONS
+  (round 5). Other npm-provided environment (`npm_package_*`,
+  `npm_lifecycle_event`, `INIT_CWD`) is not reproduced; a script reading it
+  through `$` already stays on npm.
 - The GREEN leg and the smoke run unscoped, so delivery does not apply to
   them. Pipeline status masking there (`jest | tee` returning 0 while jest
   fails) is not addressed here.
