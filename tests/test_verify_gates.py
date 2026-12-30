@@ -872,9 +872,8 @@ class TestRunGateAPI:
 
     @patch.object(vg, "_run")
     def test_skips_when_no_openapi_spec(self, mock_run, tmp_path):
-        mock_run.return_value = _mock_run(0, "no tests collected\n", "")
-        # Simulate no tests output
-        mock_run.return_value.stdout = "no tests collected"
+        # Real pytest: the marker matched nothing -> exit 5 (SPEC-150 oracle).
+        mock_run.return_value = _mock_run(5, "no tests collected (1 deselected)\n", "")
         result = vg.run_gate_api(tmp_path)
         assert result.status == "skip"
 
@@ -883,7 +882,7 @@ class TestRunGateAPI:
     def test_runs_schemathesis(self, mock_run, mock_which, tmp_path):
         (tmp_path / "openapi.yaml").write_text("openapi: 3.0.0")
         mock_run.side_effect = [
-            _mock_run(0, "no tests", ""),  # pytest collect (has "no tests")
+            _mock_run(5, "no tests collected", ""),  # collect: no api tests
             _mock_run(0, "All checks passed\n", ""),  # schemathesis
         ]
         result = vg.run_gate_api(tmp_path)
@@ -2536,103 +2535,6 @@ class TestTheApiGateDoesNotEditTheProjectEither:
         return types.SimpleNamespace(argv=["python3"], refusal=None,
                                      provenance="test interpreter")
 
-    def test_run_gate_api_is_BYTE_IDENTICAL_to_main(self):
-        """ISSUE-147 does not touch this function at all.
-
-        Five review rounds each found a Critical in `run_gate_api`, and all of
-        them were one predicate: `has_api_tests` is False both when a project
-        has no `pytest -m api` tests and when they could not be collected.
-        Every repair attempted inside this issue shipped the defect from the
-        other side —
-
-        * skip whenever schemathesis is absent -> a project with a spec and a
-          FAILING api suite exited 0;
-        * gate that on `has_api_tests` -> real pytest ends a collection error
-          with `no tests collected, 1 error`, so an import error in a test
-          module produced the identical exit-0 skip;
-        * fail closed on "could not collect" -> a JS project with an OpenAPI
-          spec became a blocking FAIL on any machine whose ambient `python3`
-          lacks pytest.
-
-        The predicate needs a decision, and ISSUE-150 carries it with
-        `Spec-Required: true` — including the installer removal, which cannot
-        be done without it. This issue is the LOAD gate. Comparing the whole
-        AST, not a source substring: an earlier pin matched only `ast.Assign`
-        and an appended `has_api_tests |= …` rebound the value with all 229
-        tests passing.
-        """
-        import ast  # noqa: PLC0415
-        import subprocess  # noqa: PLC0415
-
-        # `origin/main` FIRST. Keyed on the local `main` first, the oracle was
-        # a ref the author can move: `git branch -f main HEAD` followed by
-        # deleting the `_ensure_tool` block kept all 226 tests green. A
-        # remote-tracking ref only moves on a fetch, so it is the one not
-        # written by the commit under test. (The repo's own rule: the identity
-        # a guard computes against must not be author-writable local state.)
-        import os as _os  # noqa: PLC0415
-        main_src = ""
-        for ref in ("origin/main", "main"):
-            probe = subprocess.run(
-                ["git", "show", f"{ref}:scripts/verify_gates.py"],
-                cwd=str(REPO_ROOT), capture_output=True, text=True)
-            if probe.returncode == 0:
-                main_src = probe.stdout
-                break
-        if not main_src:
-            # In CI this is a FAILURE, not a skip. `actions/checkout@v4` with
-            # no `fetch-depth` leaves neither ref, so the pin skipped on every
-            # CI run — and `uv run pytest -q` passes no `-ra` and
-            # `pyproject.toml` sets no `addopts`, so the reason never printed:
-            # it read as one more skip beside three pre-existing ones.
-            # Measured: with the pin skipped, HEAD's whole test suite against
-            # HEAD~2's `scripts/` fails ONE test — this one — so in CI the PR
-            # was test-indistinguishable from the round-4 state reviewers
-            # called Critical. The workflow now fetches the ref; if that ever
-            # regresses, this fails loudly instead of disappearing.
-            message = (
-                "no `origin/main` or `main` ref in this checkout — this pin "
-                "needs one to compare against. CI must check out with "
-                "`fetch-depth: 0` so that `origin/main` exists.")
-            if _os.environ.get("CI"):
-                raise AssertionError(message)
-            pytest.skip(message)
-        here = (REPO_ROOT / "scripts" / "verify_gates.py").read_text(
-            encoding="utf-8")
-
-        def api(source: str) -> str:
-            # EVERY definition, not `next(...)`. `next()` returns the first in
-            # `ast.walk` order and Python's module namespace keeps the LAST, so
-            # appending a second, otherwise byte-identical `def run_gate_api`
-            # whose only change was `status = "pass"` in place of
-            # `status = "pass" if result.returncode == 0 else "fail"` left all
-            # 231 tests green while a failing API contract really returned
-            # `status='pass' blocking=True` from a `blocking=True` gate. That
-            # is the exact Critical five rounds found, reached one level up
-            # from the `ast.Assign` pin this one replaced. Dumping the whole
-            # list also makes a DELETED definition visible.
-            tree = ast.parse(source)
-            found = [node for node in ast.walk(tree)
-                     if isinstance(node, ast.FunctionDef)
-                     and node.name == "run_gate_api"]
-            assert found, "no `run_gate_api` definition at all"
-            return "\n".join(ast.dump(node) for node in found)
-
-        # And the DISPATCH must still point at it: `run_applicable_gates`
-        # resolves the runner through `_get_gate_runner`, so
-        # `GATE_REGISTRY["api"] = "run_gate_api_v2"` plus a new function ran a
-        # replacement in production while this pin read the untouched original
-        # — 231 tests green.
-        assert vg.GATE_REGISTRY.get("api") == "run_gate_api", (
-            f"the api gate no longer dispatches to `run_gate_api`, so pinning "
-            f"that function proves nothing: {vg.GATE_REGISTRY.get('api')!r}")
-
-        assert api(here) == api(main_src), (
-            "`run_gate_api` differs from `main`. If that is deliberate it "
-            "belongs in ISSUE-150 with a SPEC behind it — five attempts to "
-            "change it here each shipped a Critical.")
-
-
     def test_the_load_gate_invokes_no_package_manager(self):
         """A CHEAP structural check, and nothing more. Read its limits.
 
@@ -2667,11 +2569,9 @@ class TestTheApiGateDoesNotEditTheProjectEither:
         tree = ast.parse(source)
         functions = {node.name: node for node in ast.walk(tree)
                      if isinstance(node, ast.FunctionDef)}
-        # `run_gate_load` only. `run_gate_api` is byte-identical to `main`,
-        # installer included — see the test above and ISSUE-150, which owns
-        # both the predicate and that installer. Asserting over a function this
-        # issue does not touch would be asserting over `main`.
-        for name in ("run_gate_load",):
+        # Both gates: ISSUE-147 removed `load`'s installer and ISSUE-150
+        # removed `api`'s.
+        for name in ("run_gate_load", "run_gate_api"):
             assert name in functions, f"{name} is gone — re-point this test"
             for node in ast.walk(functions[name]):
                 if not isinstance(node, ast.List) or not node.elts:
@@ -2735,16 +2635,12 @@ class TestTheApiGateDoesNotEditTheProjectEither:
                 f"it would get past the guard exactly as the last one did")
 
 
-    def test_an_uncollectable_suite_with_NO_spec_still_skips(self, tmp_path):
-        """`main`'s behaviour, pinned as the BOUNDARY it is, not as a design.
-
-        With no spec and a collection this gate could not perform, it skips
-        saying "no pytest -m api tests found" — which may be false. That is
-        ISSUE-150's subject, and this row exists so the boundary is written
-        down rather than discovered: a reader who changes it here instead of
-        there will see this docstring first. It passes against `main`
-        unchanged, by construction.
-        """
+    def test_an_uncollectable_suite_with_NO_spec_now_FAILS(self, tmp_path):
+        """ISSUE-150 reverses the boundary ISSUE-147 pinned here: with no spec
+        and a collection pytest could not perform (exit 2), the gate used to
+        skip saying "no pytest -m api tests found", which may be false. It is
+        now a blocking FAIL (SPEC-150); the real-pytest rows are in
+        `tests/test_api_gate_subject.py`."""
         def _collect(argv, **kwargs):
             return _mock_run(2, stdout="ImportError: no module named x")
 
@@ -2753,7 +2649,7 @@ class TestTheApiGateDoesNotEditTheProjectEither:
                           return_value=self._interp()), \
              patch.object(vg.shutil, "which", return_value=None):
             result = vg.run_gate_api(tmp_path)
-        assert result.status == "skip", result.output
+        assert result.status == "fail" and result.blocking, result.output
 
     def test_the_readme_discloses_the_venv_the_api_gate_still_creates(self):
         """The README states a BOUNDARY, so the boundary has to stay real.
@@ -2841,24 +2737,21 @@ class TestRound6Findings:
                     if isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
                     and node.func.id == "_ensure_tool"]
-        if not installs:
-            pytest.skip("`run_gate_api` no longer installs — see ISSUE-150")
-
-        # The audit block, bounded by the ISSUE-147 note it belongs to.
-        at = source.index("(ISSUE-147 note)")
-        # Strip the comment prefixes before joining: the block is a `#`
-        # comment, so a needle that spans a wrapped line reads as
-        # "`pip3 # install schemathesis`" and `in` is not a verbatim pin.
-        note = " ".join(source[at:at + 1600].replace("#", " ").split())
-        assert "are GONE" not in note, (
-            f"`run_gate_api` still calls `_ensure_tool`, and the audit says "
-            f"the installs are GONE: {note[:300]}")
-        assert "still here and still run" in note, (
-            "the audit must state that the api installer is live, because it "
-            "is the block a maintainer reads to answer that question")
-        assert "pip3 install schemathesis" in note, (
-            "the `pip3` fallback is the global mutation; naming only the "
-            "`uv add` half discloses the smaller of the two")
+        # The audit block, bounded by the ISSUE-147 note it belongs to. Strip
+        # the comment prefixes before joining: a needle that spans a wrapped
+        # line otherwise reads as "`pip3 # install schemathesis`".
+        at = source.index("(ISSUE-147 note")
+        note = " ".join(source[at:at + 1200].replace("#", " ").split())
+        # The prose and the code must agree in BOTH directions: while the
+        # installer was live the note said so; ISSUE-150 removed it, so the
+        # note must now say it is gone and must not say it still runs.
+        if installs:
+            assert "still here and still run" in note, note[:300]
+        else:
+            assert "are GONE" in note and "still run" not in note, note[:300]
+            assert "pip3 install schemathesis" in note, (
+                "the removed `pip3` fallback was the global mutation; the "
+                "note must name it, not only the `uv add` half")
 
     def test_a_partial_run_gives_one_reason_per_unrun_script(self, tmp_path):
         """Both scripts handed over, k6 installed, locust absent. The gate
@@ -2922,28 +2815,6 @@ class TestRound6Findings:
                                       | vg._LOAD_SCAN_SKIP_AT_ROOT)
         for name in vg._LOAD_SCAN_SKIP | vg._LOAD_SCAN_SKIP_AT_ROOT:
             assert "\x00" not in name, name
-
-    def test_the_api_pin_prefers_the_remote_ref(self):
-        """Keyed on the local `main` first, the pin's oracle was a ref the
-        author can move: `git branch -f main HEAD` plus deleting the installer
-        kept all 226 tests green. And a checkout with neither ref SKIPPED,
-        which in CI — `actions/checkout@v4` with no `fetch-depth`, `pytest -q`
-        with no `-ra` — printed no reason at all."""
-        source = (REPO_ROOT / "tests" / "test_verify_gates.py").read_text(
-            encoding="utf-8")
-        at = source.index("def test_run_gate_api_is_BYTE_IDENTICAL_to_main")
-        body = source[at:at + 6000]
-        assert 'for ref in ("origin/main", "main")' in body, (
-            "the local `main` is author-writable; the remote-tracking ref is "
-            "the one a commit cannot move")
-        assert 'environ.get("CI")' in body and "AssertionError" in body, (
-            "a missing ref must FAIL in CI, not skip: the skip reason is not "
-            "printed there")
-
-        workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
-            encoding="utf-8")
-        assert "fetch-depth: 0" in workflow, (
-            "the pin needs `origin/main` to exist in CI")
 
 
 class TestTheFinalRoundBarViolations:

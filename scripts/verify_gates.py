@@ -146,24 +146,17 @@ def _run(cmd: list[str], timeout: int = 120, **kwargs) -> subprocess.CompletedPr
 #     also builds a shell STRING for gate_server.sh, which is quoted with
 #     `shlex.join` rather than space-joined: a venv path can contain a space,
 #     and splitting there would run a different program.
-#   * (ISSUE-147 note) Of the four auto-install pairs this block recorded, the
-#     TWO in `load` — `uv add --dev locust` / `pip3 install locust` — are gone:
-#     that gate now detects first and names the install command instead of
-#     running one. The two in `api` — `uv add --dev schemathesis` / `pip3
-#     install schemathesis` — **are still here and still run**, inside a
-#     `blocking=True` gate, and the `pip3` fallback mutates the machine
-#     globally. See `run_gate_api`, which this issue reverted to `main`
-#     byte-for-byte. Removing them needs a decision this issue does not carry;
-#     ISSUE-150 owns it with `Spec-Required: true`.
-#
-#     An earlier draft of this note said all four were GONE. This block opens
-#     by declaring itself the durable carrier, so a maintainer reading it to
-#     answer "does this module still install anything?" was told "no" about a
-#     live `pip3 install` — while lines further down still read "RECORDED, NOT
-#     FIXED" for the same pair. `test_the_audit_does_not_claim_the_api_installer_is_gone`
-#     fails if the prose and the code disagree again. An audit is a claim about a SET, so it is re-derived here
-#     rather than left asserting code that no longer exists; the remaining
-#     installers are enumerated in README.md's "Gates and installing".
+#   * (ISSUE-147 note, updated by ISSUE-150) All four auto-install pairs this
+#     block recorded are GONE. The two in `load` (`uv add --dev locust` /
+#     `pip3 install locust`) were removed by ISSUE-147: that gate detects first
+#     and names the install command instead of running one. The two in `api`
+#     (`uv add --dev schemathesis` / `pip3 install schemathesis`) were removed
+#     by ISSUE-150, together with the collect predicate they could not be
+#     separated from (SPEC-150). With no spec tool on PATH, the api gate now
+#     reports `warn` and names the install command.
+#     `test_the_api_gate_invokes_no_package_manager` pins the code half of this
+#     claim. The remaining installers are enumerated in README.md's "Gates and
+#     installing".
 #   * `unit`'s npm branch, `e2e-web` (`npx playwright`), `e2e-mobile`
 #     (`detox` / `maestro` / `xcrun` / `adb` / `emulator`), and the
 #     `docker compose` calls — NOT APPLICABLE. No Python interpreter is
@@ -182,13 +175,8 @@ def _run(cmd: list[str], timeout: int = 120, **kwargs) -> subprocess.CompletedPr
 #     non-blocking. What IS fixed is the provenance: that branch no longer
 #     reports the project's interpreter, because it did not use it. Resolving
 #     schemathesis inside the project environment belongs with `locust`.
-#   * The auto-install pairs — `uv add --dev schemathesis` / `pip3 install
-#     schemathesis` in `api`, and `uv add --dev locust` / `pip3 install
-#     locust` in `load` — RECORDED, NOT FIXED. `pip3` is PATH-resolved, so an
-#     install can land in a different environment from the one the gate then
-#     tests with. They run only when the tool is absent, and the subsequent
-#     `which` check means a mis-targeted install degrades to "tool still
-#     missing" rather than to a false verdict.
+#   * The auto-install pairs in `api` and `load` — REMOVED (ISSUE-147 for
+#     `load`, ISSUE-150 for `api`); see the note above.
 #
 #   The first pass of this audit enumerated the npm/playwright/mobile/docker
 #   runners as NOT APPLICABLE and `load` as recorded, and stopped there —
@@ -1778,8 +1766,49 @@ def run_gate_e2e_mobile(
     )
 
 
+def _classify_api_collect(interp: Interpreter,
+                          collect: subprocess.CompletedProcess) -> tuple[str, str]:
+    """ISSUE-150 / SPEC-150: what `pytest --collect-only -q -m api` established.
+
+    Decided from the exit code alone, against the real-pytest oracle pinned in
+    `tests/test_api_gate_subject.py`:
+
+    - `present`: exit 0 — at least one `-m api` test collected.
+    - `absent`: exit 5 — the suite collected and the marker matched nothing.
+    - `broken`: exit 2, 3 or 4 — pytest could not collect the suite (an import
+      or syntax error in a test module, a broken conftest or ini), so it
+      cannot be claimed that no api tests exist.
+    - `unavailable`: the interpreter could not run pytest at all — a refused
+      environment, no interpreter (127), or exit 1 with `No module named
+      pytest`, the only exit-1 cause of a collect-only run.
+    - `unknown`: anything else, a timeout (124) included.
+
+    The text is never consulted to decide a state: an earlier attempt read
+    `no tests collected` first and turned exit 2 into "absent" (ISSUE-147).
+    """
+    rc = collect.returncode
+    if interp.refusal:
+        return "unavailable", "the project's declared interpreter is unusable"
+    if rc == 0:
+        return "present", ""
+    if rc == 5:
+        return "absent", ""
+    if rc in (2, 3, 4):
+        return "broken", f"pytest could not collect this project's tests (exit {rc})"
+    if rc == 127 or (rc == 1 and "No module named pytest" in collect.stderr):
+        return "unavailable", (
+            f"pytest could not be run by {' '.join(interp.argv or ['python3'])}")
+    if rc == 124:
+        return "unknown", "the api test collection timed out"
+    return "unknown", f"the api test collection ended with exit {rc}"
+
+
 def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> GateResult:
-    """Run API contract tests (schemathesis or pytest -m api)."""
+    """Run API contract tests (`pytest -m api`, and schemathesis on a spec).
+
+    The gate never installs anything into the project (ISSUE-150). What it
+    reports for each collect state is SPEC-150's decision table.
+    """
     start = time.monotonic()
     pp = project_path
     config = config or {}
@@ -1788,107 +1817,94 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
 
     # Resolution happens here, but a REFUSAL is deferred until this gate knows
     # it has a subject at all. Refusing upstream of that check turned the api
-    # gate from SKIP ("No OpenAPI spec and no pytest -m api tests found") into
-    # a blocking FAIL for any project with an unsynced `.venv` and no api
-    # tests — including a JS-only project carrying a leftover `.venv`. That is
-    # a new over-refusal, and it has no licensable form: a gate with nothing
-    # to test cannot be blocked on how it would have run the tests it does not
-    # have.
+    # gate from SKIP into a blocking FAIL for any project with an unsynced
+    # `.venv` and no api tests — including a JS-only project carrying a
+    # leftover `.venv`. A gate with nothing to test cannot be blocked on how it
+    # would have run the tests it does not have.
     interp = resolve_interpreter(pp)
 
-    # Check for pytest -m api tests. With no usable interpreter there is
-    # nothing to collect WITH, so the question "does this project have api
-    # tests" is answered by the spec file alone and the refusal below fires
-    # only if that answer is yes.
     collect = _run(
         [*(interp.argv or ["python3"]), "-m", "pytest", "--collect-only", "-q", "-m", "api"],
         timeout=30,
         cwd=str(pp),
     )
-    has_api_tests = (
-        not interp.refusal
-        and collect.returncode == 0
-        and "no tests" not in collect.stdout.lower()
-    )
+    state, why = _classify_api_collect(interp, collect)
 
-    if not has_openapi and not has_api_tests:
-        return GateResult(
-            gate="api",
-            status="skip",
-            blocking=True,
-            output="No OpenAPI spec and no pytest -m api tests found",
-            duration_s=time.monotonic() - start,
-        )
+    def result(status: str, output: str, interpreter: str = "") -> GateResult:
+        return GateResult(gate="api", status=status, blocking=True,
+                          output=output, duration_s=time.monotonic() - start,
+                          interpreter=interpreter)
 
-    # Subject established — now a declared-but-unusable environment is a real
-    # blocker rather than an answer to a question nobody asked.
     if interp.refusal:
-        return GateResult(
-            gate="api",
-            status="fail",
-            blocking=True,
-            output=_interpreter_refusal_output(interp),
-            duration_s=time.monotonic() - start,
-            interpreter=interp.provenance,
-        )
+        if not has_openapi:
+            return result("skip", (
+                "No OpenAPI spec; pytest -m api tests were not looked for: "
+                "the project's declared interpreter is unusable"))
+        # A spec is a subject, so a declared-but-unusable environment is a
+        # real blocker rather than an answer to a question nobody asked.
+        return result("fail", _interpreter_refusal_output(interp),
+                      interp.provenance)
 
-    # Try to install schemathesis if missing
-    if has_openapi and not shutil.which("schemathesis"):
-        _ensure_tool(
-            "schemathesis",
-            ["schemathesis", "--version"],
-            [
-                ("uv", ["uv", "add", "--dev", "schemathesis"]),
-                ("pip", ["pip3", "install", "schemathesis"]),
-            ],
-            project_path=pp,
-        )
+    if state == "broken":
+        # Not a skip: a suite pytest cannot collect may hold the api tests.
+        return result("fail", _tail(
+            f"{why}, so whether `pytest -m api` tests exist — and whether "
+            f"they pass — is not established.\n"
+            f"{collect.stdout}\n{collect.stderr}"), interp.provenance)
 
-    # Prefer schemathesis if openapi spec exists and tool is available
-    if has_openapi and shutil.which("schemathesis"):
-        # `schemathesis` is resolved from PATH, so the project's interpreter
-        # did NOT produce this verdict and must not be reported as if it had.
-        # Attaching it unconditionally made a blocking gate PASS while naming
-        # an environment it never used — strictly worse than claiming nothing,
-        # which is what this gate did before ISSUE-118.
-        provenance = f"PATH schemathesis ({shutil.which('schemathesis')})"
-        spec_file = "openapi.yaml" if (pp / "openapi.yaml").exists() else "openapi.json"
-        if config.get("server_start_cmd") and config.get("server_health_url"):
-            test_cmd = f"schemathesis run {spec_file} --base-url {config['server_health_url']}"
-            result = _run_with_server(pp, config, test_cmd, timeout=180)
-        else:
-            result = _run(
-                ["schemathesis", "run", str(pp / spec_file)],
-                timeout=120,
-                cwd=str(pp),
-            )
-    else:
-        # Fall back to pytest -m api — this branch really does run through the
-        # resolved interpreter, so it is the one that may claim it.
-        provenance = interp.provenance
+    schemathesis = shutil.which("schemathesis") if has_openapi else None
+    if state != "present" and not schemathesis:
+        if not has_openapi:
+            if state == "absent":
+                return result("skip", "No OpenAPI spec and no pytest -m api tests collected")
+            if state == "unavailable":
+                return result("skip", (
+                    f"No OpenAPI spec; pytest -m api tests were not looked "
+                    f"for: {why}"))
+            return result("warn", f"{why}; whether api tests exist is not established")
+        found = ("no pytest -m api tests were collected" if state == "absent"
+                 else f"{why}, so pytest -m api tests were not looked for")
+        return result("warn", (
+            f"An OpenAPI spec exists, but nothing here tested it: schemathesis "
+            f"is not on PATH and {found}. Install schemathesis (e.g. `uv add "
+            f"--dev schemathesis`) or add `pytest -m api` tests."))
+
+    runs: list[subprocess.CompletedProcess] = []
+    provenances: list[str] = []
+    if state == "present":
+        # This branch really does run through the resolved interpreter, so it
+        # is the one that may claim it.
+        provenances.append(interp.provenance)
         if config.get("server_start_cmd") and config.get("server_health_url"):
             # gate_server.sh takes a shell STRING, so the resolved argv is
             # quoted rather than joined with spaces — a venv path can contain
             # one, and a split there would silently run a different program.
             test_cmd = shlex.join([*interp.argv, "-m", "pytest", "-q", "--tb=short", "-m", "api"])
-            result = _run_with_server(pp, config, test_cmd, timeout=120)
+            runs.append(_run_with_server(pp, config, test_cmd, timeout=120))
         else:
-            result = _run(
+            runs.append(_run(
                 [*interp.argv, "-m", "pytest", "-q", "--tb=short", "-m", "api"],
                 timeout=120,
                 cwd=str(pp),
-            )
+            ))
+    if schemathesis:
+        # `schemathesis` is resolved from PATH, so the project's interpreter
+        # did NOT produce this verdict and must not be reported as if it had.
+        provenances.append(f"PATH schemathesis ({schemathesis})")
+        spec_file = "openapi.yaml" if (pp / "openapi.yaml").exists() else "openapi.json"
+        if config.get("server_start_cmd") and config.get("server_health_url"):
+            test_cmd = f"schemathesis run {spec_file} --base-url {config['server_health_url']}"
+            runs.append(_run_with_server(pp, config, test_cmd, timeout=180))
+        else:
+            runs.append(_run(
+                ["schemathesis", "run", str(pp / spec_file)],
+                timeout=120,
+                cwd=str(pp),
+            ))
 
-    output = _tail(result.stdout + "\n" + result.stderr)
-    status = "pass" if result.returncode == 0 else "fail"
-    return GateResult(
-        gate="api",
-        status=status,
-        blocking=True,
-        output=output,
-        duration_s=time.monotonic() - start,
-        interpreter=provenance,
-    )
+    output = _tail("\n".join(f"{r.stdout}\n{r.stderr}" for r in runs))
+    status = "pass" if all(r.returncode == 0 for r in runs) else "fail"
+    return result(status, output, "; ".join(provenances))
 
 
 #: Directories that never hold the project's own source, matched at ANY depth.

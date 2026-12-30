@@ -1,0 +1,264 @@
+"""ISSUE-150 / SPEC-150: what the api gate reports when it cannot establish
+whether api tests exist, and that it installs nothing.
+
+Every row runs REAL pytest. Both ISSUE-147 attempts supplied their own
+collector output and were hollow against the oracle, so no collector output
+below is a literal: the fixtures are projects, and the interpreter is this
+test run's own (or the same one with `-S`, which cannot import pytest).
+"""
+from __future__ import annotations
+
+import ast
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import verify_gates as vg  # noqa: E402
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+API_OK = "import pytest\n@pytest.mark.api\ndef test_a():\n    assert True\n"
+API_FAIL = "import pytest\n@pytest.mark.api\ndef test_a():\n    assert False\n"
+PLAIN = "def test_p():\n    assert True\n"
+INI = "[pytest]\nmarkers =\n    api: api tests\n"
+
+#: name -> (files, collect exit code measured with pytest 9.0.3)
+ORACLE = {
+    "no api tests": ({"pytest.ini": INI, "tests/test_p.py": PLAIN}, 5),
+    "api tests present": ({"pytest.ini": INI, "tests/test_api.py": API_OK}, 0),
+    "api tests failing": ({"pytest.ini": INI, "tests/test_api.py": API_FAIL}, 0),
+    "api module import error": (
+        {"pytest.ini": INI, "tests/test_api.py": "import nope_x\n" + API_OK}, 2),
+    "api module syntax error": (
+        {"pytest.ini": INI, "tests/test_api.py": "def (:\n"}, 2),
+    "unregistered marker, strict": (
+        {"pytest.ini": "[pytest]\naddopts = --strict-markers\n",
+         "tests/test_api.py": API_OK}, 0),
+    "unrelated import error": (
+        {"pytest.ini": INI, "tests/test_api.py": API_OK,
+         "tests/test_other.py": "import nope_x\n"}, 2),
+    "conftest error": (
+        {"pytest.ini": INI, "tests/conftest.py": "import nope_x\n",
+         "tests/test_api.py": API_OK}, 4),
+    "broken ini": ({"pytest.ini": "[pytest\nx", "tests/test_api.py": API_OK}, 4),
+    "no tests at all": ({"pytest.ini": INI}, 5),
+}
+
+
+def _project(tmp_path: Path, files: dict[str, str], spec: bool) -> Path:
+    pp = tmp_path / "proj"
+    pp.mkdir()
+    for rel, body in files.items():
+        f = pp / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(body)
+    if spec:
+        (pp / "openapi.yaml").write_text("openapi: 3.0.0\n")
+    return pp
+
+
+def _env(argv=None, schemathesis=None):
+    interp = vg.Interpreter(list(argv or [sys.executable]), "test interpreter")
+    which = (lambda name: schemathesis if name == "schemathesis" else None)
+    return (patch.object(vg, "resolve_interpreter", return_value=interp),
+            patch.object(vg.shutil, "which", side_effect=which),
+            patch.object(vg, "_ensure_tool",
+                         side_effect=AssertionError("the api gate installed")))
+
+
+def _gate(pp: Path, argv=None, schemathesis=None) -> vg.GateResult:
+    a, b, c = _env(argv, schemathesis)
+    with a, b, c:
+        return vg.run_gate_api(pp)
+
+
+def _main_exit(pp: Path, argv=None) -> int:
+    a, b, c = _env(argv)
+    with a, b, c:
+        return vg.main(["--project-path", str(pp), "--gates", "api"])
+
+
+@pytest.mark.parametrize("name", list(ORACLE))
+def test_the_collect_oracle(tmp_path, name):
+    """The table SPEC-150 decides over, measured, not assumed."""
+    files, rc = ORACLE[name]
+    pp = _project(tmp_path, files, spec=False)
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-m", "api"],
+        cwd=pp, capture_output=True, text=True)
+    assert r.returncode == rc, (r.returncode, r.stdout, r.stderr)
+
+
+def test_an_interpreter_without_pytest_exits_1_naming_the_module(tmp_path):
+    pp = _project(tmp_path, {}, spec=False)
+    r = subprocess.run([sys.executable, "-S", "-m", "pytest", "--collect-only"],
+                       cwd=pp, capture_output=True, text=True)
+    assert r.returncode == 1 and "No module named pytest" in r.stderr
+
+
+#: name -> (status with a spec and no schemathesis, status with no spec)
+VERDICTS = {
+    "no api tests": ("warn", "skip"),
+    "api tests present": ("pass", "pass"),
+    "api tests failing": ("fail", "fail"),
+    "api module import error": ("fail", "fail"),
+    "api module syntax error": ("fail", "fail"),
+    "unregistered marker, strict": ("pass", "pass"),
+    "unrelated import error": ("fail", "fail"),
+    "conftest error": ("fail", "fail"),
+    "broken ini": ("fail", "fail"),
+    "no tests at all": ("warn", "skip"),
+}
+
+
+@pytest.mark.parametrize("spec", [True, False], ids=["spec", "no-spec"])
+@pytest.mark.parametrize("name", list(VERDICTS))
+def test_every_oracle_row_has_its_decided_verdict(tmp_path, name, spec):
+    """AC 2 and AC 4. A failing or uncollectable suite is a blocking FAIL with
+    or without a spec, and `main()` exits 1 on it."""
+    pp = _project(tmp_path, ORACLE[name][0], spec)
+    result = _gate(pp)
+    want = VERDICTS[name][0 if spec else 1]
+    assert result.status == want, result.output
+    assert result.blocking is True
+    assert _main_exit(pp) == (1 if want == "fail" else 0)
+
+
+def test_an_uncollectable_suite_names_why_and_quotes_pytest(tmp_path):
+    pp = _project(tmp_path, ORACLE["api module import error"][0], spec=False)
+    result = _gate(pp)
+    assert "could not collect this project's tests (exit 2)" in result.output
+    assert "nope_x" in result.output
+
+
+def test_the_skip_does_not_claim_more_than_was_established(tmp_path):
+    """AC 4: the no-spec, no-api-tests skip says what was collected."""
+    pp = _project(tmp_path, ORACLE["no api tests"][0], spec=False)
+    assert _gate(pp).output == "No OpenAPI spec and no pytest -m api tests collected"
+
+
+@pytest.mark.parametrize("argv", [[sys.executable, "-S"], ["/nonexistent/python3"]],
+                         ids=["no-pytest", "no-python"])
+def test_a_js_project_with_a_spec_is_not_blocked_by_a_missing_pytest(
+        tmp_path, argv):
+    """AC 3: the second ISSUE-147 Critical — a JS project with an OpenAPI spec
+    on a machine whose python3 lacks pytest."""
+    pp = _project(tmp_path, {"package.json": '{"name": "p"}'}, spec=True)
+    result = _gate(pp, argv=argv)
+    assert result.status == "warn", result.output
+    assert "schemathesis is not on PATH" in result.output
+    assert "uv add --dev schemathesis" in result.output
+    assert _main_exit(pp, argv) == 0
+
+
+@pytest.mark.parametrize("argv", [[sys.executable, "-S"], ["/nonexistent/python3"]],
+                         ids=["no-pytest", "no-python"])
+def test_no_spec_and_no_pytest_skips_saying_nothing_was_looked_for(
+        tmp_path, argv):
+    pp = _project(tmp_path, {"package.json": '{"name": "p"}'}, spec=False)
+    result = _gate(pp, argv=argv)
+    assert result.status == "skip"
+    assert "were not looked for" in result.output
+
+
+def test_a_collect_timeout_is_a_warn_not_a_skip(tmp_path):
+    pp = _project(tmp_path, ORACLE["api tests present"][0], spec=False)
+    timed_out = subprocess.CompletedProcess([], 124, "", "python: timed out after 30s")
+    with patch.object(vg, "_run", return_value=timed_out):
+        result = _gate(pp)
+    assert result.status == "warn" and "timed out" in result.output
+
+
+@pytest.fixture
+def fake_schemathesis(tmp_path):
+    def make(rc: int) -> str:
+        b = tmp_path / "bin" / "schemathesis"
+        b.parent.mkdir(exist_ok=True)
+        b.write_text(f"#!/bin/sh\necho schemathesis ran\nexit {rc}\n")
+        b.chmod(0o755)
+        return str(b)
+    return make
+
+
+def test_a_spec_with_no_api_tests_runs_schemathesis_when_present(
+        tmp_path, fake_schemathesis):
+    pp = _project(tmp_path, ORACLE["no api tests"][0], spec=True)
+    tool = fake_schemathesis(0)
+    with patch.object(vg, "_run", side_effect=_with_tool(tool)):
+        result = _gate(pp, schemathesis=tool)
+    assert result.status == "pass", result.output
+    assert "schemathesis ran" in result.output
+    assert result.interpreter == f"PATH schemathesis ({tool})"
+
+
+_real_run = vg._run
+
+
+def _with_tool(tool: str):
+    """`_run`, with the PATH-resolved `schemathesis` argv head pointed at a
+    fake one; every other command — pytest included — runs for real."""
+    def run(cmd, **kw):
+        if cmd[0] == "schemathesis":
+            return _real_run([tool, *cmd[1:]], **kw)
+        return _real_run(cmd, **kw)
+    return run
+
+
+@pytest.mark.parametrize("api_rc,tool_rc,want", [
+    ("api tests failing", 0, "fail"), ("api tests present", 1, "fail"),
+    ("api tests present", 0, "pass")])
+def test_api_tests_and_schemathesis_both_decide(tmp_path, fake_schemathesis,
+                                                 api_rc, tool_rc, want):
+    """AC 2 with schemathesis on PATH: a failing api suite is not hidden behind
+    a passing schemathesis run, which `main`'s either/or allowed."""
+    pp = _project(tmp_path, ORACLE[api_rc][0], spec=True)
+    tool = fake_schemathesis(tool_rc)
+
+    with patch.object(vg, "_run", side_effect=_with_tool(tool)):
+        result = _gate(pp, schemathesis=tool)
+    assert result.status == want, result.output
+    assert "test interpreter" in result.interpreter
+    assert "schemathesis" in result.interpreter
+
+
+def test_the_api_gate_invokes_no_package_manager():
+    """The installer is gone (ISSUE-150): structurally, no `_ensure_tool`
+    call and no package-manager argv head remains in `run_gate_api`."""
+    tree = ast.parse((REPO_ROOT / "scripts" / "verify_gates.py").read_text(
+        encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, ast.FunctionDef) and n.name == "run_gate_api")
+    calls = [n.func.id for n in ast.walk(fn)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+    assert "_ensure_tool" not in calls
+    heads = {n.elts[0].value for n in ast.walk(fn)
+             if isinstance(n, ast.List) and n.elts
+             and isinstance(n.elts[0], ast.Constant)}
+    assert not heads & {"uv", "pip", "pip3", "npm", "brew", "pipx"}, heads
+
+
+def test_an_exit_1_that_is_not_a_missing_pytest_is_not_called_one(tmp_path):
+    """Only `No module named pytest` makes exit 1 "pytest could not be run";
+    an interpreter that fails some other way has established nothing, and
+    says so as a warn rather than a skip."""
+    interp = tmp_path / "python"
+    interp.write_text("#!/bin/sh\nexit 1\n")
+    interp.chmod(0o755)
+    pp = _project(tmp_path, ORACLE["api tests present"][0], spec=False)
+    result = _gate(pp, argv=[str(interp)])
+    assert result.status == "warn", result.output
+    assert "ended with exit 1" in result.output
+
+
+def test_schemathesis_on_path_is_not_consulted_without_a_spec(
+        tmp_path, fake_schemathesis):
+    pp = _project(tmp_path, ORACLE["no api tests"][0], spec=False)
+    tool = fake_schemathesis(0)
+    with patch.object(vg, "_run", side_effect=_with_tool(tool)):
+        result = _gate(pp, schemathesis=tool)
+    assert result.status == "skip", result.output
+    assert "schemathesis ran" not in result.output
