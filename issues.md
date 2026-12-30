@@ -123,6 +123,8 @@
 - [x] ISSUE-158: One run reads `docs/test_plan.md` from two checkouts — decide which copy counts, and say so when they differ _(track: platform, P1, 1.5d, Spec-Required — measured 2026-12-29: with the plan untracked, `test-plan` PASSes from the main checkout while the worktree's gates run without it, so Gate Overrides `no` rows are ignored; depends on none)_
 - [x] ISSUE-159: Below-bar findings from running 0.12.0 on an Expo (JS-only, mobile) project _(track: platform, P2, 0.5d — `/ship` documented without the issue id its checkpoints need; pytest advice in a JS-only project; `main` named literally in ship step 6 and three smoke messages; depends on none)_
 - [ ] ISSUE-160: A worktree under `.worktrees/` resolves Node modules from the main checkout, so a JS test phase can pass on dependencies the branch does not have _(track: platform, P1, 1d, Spec-Required — measured 2026-12-29: `require.resolve` found `@react-native/jest-preset` in the main checkout while the worktree lacked it, and the unit gate PASSed; the same tree outside the checkout failed; depends on none)_
+- [ ] ISSUE-161: `test-plan`'s Risk Matrix count drops every row whose flow name contains `Flow`, so a filled plan can FAIL as "Risk Matrix is empty" _(track: platform, P2, 0.5d — read during PR #195 review round 2; pre-existing in 0.12.0; sibling of ISSUE-141; depends on none)_
+- [ ] ISSUE-162: Below-bar findings from the review rounds of PRs #193, #194 and #195 (ISSUE-157, 158, 159) _(track: platform, P2, 1d — 9 review rounds; every bar-crossing finding was fixed before merge, these six were not; depends on none)_
 
 ### Doing
 
@@ -12210,5 +12212,146 @@ packages, so resolution is exercised without a registry.
 #### Rollback
 
 `git revert` of the implementation PR; the SPEC stays as the decision record.
+
+---
+
+### ISSUE-161: `test-plan`'s Risk Matrix count drops every row whose flow name contains `Flow`, so a filled plan can FAIL as "Risk Matrix is empty"
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; found in PR #195's review round 2)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+`verify_implement_test_plan` counts Risk Matrix rows with
+`_risk_matrix_data_rows` (scripts/verify_checkpoint.py), which drops every row
+containing the substring `Flow` or `---` in order to drop the header
+(`| Flow | Likelihood | …`) and separator. A data row such as
+`| Checkout Flow | High | High | Critical | e2e |` is dropped with them, so a
+plan whose rows all name a "… Flow" — and has no other 5-cell table — FAILs
+with "docs/test_plan.md exists but Risk Matrix is empty". That blocks
+legitimate work. Read in the code during PR #195 (SPEC-158) and left
+unchanged there on purpose, so `test-plan`'s output for an unchanged plan did
+not move. Pre-existing in 0.12.0.
+
+ISSUE-141 is the same function's other defect: it counts 5-cell rows of ANY
+table, so the template's Test Cases table can mask this one (and can make an
+empty Risk Matrix pass). Fix both with one parser.
+
+#### Scope (In/Out)
+
+- In: recognise the header as the first row of the table under the Risk
+  Matrix heading and the separator by its shape; count only that table's
+  rows. Coordinate with ISSUE-141.
+- Out: the blocking decision in `test` (SPEC-158 already takes High from
+  either copy and does not depend on this count).
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a Risk Matrix whose only data row is `| Checkout Flow | High | High | Critical | e2e |`, when `--phase test-plan` runs, then it prints PASS with 1 risk-assessed flow.
+- [ ] Given a Risk Matrix with only the header and separator, when `--phase test-plan` runs, then it FAILs as empty, whatever other tables the document has.
+- [ ] Given the change, when `python3 -m pytest tests/test_verify_checkpoint.py tests/test_test_plan_one_copy.py` runs, then it is green.
+
+#### Implementation Notes
+
+- Kept-surface bucket: C. Above the ISSUE-156 bar (blocks legitimate work),
+  but pre-existing and outside SPEC-158's scope, hence its own issue.
+
+#### Tests
+
+`tests/test_verify_checkpoint.py`, real plan text fixtures.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-162: Below-bar findings from the review rounds of PRs #193, #194 and #195 (ISSUE-157, 158, 159)
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; filed from the PR #193–#195 review rounds)
+- References: none
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+The three PRs went through 9 review rounds in total (#193: 5, #194: 1,
+#195: 3). Every finding that crossed the ISSUE-156 bar — licenses a false
+pass or blocks legitimate work — was fixed before merge. These did not cross
+it, or are outside the issue that was being implemented, and are recorded
+here instead of fixed, per ISSUE-156's rule.
+
+#### Scope (In/Out)
+
+- In:
+  1. `verify_implement_test` ignores the `False` that `_ensure_deps_installed`
+     returns, so after a failed or skipped install the tests run without
+     dependencies and the result reads as a test failure (`Cannot find module
+     …`), not an install failure. ISSUE-157 put "whether a failed install
+     should fail the phase" out of scope; deciding it changes a contract.
+  2. `_find_worktree_path` returns the first worktree whose path contains the
+     issue id. For a Spec-Required issue that can be the `-spec` worktree, so
+     the checkpoints read the wrong tree. Read, not measured; needs a
+     measurement before it is sized.
+  3. `_tree_snapshot` hashes files only; a write inside an untracked directory
+     is seen (each file is its own entry under `--untracked-files=all`), but
+     an untracked directory entry itself carries no digest. No case was found
+     where this hides a write; recorded so the claim stays bounded.
+  4. README (ISSUE-159): "`ISSUE-NNN` is the issue `/diagnose` registers" —
+     `/diagnose` registers one only when `issues.md` exists.
+  5. `/ship` step 6 describes the default branch as `origin/HEAD` only, while
+     `_default_branch()` falls back to `main`, then `master`.
+  6. SPEC-158 round 3 replaced the worktree-only blocking decision with
+     "High in EITHER copy". The `test-plan` WARN still describes divergence
+     in terms of which copy a worktree READS; it does not say that a
+     main-checkout High will also block. One sentence.
+- Out: ISSUE-160 (Node resolution from `.worktrees/`), ISSUE-161, ISSUE-139
+  (the load-flaky signal test, which failed once on PR #192's CI and passed
+  on rerun).
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given item 1, when it is decided, then the decision is recorded (SPEC if it changes the phase contract) and pinned by a test.
+- [ ] Given item 2, when it is measured, then it is either fixed with a real-worktree test or closed with the measurement.
+- [ ] Given every prose item above (4–6), when it is re-read against the code, then it is accurate or deleted.
+
+#### Implementation Notes
+
+Small, separately reviewable batches; do not reopen the decisions the PRs
+made without a new measurement.
+
+#### Tests
+
+Per item.
+
+#### Rollback
+
+`git revert`.
 
 ---
