@@ -8,6 +8,7 @@ Real directory trees, no registry: a package is a directory with a
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -124,9 +125,11 @@ class TestEscapeReport:
         """Review round 1: the name exists, the package does not — Node walks up."""
         main, wt = _layout(tmp_path, ["@rn/jest-preset", "jest"], ["jest"])
         (wt / "node_modules" / "@rn" / "jest-preset").mkdir(parents=True)  # empty
-        r = subprocess.run(["node", "-e", "console.log(require.resolve('@rn/jest-preset'))"],
-                           cwd=wt, capture_output=True, text=True)
-        if r.returncode == 0:  # the claim is Node's: check it against Node
+        if shutil.which("node"):  # the claim is Node's: check it against Node
+            r = subprocess.run(
+                ["node", "-e", "console.log(require.resolve('@rn/jest-preset'))"],
+                cwd=wt, capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
             assert str((main / "node_modules").resolve()) in str(Path(r.stdout.strip()).resolve())
         warns = _warns(_report(main, wt, capsys))
         assert len(warns) == 1 and "@rn/jest-preset" in warns[0]
@@ -201,10 +204,7 @@ class TestWiring:
                           side_effect=lambda wt: calls.append(wt)), \
              patch.object(vc, "_test_plan_has_high_risk", return_value=False), \
              patch.object(vc, "_run_verify_gates", return_value=True):
-            try:
-                vc.verify_implement_test("ISSUE-001")
-            except Exception:  # noqa: BLE001 - only the call matters here
-                pass
+            vc.verify_implement_test("ISSUE-001")
         return calls
 
     def test_a_js_project_is_checked(self, tmp_path):
@@ -212,3 +212,67 @@ class TestWiring:
 
     def test_a_python_only_project_is_not(self, tmp_path):
         assert self._run_phase(tmp_path, has_js=False) == []
+
+
+def test_a_submodule_style_common_dir_still_finds_the_main_checkout(tmp_path, capsys):
+    """Review round 2: with `--separate-git-dir` the common dir's parent is not
+    the main checkout; the main worktree entry is."""
+    gitdir = tmp_path / "elsewhere.git"
+    main = tmp_path / "main"
+    main.mkdir()
+    _git(tmp_path, "init", "-q", f"--separate-git-dir={gitdir}", str(main))
+    _git(main, "config", "user.email", "t@example.invalid")
+    _git(main, "config", "user.name", "t")
+    (main / ".gitignore").write_text("node_modules/\n.worktrees/\n")
+    _git(main, "add", "-A")
+    _git(main, "commit", "-qm", "init")
+    _pkg(main / "node_modules", "only-main")
+    wt = main / ".worktrees" / "br"
+    wt.parent.mkdir(parents=True)
+    _git(main, "worktree", "add", "-q", "-b", "br", str(wt))
+    (wt / "node_modules").mkdir()
+    out = _report(main, wt, capsys)
+    assert len(_warns(out)) == 1 and "only-main" in out
+
+
+def test_a_submodule_worktree_finds_its_own_checkout(tmp_path, capsys):
+    """Review round 2: a submodule's common dir is `<super>/.git/modules/<name>`."""
+    lib = tmp_path / "lib-src"
+    lib.mkdir()
+    _git(lib, "init", "-q")
+    _git(lib, "config", "user.email", "t@example.invalid")
+    _git(lib, "config", "user.name", "t")
+    (lib / ".gitignore").write_text("node_modules/\n.worktrees/\n")
+    _git(lib, "add", "-A")
+    _git(lib, "commit", "-qm", "init")
+    sup = tmp_path / "super"
+    sup.mkdir()
+    _git(sup, "init", "-q")
+    _git(sup, "config", "user.email", "t@example.invalid")
+    _git(sup, "config", "user.name", "t")
+    _git(sup, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+         str(lib), "sub")
+    sub = sup / "sub"
+    _pkg(sub / "node_modules", "only-in-sub")
+    wt = sub / ".worktrees" / "br"
+    wt.parent.mkdir(parents=True)
+    _git(sub, "worktree", "add", "-q", "-b", "br", str(wt))
+    (wt / "node_modules").mkdir()
+    out = _report(sub, wt, capsys)
+    assert len(_warns(out)) == 1 and "only-in-sub" in out
+
+
+def test_an_ancestor_from_another_repository_is_not_the_main_checkout(tmp_path, capsys):
+    """Repo A's worktree inside repo B's directory: B's node_modules is not
+    the checkout A's worktree came from, so nothing is attributed to it."""
+    (tmp_path / "a").mkdir()
+    a_main, _ = _layout(tmp_path / "a", ["x"], [])
+    b = tmp_path / "b"
+    b.mkdir()
+    _git(b, "init", "-q")
+    _pkg(b / "node_modules", "only-in-b")
+    wt = b / "wt-of-a"
+    _git(a_main, "worktree", "add", "-q", "-b", "other", str(wt))
+    (wt / "node_modules").mkdir()
+    out = _report(a_main, wt, capsys)
+    assert out == ""

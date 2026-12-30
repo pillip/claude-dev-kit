@@ -3497,17 +3497,42 @@ def _node_package_names(node_modules: Path, *, installed_only: bool = False) -> 
     return names
 
 
-def _main_checkout_of(wt: Path) -> Path | None:
-    """The main checkout `wt` belongs to, asked of `wt` itself.
-
-    `_repo_root()` depends on the process cwd; this does not. None when git
-    cannot say.
-    """
-    result = _run(["git", "-C", str(wt), "rev-parse", "--path-format=absolute",
+def _git_common_dir(path: Path) -> Path | None:
+    result = _run(["git", "-C", str(path), "rev-parse", "--path-format=absolute",
                    "--git-common-dir"], timeout=30)
     if result.returncode != 0 or not result.stdout.strip():
         return None
-    return Path(result.stdout.strip()).parent
+    try:
+        return Path(result.stdout.strip()).resolve()
+    except OSError:
+        return None
+
+
+def _main_checkout_of(wt: Path) -> tuple[Path | None, str]:
+    """The checkout of the same repository that CONTAINS `wt`, asked of `wt`.
+
+    The nearest ancestor directory with a `.git` entry whose common dir is
+    `wt`'s own. Neither the parent of `--git-common-dir` nor the first entry of
+    `git worktree list` is the main checkout for a `--separate-git-dir` clone
+    (both name the git dir) or a submodule (`<super>/.git/modules/<name>`) —
+    measured in review round 2. `_repo_root()` depends on the process cwd;
+    this does not.
+
+    Returns `(path, "")`, `(None, "")` when no ancestor belongs to the same
+    repository (the worktree is not nested), or `(None, reason)` when git
+    could not answer.
+    """
+    common = _git_common_dir(wt)
+    if common is None:
+        return None, "git rev-parse --git-common-dir failed in the worktree"
+    try:
+        ancestors = list(wt.resolve().parents)
+    except OSError as exc:
+        return None, f"could not resolve the worktree path ({exc})"
+    for directory in ancestors:
+        if (directory / ".git").exists() and _git_common_dir(directory) == common:
+            return directory, ""
+    return None, ""
 
 
 def _report_main_checkout_escapes(wt: Path) -> None:
@@ -3522,12 +3547,14 @@ def _report_main_checkout_escapes(wt: Path) -> None:
     result. Silent only when the answer is known and empty; a check that
     could not run says so.
     """
-    root = _main_checkout_of(wt)
-    if root is None:
-        print("  NOTE: could not determine the main checkout of this worktree "
-              "(git rev-parse --git-common-dir failed), so packages it resolves "
-              "only through the main checkout were not checked")
+    root, why_not = _main_checkout_of(wt)
+    if why_not:
+        print(f"  NOTE: could not determine the main checkout of this worktree "
+              f"({why_not}), so packages it resolves only through the main "
+              f"checkout were not checked")
         return
+    if root is None:
+        return  # no checkout of this repository contains the worktree
     try:
         wt_r, root_r = wt.resolve(), root.resolve()
     except OSError as exc:
