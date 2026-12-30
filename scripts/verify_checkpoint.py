@@ -876,11 +876,19 @@ def _legacy_risk_rows(content: str) -> list[str]:
     tables come pre-filled or are filled for other reasons, so an unfilled
     matrix passed on Gate Overrides' six rows. Only rows are removed, never
     added, so this still passes no plan 0.12.0 failed."""
-    excluded = _template_table_spans(content)
-    return [m.group(0) for m in _LEGACY_RISK_ROW_RE.finditer(content)
-            if not any(a <= m.start() < b for a, b in excluded)
-            and "Flow" not in m.group(0) and "---" not in m.group(0)
-            and m.group(0).strip("| \n-")]
+    # Cut the excluded tables out and match each remaining piece on its own
+    # (PR #200 review round 2): dropping whole-text matches lost a real row
+    # that a match starting in an excluded table had swallowed. The property
+    # kept is that every counted row starts OUTSIDE the template's tables.
+    # A real five-cell row that 0.12.0's cross-line match swallowed is now
+    # counted — 0.12.0's miss, not a new pass on nothing.
+    pieces, pos = [], 0
+    for a, b in _template_table_spans(content):
+        pieces.append(content[pos:a])
+        pos = b
+    pieces.append(content[pos:])
+    return [r for piece in pieces for r in _LEGACY_RISK_ROW_RE.findall(piece)
+            if "Flow" not in r and "---" not in r and r.strip("| \n-")]
 
 
 def _warn_if_template_unread() -> None:
@@ -916,11 +924,10 @@ def _template_non_risk_headers() -> frozenset[tuple[str, ...]]:
 
 def _template_table_spans(content: str) -> list[tuple[int, int]]:
     """Character ranges of the tables in `content` whose header is one of the
-    template's non-risk headers. 0.12.0's matches are taken on the ORIGINAL
-    text and only those STARTING in such a range are dropped, so the result is
-    a subset of 0.12.0's — editing the text first changed how `[^|]+` spans
-    and could add a row (PR #200 review). Lines split on `\n` only, as the
-    pattern's `^` does."""
+    template's non-risk headers, each ending at its first line that is not a
+    separator or a row of the header's cell count. `_legacy_risk_rows` cuts
+    them out before 0.12.0's pattern runs. Lines split on `\n` only, as the
+    pattern's `^` does, so CRLF offsets stay aligned (PR #200 review round 1)."""
     excluded = _template_non_risk_headers()
     if not excluded:
         return []
@@ -930,12 +937,20 @@ def _template_table_spans(content: str) -> list[tuple[int, int]]:
     for line in content.split("\n") + [""]:
         end = pos + len(line) + 1
         is_row = line.strip().startswith("|") and _indent(line) < 4
-        if is_row and start is None:
-            start, key = pos, _table_key(line.strip())
-        elif not is_row and start is not None:
-            if key in excluded:
+        if start is not None:
+            # The excluded table ends at the first line that is not a row of
+            # ITS shape — a separator or a row with the header's cell count —
+            # so a risk row pasted directly below it is not swallowed (round 2).
+            stripped = line.strip()
+            own = is_row and (_TABLE_SEPARATOR_RE.match(stripped)
+                              or len(_cells(stripped)) == width)
+            if not own:
                 spans.append((start, pos))
-            start = None
+                start = None
+        if start is None and is_row:
+            key = _table_key(line.strip())
+            if key in excluded:
+                start, width = pos, len(key)
         pos = end
     return spans
 

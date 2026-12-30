@@ -643,12 +643,30 @@ class TestIssue163:
         TEMPLATE,
         _filled_template("| Login | High | High | Critical | unit + e2e |"),
     ], ids=["swallowed-row", "form-feed", "template", "filled-template"])
-    def test_the_count_is_a_subset_of_0_12_0s(self, text, monkeypatch):
-        """PR #200 review: the fallback may drop 0.12.0's rows, never add."""
-        new = vc._legacy_risk_rows(text)
-        monkeypatch.setattr(vc, "_template_non_risk_headers", frozenset)
-        old = vc._legacy_risk_rows(text)
-        assert all(r in old for r in new) and len(new) <= len(old)
+    def test_every_counted_row_is_a_row_outside_the_template_tables(self, text):
+        """The property kept (rounds 1-2): what is counted is a real row of
+        five or more cells that does not belong to a template table — never a
+        cross-line splice that starts inside one."""
+        rows = vc._legacy_risk_rows(text)
+        spans = vc._template_table_spans(text)
+        for r in rows:
+            first = r.split("\n", 1)[0]
+            at = text.find(first)
+            assert at != -1 and not any(a <= at < b for a, b in spans), r
+
+    @pytest.mark.parametrize("text", [
+        "| Dependency | Failure Mode | Expected Behavior |\n|---|---|---|\n"
+        "| DB | down | retry |\n| 결제 | 높음 | 높음 | 높음 | e2e |\n",
+        "| Dependency | Failure Mode | Expected Behavior |\n|---|---|---|\n"
+        "| DB | down | retry |\n\n| 결제 | 높음 | 높음 | 높음 | e2e |\n",
+        "| Endpoint | Expected RPS | Latency P95 | Tool |\n|---|---|---|---|\n"
+        "| 결제 | 높음 | 높음 | 높음 | e2e |\n| 로그인 | 높음 | 중간 | 높음 | e2e |\n",
+    ], ids=["swallowed-by-last-row", "after-a-blank", "pasted-under-a-table"])
+    def test_a_real_risk_row_next_to_a_template_table_is_counted(self, text):
+        """Round 2: excluding a template table must not take a real row
+        with it."""
+        rows = vc._legacy_risk_rows(text)
+        assert any("결제" in r for r in rows), rows
 
     def test_an_unread_template_says_so(self, tmp_path, monkeypatch, capsys):
         """PR #200 review: the exclusion turning itself off must be visible."""
@@ -665,3 +683,11 @@ class TestIssue163:
         the excluded ranges off the tables (a Windows-saved plan)."""
         crlf = TEMPLATE.replace(TEMPLATE_MATRIX, "").replace("\n", "\r\n")
         assert vc._legacy_risk_rows(crlf) == []
+        assert vc._legacy_risk_rows(TEMPLATE.replace(TEMPLATE_MATRIX, "")) == []
+
+    def test_a_short_separator_stays_inside_the_template_table(self):
+        """A separator of another width is still the template table's line;
+        ending the span there would let it splice onto the real row below."""
+        text = ("| Dependency | Failure Mode | Expected Behavior |\n|---|---|---|\n"
+                "|---|---|\ntext\n| p | q | r | s | t |\n")
+        assert vc._legacy_risk_rows(text) == ["| p | q | r | s | t |"]
