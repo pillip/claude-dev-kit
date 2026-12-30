@@ -12891,3 +12891,66 @@ SDK 58 with `"test": "jest --ci"`, no Python file and a High-risk plan.
 `git revert`.
 
 ---
+
+### ISSUE-170: The unit gate and the post-merge smoke still read different Python signals — `setup.py` + JS with no Python tests makes the smoke suggest a revert
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; PR #208 review round 3)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-169
+
+#### Goal
+
+Make the unit gate and `verify_ship_smoke` choose pytest from one decision,
+not only for `tests/` (as ISSUE-169 does) but for every Python signal.
+
+#### Context
+
+After ISSUE-169, both sites read `tests/` through
+`verify_gates.tests_dir_signals_python`. Their other signals still differ,
+as they did in 0.13.1:
+- the smoke counts `setup.py`, and the unit gate does not;
+- the unit gate counts a root `test_*.py`, and the smoke does not.
+
+Review round 3 of PR #208 found a failure scenario. The project has
+`setup.py` and a `package.json` declaring `scripts.test`, and no Python
+tests. Then:
+- the unit gate runs `npm test` and passes;
+- the smoke runs pytest, which collects nothing (exit 5), and prints
+  "Consider reverting" on a good merge.
+
+This is not a regression (it is 0.13.1's behaviour), so under the owner's
+stopping rule it was filed here.
+
+#### Scope (In/Out)
+
+- In:
+  - One shared `has_python` decision used by both sites.
+  - For the smoke, an exit-5 "no tests collected" from pytest in a project
+    whose JS suite ran is not read as a regression.
+- Out:
+  - Running both suites in the unit gate of a mixed project.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given `setup.py`, `package.json` with `scripts.test` and no Python test module, when the unit gate and the smoke run, then they choose the same runners and the smoke suggests no revert when `npm test` passes.
+- [ ] Given a root `test_*.py` and `package.json` with `scripts.test`, when both sites run, then they choose the same runners.
+- [ ] Given the change, when `tests/test_js_tests_dir.py` runs, then it is green with the two sites' expectations equal on every layout.
+
+#### Rollback
+
+`git revert`.
+
+---
