@@ -1,11 +1,10 @@
 """ISSUE-170: the unit gate and the post-merge smoke choose runners from one
-decision (`python_test_signal`, `js_test_signal`), and a pytest that
-collects nothing beside a declared JS suite is not a failure.
+decision (`python_test_signal`), and a pytest that collects nothing when
+`setup.py` is the only Python signal is "no Python suite", not a failure.
 
 Before: `setup.py` + Jest with no Python test made the gate run `npm test`
 and pass, while the smoke ran pytest, got exit 5 and printed "Consider
-reverting" on a good merge; a package.json with no test script made the
-smoke run `npm test` into "Missing script".
+reverting" on a good merge.
 """
 from __future__ import annotations
 
@@ -85,13 +84,58 @@ def test_setup_py_beside_Jest_with_no_Python_test_gives_npms_verdict(
     assert "pytest collected no tests" in out
 
 
-def test_no_tests_collected_without_a_JS_suite_still_fails(tmp_path, capsys):
+def test_setup_py_and_a_scriptless_package_json_hand_off_to_npm(tmp_path):
+    """What 0.13.2's gate ran there (`npm test` for any package.json)."""
+    root = _layout(tmp_path, {"setup.py": "", "package.json": NO_TEST_SCRIPT})
+    res, cmds = _unit(root, pytest_rc=5, npm_rc=1)
+    assert _ran_npm(cmds) and res.status == "fail"
+    ok, cmds = _smoke(root, pytest_rc=5, npm_rc=1)
+    assert not ok and ["npm", "test"] in cmds
+
+
+def test_setup_py_alone_with_no_tests_skips_the_gate_as_before(tmp_path):
+    """Review round 1: 0.13.2's gate skipped a `setup.py`-only project (it
+    did not count setup.py); counting it must not turn that into a fail."""
     root = _layout(tmp_path, {"setup.py": ""})
+    res, cmds = _unit(root, pytest_rc=5)
+    assert res.status == "skip" and not _ran_npm(cmds)
+
+
+def test_the_smoke_still_fails_an_empty_pytest_without_a_JS_suite(
+        tmp_path, capsys):
+    """0.13.2's smoke counted setup.py and failed on exit 5; unchanged."""
+    ok, _ = _smoke(_layout(tmp_path, {"setup.py": ""}), pytest_rc=5)
+    assert not ok
+    assert "Consider reverting" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("files", [
+    {"pyproject.toml": "", "package.json": JS},
+    {"pyproject.toml": "", "setup.py": "", "package.json": JS},
+    {"setup.py": "", "package.json": JS, "tests/test_api.py": ""},
+    {"setup.py": "", "package.json": JS, "test_x.py": ""},
+], ids=["pyproject", "pyproject+setup.py", "setup.py+tests/test_api.py",
+        "setup.py+root-test"])
+def test_an_empty_pytest_of_a_real_Python_suite_is_not_handed_to_npm(
+        tmp_path, files, capsys):
+    """Review round 1: a bad `testpaths` that collects 0 tests must fail
+    loudly, not pass on the JS suite."""
+    root = _layout(tmp_path, files)
     res, cmds = _unit(root, pytest_rc=5)
     assert res.status == "fail" and not _ran_npm(cmds)
     ok, _ = _smoke(root, pytest_rc=5)
     assert not ok
     assert "Consider reverting" in capsys.readouterr().out
+
+
+def test_the_handoff_is_visible_and_runs_npm_without_passWithNoTests(
+        tmp_path):
+    root = _layout(tmp_path, {"setup.py": "", "package.json": JS})
+    res, _ = _unit(root, pytest_rc=5)
+    assert res.output.startswith("pytest collected no tests")
+    _, cmds = _smoke(root, pytest_rc=5)
+    assert ["npm", "test"] in cmds
+    assert not any("--passWithNoTests" in c for c in cmds)
 
 
 def test_a_real_Python_failure_beside_Jest_is_not_handed_to_npm(tmp_path):
@@ -103,12 +147,12 @@ def test_a_real_Python_failure_beside_Jest_is_not_handed_to_npm(tmp_path):
     assert not ok
 
 
-def test_a_package_json_without_a_test_script_is_not_run_by_the_smoke(
-        tmp_path):
-    root = _layout(tmp_path, {"package.json": NO_TEST_SCRIPT,
-                              "tests/test_a.py": ""})
-    ok, cmds = _smoke(root, npm_rc=1)
-    assert ok and _ran_pytest(cmds) and not _ran_npm(cmds)
+def test_the_smoke_runs_npm_for_any_package_json_as_the_gate_does(tmp_path):
+    """Review round 1: the two sites run `npm test` on the same rule."""
+    root = _layout(tmp_path, {"package.json": NO_TEST_SCRIPT})
+    _, unit_cmds = _unit(root)
+    _, smoke_cmds = _smoke(root)
+    assert _ran_npm(unit_cmds) and _ran_npm(smoke_cmds)
 
 
 def test_a_root_test_module_beside_Jest_runs_pytest_at_both_sites(tmp_path):

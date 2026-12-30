@@ -1104,9 +1104,7 @@ def tests_dir_signals_python(pp: Path) -> bool:
     stray `conftest.py`), and pytest then collected nothing and failed a JS
     suite that passes. A mixed project's Python tests under `tests/` still
     count, whatever packaging metadata it has or lacks. Both the unit gate
-    and the ship smoke call this, so they agree on `tests/`. (They still
-    differ on other signals, as in 0.13.1: the smoke counts `setup.py`, the
-    gate a root `test_*.py` — ISSUE-170.)
+    and the ship smoke reach this through `python_test_signal`.
     """
     tests = pp / "tests"
     if not tests.is_dir():
@@ -1164,10 +1162,14 @@ def python_test_signal(pp: Path) -> bool:
             or any(pp.glob("test_*.py")) or tests_dir_signals_python(pp))
 
 
-def js_test_signal(pp: Path) -> bool:
-    """ISSUE-170: whether `pp` declares a JS test runner — a real
-    `scripts.test`, shared by the unit gate and the ship smoke."""
-    return _declares_js_test_script(pp)
+def python_signal_is_packaging_only(pp: Path) -> bool:
+    """ISSUE-170 review: whether `setup.py` is the ONLY Python signal — no
+    `pyproject.toml`, no root `test_*.py`, no Python `tests/`. Only then is
+    a pytest that collects nothing "no Python suite" rather than a broken
+    one (a bad `testpaths` must still fail loudly)."""
+    return ((pp / "setup.py").exists() and not (pp / "pyproject.toml").exists()
+            and not any(pp.glob("test_*.py"))
+            and not tests_dir_signals_python(pp))
 
 
 #: pytest's documented exit status for "no tests collected".
@@ -1179,13 +1181,16 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
     start = time.monotonic()
     pp = project_path
 
-    # Decide: pytest or npm test (ISSUE-170: `python_test_signal`). One
-    # runner, as before; but a pytest that collects NOTHING in a project
-    # that declares a JS runner hands the verdict to `npm test` — a
-    # `setup.py` beside a Jest suite is not a failing Python suite.
-    pkg_json = pp / "package.json"
+    # Decide: pytest or npm test (ISSUE-170: `python_test_signal`, shared
+    # with the ship smoke). One runner, as before;
+    # `npm test` runs for any `package.json`, as in 0.13.2.
+    # When `setup.py` is the only Python signal and pytest collects NOTHING,
+    # there is no Python suite: `npm test` decides when there is a
+    # `package.json` (what 0.13.2 ran there), otherwise the gate skips as it
+    # did before `setup.py` counted.
     result = None
     provenance = ""
+    note = ""
     if python_test_signal(pp):
         interp = resolve_interpreter(pp)
         if interp.refusal:
@@ -1203,10 +1208,13 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
             cwd=str(pp),
         )
         provenance = interp.provenance
-        if result.returncode == PYTEST_NO_TESTS and js_test_signal(pp):
+        if result.returncode == PYTEST_NO_TESTS \
+                and python_signal_is_packaging_only(pp):
+            # No package.json: falls through to the skip below.
             result = None
-            provenance = ""
-    if result is None and pkg_json.exists():
+            note = ("pytest collected no tests (setup.py is the only Python "
+                    "signal); npm test decides\n")
+    if result is None and (pp / "package.json").exists():
         # Before spawning, not after timing out: a watch command consumes the
         # full `_test_timeout()` and then reports a timeout that does not name
         # the cause.
@@ -1229,7 +1237,7 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
             duration_s=time.monotonic() - start,
         )
 
-    output = _tail(result.stdout + "\n" + result.stderr)
+    output = note + _tail(result.stdout + "\n" + result.stderr)
     status = "pass" if result.returncode == 0 else "fail"
     return GateResult(
         gate="unit",

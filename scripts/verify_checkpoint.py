@@ -5138,7 +5138,7 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
     # ISSUE-170: the unit gate's own decisions, not copies, so the smoke and
     # the gate pick runners from one rule.
     try:
-        from verify_gates import js_test_signal, python_test_signal
+        from verify_gates import python_signal_is_packaging_only, python_test_signal
     except ImportError:  # as the sibling sites: fall back, never crash
         print("WARN: verify_gates.py not importable — runners chosen with "
               "0.13.1's rule")
@@ -5147,10 +5147,13 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
             return ((p / "pyproject.toml").exists()
                     or (p / "setup.py").exists() or (p / "tests").is_dir())
 
-        def js_test_signal(p: Path) -> bool:
-            return (p / "package.json").exists()
+        def python_signal_is_packaging_only(p: Path) -> bool:
+            return False
     has_python = python_test_signal(root)
-    has_js = js_test_signal(root)
+    # `npm test` runs for any package.json, as in 0.13.2 and as the unit
+    # gate does.
+    has_js = (root / "package.json").exists()
+    handed_off = False
 
     ok = True
     timeout = _test_timeout()
@@ -5177,11 +5180,15 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
                   "work. Fix the environment and re-run the smoke phase.")
             return False
         result = _run([*smoke_argv, "-m", "pytest", "-q", "--tb=short"], cwd=str(root), timeout=timeout)
-        if result.returncode == 5 and has_js:
-            # ISSUE-170: pytest collected nothing beside a declared JS suite
-            # (a `setup.py` next to Jest) — not a regression; npm decides.
-            print("  note: pytest collected no tests; the JS suite below "
-                  "decides the smoke")
+        if result.returncode == 5 and has_js \
+                and python_signal_is_packaging_only(root):
+            # ISSUE-170: `setup.py` is the only Python signal and pytest
+            # collected nothing beside a declared JS suite — there is no
+            # Python suite, not a regression; npm decides, and must RUN
+            # something (no `--passWithNoTests` on this path).
+            print("  note: pytest collected no tests (setup.py is the only "
+                  "Python signal); the JS suite below decides the smoke")
+            handed_off = True
         elif result.returncode != 0:
             print(f"FAIL: post-merge smoke test failed on {default}")
             _print_interpreter(smoke_interp)
@@ -5196,7 +5203,9 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
             print(f"FAIL: {watch_refusal}")
             ok = False
         else:
-            result = _run(["npm", "test", "--", "--passWithNoTests"], cwd=str(root), timeout=timeout)
+            npm = ["npm", "test"] if handed_off else \
+                ["npm", "test", "--", "--passWithNoTests"]
+            result = _run(npm, cwd=str(root), timeout=timeout)
             if result.returncode != 0:
                 print(f"FAIL: npm test failed on {default}")
                 if result.stdout:
