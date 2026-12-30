@@ -122,7 +122,7 @@
 - [x] ISSUE-157: Worktree dependency install rewrites the project's lockfile — install from the lock and never write it _(track: platform, P1, 1d — measured 2026-12-29 on an Expo SDK 58 project: `npm install --legacy-peer-deps` in a fresh worktree deleted 62 entries from `package-lock.json`; `npm ci` then fails `EUSAGE` while the unit gate and post-merge smoke both PASS; depends on none)_
 - [x] ISSUE-158: One run reads `docs/test_plan.md` from two checkouts — decide which copy counts, and say so when they differ _(track: platform, P1, 1.5d, Spec-Required — measured 2026-12-29: with the plan untracked, `test-plan` PASSes from the main checkout while the worktree's gates run without it, so Gate Overrides `no` rows are ignored; depends on none)_
 - [x] ISSUE-159: Below-bar findings from running 0.12.0 on an Expo (JS-only, mobile) project _(track: platform, P2, 0.5d — `/ship` documented without the issue id its checkpoints need; pytest advice in a JS-only project; `main` named literally in ship step 6 and three smoke messages; depends on none)_
-- [ ] ISSUE-160: A worktree under `.worktrees/` resolves Node modules from the main checkout, so a JS test phase can pass on dependencies the branch does not have _(track: platform, P1, 1d, Spec-Required — measured 2026-12-29: `require.resolve` found `@react-native/jest-preset` in the main checkout while the worktree lacked it, and the unit gate PASSed; the same tree outside the checkout failed; depends on none)_
+- [x] ISSUE-160: A worktree under `.worktrees/` resolves Node modules from the main checkout, so a JS test phase can pass on dependencies the branch does not have _(track: platform, P1, 1d, Spec-Required — measured 2026-12-29: `require.resolve` found `@react-native/jest-preset` in the main checkout while the worktree lacked it, and the unit gate PASSed; the same tree outside the checkout failed; depends on none)_
 - [ ] ISSUE-161: `test-plan`'s Risk Matrix count drops every row whose flow name contains `Flow`, so a filled plan can FAIL as "Risk Matrix is empty" _(track: platform, P2, 0.5d — read during PR #195 review round 2; pre-existing in 0.12.0; sibling of ISSUE-141; depends on none)_
 - [ ] ISSUE-162: Below-bar findings from the review rounds of PRs #193, #194 and #195 (ISSUE-157, 158, 159) _(track: platform, P2, 1d — 9 review rounds; every bar-crossing finding was fixed before merge, these six were not; depends on none)_
 
@@ -12136,11 +12136,11 @@ test for 1 and step 6.
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch: issue/ISSUE-160-spec
+- Branch: issue/ISSUE-160-node-escape-report
 - GH-Issue:
-- PR: https://github.com/pillip/claude-dev-kit/pull/196 (spec)
+- PR: https://github.com/pillip/claude-dev-kit/pull/197 (impl; spec PR https://github.com/pillip/claude-dev-kit/pull/196)
 - Depends-On: none
 
 #### Goal
