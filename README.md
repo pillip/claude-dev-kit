@@ -712,10 +712,13 @@ Python unless `package.json` declares `scripts.test` and the root has no
 `setup.py`, `setup.cfg`, `pytest.ini`, `tox.ini`, `Pipfile` or
 `requirements*.txt`. In that case it signals Python only if it holds a
 Python test module, `test_*.py` or `*_test.py`, outside `node_modules`,
-`site-packages` and virtualenvs (folders with `pyvenv.cfg`) (ISSUE-169). So
+`site-packages` and Python environments (folders with `pyvenv.cfg` or
+`conda-meta/`) (ISSUE-169). So
 a JS project's `tests/integration/x.test.ts`, or a `conftest.py` or
 fixture script there, runs under `npm test`, not under a pytest that
-collects nothing. `/ship`'s post-merge smoke calls the same helper.
+collects nothing. `/ship`'s post-merge smoke reads `tests/` through the
+same helper; on other signals the two still differ as in 0.13.1 (the smoke
+counts `setup.py`, the gate a root `test_*.py`).
 Tests: `tests/test_js_tests_dir.py`.
 
 **Gates and installing.** The rule is that a gate observes a project and does

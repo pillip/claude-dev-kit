@@ -1093,12 +1093,14 @@ def tests_dir_signals_python(pp: Path) -> bool:
     rule, unchanged), and so does a project with Python packaging or pytest
     configuration at its root. Otherwise only a `tests/` that holds a Python
     TEST MODULE (`test_*.py` / `*_test.py`, outside `node_modules` and
-    virtualenvs) is: JS repos routinely have `tests/`
+    Python environments) is: JS repos routinely have `tests/`
     (`tests/integration/x.test.ts`, a fixture-generating `gen_data.py`, a
     stray `conftest.py`), and pytest then collected nothing and failed a JS
     suite that passes. A mixed project's Python tests under `tests/` still
     count, whatever packaging metadata it has or lacks. Both the unit gate
-    and the ship smoke call this, so they cannot disagree.
+    and the ship smoke call this, so they agree on `tests/`. (They still
+    differ on other signals, as in 0.13.1: the smoke counts `setup.py`, the
+    gate a root `test_*.py` — ISSUE-170.)
     """
     tests = pp / "tests"
     if not tests.is_dir():
@@ -1112,7 +1114,7 @@ def tests_dir_signals_python(pp: Path) -> bool:
     if any((pp / name).exists() for name in _PYTHON_PROJECT_FILES) \
             or any(pp.glob("requirements*.txt")):
         return True
-    return any(_is_python_test_module(f, tests) for f in tests.rglob("*.py"))
+    return _holds_python_test_module(tests)
 
 
 _PYTHON_PROJECT_FILES = ("setup.py", "setup.cfg", "pytest.ini", "tox.ini",
@@ -1120,17 +1122,26 @@ _PYTHON_PROJECT_FILES = ("setup.py", "setup.cfg", "pytest.ini", "tox.ini",
 _NOT_PROJECT_DIRS = frozenset({"node_modules", "__pycache__", "site-packages"})
 
 
-def _is_python_test_module(path: Path, under: Path) -> bool:
-    """A `test_*.py` / `*_test.py` not inside `node_modules`, `site-packages`
-    or a virtualenv — a folder holding `pyvenv.cfg`, whatever its name
-    (review round 2: `tests/env/` can be a real test package)."""
-    d = under
-    for part in path.relative_to(under).parts[:-1]:
-        d = d / part
-        if part in _NOT_PROJECT_DIRS or (d / "pyvenv.cfg").exists():
-            return False
-    name = path.name
-    return name.startswith("test_") or name.endswith("_test.py")
+def _holds_python_test_module(top: Path) -> bool:
+    """Whether `top` holds a `test_*.py` / `*_test.py` outside
+    `node_modules`, `site-packages` and Python environments — a folder with
+    `pyvenv.cfg` (virtualenv) or `conda-meta/` (conda), whatever its name
+    (review round 2: `tests/env/` can be a real test package).
+
+    Pruned before descending (review round 3): a JS-only `tests/` never
+    matches, so the walk must not pay for a nested `node_modules`.
+    """
+    for dirpath, dirnames, filenames in os.walk(top):
+        d = Path(dirpath)
+        dirnames[:] = [n for n in dirnames
+                       if n not in _NOT_PROJECT_DIRS
+                       and not (d / n / "pyvenv.cfg").exists()
+                       and not (d / n / "conda-meta").is_dir()]
+        if any(f.endswith(".py")
+               and (f.startswith("test_") or f.endswith("_test.py"))
+               for f in filenames):
+            return True
+    return False
 
 
 def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:

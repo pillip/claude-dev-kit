@@ -5136,7 +5136,8 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
     # Run tests on the default branch
     root = _repo_root()
     # ISSUE-169: the unit gate's own helper, not a copy, so the two phases
-    # cannot pick different runners for one `tests/`.
+    # read `tests/` alike. Other signals still differ, as in 0.13.1
+    # (`setup.py` here, a root `test_*.py` in the gate): ISSUE-170.
     import verify_gates
     has_python = (
         (root / "pyproject.toml").exists()

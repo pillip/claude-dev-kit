@@ -56,6 +56,12 @@ LAYOUTS = [
     ("js+tests/.venv-with-pyvenv.cfg",
      {"package.json": JS, "tests/v/pyvenv.cfg": "",
       "tests/v/lib/test_x.py": ""}, False, False),
+    ("js+tests/conda-env",
+     {"package.json": JS, "tests/env/conda-meta/history": "",
+      "tests/env/lib/python3.11/test/test_os.py": ""}, False, False),
+    ("js+tests/e2e/node_modules/pkg/test_x.py",
+     {"package.json": JS, "tests/e2e/node_modules/pkg/test_x.py": ""},
+     False, False),
     ("setup.cfg+js+tests/check_api.py",
      {"setup.cfg": "[tool:pytest]\npython_files = check_*.py\n",
       "package.json": JS, "tests/check_api.py": ""}, True, True),
@@ -197,3 +203,25 @@ def test_the_unit_gate_end_to_end_runs_npm_on_a_JS_only_tests_dir(tmp_path):
     assert log.read_text().split() == ["test"], r.stdout + r.stderr
     assert "no tests ran" not in r.stdout + r.stderr
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_pruned_folder_is_never_descended(tmp_path, monkeypatch):
+    """Review round 3: `node_modules` and environments are pruned before the
+    walk enters them, not filtered file by file afterwards."""
+    import os
+    root = _layout(tmp_path, {"package.json": JS,
+                              "tests/e2e/node_modules/a/b.js": "",
+                              "tests/v/pyvenv.cfg": "",
+                              "tests/v/lib/x.py": "",
+                              "tests/integration/x.test.ts": ""})
+    seen = []
+    real = os.walk
+
+    def walk(top, *a, **k):
+        for dirpath, dirnames, filenames in real(top, *a, **k):
+            seen.append(Path(dirpath).relative_to(root).as_posix())
+            yield dirpath, dirnames, filenames
+
+    monkeypatch.setattr(vg.os, "walk", walk)
+    assert vg.tests_dir_signals_python(root) is False
+    assert not any("node_modules" in s or s.startswith("tests/v") for s in seen), seen
