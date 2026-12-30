@@ -874,8 +874,11 @@ def _legacy_risk_rows(content: str) -> list[str]:
     """0.12.0's count, minus the rows of the template's own NON-risk tables
     (Test Cases, Load, Dependency Failure, Gate Overrides). ISSUE-163: those
     tables come pre-filled or are filled for other reasons, so an unfilled
-    matrix passed on Gate Overrides' six rows. Only rows are removed, never
-    added, so this still passes no plan 0.12.0 failed."""
+    matrix passed on Gate Overrides' six rows. A table is dropped by its
+    header (ISSUE-163) or as the first table directly under a template
+    heading at that table's width with no risk-named cell (ISSUE-164); see `_template_table_spans`.
+    Every other five-cell row counts, including one that 0.12.0's cross-line
+    match swallowed. Pinned by `TestIssue163` and `TestIssue164`."""
     # Cut the excluded tables out and match each remaining piece on its own
     # (PR #200 review round 2): dropping whole-text matches lost a real row
     # that a match starting in an excluded table had swallowed. The property
@@ -891,52 +894,59 @@ def _legacy_risk_rows(content: str) -> list[str]:
             if "Flow" not in r and "---" not in r and r.strip("| \n-")]
 
 
-def _warn_if_template_unread() -> None:
-    if not _template_non_risk_headers():
-        print("  WARN: templates/test_plan.md could not be read next to this "
-              "script, so the template's own tables (Gate Overrides, Test "
-              "Cases, …) are counted as 0.12.0 counted them (ISSUE-163)")
-
-
 def _table_key(header: str) -> tuple[str, ...]:
     return tuple(_plain(c).lower() for c in _cells(header))
 
 
-def _template_non_risk_headers() -> frozenset[tuple[str, ...]]:
-    """Headers of every table in the kit's `templates/test_plan.md` except
-    its Risk Matrix, read from the template (it sits beside `scripts/` in the
-    repo and in a plugin install). Empty when the template is unreadable:
-    the count then is exactly 0.12.0's."""
-    path = Path(__file__).resolve().parents[1] / "templates" / "test_plan.md"
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return frozenset()
-    keys = set()
-    prev_pipe = False
-    for line in text.splitlines():
-        is_pipe = line.strip().startswith("|")
-        if is_pipe and not prev_pipe:
-            keys.add(_table_key(line.strip()))
-        prev_pipe = is_pipe
-    return frozenset(k for k in keys if not _risk_columns("|" + "|".join(k) + "|"))
+#: The tables `templates/test_plan.md` ships besides its Risk Matrix: the
+#: heading each sits under, and its header (`_table_key` form). A CONSTANT,
+#: not read from the template at run time (ISSUE-164): editing the template
+#: must not silently change what this gate excludes, and a layout without
+#: `templates/` must not silently turn the exclusion off. A test pins this
+#: against the template, so a template change fails that test instead.
+_TEMPLATE_NON_RISK_TABLES: dict[str, tuple[str, ...]] = {
+    "test cases": ("id", "platform", "precondition", "action",
+                   "expected result", "type"),
+    "load & performance": ("endpoint", "expected rps", "latency p95", "tool"),
+    "dependency failure scenarios": ("dependency", "failure mode",
+                                     "expected behavior"),
+    "gate overrides": ("gate", "enabled", "blocking", "notes"),
+}
+
+_ATX_TEXT_RE = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 
 
 def _template_table_spans(content: str) -> list[tuple[int, int]]:
-    """Character ranges of the tables in `content` whose header is one of the
-    template's non-risk headers, each ending at its first line that is not a
+    """Character ranges of the tables in `content` that are the template's
+    non-risk tables — by header, or as the FIRST table directly under (blank
+    lines only between) a template heading, when it has that template
+    table's cell count, that count is under five, and it has no risk-named
+    cell (`_TEMPLATE_NON_RISK_TABLES`; PR #203
+    review: anything wider dropped real risk rows) — each ending at its first line that is not a
     separator or a row of the header's cell count. `_legacy_risk_rows` cuts
     them out before 0.12.0's pattern runs. Lines split on `\n` only, as the
     pattern's `^` does, so CRLF offsets stay aligned (PR #200 review round 1)."""
-    excluded = _template_non_risk_headers()
-    if not excluded:
-        return []
+    excluded = set(_TEMPLATE_NON_RISK_TABLES.values())
+    headings = set(_TEMPLATE_NON_RISK_TABLES)
     spans: list[tuple[int, int]] = []
     pos = 0
     start = None
+    # The template heading whose first table may come next: set by an ATX
+    # heading, cleared by any other non-blank line — so prose, a fence line,
+    # a setext heading's text or another table all end it. A heading inside a
+    # fence needs no tracking: only a table of the template table's width is
+    # taken, and a fenced example of THAT is the template's own shape.
+    under = ""
     for line in content.split("\n") + [""]:
         end = pos + len(line) + 1
         is_row = line.strip().startswith("|") and _indent(line) < 4
+        # `rstrip("\r")`: with CRLF a closing `###` would sit before `\r` and
+        # land in the text (#203 review round 2).
+        heading = _ATX_TEXT_RE.match(line.rstrip("\r"))
+        if heading:  # a CRLF `\r` is stripped by `_plain`
+            under = _plain(heading.group(1)).lower()
+        elif line.strip() and not is_row:
+            under = ""
         if start is not None:
             # The excluded table ends at the first line that is not a row of
             # ITS shape — a separator or a row with the header's cell count —
@@ -949,8 +959,20 @@ def _template_table_spans(content: str) -> list[tuple[int, int]]:
                 start = None
         if start is None and is_row:
             key = _table_key(line.strip())
-            if key in excluded:
+            # By its header, or — for a table whose header was translated or
+            # edited — by the template heading it sits under (ISSUE-164).
+            # By heading only at the template table's own width, and only
+            # when that width is under five: a table five or more wide can be
+            # a matrix (a translated one, or one with an extra column), so it
+            # keeps 0.12.0's count (#203 review rounds 2-3). Test Cases (six
+            # wide) is therefore excluded by its exact header only.
+            if key in excluded or (
+                    under in headings
+                    and len(key) == len(_TEMPLATE_NON_RISK_TABLES[under]) < 5
+                    and not _risk_columns(line.strip())):
                 start, width = pos, len(key)
+        if is_row:
+            under = ""
         pos = end
     return spans
 
@@ -1330,7 +1352,6 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
     section = _risk_matrix_section(content)
     if section is None:
         data_rows = _legacy_risk_rows(content)
-        _warn_if_template_unread()
         if not data_rows:
             print("FAIL: docs/test_plan.md has no Risk Matrix section")
             print("  Add a `## Risk Matrix` heading with a table of flows and "
@@ -1346,7 +1367,6 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
         data_rows = [r for _, rows in tables for r in rows]
         if not tables:
             fallback = _fallback_rows(content, section)
-            _warn_if_template_unread()
             if fallback:
                 print(f"WARN: no table under `{heading}` has a `Risk` column; "
                       f"counted {len(fallback)} row(s) with 0.12.0's rule "

@@ -621,19 +621,24 @@ class TestIssue163:
         # 2 — and not 8: Gate Overrides' six rows are no longer among them.
         assert "counted 2 row(s)" in r.stdout
 
-    def test_the_excluded_headers_are_read_from_the_template(self):
-        keys = vc._template_non_risk_headers()
-        assert ("gate", "enabled", "blocking", "notes") in keys
-        assert not any("risk" in k for k in keys)  # the matrix is never excluded
-        expected = {vc._table_key(l.strip()) for l in TEMPLATE.splitlines()
-                    if l.strip().startswith("| ") and "---" not in l} - {
-            vc._table_key(TEMPLATE_MATRIX.splitlines()[0])}
-        # every table header the template has, data rows of Gate Overrides aside
-        assert keys <= expected and len(keys) == 4
+    def test_the_excluded_tables_are_exactly_the_templates(self):
+        """ISSUE-164: the constant is pinned against the template, so a
+        template edit fails HERE instead of silently changing the gate."""
+        found, under, prev = {}, "", False
+        for line in TEMPLATE.splitlines():
+            h = vc._ATX_TEXT_RE.match(line)
+            if h:
+                under = vc._plain(h.group(1)).lower()
+            is_pipe = line.strip().startswith("|")
+            if is_pipe and not prev:
+                key = vc._table_key(line.strip())
+                if not vc._risk_columns(line.strip()):
+                    found[under] = key
+            prev = is_pipe
+        assert found == vc._TEMPLATE_NON_RISK_TABLES
 
-    def test_an_unreadable_template_leaves_0_12_0s_count(self, tmp_path,
-                                                         monkeypatch):
-        monkeypatch.setattr(vc, "_template_non_risk_headers", frozenset)
+    def test_without_the_exclusion_the_count_is_0_12_0s(self, monkeypatch):
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
         assert len(vc._legacy_risk_rows(TEMPLATE)) == 6
 
     @pytest.mark.parametrize("text", [
@@ -668,16 +673,6 @@ class TestIssue163:
         rows = vc._legacy_risk_rows(text)
         assert any("결제" in r for r in rows), rows
 
-    def test_an_unread_template_says_so(self, tmp_path, monkeypatch, capsys):
-        """PR #200 review: the exclusion turning itself off must be visible."""
-        monkeypatch.setattr(vc, "_template_non_risk_headers", frozenset)
-        vc._warn_if_template_unread()
-        assert "templates/test_plan.md could not be read" in capsys.readouterr().out
-
-    def test_a_read_template_is_silent(self, capsys):
-        vc._warn_if_template_unread()
-        assert capsys.readouterr().out == ""
-
     def test_a_CRLF_plan_excludes_the_template_tables_too(self):
         """Offsets are computed on `\\n` splits, so `\\r\\n` lines do not drift
         the excluded ranges off the tables (a Windows-saved plan)."""
@@ -691,3 +686,157 @@ class TestIssue163:
         text = ("| Dependency | Failure Mode | Expected Behavior |\n|---|---|---|\n"
                 "|---|---|\ntext\n| p | q | r | s | t |\n")
         assert vc._legacy_risk_rows(text) == ["| p | q | r | s | t |"]
+
+
+class TestIssue164:
+    """The template tables are recognised by the heading they sit under as
+    well as by header, and the gate does not read the template at run time."""
+
+    # Translated, at the template's width (4). 0.12.0's cross-line match
+    # pairs its four-cell rows, so it counts them (3 matches) — the pass
+    # ISSUE-164 closes.
+    KO_GATES = ("| 게이트 | 활성 | 차단 | 비고 |\n|---|---|---|---|\n"
+                + "".join(f"| g{i} | 예 | 아니오 | - |\n" for i in range(6)))
+
+    def _plan(self, gates_heading="### Gate Overrides"):
+        # The round-8 shape: the matrix heading renamed, its header the
+        # template's (0.12.0 skips a "Flow" row), no data row. (A TRANSLATED
+        # matrix header is itself one 0.12.0 row — ISSUE-163's Korean case.)
+        return ("# Test Plan\n\n## 리스크 매트릭스\n"
+                "| Flow | Likelihood | Impact | Risk | Coverage Level |\n|---|---|---|---|---|\n\n"
+                f"{gates_heading}\n{self.KO_GATES}")
+
+    def test_AC1_a_translated_Gate_Overrides_table_does_not_fill_the_plan(
+            self, tmp_path, monkeypatch):
+        with monkeypatch.context() as m:  # 0.12.0 passed this plan
+            m.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+            assert vc._legacy_risk_rows(self._plan())
+        r = _checkpoint(tmp_path, self._plan())
+        assert r.returncode != 0, r.stdout
+        assert "no Risk Matrix section" in r.stdout
+
+    @pytest.mark.parametrize("heading", ["### Gate Overrides", "## 4. Gate Overrides",
+                                         "### **Gate Overrides**", "### Gate Overrides ###"])
+    def test_a_decorated_template_heading_still_marks_its_table(self, heading):
+        assert vc._legacy_risk_rows(self._plan(heading)) == []
+
+    def test_the_same_table_under_another_heading_is_counted_as_0_12_0_did(
+            self, monkeypatch):
+        text = self._plan("### 게이트")
+        rows = vc._legacy_risk_rows(text)
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+        assert rows == vc._legacy_risk_rows(text) and rows
+
+    def test_a_real_risk_row_after_the_template_section_is_counted(self):
+        text = self._plan() + "\n## Appendix\n| 결제 | 높음 | 높음 | 높음 | e2e |\n"
+        assert any("결제" in r for r in vc._legacy_risk_rows(text))
+
+    def test_a_CRLF_heading_still_marks_its_table(self):
+        assert vc._legacy_risk_rows(self._plan().replace("\n", "\r\n")) == []
+
+    def test_AC2_the_gate_does_not_read_the_template(self, monkeypatch):
+        real = Path.read_text
+
+        def guarded(self, *a, **k):
+            assert self.name != "test_plan.md" or "templates" not in self.parts, \
+                "the gate read the template at run time"
+            return real(self, *a, **k)
+        monkeypatch.setattr(Path, "read_text", guarded)
+        assert vc._legacy_risk_rows(TEMPLATE) == []
+        assert len(vc._legacy_risk_rows(_filled_template(
+            "| Login | High | High | Critical | unit + e2e |"))) == 1
+
+    # ── PR #203 review round 1: the heading marks ONE table, narrowly ──
+
+    ROW = "| 결제 | 높음 | 높음 | 높음 | e2e |\n"
+
+    @pytest.mark.parametrize("text", [
+        "### Gate Overrides\n| Gate | Enabled | Blocking | Notes |\n|---|---|---|---|\n"
+        "| a | b | c | d |\n\n리스크\n======\n" + ROW,
+        "### Test Cases\nSee below.\n\n" + ROW,
+        "### Gate Overrides\n| Gate | Enabled | Blocking | Notes |\n|---|---|---|---|\n\n"
+        "Our real matrix:\n\n" + ROW,
+        "### Gate Overrides\n\n| Flow area | Likelihood | Impact | Risk | Tests |\n"
+        "|---|---|---|---|---|\n" + ROW,
+        "```yaml\n# gate overrides\n```\n" + ROW,
+        "```\n## Test Cases\n```\n\n" + ROW,
+    ], ids=["after-a-setext-heading", "after-prose", "a-later-table",
+            "a-risk-table-under-the-heading", "yaml-comment-in-a-fence",
+            "heading-in-a-fence"])
+    def test_a_real_risk_row_near_a_template_heading_is_counted(self, text):
+        assert any("결제" in r for r in vc._legacy_risk_rows(text)), text
+
+    def test_blank_lines_between_heading_and_table_still_mark_it(self):
+        text = "### Gate Overrides\n\n\n" + self.KO_GATES
+        assert vc._legacy_risk_rows(text) == []
+
+    # ── PR #203 review round 2 ──
+
+    @pytest.mark.parametrize("text", [
+        "```md\n## Gate Overrides\n" + ROW + "```\n",
+        "#### Test Cases\n| 흐름 | 가능성 | 영향 | 위험도 | 커버리지 |\n"
+        "|---|---|---|---|---|\n" + ROW,
+    ], ids=["template-heading-in-a-fence", "translated-matrix-under-Test-Cases"])
+    def test_round_2_rows_0_12_0_counted_still_count(self, text):
+        assert any("결제" in r for r in vc._legacy_risk_rows(text)), text
+
+    def test_a_CRLF_heading_with_closing_hashes_marks_its_table(self):
+        text = ("### Gate Overrides ###\n" + self.KO_GATES).replace("\n", "\r\n")
+        assert vc._legacy_risk_rows(text) == []
+
+    def test_a_table_wider_than_the_template_one_is_not_taken_by_heading(self):
+        """The disclosed boundary: Gate Overrides with an extra fifth column
+        looks like a matrix, so it keeps 0.12.0's count."""
+        text = ("### Gate Overrides\n| 게이트 | 활성 | 차단 | 비고 | 담당 |\n"
+                "|---|---|---|---|---|\n| g | 예 | 아니오 | - | 나 |\n")
+        assert len(vc._legacy_risk_rows(text)) == 2
+
+    def test_a_risk_table_at_the_template_width_is_not_taken_by_heading(
+            self, monkeypatch):
+        text = ("### Gate Overrides\n| Flow | Risk | Tests | Owner |\n"
+                "|---|---|---|---|\n| 결제 | High | e2e | me |\n| 로그인 | Low | unit | me |\n")
+        rows = vc._legacy_risk_rows(text)
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+        assert rows and rows == vc._legacy_risk_rows(text)
+
+    def test_a_template_width_table_after_prose_is_not_taken_by_heading(
+            self, monkeypatch):
+        """Only the table DIRECTLY under the heading is the template's: one
+        after prose keeps 0.12.0's count even at the template's width."""
+        text = ("### Load & Performance\nOur flows, scored:\n\n"
+                "| 흐름 | 가능성 | 영향 | 위험도 |\n|---|---|---|---|\n"
+                "| 결제 | 높음 | 높음 | 높음 |\n| 로그인 | 낮음 | 낮음 | 낮음 |\n")
+        rows = vc._legacy_risk_rows(text)
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+        assert rows and rows == vc._legacy_risk_rows(text)
+
+    # ── PR #203 review round 3 ──
+
+    def test_a_six_wide_matrix_under_Test_Cases_is_counted(self, monkeypatch):
+        text = ("#### Test Cases\n| 흐름 | 가능성 | 영향 | 위험도 | 커버리지 | 담당 |\n"
+                "|---|---|---|---|---|---|\n| 결제 | 높음 | 높음 | 높음 | e2e | 나 |\n")
+        rows = vc._legacy_risk_rows(text)
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+        assert any("결제" in r for r in rows) and rows == vc._legacy_risk_rows(text)
+
+    def test_the_template_Test_Cases_table_is_still_excluded_by_header(self):
+        text = ("#### Test Cases\n| ID | Platform | Precondition | Action | Expected Result | Type |\n"
+                "|---|---|---|---|---|---|\n| TC-1 | web | a | b | c | e2e |\n")
+        assert vc._legacy_risk_rows(text) == []
+
+    # ── PR #203 review round 4: the accepted boundary (owner, 2026-12-30) ──
+
+    def test_a_template_width_matrix_DIRECTLY_under_a_template_heading_fails(
+            self, tmp_path):
+        """Indistinguishable by shape from a translated Gate Overrides table,
+        so it is taken (owner decision, 2026-12-30). 0.12.0 passed it only by
+        its cross-line match. The FAIL is true and its remedy works: a
+        `## Risk Matrix` heading over the table."""
+        matrix = ("| 흐름 | 가능성 | 영향 | 위험도 |\n|---|---|---|---|\n"
+                  "| 결제 | 높음 | 높음 | 높음 |\n| 로그인 | 낮음 | 낮음 | 낮음 |\n")
+        r = _checkpoint(tmp_path, "# Test Plan\n\n### Gate Overrides\n" + matrix)
+        assert r.returncode != 0 and "no Risk Matrix section" in r.stdout
+        assert "Add a `## Risk Matrix` heading" in r.stdout
+        # The remedy, replayed: the heading over the table makes it pass.
+        fixed = _checkpoint(tmp_path / "fixed", "# Test Plan\n\n## Risk Matrix\n" + matrix)
+        assert fixed.returncode == 0, fixed.stdout
