@@ -107,27 +107,26 @@ state. It also makes a tracked file look like a gitignored one to
      is. Identical copies print nothing new.
    - When copies differ, the "gates are BLOCKING" line names the file the
      decision was read from.
-   - **One fail-closed exception.** When the worktree has NO copy, or a copy
-     whose Risk Matrix has no data rows, and the main checkout has one, the
-     blocking decision in `test` (and the integration-test WARN in
-     `tests-written`) uses the main checkout's Risk Matrix, as 0.12.0 did.
-     Reading "no Risk Matrix" as "no High risks" would turn blocking gates
-     non-blocking because rows are missing — a relaxation reached by accident.
-     A worktree copy WITH rows and no High row stays authoritative: that is a
-     downgrade the branch made, visible in its diff.
-     "Rows" means data rows of the table under the `## Risk Matrix` heading
-     only (the section ends at the next heading), with the header recognised
-     as the first table row and the separator by its shape. Not the
-     whole-file, substring-filtered count `test-plan` uses: that count matches
-     the template's 6-column Test Cases table and drops a `| Checkout Flow |`
-     row, and both would decide the wrong copy here. `test-plan`'s own count
-     is left as 0.12.0 had it, so its output does not move (ISSUE-141 carries
-     that count's defects).
-     Rejected for now: blocking when EITHER copy has High. Simpler and strictly
-     fail-closed, but it removes the branch-level downgrade decided above.
-     Gate Overrides are not affected: the gates read the worktree, which has
-     none, so they run with defaults, which is the stricter configuration.
-     The line from 1. says so.
+   - **The blocking decision is fail-closed across both copies.** When the
+     copies differ, or the worktree has none while the main checkout has one,
+     gates block in `test` (and the integration-test WARN in `tests-written`
+     fires) if EITHER copy's Risk Matrix lists a High or Critical flow.
+     Revised in review round 3 of PR #195. Rounds 1-2 took the worktree's copy
+     alone, with a fallback to the main checkout only when the worktree had
+     no Risk Matrix rows, and called a worktree copy with rows but no High "the
+     branch's own downgrade". Round 3 showed that this is a false pass: the
+     implementing agent edits its own branch, so lowering a row to Low switched
+     its own blocking gates to non-blocking, and failing gates then passed. A
+     downgrade therefore lands on the base branch first, where it is reviewed
+     like any other change. This also removes the need to decide what counts
+     as a Risk Matrix row, which took two rounds to get wrong in two different
+     ways: the whole-file row count, and a heading-level-specific section
+     parser.
+     `test-plan`'s own row count is left as 0.12.0 had it, so its output does
+     not move (ISSUE-141 and its sibling carry that count's defects).
+     Gate Overrides are not affected. They come from the worktree's copy only,
+     and when it has none the gates run with defaults, which is the stricter
+     configuration. The line from 1. says so.
 2. **`test-plan` checks the copy the worktree will be read from**, and prints
    `WARN:` instead of `PASS:` — exit 0 either way — when it differs from the
    main checkout's file. A branch or base is compared by BLOB ID:
