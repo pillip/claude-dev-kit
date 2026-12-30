@@ -3551,33 +3551,64 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
     )
 
 
+def _declares_any_test_script(wt: Path) -> bool:
+    """`package.json` has a `scripts.test` key, whatever it holds."""
+    try:
+        data = json.loads((wt / "package.json").read_text(encoding="utf-8"))
+        return isinstance(data, dict) and isinstance(data.get("scripts"), dict) \
+            and "test" in data["scripts"]
+    except (OSError, ValueError):
+        return False
+
+
+def _python_coverage_applies(wt: Path, has_js: bool) -> bool:
+    """PR #210 review: whether implement/test enforces the coverage floor —
+    exactly where it did before ISSUE-171: a Python project (`pyproject.toml`,
+    `setup.py`) or, with no JS test script, any root `*.py`. A Python run
+    that ISSUE-171 ADDED (test files beside a JS suite, a `tests/` with no
+    root `*.py`) runs plain pytest, so the floor adds no failure."""
+    return ((wt / "pyproject.toml").exists() or (wt / "setup.py").exists()
+            or (not has_js and any(wt.glob("*.py"))))
+
+
+def _has_pytest_config(root: Path) -> bool:
+    """A pytest configuration at the root: one whose `testpaths` or
+    `python_files` can make an empty collection a broken suite, not an
+    absent one (ISSUE-170)."""
+    return any((root / n).exists() for n in (
+        "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml",
+        "conftest.py")) or (
+        "[pytest]" in _read_text_or_empty(root / "tox.ini")) or (
+        "[tool:pytest]" in _read_text_or_empty(root / "setup.cfg"))
+
+
 def _detect_test_runners(wt: Path) -> tuple[bool, bool]:
     """Decide which test runners apply, from explicit project signals.
 
     Returns (has_python, has_js).
 
-    JS is signalled by ``package.json`` declaring a ``scripts.test`` entry —
-    the strongest, least-ambiguous signal a JS/TS project provides.
-
-    Python is signalled by ``pyproject.toml`` or ``setup.py``. A bare
-    ``tests/`` directory or stray ``*.py`` is deliberately NOT treated as a
-    Python signal: JS/TS repos routinely have a ``tests/`` directory (for
-    fixtures or non-Python tooling), which previously forced pytest to run
-    and fail with "no tests ran, 0% coverage" even though the JS suite was
-    green. Loose ``*.py`` detection only kicks in when no JS test runner was
-    found, as a last resort for script-style Python projects without packaging
-    metadata.
+    ISSUE-171: built on the decision the unit gate and the ship smoke share,
+    so the implement phase runs the suites the later phases run.
+    - JS: `package.json` declares a ``scripts.test`` entry, whatever it
+      holds. A placeholder still runs, and fails, as before: ignoring it let
+      RED certify a `.ts` delta off the placeholder's exit 1 while GREEN never
+      ran npm at all (PR #210 review round 3).
+    - Python: `verify_gates.python_test_signal` (``pyproject.toml``, a root
+      ``test_*.py``, or a ``tests/`` that holds Python or sits beside Python
+      packaging), plus ``setup.py``, which this site and the smoke have
+      always counted. A bare ``tests/`` of fixtures or JS tests is NOT a
+      Python signal: it forced pytest to run and fail with "no tests ran"
+      even though the JS suite was green.
+    - Last resort, only when neither is found: any root ``*.py``, for
+      script-style Python projects without packaging metadata.
     """
-    has_js = False
-    pkg = wt / "package.json"
-    if pkg.exists():
-        try:
-            data = json.loads(pkg.read_text(encoding="utf-8"))
-            has_js = "test" in (data.get("scripts") or {})
-        except (OSError, json.JSONDecodeError):
-            has_js = False
-
-    has_python = (wt / "pyproject.toml").exists() or (wt / "setup.py").exists()
+    has_js = _declares_any_test_script(wt)
+    try:
+        from verify_gates import python_test_signal
+    except ImportError:  # the pre-ISSUE-171 rule, never a crash
+        has_python = (wt / "pyproject.toml").exists() or (wt / "setup.py").exists()
+    else:
+        has_python = python_test_signal(wt) or (wt / "setup.py").exists()
     if not has_python and not has_js:
         has_python = any(wt.glob("*.py"))
 
@@ -4335,10 +4366,28 @@ def verify_implement_test(issue_id: str, **_) -> bool:
             _attribute_to_failed_install("python", failed_installs)
             return False
 
-    if has_python:
+    if has_python and _python_coverage_applies(wt, has_js):
         ok = _run_python_tests_with_coverage(cwd, test_argv)
         if not ok:
             _attribute_to_failed_install("python", failed_installs)
+    elif has_python:
+        result = _run([*test_argv, "-m", "pytest", "-q", "--tb=short"],
+                      cwd=cwd, timeout=_test_timeout())
+        if result.returncode == 5 and has_js and not _has_pytest_config(wt):
+            # PR #210 review: before ISSUE-171 this tree ran `npm test` alone;
+            # a pytest that collects nothing is not a Python suite failing.
+            # With a pytest config it may be one (a mistyped `testpaths`), as
+            # in the smoke.
+            print("  note: pytest collected no tests; the JS suite below "
+                  "decides")
+        elif result.returncode != 0:
+            print(f"FAIL: pytest failed (exit {result.returncode})")
+            if result.stdout:
+                print(result.stdout[-500:])
+            if result.stderr:
+                print(result.stderr[-500:])
+            _attribute_to_failed_install("python", failed_installs)
+            ok = False
 
     if has_js and ok:
         ok = _run_js_tests_in_worktree(cwd)
@@ -5163,11 +5212,7 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
     # `testpaths`), so it is not "no Python suite" (PR #209 review).
     # `tox.ini` and `setup.cfg` only when they carry pytest's own section,
     # as pytest itself reads them (a tox-only `tox.ini` is packaging).
-    pytest_config = any((root / n).exists() for n in (
-        "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml",
-        "conftest.py")) or (
-        "[pytest]" in _read_text_or_empty(root / "tox.ini")) or (
-        "[tool:pytest]" in _read_text_or_empty(root / "setup.cfg"))
+    pytest_config = _has_pytest_config(root)
     setup_py_only_beside_js = has_js and not python_signal and not pytest_config
 
     ok = True

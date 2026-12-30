@@ -255,6 +255,8 @@ def test_a_passing_JS_run_forgets_the_failure(tmp_path, capsys, monkeypatch):
 
 
 def _unconfirmed_phase(tmp_path, capsys, *, tests_ok):
+    # A Python project, so the Python run is the coverage one (ISSUE-171).
+    (tmp_path / "pyproject.toml").write_text("")
     with patch.object(vc, "_find_worktree_path", return_value=str(tmp_path)), \
          patch.object(vc, "_install_failures", return_value={vc._PYTHON_UNCONFIRMED}), \
          patch.object(vc, "_detect_test_runners", return_value=(True, False)), \

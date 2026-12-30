@@ -718,14 +718,23 @@ environments (folders with `pyvenv.cfg` or
 `conda-meta/`) (ISSUE-169). So
 a JS project's `tests/integration/x.test.ts`, or a `conftest.py` or
 fixture script there, runs under `npm test`, not under a pytest that
-collects nothing. `/ship`'s post-merge smoke picks pytest with the same
-helper, `python_test_signal`, and also counts `setup.py`, as it always has.
-When `setup.py` is the only Python signal, a `package.json` is present and
-there is no pytest config (`pytest.ini`, `.pytest.ini`, `tox.ini`,
-`conftest.py`, a `setup.cfg` `[tool:pytest]`), a pytest that collects no
-tests is a note, not a "Consider reverting". The JS suite still runs and
-decides (ISSUE-170). Tests: `tests/test_js_tests_dir.py`,
-`tests/test_shared_runner_signals.py`.
+collects nothing.
+
+`/ship`'s post-merge smoke and `/implement`'s `test` phase pick pytest with
+the same helper, `python_test_signal`, and also count `setup.py`, as they
+always have. `/implement` keeps its JS signal, any `scripts.test`, and its last resort
+of any root `*.py` when no runner is found (ISSUE-171). It enforces the coverage floor
+where it did before: a `pyproject.toml` or `setup.py`, or a root `*.py` with
+no JS test script. A Python run ISSUE-171 added runs plain pytest. Beside a
+JS suite and with no pytest config, a pytest that collects nothing there
+is a note. In
+the smoke, when
+`setup.py` is the only Python signal, a `package.json` is present and there
+is no pytest config (`pytest.ini`, `.pytest.ini`, `pytest.toml`,
+`conftest.py`, a `tox.ini` `[pytest]` or `setup.cfg` `[tool:pytest]`), a
+pytest that collects no tests is a note, not a "Consider reverting". The JS
+suite still runs and decides (ISSUE-170). Tests:
+`tests/test_js_tests_dir.py`, `tests/test_shared_runner_signals.py`.
 
 **Gates and installing.** The rule is that a gate observes a project and does
 not change it to get a tool. Where the kit holds to that, and where it does not,
