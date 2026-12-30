@@ -3985,14 +3985,28 @@ def _report_parent_node_modules_escapes(wt: Path) -> None:
           f"because of one is not evidence about this branch (SPEC-160).")
 
 
+def _attribute_to_failed_install(deps_ok: bool) -> None:
+    """SPEC-162: after a test-phase FAIL, say when the install failed too.
+
+    Printed only on a FAIL that follows a failed install, so a run whose
+    install succeeded or was skipped prints exactly what it printed before.
+    "may be" is the claim: the FAIL can be the code's even then."""
+    if not deps_ok:
+        print("  The dependency install above failed, so this failure may be "
+              "the install's and not the code's: fix the install first "
+              "(SPEC-162).")
+
+
 def verify_implement_test(issue_id: str, **_) -> bool:
     """Tests pass AND meet minimum coverage threshold."""
     wt_path = _find_worktree_path(issue_id)
     cwd = wt_path if wt_path else None
     wt = Path(cwd) if cwd else Path.cwd()
 
-    # Ensure dependencies are installed before running tests
-    _ensure_deps_installed(wt, cwd)
+    # Ensure dependencies are installed before running tests. The result
+    # changes no exit code (SPEC-162, Option B): it only says, on the verdict
+    # itself, that a failed install may be what the verdict is about.
+    deps_ok = _ensure_deps_installed(wt, cwd)
 
     has_python, has_js = _detect_test_runners(wt)
     if has_js:
@@ -4015,6 +4029,7 @@ def verify_implement_test(issue_id: str, **_) -> bool:
         if test_refusal:
             print(f"FAIL: {test_refusal}")
             _print_interpreter(test_interp)
+            _attribute_to_failed_install(deps_ok)
             return False
 
     if has_python:
@@ -4030,11 +4045,19 @@ def verify_implement_test(issue_id: str, **_) -> bool:
             print(f"FAIL: pytest failed (exit {result.returncode})")
             if result.stdout:
                 print(result.stdout[-500:])
+            _attribute_to_failed_install(deps_ok)
             return False
 
+    if not ok:
+        _attribute_to_failed_install(deps_ok)
     if ok:
         _print_interpreter(test_interp)
         print("PASS: tests passed")
+        if not deps_ok:
+            print("WARN: the tests passed although the dependency install "
+                  "above failed, so they ran on dependencies already present "
+                  "in this environment, not on ones this run installed "
+                  "(SPEC-162)")
 
     # Run verify_gates — blocking if test_plan.md has High/Critical risk flows
     if ok:
