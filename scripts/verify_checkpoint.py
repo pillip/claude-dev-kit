@@ -920,7 +920,8 @@ def _template_table_spans(content: str) -> list[tuple[int, int]]:
     """Character ranges of the tables in `content` that are the template's
     non-risk tables — by header, or as the FIRST table directly under (blank
     lines only between) a template heading, when it has that template
-    table's cell count and no risk-named cell (`_TEMPLATE_NON_RISK_TABLES`; PR #203
+    table's cell count, that count is under five, and it has no risk-named
+    cell (`_TEMPLATE_NON_RISK_TABLES`; PR #203
     review: anything wider dropped real risk rows) — each ending at its first line that is not a
     separator or a row of the header's cell count. `_legacy_risk_rows` cuts
     them out before 0.12.0's pattern runs. Lines split on `\n` only, as the
@@ -960,12 +961,14 @@ def _template_table_spans(content: str) -> list[tuple[int, int]]:
             key = _table_key(line.strip())
             # By its header, or — for a table whose header was translated or
             # edited — by the template heading it sits under (ISSUE-164).
-            # By heading only at the template table's own width: no template
-            # table is five cells wide, so a translated matrix under a
-            # template heading is never taken (#203 review round 2).
+            # By heading only at the template table's own width, and only
+            # when that width is under five: a table five or more wide can be
+            # a matrix (a translated one, or one with an extra column), so it
+            # keeps 0.12.0's count (#203 review rounds 2-3). Test Cases (six
+            # wide) is therefore excluded by its exact header only.
             if key in excluded or (
                     under in headings
-                    and len(key) == len(_TEMPLATE_NON_RISK_TABLES[under])
+                    and len(key) == len(_TEMPLATE_NON_RISK_TABLES[under]) < 5
                     and not _risk_columns(line.strip())):
                 start, width = pos, len(key)
         if is_row:

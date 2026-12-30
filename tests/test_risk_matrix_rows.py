@@ -809,3 +809,17 @@ class TestIssue164:
         rows = vc._legacy_risk_rows(text)
         monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
         assert rows and rows == vc._legacy_risk_rows(text)
+
+    # ── PR #203 review round 3 ──
+
+    def test_a_six_wide_matrix_under_Test_Cases_is_counted(self, monkeypatch):
+        text = ("#### Test Cases\n| 흐름 | 가능성 | 영향 | 위험도 | 커버리지 | 담당 |\n"
+                "|---|---|---|---|---|---|\n| 결제 | 높음 | 높음 | 높음 | e2e | 나 |\n")
+        rows = vc._legacy_risk_rows(text)
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+        assert any("결제" in r for r in rows) and rows == vc._legacy_risk_rows(text)
+
+    def test_the_template_Test_Cases_table_is_still_excluded_by_header(self):
+        text = ("#### Test Cases\n| ID | Platform | Precondition | Action | Expected Result | Type |\n"
+                "|---|---|---|---|---|---|\n| TC-1 | web | a | b | c | e2e |\n")
+        assert vc._legacy_risk_rows(text) == []
