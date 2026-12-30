@@ -3218,7 +3218,7 @@ def _run_js_tests_in_worktree(cwd: str | None) -> bool:
         print(f"FAIL: {watch_refusal}")
         return False
 
-    result = _run(["npm", "test", "--", "--passWithNoTests"], cwd=cwd, timeout=_test_timeout())
+    result = _npm_test_for_a_verdict(wt, cwd, _test_timeout())
     if result.returncode != 0:
         print(f"FAIL: npm test failed (exit {result.returncode})")
         if result.stdout:
@@ -3465,8 +3465,9 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
        direction — measured at jest 29.7.0 with no matching tests, the shape the
        flag exists for: bare ``npm test`` exits 1 and refuses, with the flag it
        exits 0. A caller on another leg must re-derive the tie-break for its own
-       reading of the exit code rather than inherit this one; ISSUE-136 says so
-       explicitly.
+       reading of the exit code rather than inherit this one. Those two legs
+       do: `_npm_test_for_a_verdict` (ISSUE-136) runs bare first and retries
+       with the flag on failure unless mocha runs last.
 
     When nothing names a runner the flag IS sent. That default is the first
     review's finding: identification reads ``package.json``, so it misses jest
@@ -3549,6 +3550,45 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
         "because the common unidentified case is jest behind a wrapper "
         "(react-scripts/nx/turbo/workspaces) and withholding false-REDs it"
     )
+
+
+def _npm_test_for_a_verdict(wt: Path, cwd: str | None, timeout: int):
+    """ISSUE-136: `npm test` on a leg that reads non-zero as FAILURE — the
+    GREEN leg and the post-merge smoke.
+
+    It runs bare first: that is the command the project itself runs, so its
+    exit 0 is a pass. Only a non-zero exit retries with `--passWithNoTests`,
+    which turns jest's and vitest's "no tests found" exit 1 into 0. So the
+    flag can only ever turn a failure into a pass where the runner accepts
+    it; a runner that rejects it (`node --test`, `node -e`: exit 9, "bad
+    option") is never handed it on a passing run, and a genuine failure fails
+    both runs.
+
+    The retry is skipped when `scripts.test` runs mocha LAST, the one runner
+    the kit knows not to recognise the flag. The RED leg's tie-break (an
+    indirect script declaring mocha withholds) is NOT inherited: on this leg
+    withholding is the blocking direction, and with no scope to destroy the
+    flag only reaches mocha's default spec, the run bare already made.
+    """
+    result = _run(["npm", "test"], cwd=cwd, timeout=timeout)
+    if result.returncode == 0:
+        return result
+    try:
+        data = json.loads((wt / "package.json").read_text(
+            encoding="utf-8-sig", errors="replace"))
+        script = data["scripts"]["test"]
+    except (OSError, ValueError, KeyError, TypeError):
+        script = ""
+    named = _runner_named_last(script.lower() if isinstance(script, str) else "")
+    if named in _PASS_WITH_NO_TESTS_BAD:
+        return result
+    retry = _run(["npm", "test", "--", "--passWithNoTests"], cwd=cwd,
+                 timeout=timeout)
+    if retry.returncode == 0:
+        print("  note: npm test exited "
+              f"{result.returncode} bare and 0 with --passWithNoTests "
+              "(no tests matched)")
+    return retry
 
 
 def _declares_any_test_script(wt: Path) -> bool:
@@ -5257,7 +5297,7 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
             print(f"FAIL: {watch_refusal}")
             ok = False
         else:
-            result = _run(["npm", "test", "--", "--passWithNoTests"], cwd=str(root), timeout=timeout)
+            result = _npm_test_for_a_verdict(root, str(root), timeout)
             if result.returncode != 0:
                 print(f"FAIL: npm test failed on {default}")
                 if result.stdout:

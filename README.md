@@ -738,6 +738,14 @@ pytest that collects no tests is a note, not a "Consider reverting". The JS
 suite still runs and decides (ISSUE-170). Tests:
 `tests/test_js_tests_dir.py`, `tests/test_shared_runner_signals.py`.
 
+`/implement`'s `test` phase and `/ship`'s post-merge smoke run `npm test`
+bare. Only after a non-zero exit do they retry with `--passWithNoTests`,
+the jest and vitest flag that turns "no tests found" into a pass. They skip
+that retry when `scripts.test` runs mocha last. A runner that rejects the
+flag, such as `node --test` or `node -e`, is never handed it on a passing
+run, and a real failure fails both runs (ISSUE-136). Tests:
+`tests/test_pass_with_no_tests_green.py`.
+
 **Gates and installing.** The rule is that a gate observes a project and does
 not change it to get a tool. Where the kit holds to that, and where it does not,
 stated rather than implied:
