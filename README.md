@@ -753,6 +753,26 @@ node option (`--env-file .env`), command substitution, or `time` /
 script alone (ISSUE-136). Tests:
 `tests/test_pass_with_no_tests_green.py`.
 
+`/implement`'s RED phase hands its scope to npm as `npm test -- ./<paths>`.
+npm appends that to the END of `scripts.test`, so in a compound script only
+the last command receives it. When the FIRST command runs jest, vitest or
+mocha and the last does not (`jest | tap-spec`, `jest && echo done`), the
+RED phase runs that runner command directly with the scope. Every ancestor's
+`node_modules/.bin` goes on `PATH`, as npm does. It then reads the runner's
+own exit status, not the pipeline's. That direct run skips `pretest` and
+`posttest`, so a project that defines either stays on npm, as does one whose
+npm config sets `node-options`. So does a runner
+after a prefix such as `cd pkg &&` or `tsc &&`, or one whose words the kit
+cannot re-join exactly: any quote or backslash in the script, a word the
+shell would expand (`$JOBS`, a glob, a brace), a redirection, or `2>&1`. A script ending inside a subshell is declined
+as inconclusive, with the reason stated, instead of ending in a shell syntax
+error that 0.13.3 read as RED. A trailing `;`, `&` or newline stays on npm,
+which keeps 0.13.3's verdict, and the output says the scope reached no
+command. Every other script runs through npm exactly as before. When the
+script is compound, the output names the command that received the scope
+(ISSUE-137, `docs/specs/SPEC-137.md`). Tests:
+`tests/test_compound_test_script.py`.
+
 **Gates and installing.** The rule is that a gate observes a project and does
 not change it to get a tool. Where the kit holds to that, and where it does not,
 stated rather than implied:
