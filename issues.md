@@ -12681,11 +12681,11 @@ Under the owner's stopping rule (2026-12-30) they were filed here:
 - References: none
 - Priority: P2
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-168-risk-vocabulary
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/207
 - Depends-On: none
 
 #### Goal
@@ -12768,16 +12768,16 @@ was not run.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given a Risk Matrix whose only Risk cell is `높음`, when `--phase test-plan` runs, then the output has exactly one vocabulary WARN, it names `높음` and Critical, High, Medium, Low, and the exit code is unchanged from 0.13.0.
-- [ ] Given a Risk cell `Highest`, or `Below`, when `--phase test-plan` runs, then the WARN names that value (pinned against a plain-substring implementation).
-- [ ] Given two Risk Matrix sections, or a second risk-named column, whose only unrecognised cell is in the section or column `test-plan` does not count, when `--phase test-plan` runs, then the WARN names that cell.
-- [ ] Given the same unrecognised value in several rows, and an empty Risk cell, when `--phase test-plan` runs, then each value is named once and the empty cell appears as `(empty)`.
-- [ ] Given every Risk cell is Critical, High, Medium or Low in any case or emphasis, when `--phase test-plan` and `--phase test` run, then their output is byte-identical to 0.13.0's.
-- [ ] Given a matrix with one unrecognised cell and one `High` cell, when `--phase test` runs, then the gates block as in 0.13.0 and the WARN names only the unrecognised cell.
-- [ ] Given a worktree copy and a main-checkout copy that differ and each have an unrecognised cell, when `--phase test` runs, then the WARN names both cells, each with its path.
-- [ ] Given a plan with no `Risk Matrix` heading, when `--phase test-plan` runs, then no vocabulary WARN is printed and the existing fallback WARN is unchanged.
-- [ ] Given the change, when `agents/qa-designer.md` is read, then both Output Structure sections state the literal-word rule.
-- [ ] Given the change, when `tests/test_risk_matrix_rows.py` runs, then it is green with the new cases.
+- [x] Given a Risk Matrix whose only Risk cell is `높음`, when `--phase test-plan` runs, then the output has exactly one vocabulary WARN, it names `높음` and Critical, High, Medium, Low, and the exit code is unchanged from 0.13.0.
+- [x] Given a Risk cell `Highest`, or `Below`, when `--phase test-plan` runs, then the WARN names that value (pinned against a plain-substring implementation).
+- [x] Given two Risk Matrix sections, or a second risk-named column, whose only unrecognised cell is in the section or column `test-plan` does not count, when `--phase test-plan` runs, then the WARN names that cell.
+- [x] Given the same unrecognised value in several rows, and an empty Risk cell, when `--phase test-plan` runs, then each value is named once and the empty cell appears as `(empty)`.
+- [x] Given every Risk cell is Critical, High, Medium or Low in any case or emphasis, when `--phase test-plan` and `--phase test` run, then their output is byte-identical to 0.13.0's.
+- [x] Given a matrix with one unrecognised cell and one `High` cell, when `--phase test` runs, then the gates block as in 0.13.0 and the WARN names only the unrecognised cell.
+- [x] Given a worktree copy and a main-checkout copy that differ and each have an unrecognised cell, when `--phase test` runs, then the WARN names both cells, each with its path.
+- [x] Given a plan with no `Risk Matrix` heading, when `--phase test-plan` runs, then no vocabulary WARN is printed and the existing fallback WARN is unchanged.
+- [x] Given the change, when `agents/qa-designer.md` is read, then both Output Structure sections state the literal-word rule.
+- [x] Given the change, when `tests/test_risk_matrix_rows.py` runs, then it is green with the new cases.
 
 #### Notes
 
