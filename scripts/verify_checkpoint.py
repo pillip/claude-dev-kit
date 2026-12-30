@@ -932,6 +932,7 @@ _TEMPLATE_NON_RISK_TABLES: dict[str, tuple[str, ...]] = {
     "gate overrides": ("gate", "enabled", "blocking", "notes"),
 }
 
+_THEMATIC_BREAK_RE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 _ATX_TEXT_RE = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 
 
@@ -956,16 +957,29 @@ def _template_table_spans(content: str) -> list[tuple[int, int]]:
     # inside a fence needs no tracking: only a table of the template table's
     # width is taken, and a fenced example of THAT is the template's own shape.
     under = ""
-    prev = prev2 = ""
+    prev = ""
+    para = 0  # consecutive paragraph lines ending at `prev` (ISSUE-167)
     lines = content.split("\n") + [""]
-    kinds = list(_line_kinds([l.rstrip("\r").lstrip("\ufeff") for l in lines]))
+    bares = [l.rstrip("\r").lstrip("\ufeff") for l in lines]
+    kinds = list(_line_kinds(bares))
     # A comment that never closes hides nothing here: 0.12.0's pattern still
-    # reads its lines, so they stay text (#204 review round 3).
-    k = len(kinds)
-    while k and kinds[k - 1] == "comment":
-        k -= 1
-    if k < len(kinds):
-        kinds[k:] = ["text"] * (len(kinds) - k)
+    # reads the lines AFTER its opener, so they are text (#204 review round
+    # 3). The opener itself, and closed comments before it, stay comments
+    # and so stay transparent (ISSUE-167).
+    opened = None
+    for i, (b, k) in enumerate(zip(bares, kinds)):
+        if k != "comment":
+            opened = None
+            continue
+        stripped = b.strip()
+        if opened is None:
+            opened = i
+            if stripped.startswith(("<!-->", "<!--->")) or "-->" in stripped[4:]:
+                opened = None
+        elif "-->" in b:
+            opened = None
+    if opened is not None:
+        kinds[opened + 1:] = ["text"] * (len(kinds) - opened - 1)
     for line, kind in zip(lines, kinds):
         end = pos + len(line) + 1
         comment = kind == "comment"
@@ -986,17 +1000,26 @@ def _template_table_spans(content: str) -> list[tuple[int, int]]:
         heading = _ATX_TEXT_RE.match(bare) if kind == "text" else None
         if heading:  # a CRLF `\r` is stripped by `_plain`
             under = _plain(heading.group(1)).lower()
-        elif (kind == "text" and _SETEXT_RE.match(bare) and _is_paragraph_line(prev)
-              and not _is_paragraph_line(prev2)):
+        elif kind == "text" and _SETEXT_RE.match(bare) and para == 1:
             # setext: a ONE-line paragraph above is the heading text; a
-            # longer paragraph's last line is not the heading (round 3).
+            # longer paragraph's last line is not the heading (round 3). The
+            # length is counted by line KIND, so a fence or comment closer, an
+            # underline or a thematic break above starts no paragraph
+            # (ISSUE-167).
             under = _plain(prev).lower()
         elif bare.strip() and not is_row and (
                 not comment or bare.split("-->", 1)[-1].strip()
                 and "-->" in bare):
             # Text after a comment's `-->` renders: it ends the heading (round 3).
             under = ""
-        prev2, prev = prev, bare
+        # A `===`/`--` line underlines only a paragraph directly above it;
+        # after anything else it is paragraph text itself (#206 review), and
+        # a `---`/`***` there is a thematic break.
+        underline = para >= 1 and _SETEXT_RE.match(bare)
+        para = (para + 1 if kind == "text" and not heading and not underline
+                and _is_paragraph_line(bare)
+                and not _THEMATIC_BREAK_RE.match(bare) else 0)
+        prev = bare
         if start is not None:
             # The excluded table ends at the first line that is not a row of
             # ITS shape — a separator or a row with the header's cell count —

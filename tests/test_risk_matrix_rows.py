@@ -969,3 +969,45 @@ class TestIssue166:
         rows = vc._legacy_risk_rows(text)
         monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
         assert rows and rows == vc._legacy_risk_rows(text), head
+
+
+class TestIssue167:
+    """A setext heading after a non-paragraph line, and a heading followed
+    by an unclosed comment, still mark the translated template table."""
+
+    G = TestIssue164.KO_GATES
+
+    @pytest.mark.parametrize("before", [
+        "```\ncode\n```\nGate Overrides\n---\n",
+        "<!--\nx\n-->\nGate Overrides\n---\n",
+        "Title\n===\nGate Overrides\n---\n",
+        "***\nGate Overrides\n---\n",
+        "<!-- a\nb -->\nGate Overrides\n===\n",
+        "### Gate Overrides\n<!-- TODO\n",
+        "### Gate Overrides\n<!-- fill -->\n<!-- TODO\n",
+        "### Gate Overrides\n<!--\nx\n-->\n<!-- TODO\n",
+    ], ids=["after-a-fence", "after-a-comment", "after-a-setext-underline",
+            "after-a-thematic-break", "after-a-comment-closer-with-text",
+            "unclosed-comment", "closed-then-unclosed",
+            "multi-line-closed-then-unclosed"])
+    def test_AC1_the_heading_still_marks_the_table(self, before):
+        assert vc._legacy_risk_rows(before + self.G) == [], before
+
+    @pytest.mark.parametrize("head", [
+        "Some notes on\nGate Overrides\n---\n",
+        "Intro line\n***\nmore\nGate Overrides\n---\n",
+        "Intro\n\n===\nGate Overrides\n---\n",
+        "Intro\n\n--\nGate Overrides\n---\n",
+    ], ids=["two-line-paragraph", "two-line-paragraph-after-a-break",
+            "equals-line-is-paragraph-text", "dash-pair-is-paragraph-text"])
+    def test_AC2_a_multi_line_paragraph_is_no_heading(self, head, monkeypatch):
+        text = head + self.G
+        rows = vc._legacy_risk_rows(text)
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+        assert rows and rows == vc._legacy_risk_rows(text), head
+
+    def test_rows_after_an_unclosed_opener_still_count_as_0_12_0_did(self, monkeypatch):
+        """The lines after the opener are text: a real five-cell row there
+        counts, as 0.12.0 counted it."""
+        text = "<!-- TODO\n| 결제 | 높음 | 높음 | 높음 | e2e |\n"
+        assert any("결제" in r for r in vc._legacy_risk_rows(text))
