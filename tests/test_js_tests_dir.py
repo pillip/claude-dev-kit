@@ -44,7 +44,13 @@ LAYOUTS = [
     ("js+tests/test_a.py",
      {"package.json": JS, "tests/test_a.py": ""}, True, True),
     ("js+tests/sub/conftest.py",
-     {"package.json": JS, "tests/sub/conftest.py": ""}, True, True),
+     {"package.json": JS, "tests/sub/conftest.py": ""}, False, False),
+    ("js+tests/fixtures/gen_data.py",
+     {"package.json": JS, "tests/fixtures/gen_data.py": ""}, False, False),
+    ("js+tests/node_modules/pkg/test_x.py",
+     {"package.json": JS, "tests/node_modules/pkg/test_x.py": ""}, False, False),
+    ("js+tests/py/api_test.py",
+     {"package.json": JS, "tests/py/api_test.py": ""}, True, True),
     ("js+root-test_x.py", {"package.json": JS, "test_x.py": ""}, True, False),
     ("pyproject+js+empty-tests",
      {"pyproject.toml": "", "package.json": JS, "tests": None}, True, True),
@@ -123,6 +129,29 @@ def test_a_JS_only_smoke_reports_npms_verdict_not_a_revert(tmp_path, capsys):
     assert not ok and not _ran_pytest(cmds)
     assert "FAIL: npm test failed on main" in out
     assert "Consider reverting" not in out
+
+
+@pytest.mark.parametrize("pkg", ['[]', '"x"', '{"scripts": "test"}',
+                                 '{"scripts": ["test"]}', 'not json'],
+                         ids=["list", "string", "scripts-string",
+                              "scripts-list", "invalid"])
+def test_a_malformed_package_json_does_not_crash_and_both_sites_agree(
+        tmp_path, pkg, capsys):
+    """PR #208 review: the smoke used `_detect_test_runners`, which crashed
+    on a non-dict package.json and read `"scripts": "test"` as JS while the
+    gate did not. One helper now decides for both."""
+    root = _layout(tmp_path, {"tests": None})
+    (root / "package.json").write_text(pkg)
+    ok, cmds, _ = _smoke(root)
+    assert _ran_pytest(cmds) is True
+    assert _ran_pytest(_unit_cmds(root)) is True
+
+
+def test_a_non_UTF8_package_json_does_not_crash_the_smoke(tmp_path):
+    root = _layout(tmp_path, {"tests": None})
+    (root / "package.json").write_bytes(b"\xff\xfe{")
+    _smoke(root)
+    assert _ran_pytest(_unit_cmds(root)) is True
 
 
 def test_the_two_sites_agree_with_the_gate_helper_on_tests_dir(tmp_path):

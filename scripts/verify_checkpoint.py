@@ -5135,14 +5135,13 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
 
     # Run tests on the default branch
     root = _repo_root()
-    # ISSUE-169: with a JS test runner declared, `tests/` counts only if it
-    # holds Python — the unit gate's rule (`tests_dir_signals_python`).
+    # ISSUE-169: the unit gate's own helper, not a copy, so the two phases
+    # cannot pick different runners for one `tests/`.
+    import verify_gates
     has_python = (
         (root / "pyproject.toml").exists()
         or (root / "setup.py").exists()
-        or ((root / "tests").is_dir()
-            and (not _detect_test_runners(root)[1]
-                 or any((root / "tests").rglob("*.py"))))
+        or verify_gates.tests_dir_signals_python(root)
     )
     has_js = (root / "package.json").exists()
 

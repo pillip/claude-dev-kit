@@ -1090,16 +1090,33 @@ def tests_dir_signals_python(pp: Path) -> bool:
     """ISSUE-169: whether `pp/tests/` is a Python signal.
 
     Without a declared JS test runner, any `tests/` directory is (0.13.1's
-    rule, unchanged). With one, only a `tests/` that holds a `*.py` file is:
-    JS repos routinely have `tests/` (`tests/integration/x.test.ts`), and
-    pytest then collected nothing and failed a JS suite that passes. A
-    mixed project's Python tests under `tests/` still count, whatever
-    packaging metadata it has or lacks.
+    rule, unchanged). With one, only a `tests/` that holds a Python TEST
+    MODULE (`test_*.py` / `*_test.py`, outside `node_modules` and virtualenv
+    folders) is: JS repos routinely have `tests/`
+    (`tests/integration/x.test.ts`, a fixture-generating `gen_data.py`, a
+    stray `conftest.py`), and pytest then collected nothing and failed a JS
+    suite that passes. A mixed project's Python tests under `tests/` still
+    count, whatever packaging metadata it has or lacks. Both the unit gate
+    and the ship smoke call this, so they cannot disagree.
     """
     tests = pp / "tests"
     if not tests.is_dir():
         return False
-    return not _declares_js_test_script(pp) or any(tests.rglob("*.py"))
+    if not _declares_js_test_script(pp):
+        return True
+    return any(_is_python_test_module(f, tests) for f in tests.rglob("*.py"))
+
+
+_NOT_PROJECT_DIRS = frozenset({"node_modules", ".venv", "venv", "env",
+                               "__pycache__", "site-packages"})
+
+
+def _is_python_test_module(path: Path, under: Path) -> bool:
+    if any(part in _NOT_PROJECT_DIRS
+           for part in path.relative_to(under).parts[:-1]):
+        return False
+    name = path.name
+    return name.startswith("test_") or name.endswith("_test.py")
 
 
 def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
