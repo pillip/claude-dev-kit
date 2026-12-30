@@ -836,21 +836,36 @@ stated rather than implied:
   first, so a project that ships both a `*.k6.js` and a `locustfile.py` gets a
   **warn** naming the one that did not run — `load` is non-blocking in every
   phase, so the warn costs nothing but the sentence.
-- The **`api`** gate still runs `uv add --dev schemathesis` **and, if that
-  fails, `pip3 install schemathesis`** — `_ensure_tool` tries every command
-  it is given. The `pip3` fallback installs into whatever `python3` is on
-  PATH, so it is a global mutation of the machine, not of the project; a
-  reviewer running this gate really did upgrade their system `pytest` that
-  way. Both run with `cwd` set to
-  your project. Removing it cannot be done without deciding what the gate
-  reports when it cannot establish whether the project has `pytest -m api`
-  tests at all: its `has_api_tests` flag is False both when there are none and
-  when they could not be collected, and real pytest ends a collection error
-  with `no tests collected`, so neither the exit code nor the text separates
-  the two. Five attempts to remove the installer inside ISSUE-147 each shipped
-  a defect from one side or the other — a broken API contract exiting 0, or a
-  JS project with an OpenAPI spec blocked on a machine whose `python3` lacks
-  pytest. **ISSUE-150** carries the decision, with `Spec-Required: true`.
+- The **`api`** gate runs **no package-manager install** either (ISSUE-150,
+  `docs/specs/SPEC-150.md`). It decides from the exit code of
+  `pytest --collect-only -q -m api`, never from its text:
+  - exit 0: the api tests run, and so does schemathesis when there is an
+    OpenAPI spec and `schemathesis` is on PATH. Either one failing is a
+    blocking FAIL. With a server config, schemathesis decides alone (one
+    server start). With a spec and no schemathesis, a pass is a **warn**,
+    because the spec itself was not tested.
+  - exit 2, 3 or 4: pytest could not collect the suite (an import or syntax
+    error, a broken conftest or ini). That is a blocking FAIL quoting the
+    collector, not a skip, because the broken module may hold the api tests.
+    This applies even when the broken module has none; the unit gate fails
+    on the same suite. Exit 1 with an error summary, which
+    `--continue-on-collection-errors` produces, is the same FAIL. A project
+    with no Python sign at all (an express or Go service with a stray `.py`) gets a
+    **warn** instead, or the schemathesis verdict when it has a spec.
+  - exit 5: no api tests. With a spec and `schemathesis` on PATH,
+    schemathesis runs. With a spec and no schemathesis, the gate reports a
+    **warn** naming `uv tool install schemathesis` (the gate looks it up on PATH). With no spec, it skips.
+  - pytest cannot run at all (no interpreter, or `No module named pytest`):
+    the same, except that the skip says api tests were not looked for. A
+    JS project with a spec is never blocked because the machine's `python3`
+    lacks pytest.
+  - A collect timeout is a **warn**, even if schemathesis passes. An exit 2
+    from `uv run`/`poetry run` with no pytest error summary is also a warn,
+    because the wrapper failed, not the tests. A declared but unusable project
+    interpreter is still a blocking FAIL when there is a spec (ISSUE-118).
+
+  Each exit code comes from a real-pytest oracle in
+  `tests/test_api_gate_subject.py`.
 - **`load` looks before it probes.** With no `*.k6.js` and no root
   `locustfile.py` it returns without calling `shutil.which` at all. The walk is
   pruned, not filtered: `.git/`, `node_modules/`, `.worktrees/`, `.venv/`,
