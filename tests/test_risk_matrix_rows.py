@@ -268,15 +268,23 @@ class TestHighRisk:
         assert _high(tmp_path, "## Risk Matrix\n| Risk | Flow |\n|---|---|\n"
                                "| Critical | Pay |\n")
 
-    def test_a_table_with_no_Risk_column_is_not_a_matrix(self, tmp_path):
-        """Round 3: without a Risk column the table supplies no flows, and
-        the FAIL says so in a sentence true of both causes."""
+    def test_a_table_with_no_Risk_column_is_counted_with_a_WARN(self, tmp_path):
+        """Round 7: 0.12.0 passed such a matrix, so it passes — with a WARN
+        that says the risk column could not be read."""
         plan = "## Risk Matrix\n| Flow | Severity |\n|---|---|\n| Pay | High |\n"
         assert vc._risk_matrix_rows(plan) == []
         r = _checkpoint(tmp_path, plan)
+        assert r.returncode == 0, r.stdout
+        assert r.stdout.startswith("WARN: no table under `## Risk Matrix` has a "
+                                   "`Risk` column"), r.stdout
+
+    def test_a_section_with_no_table_at_all_is_still_empty(self, tmp_path):
+        """The fallback reads the section only: TBD plus the rest of the
+        template (Gate Overrides) must not pass."""
+        plan = TEMPLATE.replace(TEMPLATE_MATRIX, "TBD\n")
+        r = _checkpoint(tmp_path, plan)
         assert r.returncode == 1
-        assert ("no table under `## Risk Matrix` with a `Risk` column has a "
-                "data row") in r.stdout
+        assert "Risk Matrix is empty" in r.stdout
 
     def test_never_less_blocking_than_0_12_0(self, tmp_path):
         """Round 3: 0.12.0's whole-file rule is kept, so a High 4th cell in
@@ -481,10 +489,12 @@ class TestRound5:
         assert _high(tmp_path, "## Risk Matrix\n| Flow | Risk | C |\n"
                                f"|---|---|---|\n| Pay | {value} | e2e |\n") is blocks
 
-    def test_the_decision_does_not_depend_on_finding_the_section(self, tmp_path):
-        """A risk table under ANY heading blocks: no section quirk un-blocks."""
-        assert _high(tmp_path, "## Something else\n| Flow | Risk | C |\n"
-                               "|---|---|---|\n| Pay | Critical | e2e |\n")
+    def test_outside_the_section_only_0_12_0s_rule_blocks(self, tmp_path):
+        """Round 7 bound: outside the Risk Matrix section the decision is
+        0.12.0's, no less and no more."""
+        assert _high(tmp_path, "## Something else\n| a | b | c | Critical | e |\n")
+        assert not _high(tmp_path, "## Something else\n| Flow | Risk | C |\n"
+                                   "|---|---|---|\n| Pay | Critical | e2e |\n")
 
 
 # --------------------------------------------------- review round 6 repros
@@ -512,3 +522,32 @@ class TestRound6:
     def test_a_two_space_indent_is_still_a_table(self):
         plan = "## Risk Matrix\n  | Flow | Risk |\n  |---|---|\n  | Pay | High |\n"
         assert vc._risk_matrix_rows(plan) == ["| Pay | High |"]
+
+
+# --------------------------------------------------- review round 7 repros
+
+class TestRound7:
+    def test_a_risks_and_mitigations_table_does_not_block_a_Low_plan(
+            self, tmp_path):
+        plan = ("## Risk Matrix\n| Flow | Risk | C |\n|---|---|---|\n"
+                "| Pay | Low | e2e |\n\n## Risks and mitigations\n"
+                "| Risk | Mitigation |\n|---|---|\n| High traffic on launch | autoscale |\n")
+        assert not _high(tmp_path, plan)
+
+    @pytest.mark.parametrize("header", [
+        "| 플로우 | 가능성 | 영향 | 위험도 | 커버리지 |",
+        "| Flow | Likelihood | Impact | Score | Coverage |"], ids=["korean", "score"])
+    def test_a_found_section_without_a_risk_column_passes_with_a_WARN(
+            self, tmp_path, header):
+        plan = (f"## Risk Matrix\n{header}\n|---|---|---|---|---|\n"
+                "| Pay | H | H | 9 | e2e |\n")
+        r = _checkpoint(tmp_path, plan)
+        assert r.returncode == 0, r.stdout
+        assert "WARN: no table under `## Risk Matrix` has a `Risk` column" in r.stdout
+
+    @pytest.mark.parametrize("indent", ["    ", "\t"])
+    def test_an_indented_comment_opener_is_code(self, tmp_path, indent):
+        plan = (f"Example of a comment:\n\n{indent}<!-- hidden\n\n## Risk Matrix\n"
+                "| Flow | Risk | C |\n|---|---|---|\n| Pay | Critical | e2e |\n")
+        assert vc._risk_matrix_rows(plan) == ["| Pay | Critical | e2e |"]
+        assert _high(tmp_path, plan)

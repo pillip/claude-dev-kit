@@ -750,7 +750,7 @@ def _unfenced_lines(content: str):
                 fence = m.group(1)
                 continue
             stripped = line.strip()
-            if stripped.startswith("<!--"):
+            if stripped.startswith("<!--") and _indent(line) < 4:
                 comment = "-->" not in stripped[4:]
                 hidden += 1
                 continue
@@ -780,10 +780,26 @@ def _risk_matrix_tables(content: str) -> list[tuple[str, list[str]]] | None:
     return None if found is None else found[1]
 
 
+def _other_section_rows(content: str) -> list[str]:
+    """Data rows of the Risk Matrix section's tables that have NO risk-named
+    column (Korean or `Score` headers): counted only as a WARN'd fallback, so
+    a plan 0.12.0 passed does not start failing (review round 7, under the
+    owner decision of 2026-12-30)."""
+    found = _risk_matrix_section(content)
+    if found is None:
+        return []
+    lines = list(_unfenced_lines(content.lstrip("\ufeff")))
+    _, _, start, level = found
+    return [r for _, rows in _risk_tables_in_section(lines, start, level,
+                                                     risk_only=False)
+            for r in rows]
+
+
 def _risk_matrix_section(content: str
-                         ) -> tuple[str, list[tuple[str, list[str]]]] | None:
-    """`(heading text, tables)` of the `Risk Matrix` section, each table as
-    `(header, data rows)`.
+                         ) -> tuple[str, list[tuple[str, list[str]]], int, int] | None:
+    """`(heading text, tables, start, level)` of the `Risk Matrix` section,
+    each table as `(header, data rows)`; `start`/`level` locate the section
+    in `_unfenced_lines`.
 
     None when the document has no such heading. ISSUE-141/161: the parser this
     replaces matched a five-cell shape across LINE BREAKS anywhere in the file
@@ -832,12 +848,13 @@ def _risk_matrix_section(content: str
     exact = [h for h in headings if h[2]]
     if exact:
         n, level, _, text = exact[0]
-        return text, _risk_tables_in_section(lines, n + 1, level)
+        return text, _risk_tables_in_section(lines, n + 1, level), n + 1, level
     for n, level, _, text in headings:
         found = _risk_tables_in_section(lines, n + 1, level)
         if found:
-            return text, found
-    return headings[0][3], []
+            return text, found, n + 1, level
+    n, level, _, text = headings[0]
+    return text, [], n + 1, level
 
 
 # 0.12.0's count, kept ONLY for a plan with no recognisable `Risk Matrix`
@@ -882,7 +899,8 @@ def _risk_columns(header: str) -> list[int]:
             if re.search(r"\brisk\b", _plain(cell), re.IGNORECASE)]
 
 
-def _risk_tables_in_section(lines, start: int, level: int
+def _risk_tables_in_section(lines, start: int, level: int, *,
+                            risk_only: bool = True
                             ) -> list[tuple[str, list[str]]]:
     tables: list[list[str]] = []
     prev = None
@@ -912,7 +930,7 @@ def _risk_tables_in_section(lines, start: int, level: int
         # Only a table with a `Risk` column is a risk matrix: a legend, notes
         # or Gate Overrides table in the same section supplies no flows
         # (PR #198 review round 3 — an empty matrix borrowed a legend's rows).
-        if not _risk_columns(table[0]):
+        if risk_only != bool(_risk_columns(table[0])):
             continue
         body = [r for r in table[1:] if not _TABLE_SEPARATOR_RE.match(r)]
         found.append((table[0], [r for r in body if any(_cells(r))]))
@@ -1228,8 +1246,18 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
         print("  Add a `## Risk Matrix` heading over the risk table (with a "
               "`Risk` column) so the check reads that table only.")
     else:
-        heading, tables = section
+        heading, tables, _, _ = section
         data_rows = [r for _, rows in tables for r in rows]
+        if not tables:
+            fallback = _other_section_rows(content)
+            if fallback:
+                print(f"WARN: no table under `{heading}` has a `Risk` column; "
+                      f"counted its {len(fallback)} row(s) without one, as "
+                      f"0.12.0 would have")
+                print("  Name the risk column `Risk` so the check can read "
+                      "it, and the gate decision can see a High or Critical "
+                      "flow in it.")
+                data_rows = fallback
     if not data_rows:
         # One sentence true of both causes (no table with a Risk column, or
         # one with no data row), naming the section that was read.
@@ -3386,13 +3414,13 @@ def _test_plan_has_high_risk(root: Path) -> bool:
     content = test_plan.read_text(encoding="utf-8").lstrip("\ufeff")
     if _LEGACY_HIGH_RISK_RE.search(content):
         return True
-    # Every risk-header table in the DOCUMENT, not the Risk Matrix section:
-    # the decision must not depend on how a heading or section boundary is
-    # parsed (review round 5 — each parse quirk was a way to un-block). Every
-    # column whose header names risk is read (`| Risk Area | Risk |`), and a
+    # The Risk Matrix section's risk tables only (review round 7: reading every
+    # risk-headed table in the document blocked a Low-only plan on a
+    # `| Risk | Mitigation |` row saying "High traffic"). A section-parse
+    # quirk can at worst fall back to 0.12.0's rule above, never below it.
+    # Every risk-named column is read (`| Risk Area | Risk |`), and a
     # High/Critical word anywhere in such a cell blocks (`🔴 Critical`).
-    everywhere = _risk_tables_in_section(list(_unfenced_lines(content)), 0, 0)
-    for header, rows in everywhere:
+    for header, rows in _risk_matrix_tables(content) or []:
         cols = _risk_columns(header)
         for row in rows:
             cells = _cells(row)
