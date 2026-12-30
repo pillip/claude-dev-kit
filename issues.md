@@ -13056,11 +13056,11 @@ Delivered (PR #210): implement/test runs pytest where the smoke does — the gat
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-172-setup-py-tests-dir
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/211
 - Depends-On: ISSUE-170
 
 #### Goal
@@ -13098,10 +13098,10 @@ A fix has to choose between two designs:
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given `setup.py`, a Jest `scripts.test` and `tests/integration/x.test.ts`, when the unit gate and the smoke run, then neither fails on an empty pytest when `npm test` passes.
-- [ ] Given `setup.py`, a Jest `scripts.test`, `setup.cfg` with `[tool:pytest] python_files = check_*.py` and `tests/check_api.py`, when the unit gate runs, then pytest still runs.
-- [ ] Given a Jest `scripts.test`, `pytest.toml` with `python_files = check_*.py` and `tests/check_api.py`, when the unit gate runs, then pytest runs.
-- [ ] Given the change, when the test suite runs, then it is green.
+- [x] Given `setup.py`, a Jest `scripts.test` and `tests/integration/x.test.ts`, when the unit gate and the smoke run, then neither fails on an empty pytest when `npm test` passes.
+- [x] Given `setup.py`, a Jest `scripts.test`, `setup.cfg` with `[tool:pytest] python_files = check_*.py` and `tests/check_api.py`, when the unit gate runs, then pytest still runs.
+- [x] Given a Jest `scripts.test`, `pytest.toml` with `python_files = check_*.py` and `tests/check_api.py`, when the unit gate runs, then pytest runs.
+- [x] Given the change, when the test suite runs, then it is green.
 
 #### Rollback
 
