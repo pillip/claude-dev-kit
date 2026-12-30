@@ -57,7 +57,7 @@ Start with an idea, validate it, write a PRD, generate planning docs, design the
 
 ### 2. Implement a single feature
 ```
-/implement ISSUE-001 → /review ISSUE-001 → /ship
+/implement ISSUE-001 → /review ISSUE-001 → /ship ISSUE-001
 ```
 Pick an issue from `issues.md`, implement it with TDD, review with security audit, and merge.
 
@@ -69,9 +69,9 @@ Team-lead picks up all ready issues, implements them in parallel, reviews each P
 
 ### 4. Fix a bug
 ```
-/diagnose "TypeError in auth.py line 42" → /review → /ship
+/diagnose "TypeError in auth.py line 42" → /review ISSUE-NNN → /ship ISSUE-NNN
 ```
-Trace the root cause, apply a minimal fix with regression test, review, and ship.
+Trace the root cause, apply a minimal fix with regression test, review, and ship. `ISSUE-NNN` is the issue `/diagnose` registers in `issues.md`; `/review` and `/ship` both take it.
 
 ### 5. Improve test coverage
 ```
@@ -113,7 +113,7 @@ Auto-detects that this spans multiple screens/modules, estimates issue count, up
 
 **Single issue:**
 ```
-/implement ISSUE-001 → /review ISSUE-001 → /ship
+/implement ISSUE-001 → /review ISSUE-001 → /ship ISSUE-001
 ```
 
 **Add a feature to existing product:**
@@ -176,7 +176,7 @@ START
  │   └─ Single issue → /implement ISSUE-001
  │
  ├─ PR is ready for review?
- │   └─ YES → /review ISSUE-001 → /ship
+ │   └─ YES → /review ISSUE-001 → /ship ISSUE-001
  │
  ├─ Bug occurred?
  │   └─ YES → /diagnose "error description"
@@ -460,7 +460,7 @@ Runs the delegation idiom end to end: the correctness pass is delegated to runti
 ### Ship — Deploy
 
 ```
-/ship
+/ship ISSUE-001
 ```
 
 Verifies tests pass, updates documentation, merges the PR, and reports test coverage gaps in shipped code with suggestions to run `/testgen`.
@@ -709,6 +709,31 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 not change it to get a tool. Where the kit holds to that, and where it does not,
 stated rather than implied:
 
+- **`/implement`'s `test` phase installs JS dependencies** when the issue
+  worktree has `package.json` and no `node_modules/`, and installs them from
+  the lockfile without writing it (ISSUE-157): `npm ci` with a
+  `package-lock.json` or `npm-shrinkwrap.json`, `npm install
+  --no-package-lock` with neither, `pnpm install --frozen-lockfile`, and for
+  `yarn.lock` `yarn install --frozen-lockfile` (1.x) or `--immutable` (2+) —
+  the major is the one `yarn --version` reports for the yarn that will run
+  (not `packageManager`, which says what corepack would run), and when it
+  does not answer nothing is installed. No `--legacy-peer-deps` is
+  passed; a project that needs it sets `legacy-peer-deps=true` in its own
+  `.npmrc`. One consequence: a lockfile that an earlier `npm install
+  --legacy-peer-deps` wrote lacks the peers `npm ci` expects, so `npm ci`
+  refuses it — the install WARNs with that cause and both remedies, and the
+  phase continues as before. A peer conflict (`ERESOLVE`) gets the `.npmrc`
+  remedy too. The phase also compares `git status --untracked-files=all` and
+  file contents before and after the install and WARNs naming the
+  non-ignored paths the install changed, created or removed (the first 20,
+  then a count); it restores nothing. Each git call of that comparison, and
+  the `yarn --version` probe, may take `KIT_DEPS_CHECK_TIMEOUT` seconds
+  (default 120); a timeout is reported as one. The `yarn --version` probe and the
+  install both run with `COREPACK_ENABLE_AUTO_PIN=0` and
+  `COREPACK_ENABLE_DOWNLOAD_PROMPT=0`, and the probe runs between the two
+  snapshots, so a write it makes is still reported. Pinned by
+  `tests/test_deps_install.py`. The Python branch (`uv sync`, then
+  `pip install -e .`) is unchanged.
 - The **`load`** gate runs **no package-manager install**. `uv add --dev …`
   would write `pyproject.toml` and `uv.lock` on your issue branch, and that is
   not a gate's to do (ISSUE-147). It **skips**, naming `brew install k6` or

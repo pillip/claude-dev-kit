@@ -119,6 +119,10 @@
 - [ ] ISSUE-147: `run_gate_load` installs k6 and locust BEFORE checking whether the project has any load script, and the locust path runs `uv add --dev locust` inside the project _(track: platform, P1, 0.5d — measured 2026-12-27: one `verify_gates.py` run on a project with no load scripts installed locust 2.48.0 into the system Python (5.2s) and then reported `SKIP: load`. Read in the code: `brew install k6` first on macOS, and `_ensure_tool(..., project_path=pp)` runs `uv add --dev locust` with `cwd` set to the project, so a gate edits the issue branch's `pyproject.toml` and `uv.lock`; depends on none)_
 - [ ] ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky — it pins cleanup the signal path cannot guarantee _(track: platform, P2, 0.5d — observed 2026-12-27 while verifying ISSUE-132: FAILED once in a full-suite run (`Left contains one more item: 'wti.lCcKue'`), then passed 5/5 in isolation, 3/3 in-class, 2/2 in-file and on a second full-suite run. Its last assertion requires the temp directory to be gone after SIGTERM, but ISSUE-130 deliberately traps EXIT only — whether bash finishes the trap's `rm -rf` before dying depends on where the signal lands, so the assertion is timing-dependent by construction. The test's SUBJECT (SIGTERM is not swallowed) is pinned by the `-signal.SIGTERM` assertion above it and is not at risk; depends on none)_
 - [ ] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-006's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-006's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (17 violations when this was filed; the script prints the current count, which is why the number is not relied on elsewhere). Decide which of the remaining checks enforce, and what happens to them. Note that a caller reading the exit code ALREADY exists — `.github/workflows/ci.yml` runs the script with no `|| true` — so this issue does not need to add one; depends on none)_
+- [x] ISSUE-157: Worktree dependency install rewrites the project's lockfile — install from the lock and never write it _(track: platform, P1, 1d — measured 2026-12-29 on an Expo SDK 58 project: `npm install --legacy-peer-deps` in a fresh worktree deleted 62 entries from `package-lock.json`; `npm ci` then fails `EUSAGE` while the unit gate and post-merge smoke both PASS; depends on none)_
+- [x] ISSUE-158: One run reads `docs/test_plan.md` from two checkouts — decide which copy counts, and say so when they differ _(track: platform, P1, 1.5d, Spec-Required — measured 2026-12-29: with the plan untracked, `test-plan` PASSes from the main checkout while the worktree's gates run without it, so Gate Overrides `no` rows are ignored; depends on none)_
+- [x] ISSUE-159: Below-bar findings from running 0.12.0 on an Expo (JS-only, mobile) project _(track: platform, P2, 0.5d — `/ship` documented without the issue id its checkpoints need; pytest advice in a JS-only project; `main` named literally in ship step 6 and three smoke messages; depends on none)_
+- [ ] ISSUE-160: A worktree under `.worktrees/` resolves Node modules from the main checkout, so a JS test phase can pass on dependencies the branch does not have _(track: platform, P1, 1d, Spec-Required — measured 2026-12-29: `require.resolve` found `@react-native/jest-preset` in the main checkout while the worktree lacked it, and the unit gate PASSed; the same tree outside the checkout failed; depends on none)_
 
 ### Doing
 
@@ -11760,5 +11764,451 @@ predicate it touches, in the same commit.
 
 `git revert`. These are report, test, predicate-boundary and documentation
 changes.
+
+---
+
+### ISSUE-157: Worktree dependency install rewrites the project's lockfile — install from the lock and never write it
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; filed from a 0.12.0 field run on an Expo project)
+- References: none
+- Priority: P1
+- Estimate: 1d
+- Status: done
+- Owner:
+- Branch: issue/ISSUE-157-lockfile-frozen-install
+- GH-Issue:
+- PR: https://github.com/pillip/claude-dev-kit/pull/193
+- Depends-On: none
+
+#### Goal
+
+`_ensure_deps_installed` (scripts/verify_checkpoint.py:2934, called from
+`verify_implement_test` at :2975) runs `npm install --legacy-peer-deps` when an
+issue worktree has `package.json` and no `node_modules` (`pnpm install` /
+`yarn install` when those lockfiles exist). `npm install` writes
+`package-lock.json`, and `--legacy-peer-deps` drops every auto-installed peer
+from it, so the `test` phase edits a tracked file on the issue branch. The flag
+came with the helper's first version (2ee4f78, 2026-04-27) with no recorded
+reason, and no test pins the command (tests/test_verify_checkpoint.py only
+patches the helper).
+
+Measured 2026-12-29 on tag claude-dev-kit--v0.12.0, scripts invoked
+plugin-style with cwd = the project (node 22.23.5, npm 10.9.9; Expo SDK 58
+`default@sdk-58` template + `npx expo install jest-expo jest @types/jest --dev`):
+
+- Fresh worktree from `wt_setup.sh`, then `checkpoint.sh --skill implement
+  --phase test`: prints "Installing JS dependencies in worktree (npm)...";
+  afterwards `git status --short` in the worktree shows ` M package-lock.json`
+  — 6 insertions, 1035 deletions, 62 `node_modules/…` entries gone, among them
+  `@react-native/jest-preset@0.88.2`, a non-optional peer of
+  `jest-expo@58.0.18`.
+- The phase still reports `PASS: tests passed` and `GATE PASS: unit`. The
+  worktree's `node_modules` has no preset; `require.resolve` finds it in
+  `<main checkout>/node_modules`, because `.worktrees/<branch>` sits inside the
+  main checkout. The same tree copied outside it fails: "The React Native Jest
+  preset that jest-expo relies on has moved to a separate package."
+- Clean clone with that lockfile: `npm ci` exits 1 in 5 s, `EUSAGE`, 62 lines
+  of "Missing: … from lock file".
+- That lockfile on a main checkout: `checkpoint.sh --skill ship --phase smoke`
+  → `PASS: post-merge smoke test passed on main`. `node_modules` is already
+  there, so the kit's own post-merge check cannot see it; `npm ci --dry-run` on
+  the same checkout exits 1.
+- Declaring the preset in devDependencies does not help: the legacy install
+  still deletes 445 lines (`@react-native/metro-config`,
+  `@react-native/babel-preset`, …) and `npm ci` reports 23 missing.
+- `npm ci` in the nested worktree: exit 0, 16 s, `git status` clean; the next
+  `test` phase prints no install line and takes 4 s. `npm install
+  --no-package-lock` in a project with no lockfile installs and creates none.
+
+Read and NOT reproduced: `/implement` step 10 is "Commit + push (from `$WT/`)"
+with no staging rule, so a `git add -A` puts the rewritten lockfile in the PR.
+Expo documents `npm ci` as EAS Build's default install
+(https://docs.expo.dev/build-reference/caching/). Not measured: pnpm, yarn.
+
+Not measured, and the one direction this change can make worse: a project
+whose lockfile was itself written by a CLI `npm install --legacy-peer-deps`
+with no `.npmrc` carries no auto-installed peers, and `npm ci` may refuse it
+with `EUSAGE` where today's install succeeded. The implementer measures this
+case and either handles it or states it as an accepted boundary in README; an
+AC below pins whichever is decided.
+
+#### Scope (In/Out)
+
+- In:
+  1. npm: with `package-lock.json` or `npm-shrinkwrap.json` present, run
+     `npm ci`; with neither, run `npm install --no-package-lock`. No
+     `--legacy-peer-deps` in either — a project that needs it sets it in its
+     own `.npmrc`, which npm reads by itself.
+  2. pnpm and yarn: the form that refuses to write the lockfile —
+     `pnpm install --frozen-lockfile`; yarn classic (1.x)
+     `yarn install --frozen-lockfile`, yarn berry (2+) `yarn install
+     --immutable`, chosen by the detected yarn major. Establish each by
+     measurement, not from this issue.
+  3. Before the install, record `git status --porcelain` AND the content hash
+     (`git hash-object`) of every path it lists; after, compare both. Status
+     lines alone cannot see a second modification of a path that was already
+     ` M` (an issue that legitimately edited `package-lock.json` and has not
+     committed). If the install changed or created a non-ignored path, print
+     one WARN naming each path and saying the install did it. Restore nothing.
+  4. When the install fails because lockfile and manifest disagree (`EUSAGE`
+     for npm), say so and name the remedy: run the project's own install where
+     `package.json` was changed, and commit the lockfile it writes. Any other
+     failure keeps today's message. Keep today's WARN-and-continue.
+  5. README "Gates and installing": add the dependency install, with what it
+     runs (and the boundary from Goal, if that is what was decided).
+- Out:
+  - The Python branch (`uv sync`, then `pip install -e .`). Same shape —
+    `uv sync` can write `uv.lock`, the pip fallback installs into the ambient
+    interpreter — but nothing was measured; ISSUE-140 already asks who
+    provisions a worktree's Python environment.
+  - Whether a failed install should fail the phase; moving the install to
+    worktree creation; the installers of the e2e and api gates (ISSUE-150).
+  - bun lockfiles (`bun.lock`, `bun.lockb`): they fall to the npm branch today
+    and keep doing so.
+  - Node module resolution leaking from `.worktrees/<branch>` into the main
+    checkout's `node_modules`, which is what let the measured run pass its unit
+    gate with the preset missing. That is a separate defect and is ISSUE-160.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a worktree with `package.json` and `package-lock.json` and no `node_modules`, when `_ensure_deps_installed` runs, then the only npm argv executed is `["npm", "ci"]`, and no executed argv contains `--legacy-peer-deps`.
+- [ ] Given `package.json` and no lockfile, when it runs, then the npm argv contains `--no-package-lock`.
+- [ ] Given `pnpm-lock.yaml`, when it runs, then the argv is `pnpm install --frozen-lockfile`.
+- [ ] Given `yarn.lock` and a yarn 1.x, when it runs, then the argv contains `--frozen-lockfile`; given yarn 2+, then it contains `--immutable`.
+- [ ] Given a git fixture in which the mocked install modifies tracked `package-lock.json` and creates an untracked, non-ignored file, when the helper returns, then the output has one WARN naming both paths and both are left as the install left them.
+- [ ] Given a git fixture in which `package-lock.json` is already modified before the install and the mocked install modifies it again, when the helper returns, then the WARN names `package-lock.json`.
+- [ ] Given an install that leaves every listed path's status and content unchanged, when the helper returns, then it prints no WARN.
+- [ ] Given `node_modules` already exists, when it runs, then no install command is executed.
+- [ ] Given `npm ci` exits 1 with `EUSAGE` on stderr, when it runs, then the WARN says the lockfile and `package.json` are out of sync and names the remedy, and the return value is what it is today.
+- [ ] Given `npm ci` exits non-zero WITHOUT `EUSAGE` on stderr, when it runs, then the output does not contain the out-of-sync sentence or its remedy.
+- [ ] Given a lockfile written by `npm install --legacy-peer-deps` and no `.npmrc`, when it runs, then the behaviour is the one decided in Goal (handled, or the README boundary sentence exists and a test pins the resulting WARN).
+- [ ] Given the change, when `python3 -m pytest tests/test_verify_checkpoint.py` runs, then it is green.
+
+#### Implementation Notes
+
+- Kept-surface bucket: C. The rule ISSUE-147 applied to the load gate: a check
+  observes the project and does not edit it.
+- Spec-Required: false as scoped. Making the WARN in 3 blocking, or installing
+  at worktree creation, changes a contract and needs a SPEC.
+- Priority P1: silent, passes the unit gate and the post-merge smoke, and
+  surfaces on the next frozen install.
+- The EUSAGE remedy branches on WHY the install failed; a single sentence for
+  every failure would assert a lockfile mismatch for a network error.
+
+#### Tests
+
+`tests/test_verify_checkpoint.py`: argv pins with `_run` mocked at the install
+seam; the WARN cases on a real `git init` fixture.
+
+#### Rollback
+
+`git revert`. One helper, its tests and one README paragraph.
+
+---
+
+### ISSUE-158: One run reads `docs/test_plan.md` from two checkouts — decide which copy counts, and say so when they differ
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: docs/specs/SPEC-158.md
+- PRD-Ref: none (kit self-development; filed from a 0.12.0 field run on an Expo project)
+- References: none
+- Priority: P1
+- Estimate: 1.5d
+- Status: done
+- Owner:
+- Branch: issue/ISSUE-158-test-plan-one-copy
+- GH-Issue:
+- PR: https://github.com/pillip/claude-dev-kit/pull/195 (impl, stacked on SPEC PR https://github.com/pillip/claude-dev-kit/pull/192)
+- Depends-On: none
+
+#### Goal
+
+During `/implement` the same document is read from two places:
+
+- the main checkout: `verify_implement_test_plan`
+  (scripts/verify_checkpoint.py:684) and both
+  `_test_plan_has_high_risk(_repo_root())` calls (:2321 in tests-written,
+  :3019 in test);
+- the issue worktree: `_e2e_gate_disabled` (:1115, deliberately — see the
+  comment at :1151) and `_run_verify_gates(str(wt))` (:3022, :3024).
+
+`worktree.sh` cuts a new branch from the committed tip of the branch the
+caller is on (`source=new-from-base`), and `.worktreeinclude` carries only
+gitignored files. So the copies differ whenever the main checkout's test plan
+is untracked or has uncommitted edits — the state the documented flow leaves:
+the kickoff skill text has no commit step, the README says "Users can edit it
+to override defaults", and nothing says to commit before `/implement`.
+
+Measured 2026-12-29 on tag claude-dev-kit--v0.12.0 (Expo SDK 58 project,
+issues `Platform: mobile`):
+
+- Test plan untracked on the base branch; the main checkout's copy has Gate
+  Overrides `e2e-web | no`, `e2e-mobile | no`, `load | no`. A new worktree
+  (`source=new-from-base`) has no `docs/test_plan.md`. Then:
+  - `--phase test-plan` → `PASS: test_plan.md exists with 4 risk-assessed
+    flow(s)`;
+  - `--phase tests-written`, `UI: true` issue with a unit test only →
+    `FAIL: ISSUE-003 is a UI issue but no e2e test files found` — SPEC-146
+    Option B's relaxation is not applied;
+  - `--phase test` → "High-risk flows detected in test_plan.md — gates are
+    BLOCKING", then `GATE SKIP: e2e-web [blocking] … No tests/e2e/ directory
+    found` and the load gate's own skip reason instead of "Disabled by
+    gate_overrides in test_plan.md". One run took the risk matrix from one
+    copy and the gate switches from the other, and no line says which.
+- Test plan tracked; the same rows appended in the main checkout and not
+  committed; existing worktree: `tests-written` fails as above. The rows
+  appended to the worktree's copy instead: `WARN: … e2e-mobile is disabled in
+  docs/test_plan.md's Gate Overrides …` and PASS.
+- Control, rows committed on the issue branch: `GATE SKIP: e2e-web … Disabled
+  by gate_overrides in test_plan.md`.
+
+Read and NOT reproduced: a branch cut before the overrides were committed
+keeps the old configuration until `main` is merged into it. `/kickoff` itself
+was not run; only its scripts were.
+
+#### Scope (In/Out)
+
+- In — needs a decision; options for the SPEC:
+  - Option A (reporter's preference): the worktree's copy is authoritative for
+    every reader, as :1151 already decided for the gates. `--phase test-plan`
+    runs before the worktree exists, so it also compares the main checkout's
+    file with the ref the worktree will be cut from
+    (`git ls-files --error-unmatch`, `git diff --quiet <ref> --
+    docs/test_plan.md`) and refuses, naming the file and the remedy, when it
+    is untracked or modified. Once a worktree exists, the first reader says
+    which copy it read whenever the two differ or the worktree has none.
+    `/kickoff` ends by listing what must be committed before `/implement`.
+    - That ref is `HEAD` only for `source=new-from-base`. When the issue
+      branch already exists (`source=local-ref` or `source=remote-tip`, e.g. a
+      re-run of `/implement`) the worktree is NOT cut from `HEAD`, and a
+      comparison against `HEAD` answers about a different tree. The SPEC must
+      name the comparison target for each `worktree.sh` source.
+  - Option B: fall back to the main checkout's copy when the worktree has
+    none. Cheapest. Brings back "answered about a different file" for that
+    case and does nothing for tracked-but-modified.
+  - Option C: `/kickoff`, and anything else that writes the test plan, commits
+    the planning documents. Removes the common case; changes kickoff's
+    contract, which today writes and never commits.
+  - Coupling the SPEC must state: FAIL vs WARN in `test-plan` is not
+    independent of Option C. Under Option A with FAIL and no Option C, the
+    documented flow (kickoff, then `/implement`, nothing committed) fails its
+    first `/implement` every time — a control blocking legitimate work.
+  - Rejected alternative, recorded so it is not re-proposed: copy
+    `docs/test_plan.md` into the worktree via `.worktreeinclude`. The copy is
+    uncommitted in the worktree, so the configuration still vanishes at merge
+    and the next branch is back in the measured state.
+- Out:
+  - `issues.md`, which is read from the main checkout by design, and
+    ISSUE-143's question about registry state across merges.
+  - What a gate does once configured (ISSUE-146, ISSUE-147, ISSUE-150).
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given `docs/test_plan.md` is untracked in the main checkout, when `--phase test-plan` runs, then it prints no unqualified PASS: the output names the file, says a new issue worktree will not contain it, and gives the remedy (exit code per the SPEC).
+- [ ] Given the file is tracked and has uncommitted changes, when `--phase test-plan` runs, then the same holds.
+- [ ] Given the issue branch already exists (`source=local-ref` or `source=remote-tip`), when `--phase test-plan` runs, then it compares against the ref the SPEC names for that source, not `HEAD`.
+- [ ] Given the file is tracked and clean and the worktree's copy is identical, when any implement phase runs, then its output is the same as 0.12.0's.
+- [ ] Given an issue worktree with no `docs/test_plan.md` while the main checkout has one, when `tests-written` or `test` runs, then one line says the gate configuration was read from the worktree, that the file is absent there, and where the other copy is.
+- [ ] Given the two copies differ in the Risk Matrix, when `--phase test` decides whether gates block, then it reads the file the gates read, and the "gates are BLOCKING" line names that file.
+- [ ] Given a project whose planning documents are not committed, when `/kickoff` finishes in either mode, then its final report lists the files to commit before `/implement` — or the commit has been made, per the SPEC.
+- [ ] Given the change, when the suites covering test-plan, tests-written and test run, then they are green, and the new cases use a real git fixture with a worktree.
+
+#### Implementation Notes
+
+- Kept-surface bucket: C. Spec-Required: true — which copy wins when they
+  differ, FAIL or WARN in `test-plan`, and whether kickoff commits are three
+  choices with trade-offs, and the second and third are coupled.
+- Whatever is chosen should be mechanical, for the reason ISSUE-143 gives: an
+  instruction to commit first is what is implicitly in force today.
+- Priority P1: silent in the direction that matters — a gate the project
+  switched off still decides, and the checkpoint named after the file reports
+  PASS.
+
+#### Tests
+
+Real `git init` fixture plus `worktree.sh create` for each source; the
+checkpoint phases run against it.
+
+#### Rollback
+
+`git revert` of the implementation PR; the SPEC stays as the decision record.
+
+---
+
+### ISSUE-159: Below-bar findings from running 0.12.0 on an Expo (JS-only, mobile) project
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; filed from a 0.12.0 field run on an Expo project)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: done
+- Owner:
+- Branch: issue/ISSUE-159-expo-below-bar
+- GH-Issue:
+- PR: https://github.com/pillip/claude-dev-kit/pull/194
+- Depends-On: none
+
+#### Goal
+
+Three findings from the same field run that do not license a false pass or
+block legitimate work on their own. Item 1 does affect workflow order: `/ship`
+only hands its checkpoints an issue id when invoked with one.
+
+1. `/ship` is documented without an argument (README: `/implement ISSUE-001 →
+   /review ISSUE-001 → /ship`; the skill has no `argument-hint`), but its four
+   MANDATORY checkpoints are `--issue $ARGUMENTS`. Measured:
+   `checkpoint.sh --skill ship --phase checks --issue ''` → `FAIL:  not found
+   in issues.md` (exit 1); with `--issue` omitted → `ERROR: --issue is
+   required for skill 'ship'` (exit 2). Either the skill takes
+   `[ISSUE-number]` and the README says so, or its checkpoints resolve the
+   issue from the PR.
+2. tests-written prints pytest advice in a project with no Python
+   (scripts/verify_checkpoint.py:2322): "Consider adding tests in
+   tests/integration/ with @pytest.mark.integration". Measured on every issue
+   of an Expo project whose test plan has High risks. The detector (:2216) is
+   path-based — any counted test file under an `integration/` directory
+   satisfies it — so the marker is not what the rule checks.
+3. `/ship` step 6 names the branch literally, `git checkout main && git pull`
+   (skills/ship/SKILL.md:117), while `_default_branch()`
+   (scripts/verify_checkpoint.py:252) resolves `origin/HEAD`, then `main`,
+   then `master`. Read, not reproduced as a failure. Measured only: on a
+   repository whose branch is `master`, `--skill ship --phase smoke` passes
+   and prints "post-merge smoke test passed on main". The smoke phase names
+   `main` literally in three messages: "post-merge smoke test failed on main",
+   "npm test failed on main", "post-merge smoke test passed on main".
+
+#### Scope (In/Out)
+
+- In: the three items above.
+- Out: anything else in the ship or tests-written phases.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given `/ship` is invoked the way the README documents it, when it reaches its first checkpoint, then the checkpoint receives an issue id.
+- [ ] Given a project with no Python sources and a High-risk test plan, when tests-written warns about missing integration tests, then the advice names the accepted path form and contains no pytest marker.
+- [ ] Given a repository whose default branch is not `main`, when `/ship` reaches the smoke step, then the skill text and every smoke-phase message that names a branch (all three listed in Goal item 3) name the branch `_default_branch()` resolves.
+
+#### Implementation Notes
+
+- Bucket B for 1 and 3 (skill contract), C for 2 (a remediation an agent may
+  replay literally).
+- Spec-Required: false. Priority P2.
+- `skills/ship/SKILL.md` is generated: edit `SKILL.md.tmpl` and regenerate.
+
+#### Tests
+
+`tests/test_verify_checkpoint.py` for 2 and the smoke messages; a skill-text
+test for 1 and step 6.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-160: A worktree under `.worktrees/` resolves Node modules from the main checkout, so a JS test phase can pass on dependencies the branch does not have
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; split out of ISSUE-157's Out of scope)
+- References: none
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+`worktree.sh` puts issue worktrees at `<main checkout>/.worktrees/<branch>`
+(`WORKTREE_DIR=".worktrees"`, scripts/worktree.sh:62). Node's module
+resolution walks every parent directory's `node_modules/`, so any package the
+worktree's own `node_modules/` lacks is found in `<main checkout>/node_modules/`
+— the main checkout's dependencies, not the branch's.
+
+Measured 2026-12-29 on tag claude-dev-kit--v0.12.0 (the ISSUE-157 field run,
+Expo SDK 58 project): after the worktree install dropped
+`@react-native/jest-preset` from the worktree's `node_modules`, `checkpoint.sh
+--skill implement --phase test` still reported `PASS: tests passed` and `GATE
+PASS: unit`; `require.resolve` found the preset in `<main
+checkout>/node_modules`. The same tree copied outside the main checkout failed:
+"The React Native Jest preset that jest-expo relies on has moved to a separate
+package."
+
+ISSUE-157 removes the trigger that was measured (the install no longer
+rewrites the lockfile). This issue is what remains: ANY dependency the branch
+lacks — a package removed from `package.json` on the branch, a failed or
+partial worktree install, a peer the branch's lockfile does not carry — is
+satisfied from the main checkout, and the unit gate certifies an environment a
+clean clone does not have. Not measured: whether the e2e gates (Playwright,
+Maestro, Detox) and `npx` lookups resolve the same way; Python is not affected
+(each worktree has its own `.venv`, and Python does not walk parent
+directories).
+
+#### Scope (In/Out)
+
+- In — needs a decision; options for the SPEC:
+  - Option A: keep the location, detect the escape. After the install (or
+    before the JS test run), resolve the worktree's declared dependencies from
+    the worktree and report every one whose resolved path is outside it. WARN
+    or FAIL per the SPEC.
+  - Option B: create worktrees outside the main checkout (a sibling directory),
+    so there is no parent `node_modules/` to find. Fixes resolution for every
+    tool at once; changes `WORKTREE_DIR`'s contract, which
+    `kit_telemetry.py`, `mobile_e2e.py`, `review_context.py`,
+    `verify_gates.py` and `worktree.sh` read, and the gitignore and
+    `.worktreeinclude` assumptions that go with it.
+  - Option C: run the JS test phase with resolution pinned to the worktree
+    (runner configuration such as Jest's `modulePaths`/`roots`, or
+    `NODE_PATH`). Node has no switch that disables the parent walk, so this
+    covers only the runners it is written for — the SPEC must name them.
+- Out:
+  - The install command itself (ISSUE-157).
+  - Python environments in worktrees (ISSUE-140).
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a worktree whose `node_modules/` lacks a package the main checkout's `node_modules/` has, when the JS test phase runs, then its output names that package and says it resolved outside the worktree (or, under Option B, the package does not resolve and the test run fails on it).
+- [ ] Given a worktree whose dependencies all resolve inside it, when the JS test phase runs, then its output is the same as before this change.
+- [ ] Given the chosen option, when the suites covering the test phase and `worktree.sh` run, then they are green, and the new cases use a real nested worktree fixture with a real `node_modules/` tree (no network).
+
+#### Implementation Notes
+
+- Kept-surface bucket: C. Spec-Required: true — where worktrees live, and
+  whether an escape WARNs or FAILs, are contract choices with trade-offs.
+- Priority P1: a false pass — the unit gate and the post-merge smoke both
+  passed on the measured run while a clean clone failed.
+
+#### Tests
+
+Real `git init` + nested worktree fixture with hand-built `node_modules/`
+packages, so resolution is exercised without a registry.
+
+#### Rollback
+
+`git revert` of the implementation PR; the SPEC stays as the decision record.
 
 ---
