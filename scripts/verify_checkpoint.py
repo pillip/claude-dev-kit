@@ -3906,14 +3906,30 @@ _JS_INSTALL_FAILED_MARKER = "kit-js-install-failed"
 def _js_install_failed_marker(wt: Path) -> Path | None:
     """Where a failed JS install is remembered: this checkout's git dir
     (`git rev-parse --git-path`), so the marker is in no working tree and no
-    `git status`. None when `wt` is not a git checkout."""
-    r = _run(["git", "rev-parse", "--git-path", _JS_INSTALL_FAILED_MARKER],
-             cwd=str(wt))
-    out = (r.stdout or "").strip()
-    if r.returncode != 0 or not out:
+    `git status`. None when `wt` is not the TOP of a git checkout: a project
+    in a subdirectory would share its repo's one marker with every other
+    project there (PR #205 review)."""
+    r = _run(["git", "rev-parse", "--show-toplevel", "--git-path",
+              _JS_INSTALL_FAILED_MARKER], cwd=str(wt))
+    out = (r.stdout or "").strip().splitlines()
+    if r.returncode != 0 or len(out) != 2:
         return None
-    path = Path(out)
+    try:
+        if Path(out[0]).resolve() != wt.resolve():
+            return None
+    except OSError:
+        return None
+    path = Path(out[1])
     return path if path.is_absolute() else wt / path
+
+
+def _changed_since(path: Path, marker: Path) -> bool:
+    """Whether `path` was modified after `marker` was written. An install
+    that adds or removes a top-level package changes the directory's mtime."""
+    try:
+        return path.stat().st_mtime_ns > marker.stat().st_mtime_ns
+    except OSError:
+        return True
 
 
 def _set_marker(marker: Path | None, failed: bool) -> None:
@@ -3953,19 +3969,30 @@ def _install_failures(wt: Path, cwd: str | None) -> set[str]:
     failed: set[str] = set()
 
     # JS/TS: install node_modules if package.json exists but node_modules
-    # doesn't — from the lockfile, never writing it (ISSUE-157). Also when
-    # the LAST install here failed (ISSUE-165): a failed `npm ci` can leave a
-    # partial node_modules/, and skipping on it hid the failure from the
-    # next run. The marker lives in the git dir, outside the tree.
-    marker = _js_install_failed_marker(wt)
-    if (wt / "package.json").exists() and (
-            not (wt / "node_modules").is_dir()
-            or (marker is not None and marker.exists())):
-        if _install_js_deps(wt, cwd):
-            _set_marker(marker, False)
-        else:
-            failed.add("js")
-            _set_marker(marker, True)
+    # doesn't — from the lockfile, never writing it (ISSUE-157). A failed
+    # install is REMEMBERED (ISSUE-165): it can leave a partial node_modules/,
+    # and the next run, skipping on it, hid the failure. That run does not
+    # reinstall — `npm ci` deletes node_modules/ first, and the developer may
+    # have repaired it (PR #205 review) — it only keeps the attribution, until
+    # node_modules/ changes after the failure. The marker lives in the git
+    # dir, outside the tree.
+    nm = wt / "node_modules"
+    if (wt / "package.json").exists():
+        marker = _js_install_failed_marker(wt)
+        if not nm.is_dir():
+            if _install_js_deps(wt, cwd):
+                _set_marker(marker, False)
+            else:
+                failed.add("js")
+                _set_marker(marker, True)
+        elif marker is not None and marker.exists():
+            if _changed_since(nm, marker):
+                _set_marker(marker, False)  # repaired after the failure
+            else:
+                print("  WARN: the last JS dependency install in this worktree "
+                      "failed, and node_modules/ has not changed since, so it "
+                      "may be incomplete (ISSUE-165)")
+                failed.add("js")
 
     # Python: install if pyproject.toml exists
     if (wt / "pyproject.toml").exists():

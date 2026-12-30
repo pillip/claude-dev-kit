@@ -737,8 +737,10 @@ stated rather than implied:
   no exit code (SPEC-162): a FAIL that follows it gets one line saying the
   install may be the cause, and a pass that follows it gets a WARN that the
   tests ran on dependencies this run did not install. A failed JS install is
-  remembered in the checkout's git dir (`kit-js-install-failed`), so the
-  next run retries it even though the failure left a `node_modules/`; a
+  remembered in the checkout's git dir (`kit-js-install-failed`), so a
+  later run whose `node_modules/` has not changed since keeps the
+  attribution — it does not reinstall, which would delete a repaired
+  `node_modules/`; a
   `pip install -e .` fallback counts as a success only when PATH `pip` is
   the test interpreter's (ISSUE-165).
 - **The same phase reports packages that resolve through the main

@@ -47,7 +47,7 @@ def _phase(wt):
         return vc.verify_implement_test("ISSUE-001")
 
 
-def test_AC1_a_partial_npm_ci_is_retried_and_still_attributed(tmp_path, capsys, monkeypatch):
+def test_AC1_a_partial_npm_ci_is_still_attributed_on_the_next_run(tmp_path, capsys, monkeypatch):
     wt = _git_project(tmp_path)
     bin_dir = tmp_path / "bin"
     # `npm ci` leaves a half-extracted node_modules/ and fails.
@@ -56,24 +56,8 @@ def test_AC1_a_partial_npm_ci_is_retried_and_still_attributed(tmp_path, capsys, 
     assert _phase(wt) is False
     first = capsys.readouterr().out
     assert (wt / "node_modules").is_dir() and ATTRIBUTION in first
-    # Run 2: node_modules/ exists, but the last install failed, so it is
-    # retried, fails again, and the FAIL is still attributed.
-    assert _phase(wt) is False
-    second = capsys.readouterr().out
-    assert "WARN: npm ci failed (exit 1)" in second and ATTRIBUTION in second
-
-
-def test_AC3_a_completed_install_clears_the_memory(tmp_path, capsys, monkeypatch):
-    wt = _git_project(tmp_path)
-    bin_dir = tmp_path / "bin"
-    _npm(bin_dir, "mkdir -p node_modules/half; exit 1")
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    _phase(wt)
-    _npm(bin_dir, "mkdir -p node_modules/left-pad; exit 0")
-    _phase(wt)  # retried: node_modules/ exists but the last install failed
-    out = capsys.readouterr().out
-    assert out.count("Installing JS dependencies") == 2
-    # Run 3: the last install succeeded, so node_modules/ is trusted again.
+    # Run 2: node_modules/ exists and is unchanged since the failure: no
+    # reinstall (it would delete node_modules/), but the FAIL is attributed.
     calls = []
     real = vc._run
 
@@ -81,9 +65,64 @@ def test_AC3_a_completed_install_clears_the_memory(tmp_path, capsys, monkeypatch
         calls.append(list(cmd))
         return real(cmd, **k)
     with patch.object(vc, "_run", side_effect=spy):
+        assert _phase(wt) is False
+    second = capsys.readouterr().out
+    assert ["npm", "ci"] not in calls
+    assert "the last JS dependency install in this worktree failed" in second
+    assert ATTRIBUTION in second
+
+
+def test_AC3_a_repaired_node_modules_is_trusted_and_never_reinstalled(
+        tmp_path, capsys, monkeypatch):
+    """PR #205 review: the developer's repair is not wiped by an `npm ci`."""
+    wt = _git_project(tmp_path)
+    bin_dir = tmp_path / "bin"
+    _npm(bin_dir, "mkdir -p node_modules/half; exit 1")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    _phase(wt)
+    marker = vc._js_install_failed_marker(wt)
+    os.utime(marker, ns=(1, 1))  # the failure, long ago
+    (wt / "node_modules" / "left-pad").mkdir()  # the repair
+    calls = []
+    real = vc._run
+
+    def spy(cmd, **k):
+        calls.append(list(cmd))
+        return real(cmd, **k)
+    capsys.readouterr()
+    with patch.object(vc, "_run", side_effect=spy):
         assert _phase(wt) is False  # the stub test still fails
     out = capsys.readouterr().out
     assert ["npm", "ci"] not in calls and ATTRIBUTION not in out
+    assert not marker.exists()
+    assert (wt / "node_modules" / "left-pad").is_dir()
+
+
+def test_AC3_a_completed_install_leaves_no_memory(tmp_path, monkeypatch):
+    wt = _git_project(tmp_path)
+    bin_dir = tmp_path / "bin"
+    _npm(bin_dir, "mkdir -p node_modules/left-pad; exit 0")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    _phase(wt)
+    assert not vc._js_install_failed_marker(wt).exists()
+
+
+def test_a_project_in_a_subdirectory_of_a_repo_keeps_no_memory(tmp_path):
+    """PR #205 review: one repo-wide marker would be shared by every project."""
+    wt = _git_project(tmp_path)
+    sub = wt / "apps" / "a"
+    sub.mkdir(parents=True)
+    assert vc._js_install_failed_marker(sub) is None
+    assert vc._js_install_failed_marker(wt) is not None
+
+
+def test_the_pip_check_runs_only_where_python_tests_run(tmp_path):
+    """The Python install runs only with a pyproject.toml, and a
+    pyproject.toml always makes `has_python` true, so the pip check never
+    probes for a project whose Python tests do not run (PR #205 review)."""
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='p'\n")
+    (tmp_path / "package.json").write_text('{"scripts":{"test":"jest"}}')
+    assert vc._detect_test_runners(tmp_path) == (True, True)
 
 
 def test_the_memory_is_outside_the_working_tree(tmp_path, monkeypatch):
