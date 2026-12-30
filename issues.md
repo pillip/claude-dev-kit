@@ -13041,3 +13041,66 @@ filed here.
 `git revert`.
 
 ---
+
+### ISSUE-172: `setup.py` makes a JS-only `tests/` read as Python, so a setup.py + Jest project with `tests/` runs an empty pytest in the gate and the smoke
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; PR #209 review round 4)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-170
+
+#### Goal
+
+A project with `setup.py`, a Jest `scripts.test` and a JS-only `tests/`
+directory (`tests/integration/x.test.ts`, or an empty `tests/`) must not
+have its unit gate, or its post-merge smoke, fail on a pytest that
+collects nothing.
+
+#### Context
+
+`tests_dir_signals_python` (ISSUE-169) keeps 0.13.1's "any `tests/` is
+Python" rule whenever the root has Python packaging or pytest config.
+That list includes `setup.py`, because a `setup.py` project may name its
+modules through `python_files` (ISSUE-169 review round 2). So for
+`setup.py` + Jest + a JS-only `tests/`:
+- the unit gate runs pytest and fails on exit 5;
+- the smoke prints "Consider reverting".
+
+ISSUE-170's exit-5 note does not apply there: `python_test_signal` is
+True, so `setup.py` is not the only signal. This is 0.13.2 behaviour, not
+a regression, so it was filed under the owner's stopping rule.
+
+A fix has to choose between two designs:
+- `setup.py` alone stops lending `tests/` a Python reading, which loses a
+  `python_files`-named suite under `tests/` that has no pytest config;
+- the gate gains its own exit-5 handling, which PR #209 rounds 1-3 showed
+  regresses other layouts.
+
+#### Scope (In/Out)
+
+- In: the decision above, and the layout's behaviour at both sites.
+- Out: running both suites in the unit gate.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given `setup.py`, a Jest `scripts.test` and `tests/integration/x.test.ts`, when the unit gate and the smoke run, then neither fails on an empty pytest when `npm test` passes.
+- [ ] Given `setup.py`, a Jest `scripts.test`, `setup.cfg` with `[tool:pytest] python_files = check_*.py` and `tests/check_api.py`, when the unit gate runs, then pytest still runs.
+- [ ] Given the change, when the test suite runs, then it is green.
+
+#### Rollback
+
+`git revert`.
+
+---
