@@ -65,6 +65,22 @@ LAYOUTS = [
     ("setup.cfg+js+tests/check_api.py",
      {"setup.cfg": "[tool:pytest]\npython_files = check_*.py\n",
       "package.json": JS, "tests/check_api.py": ""}, True, True),
+    (".pytest.ini+js+tests/check_api.py",
+     {".pytest.ini": "", "package.json": JS, "tests/check_api.py": ""},
+     True, True),
+    ("conftest.py+js+empty-tests",
+     {"conftest.py": "", "package.json": JS, "tests": None}, True, True),
+    ("requirements/+js+empty-tests",
+     {"requirements/base.txt": "", "package.json": JS, "tests": None},
+     True, True),
+    ("npm-init-placeholder+tests",
+     {"package.json": {"scripts": {"test":
+      'echo "Error: no test specified" && exit 1'}}, "tests": None},
+     True, True),
+    ("empty-test-script+tests",
+     {"package.json": {"scripts": {"test": " "}}, "tests": None}, True, True),
+    ("js+tests/.cache/test_x.py",
+     {"package.json": JS, "tests/.cache/test_x.py": ""}, False, False),
     ("pytest.ini+js+empty-tests",
      {"pytest.ini": "", "package.json": JS, "tests": None}, True, True),
     ("requirements.txt+js+empty-tests",
@@ -98,7 +114,7 @@ def _unit_cmds(root: Path) -> list[list[str]]:
     return cmds
 
 
-def _smoke(root: Path, *, npm_rc: int = 0) -> tuple[bool, list[list[str]], str]:
+def _smoke(root: Path, *, npm_rc: int = 0) -> tuple[bool, list[list[str]]]:
     cmds: list[list[str]] = []
 
     def run(cmd, **_):
@@ -114,7 +130,7 @@ def _smoke(root: Path, *, npm_rc: int = 0) -> tuple[bool, list[list[str]], str]:
          patch.object(vc, "_pytest_prefix", return_value=(["python3"], "", "")), \
          patch.object(vc, "_run_verify_gates", return_value=True):
         ok = vc.verify_ship_smoke("ISSUE-001")
-    return ok, cmds[1:], ""
+    return ok, cmds[1:]
 
 
 def _ran_pytest(cmds) -> bool:
@@ -133,7 +149,7 @@ def test_the_unit_gate_chooses_its_runner(tmp_path, _id, files, unit_py,
 @pytest.mark.parametrize("_id,files,_unit_py,smoke_py", LAYOUTS, ids=IDS)
 def test_the_ship_smoke_chooses_its_runners(tmp_path, _id, files, _unit_py,
                                             smoke_py, capsys):
-    ok, cmds, _ = _smoke(_layout(tmp_path, files))
+    ok, cmds = _smoke(_layout(tmp_path, files))
     assert _ran_pytest(cmds) is smoke_py, cmds
     assert ok
     assert "Consider reverting" not in capsys.readouterr().out
@@ -142,7 +158,7 @@ def test_the_ship_smoke_chooses_its_runners(tmp_path, _id, files, _unit_py,
 def test_a_JS_only_smoke_reports_npms_verdict_not_a_revert(tmp_path, capsys):
     root = _layout(tmp_path, {"package.json": JS,
                               "tests/integration/x.test.ts": "test()"})
-    ok, cmds, _ = _smoke(root, npm_rc=1)
+    ok, cmds = _smoke(root, npm_rc=1)
     out = capsys.readouterr().out
     assert not ok and not _ran_pytest(cmds)
     assert "FAIL: npm test failed on main" in out
@@ -160,7 +176,7 @@ def test_a_malformed_package_json_does_not_crash_and_both_sites_agree(
     gate did not. One helper now decides for both."""
     root = _layout(tmp_path, {"tests": None})
     (root / "package.json").write_text(pkg)
-    ok, cmds, _ = _smoke(root)
+    ok, cmds = _smoke(root)
     assert _ran_pytest(cmds) is True
     assert _ran_pytest(_unit_cmds(root)) is True
 
@@ -168,7 +184,8 @@ def test_a_malformed_package_json_does_not_crash_and_both_sites_agree(
 def test_a_non_UTF8_package_json_does_not_crash_the_smoke(tmp_path):
     root = _layout(tmp_path, {"tests": None})
     (root / "package.json").write_bytes(b"\xff\xfe{")
-    _smoke(root)
+    ok, cmds = _smoke(root)
+    assert _ran_pytest(cmds) is True
     assert _ran_pytest(_unit_cmds(root)) is True
 
 

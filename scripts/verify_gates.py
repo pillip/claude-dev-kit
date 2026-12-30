@@ -1083,7 +1083,13 @@ def _declares_js_test_script(pp: Path) -> bool:
     except (OSError, ValueError):
         return False
     scripts = data.get("scripts") if isinstance(data, dict) else None
-    return isinstance(scripts, dict) and "test" in scripts
+    if not isinstance(scripts, dict) or "test" not in scripts:
+        return False
+    # Review round 4: `npm init`'s placeholder, or an empty script, is not a
+    # test runner — a Python project with a stub package.json keeps pytest.
+    cmd = scripts["test"]
+    return isinstance(cmd, str) and bool(cmd.strip()) \
+        and "no test specified" not in cmd
 
 
 def tests_dir_signals_python(pp: Path) -> bool:
@@ -1112,19 +1118,20 @@ def tests_dir_signals_python(pp: Path) -> bool:
     # through `python_files` (`check_*.py`), and the JS-only projects this
     # issue measured have none of these files.
     if any((pp / name).exists() for name in _PYTHON_PROJECT_FILES) \
-            or any(pp.glob("requirements*.txt")):
+            or any(pp.glob("requirements*.txt")) \
+            or (pp / "requirements").is_dir():
         return True
     return _holds_python_test_module(tests)
 
 
-_PYTHON_PROJECT_FILES = ("setup.py", "setup.cfg", "pytest.ini", "tox.ini",
-                         "Pipfile")
+_PYTHON_PROJECT_FILES = ("setup.py", "setup.cfg", "pytest.ini", ".pytest.ini",
+                         "tox.ini", "Pipfile", "conftest.py")
 _NOT_PROJECT_DIRS = frozenset({"node_modules", "__pycache__", "site-packages"})
 
 
 def _holds_python_test_module(top: Path) -> bool:
     """Whether `top` holds a `test_*.py` / `*_test.py` outside
-    `node_modules`, `site-packages` and Python environments — a folder with
+    `node_modules`, `site-packages`, dot-folders and Python environments — a folder with
     `pyvenv.cfg` (virtualenv) or `conda-meta/` (conda), whatever its name
     (review round 2: `tests/env/` can be a real test package).
 
@@ -1134,7 +1141,7 @@ def _holds_python_test_module(top: Path) -> bool:
     for dirpath, dirnames, filenames in os.walk(top):
         d = Path(dirpath)
         dirnames[:] = [n for n in dirnames
-                       if n not in _NOT_PROJECT_DIRS
+                       if n not in _NOT_PROJECT_DIRS and not n.startswith(".")
                        and not (d / n / "pyvenv.cfg").exists()
                        and not (d / n / "conda-meta").is_dir()]
         if any(f.endswith(".py")

@@ -708,11 +708,13 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 Which command the `unit` gate runs: pytest when there is a `pyproject.toml`,
 a root `test_*.py` or a Python-signalling `tests/` directory, otherwise
 `npm test` when there is a `package.json`. A `tests/` directory signals
-Python unless `package.json` declares `scripts.test` and the root has no
-`setup.py`, `setup.cfg`, `pytest.ini`, `tox.ini`, `Pipfile` or
-`requirements*.txt`. In that case it signals Python only if it holds a
-Python test module, `test_*.py` or `*_test.py`, outside `node_modules`,
-`site-packages` and Python environments (folders with `pyvenv.cfg` or
+Python unless `package.json` declares a real `scripts.test` (not `npm
+init`'s "no test specified" placeholder) and the root has no `setup.py`,
+`setup.cfg`, `pytest.ini`, `.pytest.ini`, `tox.ini`, `Pipfile`,
+`conftest.py`, `requirements*.txt` or `requirements/`. In that case it
+signals Python only if it holds a Python test module, `test_*.py` or
+`*_test.py`, outside `node_modules`, `site-packages`, dot-folders and Python
+environments (folders with `pyvenv.cfg` or
 `conda-meta/`) (ISSUE-169). So
 a JS project's `tests/integration/x.test.ts`, or a `conftest.py` or
 fixture script there, runs under `npm test`, not under a pytest that
