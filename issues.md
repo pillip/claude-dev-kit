@@ -12790,3 +12790,103 @@ was not run.
 `git revert`.
 
 ---
+
+### ISSUE-169: A bare `tests/` directory makes the unit gate and the post-merge smoke run pytest in a JS-only project — and tests-written's advice creates one
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; 0.13.1 field measurement, 2026-12-31)
+- References: none
+- Priority: P1
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+In a project whose JS test runner is declared, a `tests/` directory (or a
+root `test_*.py`) no longer makes the unit gate or the ship smoke run pytest.
+
+#### Context
+
+`_detect_test_runners` (scripts/verify_checkpoint.py) already states the
+rule: "A bare `tests/` directory … is deliberately NOT treated as a Python
+signal". Two sites still use the old rule:
+- `run_gate_unit` (scripts/verify_gates.py) runs pytest when it finds
+  `pyproject.toml`, a `tests/` directory or a root `test_*.py`. It falls
+  back to `npm test` only after those (`elif package.json`).
+- `verify_ship_smoke` sets `has_python` from `pyproject.toml`, `setup.py` or
+  a `tests/` directory. It then also runs `verify_gates` in blocking mode,
+  so its unit gate inherits the first site.
+
+tests-written's own advice ("e.g. tests/integration/") leads to creating
+that directory.
+
+Measured 2026-12-31 on tag claude-dev-kit--v0.13.1. The project was Expo
+SDK 58 with `"test": "jest --ci"`, no Python file and a High-risk plan.
+- Unit gate (`verify_gates.py --gates unit`):
+  - no `tests/` directory: pass.
+  - an empty `tests/`: fail, "no tests ran".
+  - `tests/integration/chat.test.ts` (Jest, passes under `npm test`): fail.
+- `implement --phase test`: prints `PASS: tests passed`, then
+  `GATE FAIL: unit [blocking]`, exit 1. `review --phase test` behaves the
+  same.
+- `ship --phase smoke`: `FAIL: post-merge smoke test failed on master … no
+  tests ran … Consider reverting`, exit 1, although `npm test` passes.
+- The same test at `src/integration/` passes.
+- Both rules are unchanged since 0.11.0.
+
+#### Scope (In/Out)
+
+- In:
+  - A JS test runner means `package.json` declares `scripts.test`
+    (`_detect_test_runners`'s JS signal).
+  - When a JS test runner is present, a `tests/` directory and a root
+    `test_*.py` stop being Python signals at both sites. In every other
+    case each site keeps its 0.13.1 rule.
+  - So the unit gate still treats `pyproject.toml` alone as Python. It
+    does NOT start treating `setup.py` as Python: doing so would move a
+    `setup.py` + JS project from `npm test` to pytest.
+  - The smoke still counts `pyproject.toml` and `setup.py`.
+- Out:
+  - Running both suites in a mixed project.
+  - The wording of tests-written's advice.
+  - The integration gate. It asks pytest directly and maps rc 5 to skip.
+  - Adopting `_detect_test_runners` verbatim. Its last resort reads only
+    root `*.py`, so a project with `tests/test_*.py`, no packaging and no
+    `package.json` would lose pytest.
+- Boundary: a JS project's root `test_*.py` no longer runs pytest in the
+  unit gate. This is the detector's own judgement.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given `package.json` with `scripts.test`, no `pyproject.toml` or `setup.py`, and an empty `tests/`, when the unit gate runs, then it runs `npm test` and pytest is not invoked.
+- [ ] Given the same project with `tests/integration/x.test.ts`, when `implement --phase test` runs on a High-risk plan, then the unit gate reports npm's verdict.
+- [ ] Given the same project on its default branch, when `ship --phase smoke` runs, then pytest is not invoked and no revert is suggested when `npm test` passes.
+- [ ] Given a project with `pyproject.toml`, with or without `package.json`, when either site runs, then its commands are the ones 0.13.1 runs.
+- [ ] Given `setup.py` and `package.json` with `scripts.test`, when the unit gate runs, then it runs `npm test` as in 0.13.1.
+- [ ] Given `package.json` without `scripts.test` and a `tests/` directory, when either site runs, then its commands are the ones 0.13.1 runs.
+- [ ] Given no `package.json` and `tests/test_*.py`, when the unit gate or the smoke runs, then pytest still runs.
+- [ ] Given the change, when `tests/test_verify_gates.py` and the ship smoke tests run, then they are green.
+
+#### Notes
+
+- Kept-surface bucket: C. Spec-Required: false: this applies a rule the kit
+  already states.
+- P1 against the ISSUE-156 bar: the bug blocks legitimate work in a JS-only
+  project. It is reached by following tests-written's own advice, and the
+  smoke failure recommends reverting a good merge.
+
+#### Rollback
+
+`git revert`.
+
+---
