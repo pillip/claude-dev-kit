@@ -16,14 +16,23 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import verify_checkpoint as vc  # noqa: E402
 
-ATTRIBUTION = "The dependency install above failed, so this failure may be"
-PASS_WARN = "WARN: the tests passed although the dependency install"
+ATTRIBUTION = "dependency install above failed, so this failure may be"
+PASS_WARN = "WARN: the tests passed although the "
+
+
+def _failed(deps_ok, runners):
+    """The ecosystems whose install failed: those of the runners in play."""
+    if deps_ok:
+        return set()
+    py, js = runners
+    return {e for e, on in (("python", py), ("js", js)) if on} or {"python"}
 
 
 def _phase(tmp_path, capsys, *, deps_ok, tests_ok, runners=(False, True),
-           refusal=""):
+           refusal="", failed=None):
+    failed = _failed(deps_ok, runners) if failed is None else failed
     with patch.object(vc, "_find_worktree_path", return_value=str(tmp_path)), \
-         patch.object(vc, "_ensure_deps_installed", return_value=deps_ok), \
+         patch.object(vc, "_install_failures", return_value=failed), \
          patch.object(vc, "_detect_test_runners", return_value=runners), \
          patch.object(vc, "_report_parent_node_modules_escapes"), \
          patch.object(vc, "_pytest_prefix", return_value=(["python3"], "", refusal)), \
@@ -83,7 +92,7 @@ def test_a_failed_gate_after_a_passing_test_is_not_blamed_on_the_install(tmp_pat
     """The attribution is about the TESTS' verdict; a blocking gate's FAIL
     after the tests passed is not the install's to explain."""
     with patch.object(vc, "_find_worktree_path", return_value=str(tmp_path)), \
-         patch.object(vc, "_ensure_deps_installed", return_value=False), \
+         patch.object(vc, "_install_failures", return_value={"js"}), \
          patch.object(vc, "_detect_test_runners", return_value=(False, True)), \
          patch.object(vc, "_report_parent_node_modules_escapes"), \
          patch.object(vc, "_run_js_tests_in_worktree", return_value=True), \
@@ -140,3 +149,77 @@ def test_python_uv_and_pip_both_failing_with_passing_tests_WARNs(tmp_path, capsy
     out = capsys.readouterr().out
     assert "dependency install failed (uv sync and pip install both failed)" in out
     assert out.count(PASS_WARN) == 1
+
+
+# ── PR #202 review round 1 ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize("failed,runners,py_ok,js_ok", [
+    ({"js"}, (True, True), False, True),
+    ({"python"}, (True, True), True, False),
+], ids=["js-install-python-fail", "python-install-js-fail"])
+def test_a_FAIL_is_not_blamed_on_the_other_ecosystems_install(
+        tmp_path, capsys, failed, runners, py_ok, js_ok):
+    with patch.object(vc, "_find_worktree_path", return_value=str(tmp_path)), \
+         patch.object(vc, "_install_failures", return_value=failed), \
+         patch.object(vc, "_detect_test_runners", return_value=runners), \
+         patch.object(vc, "_report_parent_node_modules_escapes"), \
+         patch.object(vc, "_pytest_prefix", return_value=(["python3"], "", "")), \
+         patch.object(vc, "_run_python_tests_with_coverage", return_value=py_ok), \
+         patch.object(vc, "_run_js_tests_in_worktree", return_value=js_ok):
+        assert vc.verify_implement_test("ISSUE-001") is False
+    assert ATTRIBUTION not in capsys.readouterr().out
+
+
+def test_a_watch_mode_refusal_is_not_blamed_on_the_install(tmp_path, capsys):
+    (tmp_path / "package.json").write_text('{"name":"p","scripts":{"test":"jest --watchAll"}}')
+    with patch.object(vc, "_find_worktree_path", return_value=str(tmp_path)), \
+         patch.object(vc, "_install_failures", return_value={"js"}), \
+         patch.object(vc, "_detect_test_runners", return_value=(False, True)), \
+         patch.object(vc, "_report_parent_node_modules_escapes"):
+        assert vc.verify_implement_test("ISSUE-001") is False
+    out = capsys.readouterr().out
+    assert "watch" in out.lower() and ATTRIBUTION not in out
+
+
+def test_the_attribution_gives_no_remedy(tmp_path, capsys):
+    """It may be the code's; a line that says "fix the install" is wrong then."""
+    _, out = _phase(tmp_path, capsys, deps_ok=False, tests_ok=False)
+    line = next(l for l in out.splitlines() if ATTRIBUTION in l)
+    assert line.strip() == ("The JS dependency install above failed, so this "
+                            "failure may be the install's rather than the "
+                            "code's (SPEC-162).")
+
+
+def _absent(cmd):
+    r = subprocess.CompletedProcess(cmd, 127, "", f"{cmd[0]}: command not found")
+    setattr(r, vc._SYNTHESISED_ATTR, vc._SYNTHESISED_BINARY_ABSENT)
+    return r
+
+
+def test_no_python_installer_on_PATH_is_not_a_failed_install(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='p'\n")
+    with patch.object(vc, "_run", side_effect=lambda cmd, **k: _absent(cmd)):
+        assert vc._install_failures(tmp_path, str(tmp_path)) == set()
+
+
+def test_one_absent_installer_and_one_real_failure_is_a_failure(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='p'\n")
+
+    def fake(cmd, **k):
+        return _absent(cmd) if cmd[0] == "uv" else subprocess.CompletedProcess(cmd, 1, "", "")
+    with patch.object(vc, "_run", side_effect=fake):
+        assert vc._install_failures(tmp_path, str(tmp_path)) == {"python"}
+
+
+def test_ensure_deps_installed_keeps_its_bool_contract(tmp_path):
+    with patch.object(vc, "_install_failures", return_value={"js"}):
+        assert vc._ensure_deps_installed(tmp_path, None) is False
+    with patch.object(vc, "_install_failures", return_value=set()):
+        assert vc._ensure_deps_installed(tmp_path, None) is True
+
+
+def test_the_pass_WARN_names_the_install_that_failed(tmp_path, capsys):
+    _, out = _phase(tmp_path, capsys, deps_ok=False, tests_ok=True,
+                    runners=(True, True), failed={"js", "python"})
+    assert "although the JS and Python dependency install above failed" in out

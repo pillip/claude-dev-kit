@@ -3877,24 +3877,38 @@ def _ensure_deps_installed(wt: Path, cwd: str | None) -> bool:
 
     Returns True if deps are ready, False if installation failed.
     """
-    ok = True
+    return not _install_failures(wt, cwd)
+
+
+def _install_failures(wt: Path, cwd: str | None) -> set[str]:
+    """Install dependencies in worktree if not already present, and return
+    the ecosystems whose install was attempted and failed: a subset of
+    {"js", "python"} (SPEC-162 attributes a runner's FAIL only to its own).
+
+    A Python install where neither `uv` nor `pip` is on PATH was never
+    attempted, so it is not a failure here; its WARN is unchanged.
+    """
+    failed: set[str] = set()
 
     # JS/TS: install node_modules if package.json exists but node_modules
     # doesn't — from the lockfile, never writing it (ISSUE-157).
     if (wt / "package.json").exists() and not (wt / "node_modules").is_dir():
         if not _install_js_deps(wt, cwd):
-            ok = False
+            failed.add("js")
 
     # Python: install if pyproject.toml exists
     if (wt / "pyproject.toml").exists():
-        result = _run(["uv", "sync"], cwd=cwd, timeout=60)
-        if result.returncode != 0:
-            result = _run(["pip", "install", "-e", "."], cwd=cwd, timeout=60)
-            if result.returncode != 0:
+        uv = _run(["uv", "sync"], cwd=cwd, timeout=60)
+        if uv.returncode != 0:
+            pip = _run(["pip", "install", "-e", "."], cwd=cwd, timeout=60)
+            if pip.returncode != 0:
                 print(f"  WARN: dependency install failed (uv sync and pip install both failed)")
-                ok = False
+                absent = all(_synthesised_reason(r) == _SYNTHESISED_BINARY_ABSENT
+                             for r in (uv, pip))
+                if not absent:
+                    failed.add("python")
 
-    return ok
+    return failed
 
 
 #: How many packages the escape report names before summarising the rest.
@@ -3985,16 +3999,21 @@ def _report_parent_node_modules_escapes(wt: Path) -> None:
           f"because of one is not evidence about this branch (SPEC-160).")
 
 
-def _attribute_to_failed_install(deps_ok: bool) -> None:
-    """SPEC-162: after a test-phase FAIL, say when the install failed too.
+def _install_names(failed: set[str]) -> str:
+    return " and ".join({"js": "JS", "python": "Python"}[e] for e in sorted(failed))
 
-    Printed only on a FAIL that follows a failed install, so a run whose
-    install succeeded or was skipped prints exactly what it printed before.
-    "may be" is the claim: the FAIL can be the code's even then."""
-    if not deps_ok:
-        print("  The dependency install above failed, so this failure may be "
-              "the install's and not the code's: fix the install first "
-              "(SPEC-162).")
+
+def _attribute_to_failed_install(runner: str, failed: set[str]) -> None:
+    """SPEC-162: after a `runner` FAIL, say when THAT runner's install failed.
+
+    Printed only then, so a run whose install succeeded, was skipped, or
+    failed for the other ecosystem prints exactly what it printed before.
+    "may be" is the whole claim — no remedy is given, because the FAIL can
+    be the code's (or a coverage floor's) even then (PR #202 review)."""
+    if runner in failed:
+        print(f"  The {_install_names({runner})} dependency install above "
+              f"failed, so this failure may be the install's rather than the "
+              f"code's (SPEC-162).")
 
 
 def verify_implement_test(issue_id: str, **_) -> bool:
@@ -4006,7 +4025,7 @@ def verify_implement_test(issue_id: str, **_) -> bool:
     # Ensure dependencies are installed before running tests. The result
     # changes no exit code (SPEC-162, Option B): it only says, on the verdict
     # itself, that a failed install may be what the verdict is about.
-    deps_ok = _ensure_deps_installed(wt, cwd)
+    failed_installs = _install_failures(wt, cwd)
 
     has_python, has_js = _detect_test_runners(wt)
     if has_js:
@@ -4029,14 +4048,19 @@ def verify_implement_test(issue_id: str, **_) -> bool:
         if test_refusal:
             print(f"FAIL: {test_refusal}")
             _print_interpreter(test_interp)
-            _attribute_to_failed_install(deps_ok)
+            _attribute_to_failed_install("python", failed_installs)
             return False
 
     if has_python:
-        ok = ok and _run_python_tests_with_coverage(cwd, test_argv)
+        ok = _run_python_tests_with_coverage(cwd, test_argv)
+        if not ok:
+            _attribute_to_failed_install("python", failed_installs)
 
-    if has_js:
-        ok = ok and _run_js_tests_in_worktree(cwd)
+    if has_js and ok:
+        ok = _run_js_tests_in_worktree(cwd)
+        # A watch-mode refusal is the test script's, whatever the install did.
+        if not ok and _npm_watch_mode_refusal(wt) is None:
+            _attribute_to_failed_install("js", failed_installs)
 
     if not has_python and not has_js:
         # Fallback: try pytest anyway
@@ -4045,19 +4069,18 @@ def verify_implement_test(issue_id: str, **_) -> bool:
             print(f"FAIL: pytest failed (exit {result.returncode})")
             if result.stdout:
                 print(result.stdout[-500:])
-            _attribute_to_failed_install(deps_ok)
+            _attribute_to_failed_install("python", failed_installs)
             return False
 
-    if not ok:
-        _attribute_to_failed_install(deps_ok)
     if ok:
         _print_interpreter(test_interp)
         print("PASS: tests passed")
-        if not deps_ok:
-            print("WARN: the tests passed although the dependency install "
-                  "above failed, so they ran on dependencies already present "
-                  "in this environment, not on ones this run installed "
-                  "(SPEC-162)")
+        if failed_installs:
+            print(f"WARN: the tests passed although the "
+                  f"{_install_names(failed_installs)} dependency install above "
+                  f"failed, so they ran on dependencies already present in "
+                  f"this environment, not on ones this run installed "
+                  f"(SPEC-162)")
 
     # Run verify_gates — blocking if test_plan.md has High/Critical risk flows
     if ok:
