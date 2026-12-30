@@ -12803,11 +12803,11 @@ was not run.
 - References: none
 - Priority: P1
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-169-js-tests-dir
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/208
 - Depends-On: none
 
 #### Goal
@@ -12869,14 +12869,14 @@ SDK 58 with `"test": "jest --ci"`, no Python file and a High-risk plan.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given `package.json` with `scripts.test`, no `pyproject.toml` or `setup.py`, and an empty `tests/`, when the unit gate runs, then it runs `npm test` and pytest is not invoked.
-- [ ] Given the same project with `tests/integration/x.test.ts`, when `implement --phase test` runs on a High-risk plan, then the unit gate reports npm's verdict.
-- [ ] Given the same project on its default branch, when `ship --phase smoke` runs, then pytest is not invoked and no revert is suggested when `npm test` passes.
-- [ ] Given a project with `pyproject.toml`, with or without `package.json`, when either site runs, then its commands are the ones 0.13.1 runs.
-- [ ] Given `setup.py` and `package.json` with `scripts.test`, with or without `tests/test_*.py`, when the unit gate runs, then its command is the one 0.13.1 runs.
-- [ ] Given `package.json` without `scripts.test` and a `tests/` directory, when either site runs, then its commands are the ones 0.13.1 runs.
-- [ ] Given no `package.json` and `tests/test_*.py`, when the unit gate or the smoke runs, then pytest still runs.
-- [ ] Given the change, when `tests/test_verify_gates.py` and the ship smoke tests run, then they are green.
+- [x] Given `package.json` with `scripts.test`, no `pyproject.toml` or `setup.py`, and an empty `tests/`, when the unit gate runs, then it runs `npm test` and pytest is not invoked.
+- [x] Given the same project with `tests/integration/x.test.ts`, when `implement --phase test` runs on a High-risk plan, then the unit gate reports npm's verdict.
+- [x] Given the same project on its default branch, when `ship --phase smoke` runs, then pytest is not invoked and no revert is suggested when `npm test` passes.
+- [x] Given a project with `pyproject.toml`, with or without `package.json`, when either site runs, then its commands are the ones 0.13.1 runs.
+- [x] Given `setup.py` and `package.json` with `scripts.test`, with or without `tests/test_*.py`, when the unit gate runs, then its command is the one 0.13.1 runs.
+- [x] Given `package.json` without `scripts.test` and a `tests/` directory, when either site runs, then its commands are the ones 0.13.1 runs.
+- [x] Given no `package.json` and `tests/test_*.py`, when the unit gate or the smoke runs, then pytest still runs.
+- [x] Given the change, when `tests/test_verify_gates.py` and the ship smoke tests run, then they are green.
 
 #### Notes
 
