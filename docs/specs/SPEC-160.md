@@ -65,10 +65,15 @@ dependencies that a clean clone of the branch does not have.
 - **Approach**: In `implement/test`, after the dependency install and only for
   a JS project whose worktree is nested in the main checkout, compare the
   top-level package names of `<main>/node_modules/` (scoped names included)
-  with those of `<wt>/node_modules/`. Every name present in the first and absent
-  from the second is a package the worktree can resolve only through the parent
-  walk. Print one `WARN` naming them (capped, with a count) and saying a clean
-  clone of the branch would not have them. The phase result is unchanged.
+  with those of `<wt>/node_modules/`. A worktree entry counts as present only
+  if it has a `package.json`: an empty or half-extracted directory, or a broken
+  link, is a miss for Node, which then walks up. Every name present in the
+  first set and not present in the second is a package the worktree can
+  resolve only through the parent walk. Print one `WARN` naming them (capped,
+  with a count). The message says WHERE the packages are missing, not WHY. The
+  same list can come from the branch dropping a dependency or from an install
+  that did not finish, and the message must not assert either cause. The phase
+  result is unchanged.
 - **Pros**:
   - The measured case is reported: the preset was in main's `node_modules` and
     not in the worktree's.
@@ -179,22 +184,41 @@ Questions).
 ## Migration
 
 1. Add the comparison to `verify_implement_test`, after
-   `_ensure_deps_installed`. It runs when:
-   - the project has JS tests,
-   - `_repo_root()` is a proper ancestor of the worktree, and
-   - `<main>/node_modules/` exists.
+   `_ensure_deps_installed`, for a project with JS tests.
+   - **The main checkout is resolved from the worktree.** Take
+     `git -C <wt> rev-parse --git-common-dir` and use its parent. Do not use
+     `_repo_root()`, which depends on the process cwd.
+   - It is silent only when the answer is known and empty:
+     - the worktree is not under the main checkout,
+     - the main checkout has no `node_modules/`, or
+     - the sets agree.
+   - When the main checkout cannot be determined, or a directory cannot be
+     listed, print one `NOTE:` saying the check did not run and why. "Could
+     not compute" must not read like "computed and empty".
+   - Read both top-level directories:
+     - a `@scope/` entry contributes its children;
+     - dot-entries such as `.bin` and `.package-lock.json` are ignored;
+     - a worktree entry counts only with a `package.json`.
+2. Messages:
+   - **The worktree has no `node_modules/` at all.** One `WARN:` saying so,
+     and that every package resolves from `<main>/node_modules/`. It does not
+     list them, because a wholesale miss is not an over-report.
+   - **Otherwise.** One `WARN:` naming at most 20 packages, then
+     `and N more`. A second line says they are not present in
+     `<wt>/node_modules/` and resolve only from `<main>/node_modules/`, and
+     that the cause can be the branch's `package.json` or an install that did
+     not finish.
 
-   Read both top-level directories:
-   - a `@scope/` entry contributes its children;
-   - dot-entries such as `.bin` and `.package-lock.json` are ignored.
-2. Print one `WARN:` line naming at most 20 packages, then `and N more`, and a
-   second line saying that a clean clone of the branch would not have them and
-   naming both directories. Change nothing else in the phase's output.
+   Nothing else in the phase's output changes.
 3. Tests, on real directory trees with no registry:
    - The measured shape: the package exists in main only and is reported.
    - Identical sets: no output change.
    - The worktree is not nested: no report.
    - Main has no `node_modules/`: no report.
+   - A worktree entry with no `package.json`: reported, and checked against
+     Node's actual resolution.
+   - The worktree has no `node_modules/`: the distinct message.
+   - The main checkout cannot be determined: a `NOTE:`.
    - Scoped names are handled.
    - The 20-name cap holds.
    - Mutation-check the nesting condition and the set difference.
