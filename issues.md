@@ -103,7 +103,7 @@
 - [x] ISSUE-130: Copy `.worktreeinclude` files into worktrees the kit creates _(track: platform, P1, 0.5d — `cmd_create` runs `git worktree add` and nothing else, so gitignored run-time files (`.env`, `.env.local`) are absent from `.worktrees/<branch>/`; checkpoints already install `node_modules` there (verify_checkpoint.py:1988), so the gap is env files specifically. Follows Claude Code's `.worktreeinclude` convention — 0 mentions in this repo today — instead of inventing a kit-specific one; depends on none)_
 - [x] ISSUE-131: Fail fast when `npm test` is a watch-mode command _(track: platform, P1, 0.5d — the npm leg runs `npm test -- [--passWithNoTests] <scope>` (the `cmd =` assignment in `verify_implement_red`'s npm branch; the flag per-runner since ISSUE-122); a watch-mode `scripts.test` may never exit, and the phase then fails only after `_DEFAULT_TEST_TIMEOUT = 600`s with a timeout that does not name the cause. EXTENDS ISSUE-122's preflight rather than adding a second one; depends on ISSUE-122)_
 - [x] ISSUE-132: Resolve section-style `PRD-Ref`s and pass the cited PRD sections verbatim to /implement and /review _(track: platform, P1, 1d — `/implement` step 2b reads the derived docs and never the PRD, and `PRD-Ref` is only warned about when empty (validate_issues.py:140). Measured blast radius (re-measured 2026-12-27, the first figure was wrong): 137 `PRD-Ref` fields, **0** section-style, 0 empty — so promoting section-style refs to error touches nothing that exists today. The original "128 fields, 7 section-style" counted `PRD-Ref` lines containing a `#`, every one of which is a PR number inside a `none (kit self-development; … PR #92)` rationale; depends on none)_
-- [ ] ISSUE-141: `verify_implement_test_plan`'s Risk Matrix check matches ACROSS LINES, so an unrelated two-column table anywhere in the document satisfies it _(track: platform, P2, 0.5d — measured 2026-12-27 while writing ISSUE-134's tests: the pattern `^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|` uses `[^|]+`, which matches NEWLINES, so two three-column rows read as one five-column row. Reproduced in both directions: a `test_plan.md` whose Risk Matrix is EMPTY (header and separator only) plus an unrelated `| key | value |` table elsewhere PASSES the blocking `implement/test-plan` gate, and a document with no Risk Matrix section at all passes on any two-row table; meanwhile a correct three-column matrix with ONE data row FAILS. Found because SPEC-134's measurement table recorded this gate as passing on a fixture whose matrix was malformed — the row was right about the mode and right for the wrong reason; depends on none)_
+- [x] ISSUE-141: `verify_implement_test_plan`'s Risk Matrix check matches ACROSS LINES, so an unrelated two-column table anywhere in the document satisfies it _(track: platform, P2, 0.5d — measured 2026-12-27 while writing ISSUE-134's tests: the pattern `^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|` uses `[^|]+`, which matches NEWLINES, so two three-column rows read as one five-column row. Reproduced in both directions: a `test_plan.md` whose Risk Matrix is EMPTY (header and separator only) plus an unrelated `| key | value |` table elsewhere PASSES the blocking `implement/test-plan` gate, and a document with no Risk Matrix section at all passes on any two-row table; meanwhile a correct three-column matrix with ONE data row FAILS. Found because SPEC-134's measurement table recorded this gate as passing on a fixture whose matrix was malformed — the row was right about the mode and right for the wrong reason; depends on none)_
 - [x] ISSUE-133: `References:` issue field — local design reference files for /implement and /review _(track: platform, P2, 1d — UI context for implement/review is limited to kit-generated docs, prototypes or Figma URLs; a project whose design exists as local PNGs or static HTML has no first-class way to make the developer and `ui-reviewer` consult them. ISSUE-011 made references image-grounded for `/uiux` only; depends on ISSUE-132)_
 - [x] ISSUE-134: `/kickoff --issues-only` — plan from a detailed PRD without regenerating the derived docs _(track: platform, P2, 1.5d — `/kickoff` always runs six subagents and re-running overwrites every output, so a PRD that is already a full spec gets paraphrased into four derived docs that can drift from it. Mode-aware checkpoints are the risk: the mode marker lives in author-writable `STATUS.md`; depends on ISSUE-132)_
 - [ ] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
@@ -123,7 +123,7 @@
 - [x] ISSUE-158: One run reads `docs/test_plan.md` from two checkouts — decide which copy counts, and say so when they differ _(track: platform, P1, 1.5d, Spec-Required — measured 2026-12-29: with the plan untracked, `test-plan` PASSes from the main checkout while the worktree's gates run without it, so Gate Overrides `no` rows are ignored; depends on none)_
 - [x] ISSUE-159: Below-bar findings from running 0.12.0 on an Expo (JS-only, mobile) project _(track: platform, P2, 0.5d — `/ship` documented without the issue id its checkpoints need; pytest advice in a JS-only project; `main` named literally in ship step 6 and three smoke messages; depends on none)_
 - [x] ISSUE-160: A worktree under `.worktrees/` resolves Node modules from the main checkout, so a JS test phase can pass on dependencies the branch does not have _(track: platform, P1, 1d, Spec-Required — measured 2026-12-29: `require.resolve` found `@react-native/jest-preset` in the main checkout while the worktree lacked it, and the unit gate PASSed; the same tree outside the checkout failed; depends on none)_
-- [ ] ISSUE-161: `test-plan`'s Risk Matrix count drops every row whose flow name contains `Flow`, so a filled plan can FAIL as "Risk Matrix is empty" _(track: platform, P2, 0.5d — read during PR #195 review round 2; pre-existing in 0.12.0; sibling of ISSUE-141; depends on none)_
+- [x] ISSUE-161: `test-plan`'s Risk Matrix count drops every row whose flow name contains `Flow`, so a filled plan can FAIL as "Risk Matrix is empty" _(track: platform, P2, 0.5d — read during PR #195 review round 2; pre-existing in 0.12.0; sibling of ISSUE-141; depends on none)_
 - [ ] ISSUE-162: Below-bar findings from the review rounds of PRs #193, #194 and #195 (ISSUE-157, 158, 159) _(track: platform, P2, 1d — 9 review rounds; every bar-crossing finding was fixed before merge, these six were not; depends on none)_
 - [ ] ISSUE-163: Risk Matrix shapes PR #198 left at 0.12.0 verdict — a fallback that still passes an unfilled plan _(track: platform, P2, 0.5d — PR #198 review round 8, owner stopping rule 2026-12-30; depends on none)_
 
@@ -9585,7 +9585,7 @@ unreadable, because the grammar only ever added an accepted form.
 
 ### ISSUE-141: The Risk Matrix check matches across lines
 
-- Status: todo
+- Status: done
 - Track: platform
 - Priority: P2
 - Estimate: 0.5d
@@ -12228,11 +12228,11 @@ packages, so resolution is exercised without a registry.
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-161-risk-matrix-parser
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/198
 - Depends-On: none
 
 #### Goal
@@ -12295,9 +12295,9 @@ empty Risk Matrix pass). Fix both with one parser.
 - Estimate: 1d
 - Status: backlog
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-162-below-bar-batch
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/199 (items 2-6; item 1 open: owner decision on whether a failed install fails the test phase)
 - Depends-On: none
 
 #### Goal
