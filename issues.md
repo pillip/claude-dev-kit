@@ -9978,11 +9978,11 @@ injection defaults license a false pass).
 - PRD-Ref: none (kit self-development; measured 2026-12-23 during the independent review of PR #176)
 - Priority: P1
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-136-pass-with-no-tests
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/212
 - Depends-On: ISSUE-122
 
 #### Goal
@@ -10014,16 +10014,18 @@ measurement says one of these legs must not.
 - The no-run discrimination problem — ISSUE-135.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a project whose `scripts.test` is `node -e "process.exit(0)"`, when the GREEN leg runs, then it reports success — measured at real npm, because today it exits 9 on `node: bad option`.
-- [ ] Given the same project, when the post-merge ship smoke runs, then it does not fail for the same reason.
-- [ ] Given a mocha project, when the GREEN leg runs, then the argv the gate builds carries no flag — read back from the runner's own `"$@"`, not inferred from the detector's return value.
-- [ ] Given a jest project, when the GREEN leg runs, then its behaviour is unchanged — the disarm direction.
-- [ ] Given a jest workspace package with NO matching tests, when the GREEN leg runs, then it does not fail — the direction ISSUE-122's tie-break gets backwards here, since bare `npm test` exits 1 in that shape and only the flag makes it 0.
+- [x] Given a project whose `scripts.test` is `node -e "process.exit(0)"`, when the GREEN leg runs, then it reports success — measured at real npm, because today it exits 9 on `node: bad option`.
+- [x] Given the same project, when the post-merge ship smoke runs, then it does not fail for the same reason.
+- [x] Given a mocha project, when the GREEN leg runs, then the argv the gate builds carries no flag — read back from the runner's own `"$@"`, not inferred from the detector's return value.
+- [x] Given a jest project, when the GREEN leg runs, then its behaviour is unchanged — the disarm direction.
+- [x] Given a jest workspace package with NO matching tests, when the GREEN leg runs, then it does not fail — the direction ISSUE-122's tie-break gets backwards here, since bare `npm test` exits 1 in that shape and only the flag makes it 0.
 
 #### Implementation Notes
 - Both sites are on the blocking path, so a wrong move here stops legitimate
   work rather than licensing a bad merge. Prefer the measured-harmless default
   on each leg separately rather than copying the RED leg's answer across.
+
+Delivered (PR #212): the GREEN leg and the smoke decide from `scripts.test`'s last command alone — withheld for node in `--test`/`-e`/`-p` mode, mocha, and a trailing separator; sent everywhere else as before (including the jest workspace with no matching tests). Remaining unread shapes: ISSUE-173.
 
 ---
 
