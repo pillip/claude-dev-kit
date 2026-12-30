@@ -12934,10 +12934,24 @@ tests. Then:
 This is not a regression (it is 0.13.1's behaviour), so under the owner's
 stopping rule it was filed here.
 
+Review round 4 of PR #208 found more signals that differ between the two
+sites, also unchanged since 0.13.1:
+- The smoke sets `has_js` when a `package.json` merely exists. The unit
+  gate's helper keys on a real `scripts.test`. So a package.json with no
+  test script makes the smoke run `npm test`, which fails with
+  "Missing script".
+- The unit gate runs one runner only. In a mixed project it runs pytest and
+  never runs `npm test`, while the smoke runs both. A broken Jest suite can
+  therefore pass the gate and fail the smoke on main.
+- A JS project's Python fixture named `test_*.py` under `tests/fixtures/`
+  still selects pytest, as any `tests/` did in 0.13.1.
+
 #### Scope (In/Out)
 
 - In:
   - One shared `has_python` decision used by both sites.
+  - A shared `has_js` decision: a real `scripts.test`, not the bare existence
+    of `package.json`.
   - For the smoke, an exit-5 "no tests collected" from pytest in a project
     whose JS suite ran is not read as a regression.
 - Out:
