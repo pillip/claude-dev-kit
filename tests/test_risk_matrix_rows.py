@@ -87,14 +87,44 @@ class TestCheckpoint:
         assert r.returncode == 1
         assert "Risk Matrix is empty" in r.stdout
 
-    def test_no_Risk_Matrix_section_names_the_missing_section(self, tmp_path):
-        """ISSUE-141 AC-2: missing section is a different FAIL from empty."""
-        plan = "# Test Plan\n\n| a | b | c | d | e |\n|---|---|---|---|---|\n" \
-               "| 1 | 2 | 3 | 4 | 5 |\n| 6 | 7 | 8 | 9 | 0 |\n"
-        r = _checkpoint(tmp_path, plan)
+    def test_no_Risk_Matrix_section_and_no_rows_names_the_missing_section(
+            self, tmp_path):
+        """ISSUE-141 AC-2, as decided 2026-12-30: with nothing 0.12.0 could
+        count either, the FAIL names the missing section, not an empty one."""
+        r = _checkpoint(tmp_path, "# Test Plan\n\nNo matrix yet.\n| a | b |\n")
         assert r.returncode == 1
         assert "no Risk Matrix section" in r.stdout
         assert "is empty" not in r.stdout
+
+    def test_no_heading_falls_back_to_0_12_0_with_a_WARN(self, tmp_path):
+        """Owner decision 2026-12-30: a plan 0.12.0 passed must not start
+        failing because its heading is not recognised; it gets a WARN that
+        says which rule counted it."""
+        plan = "# Test Plan\n\n| a | b | c | d | e |\n|---|---|---|---|---|\n" \
+               "| 1 | 2 | 3 | 4 | 5 |\n"
+        r = _checkpoint(tmp_path, plan)
+        assert r.returncode == 0, r.stdout
+        assert r.stdout.startswith("WARN: docs/test_plan.md has no `Risk Matrix` "
+                                   "heading"), r.stdout
+        assert "with 0.12.0's rule" in r.stdout
+
+    def test_a_Korean_plan_passes_as_it_did_with_a_WARN(self, tmp_path):
+        plan = ("# 테스트 계획\n\n## 리스크 매트릭스\n"
+                "| 플로우 | 가능성 | 영향 | 위험도 | 커버리지 |\n|---|---|---|---|---|\n"
+                "| 결제 | 높음 | 높음 | 높음 | e2e |\n")
+        r = _checkpoint(tmp_path, plan)
+        assert r.returncode == 0, r.stdout
+        assert "WARN: docs/test_plan.md has no `Risk Matrix` heading" in r.stdout
+
+    def test_an_empty_exact_section_wins_and_the_FAIL_names_it(self, tmp_path):
+        """Owner decision 2026-12-30: the exact heading decides even when an
+        earlier `Risk Matrix overview` is filled — failing closed, with the
+        heading read named so the author sees why."""
+        plan = ("## Risk Matrix overview\n" + TEMPLATE_MATRIX +
+                "| Pay | H | H | High | e2e |\n\n## Appendix\n### Risk Matrix\nTBD\n")
+        r = _checkpoint(tmp_path, plan)
+        assert r.returncode == 1
+        assert "no table under `### Risk Matrix` with a `Risk` column" in r.stdout
 
     def test_the_template_shape_with_one_row_passes_unchanged(self, tmp_path):
         """ISSUE-141 AC-3."""
@@ -245,7 +275,8 @@ class TestHighRisk:
         assert vc._risk_matrix_rows(plan) == []
         r = _checkpoint(tmp_path, plan)
         assert r.returncode == 1
-        assert "no table under it with a `Risk` column has a data row" in r.stdout
+        assert ("no table under `## Risk Matrix` with a `Risk` column has a "
+                "data row") in r.stdout
 
     def test_never_less_blocking_than_0_12_0(self, tmp_path):
         """Round 3: 0.12.0's whole-file rule is kept, so a High 4th cell in

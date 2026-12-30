@@ -775,7 +775,15 @@ def _indent(line: str) -> int:
 
 
 def _risk_matrix_tables(content: str) -> list[tuple[str, list[str]]] | None:
-    """Every table in the `Risk Matrix` section, as `(header, data rows)`.
+    """Every table in the `Risk Matrix` section; see `_risk_matrix_section`."""
+    found = _risk_matrix_section(content)
+    return None if found is None else found[1]
+
+
+def _risk_matrix_section(content: str
+                         ) -> tuple[str, list[tuple[str, list[str]]]] | None:
+    """`(heading text, tables)` of the `Risk Matrix` section, each table as
+    `(header, data rows)`.
 
     None when the document has no such heading. ISSUE-141/161: the parser this
     replaces matched a five-cell shape across LINE BREAKS anywhere in the file
@@ -798,7 +806,8 @@ def _risk_matrix_tables(content: str) -> list[tuple[str, list[str]]] | None:
       matrix; the first whose section holds a risk table is used.
     """
     lines = list(_unfenced_lines(content.lstrip("\ufeff")))  # round 4: BOM
-    headings = [(n, len(m.group(1)), _is_exact_matrix_heading(line))
+    headings = [(n, len(m.group(1)), _is_exact_matrix_heading(line),
+                 line.strip())
                 for n, (_, line) in enumerate(lines)
                 if (m := _RISK_MATRIX_HEADING_RE.match(line))]
     # Setext: `Risk Matrix` over `===` (level 1) or `---` (level 2) — review
@@ -809,7 +818,8 @@ def _risk_matrix_tables(content: str) -> list[tuple[str, list[str]]] | None:
         if setext and i_line == i_text + 1 and _is_paragraph_line(text) \
                 and re.search(r"\bRisk\s+Matrix\b", text, re.IGNORECASE):
             headings.append((n, 1 if setext.group(1)[0] == "=" else 2,
-                             _plain(text).lower() == "risk matrix"))
+                             _plain(text).lower() == "risk matrix",
+                             text.strip()))
     headings.sort()
     if not headings:
         return None
@@ -817,15 +827,29 @@ def _risk_matrix_tables(content: str) -> list[tuple[str, list[str]]] | None:
     # empty: a later "Appendix: Risk Matrix example" must not fill it (round
     # 4). Only when no heading is exactly that do headings that merely mention
     # it compete, and then the first holding a risk table wins (round 3).
+    # (Owner decision, 2026-12-30: exact wins; a wrong pick fails CLOSED with
+    # the heading named, rather than passing on an appendix example.)
     exact = [h for h in headings if h[2]]
     if exact:
-        n, level, _ = exact[0]
-        return _risk_tables_in_section(lines, n + 1, level)
-    for n, level, _ in headings:
+        n, level, _, text = exact[0]
+        return text, _risk_tables_in_section(lines, n + 1, level)
+    for n, level, _, text in headings:
         found = _risk_tables_in_section(lines, n + 1, level)
         if found:
-            return found
-    return []
+            return text, found
+    return headings[0][3], []
+
+
+# 0.12.0's count, kept ONLY for a plan with no recognisable `Risk Matrix`
+# heading (owner decision, 2026-12-30): a plan 0.12.0 passed — one written in
+# another language, say — must not start failing; it gets a WARN instead.
+_LEGACY_RISK_ROW_RE = re.compile(r"^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|",
+                                 re.MULTILINE)
+
+
+def _legacy_risk_rows(content: str) -> list[str]:
+    return [r for r in _LEGACY_RISK_ROW_RE.findall(content)
+            if "Flow" not in r and "---" not in r and r.strip("| \n-")]
 
 
 _NOT_PARAGRAPH_RE = re.compile(r"^ {0,3}(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>|\||<)")
@@ -1190,17 +1214,27 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
 
     # Check Risk Matrix has at least one data row (not just the header)
     # A filled row would be: | Login | High | High | Critical | unit + e2e |
-    data_rows = _risk_matrix_rows(content)
-    if data_rows is None:
-        print("FAIL: docs/test_plan.md has no Risk Matrix section")
-        print("  Add a `## Risk Matrix` heading with a table of flows and their "
-              "risk, as templates/test_plan.md has it.")
-        return False
+    section = _risk_matrix_section(content)
+    if section is None:
+        data_rows = _legacy_risk_rows(content)
+        if not data_rows:
+            print("FAIL: docs/test_plan.md has no Risk Matrix section")
+            print("  Add a `## Risk Matrix` heading with a table of flows and "
+                  "their risk, as templates/test_plan.md has it.")
+            return False
+        print(f"WARN: docs/test_plan.md has no `Risk Matrix` heading, so its "
+              f"Risk Matrix was not located; counted {len(data_rows)} row(s) "
+              f"with 0.12.0's rule, which counts five-cell rows of ANY table")
+        print("  Add a `## Risk Matrix` heading over the risk table (with a "
+              "`Risk` column) so the check reads that table only.")
+    else:
+        heading, tables = section
+        data_rows = [r for _, rows in tables for r in rows]
     if not data_rows:
-        # One sentence true of both causes: no table with a Risk column, or
-        # one with no data row.
-        print("FAIL: docs/test_plan.md exists but Risk Matrix is empty: no "
-              "table under it with a `Risk` column has a data row")
+        # One sentence true of both causes (no table with a Risk column, or
+        # one with no data row), naming the section that was read.
+        print(f"FAIL: docs/test_plan.md exists but Risk Matrix is empty: no "
+              f"table under `{heading}` with a `Risk` column has a data row")
         print("  Fill in the Risk Matrix so developers know which flows need deep testing.")
         return False
 
