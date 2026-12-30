@@ -127,8 +127,9 @@
 - [x] ISSUE-162: Below-bar findings from the review rounds of PRs #193, #194 and #195 (ISSUE-157, 158, 159) _(track: platform, P2, 1d — 9 review rounds; every bar-crossing finding was fixed before merge, these six were not; depends on none)_
 - [x] ISSUE-163: Risk Matrix shapes PR #198 left at 0.12.0 verdict — a fallback that still passes an unfilled plan _(track: platform, P2, 0.5d — PR #198 review round 8, owner stopping rule 2026-12-30; depends on none)_
 - [x] ISSUE-164: The template-table exclusion (ISSUE-163) matches English template headers only, and follows the template file at run time _(track: platform, P2, 0.5d — PR #200 review round 2, owner stopping rule; depends on none)_
-- [ ] ISSUE-165: SPEC-162's install attribution is missing after a partial npm ci, and after a pip fallback that installed outside the test interpreter _(track: platform, P2, 0.5d — PR #202 review round 1, owner stopping rule; depends on none)_
-- [ ] ISSUE-166: The template-heading match (ISSUE-164) misses a heading after a BOM, a comment between heading and table, and setext headings _(track: platform, P2, 0.5d — PR #203 review round 4, owner stopping rule; depends on none)_
+- [x] ISSUE-165: SPEC-162's install attribution is missing after a partial npm ci, and after a pip fallback that installed outside the test interpreter _(track: platform, P2, 0.5d — PR #202 review round 1, owner stopping rule; depends on none)_
+- [x] ISSUE-166: The template-heading match (ISSUE-164) misses a heading after a BOM, a comment between heading and table, and setext headings _(track: platform, P2, 0.5d — PR #203 review round 4, owner stopping rule; depends on none)_
+- [ ] ISSUE-167: The template-heading match (ISSUE-166) misses a setext heading after a non-paragraph line, and a heading followed by an unclosed comment _(track: platform, P2, 0.5d — PR #204 review round 4, owner stopping rule; depends on none)_
 
 ### Doing
 
@@ -12493,11 +12494,11 @@ here rather than fixed:
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-165-attribution-gaps
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/205
 - Depends-On: none
 
 #### Goal
@@ -12557,11 +12558,11 @@ here rather than fixed:
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-166-heading-shapes
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/204
 - Depends-On: none
 
 #### Goal
@@ -12600,6 +12601,67 @@ that boundary.
 
 - [ ] Given each of the three shapes over a 4-wide translated Gate Overrides table and an empty matrix, when `--phase test-plan` runs, then it FAILs as empty.
 - [ ] Given a real five-cell row after a comment line, then it still counts (pinned).
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-167: The template-heading match (ISSUE-166) misses a setext heading after a non-paragraph line, and a heading followed by an unclosed comment
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; PR #204 review round 4)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+Recognise a template heading in two more shapes that ISSUE-166's match
+misses.
+
+#### Context
+
+PR #204 (ISSUE-166) recognises a translated template table under a setext
+heading or across an HTML comment. Round 4 of its review found two shapes
+where the match misses. In both, the table falls back to 0.12.0's count,
+which is also main's count, so neither shape is worse than 0.12.0 or main.
+Under the owner's stopping rule (2026-12-30) they were filed here:
+
+1. A one-line setext heading (`Gate Overrides` over `---`) whose line two
+   above is a fence closer, a comment closer, another setext underline or a
+   thematic break. `_template_table_spans` checks
+   `not _is_paragraph_line(prev2)` on that line's text, not on its kind, so
+   the heading is read as the last line of a longer paragraph.
+2. An unclosed comment directly after a template heading, alone or after a
+   closed comment. The rewrite that turns a trailing run of unclosed comment
+   lines into text also turns the opener and the closed comment before it
+   into text, and those lines then clear the heading.
+
+#### Scope (In/Out)
+
+- In: both shapes. For 1, track paragraph length by line kind. For 2,
+  rewrite only the lines after the unclosed opener.
+- Out:
+  - any widening of what a heading takes;
+  - tables five or more cells wide.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given each of the shapes above over a 4-wide translated Gate Overrides table, then `_legacy_risk_rows` returns [].
+- [ ] Given the last line of a real multi-line paragraph over `---`, then the table keeps 0.12.0's count (pinned).
 
 #### Rollback
 
