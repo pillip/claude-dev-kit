@@ -3617,11 +3617,11 @@ def _test_plan_has_high_risk(root: Path) -> bool:
     # Every risk-named column is read (`| Risk Area | Risk |`), and a
     # High/Critical word anywhere in such a cell blocks (`🔴 Critical`).
     return any(_HIGH_RISK_RE.search(cell)
-               for row in _decision_risk_cells(content) for _, cell in row)
+               for row in _decision_risk_cells(content) for _, _, cell in row)
 
 
-def _decision_risk_cells(content: str) -> list[list[tuple[str, str]]]:
-    """`(header, cell)`, both `_plain`ed, for the risk-named cells of each
+def _decision_risk_cells(content: str) -> list[list[tuple[int, str, str]]]:
+    """`(column, header, cell)`, header and cell `_plain`ed, for the risk-named cells of each
     row the gate decision reads: every table of every section whose heading
     mentions the Risk Matrix.
 
@@ -3637,7 +3637,7 @@ def _decision_risk_cells(content: str) -> list[list[tuple[str, str]]]:
         cols = _risk_columns(header)
         for row in rows:
             cells = _cells(row)
-            out.append([(_plain(heads[c]), _plain(cells[c]))
+            out.append([(c, _plain(heads[c]), _plain(cells[c]))
                         for c in cols if c < len(cells)])
     return out
 
@@ -3648,13 +3648,18 @@ def _decision_risk_cells(content: str) -> list[list[tuple[str, str]]]:
 _RISK_WORD_RE = re.compile(r"(?<![\w-])(?:Critical|High|Medium|Low)(?![\w-])",
                            re.IGNORECASE)
 
-# A risk-named header that names what the risk IS rather than rating it
-# (`Risk Area`, `Risk Notes`). Its cells are not ratings to warn about. Any
-# other risk-named header (`Risk`, `Residual Risk`, `Risk (L×I)`) is read as
-# a rating column: an unknown header errs toward a WARN, not toward silence.
+# A risk-named header that names what the risk IS rather than rating it:
+# the WHOLE header is `Risk <noun>` or `<noun> of Risk` (`Risk Area`,
+# `Risk Notes`, `Category of Risk`). Its cells are not ratings to warn
+# about. Any other risk-named header (`Risk`, `Residual Risk`,
+# `Risk (see notes)`, `Risk Level (by type)`) is read as a rating column —
+# the noun must qualify Risk, not merely appear (PR #207 review round 2):
+# an unknown header errs toward a WARN, not toward silence.
+_DESCRIPTIVE_NOUNS = (r"(?:areas?|categor(?:y|ies)|types?|descriptions?|desc|"
+                      r"notes?|mitigations?|owners?|factors?|sources?|ids?|"
+                      r"names?|summary|details?|comments?|reasons?)")
 _DESCRIPTIVE_RISK_HEADER_RE = re.compile(
-    r"\b(?:area|areas|category|type|description|desc|notes?|mitigations?|"
-    r"owner|factors?|source|id|name|summary|details?|comments?|reason)\b",
+    rf"risk\s+{_DESCRIPTIVE_NOUNS}|{_DESCRIPTIVE_NOUNS}\s+of\s+risk",
     re.IGNORECASE)
 
 
@@ -3663,9 +3668,11 @@ def _unrecognised_risk_cells(root: Path) -> list[str]:
     the gate decision reads that hold no rating it can read.
 
     Per CELL (PR #207 review): every risk-named column is a rating column
-    unless its header is descriptive (`_DESCRIPTIVE_RISK_HEADER_RE`), and
-    each of its cells must hold Critical, High, Medium or Low, or a word that
-    blocks. A readable word in another column of the row does not excuse it
+    unless its header is descriptive (`_DESCRIPTIVE_RISK_HEADER_RE`) or it
+    is the FIRST column of a table that has another risk column — round 8's
+    rule: a first-column `Risk` names risks (`Payment double charge`), it
+    does not rate them (review round 2). Each cell of a rating column
+    must hold Critical, High, Medium or Low, or a word that blocks. A readable word in another column of the row does not excuse it
     (`| Low latency path | 높음 |`, `| Inherent: Low | Residual: 높음 |`).
     An empty cell is `(empty)`.
     """
@@ -3675,8 +3682,8 @@ def _unrecognised_risk_cells(root: Path) -> list[str]:
         return []
     seen: list[str] = []
     for row in _decision_risk_cells(content):
-        for head, cell in row:
-            if _DESCRIPTIVE_RISK_HEADER_RE.search(head) \
+        for col, head, cell in row:
+            if col == 0 or _DESCRIPTIVE_RISK_HEADER_RE.fullmatch(head) \
                     or _RISK_WORD_RE.search(cell) or _HIGH_RISK_RE.search(cell):
                 continue
             value = cell or "(empty)"

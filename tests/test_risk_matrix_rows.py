@@ -1111,6 +1111,34 @@ class TestIssue168:
                 "|---|---|---|---|\n| Pay | Low | 높음 | e2e |\n")
         assert vc._unrecognised_risk_cells(_write(tmp_path, plan)) == ["높음"]
 
+    @pytest.mark.parametrize("header", [
+        "Residual Risk (after mitigation)", "Risk (see notes)",
+        "Risk Level (by type)", "Risk Rating", "Risk Factor Rating"])
+    def test_a_descriptive_word_elsewhere_in_a_rating_header_exempts_nothing(
+            self, tmp_path, header):
+        """PR #207 review round 2: the noun must qualify Risk as the whole
+        header, not merely appear in it."""
+        plan = (f"# T\n\n## Risk Matrix\n| Flow | {header} | Cov |\n"
+                "|---|---|---|\n| A | 높음 | e2e |\n")
+        assert vc._unrecognised_risk_cells(_write(tmp_path, plan)) == ["높음"]
+
+    @pytest.mark.parametrize("header", [
+        "Risk Area", "risk notes", "**Risk Category**", "Category of Risk"])
+    def test_a_header_that_names_the_risk_is_not_rated(self, tmp_path, header):
+        plan = (f"# T\n\n## Risk Matrix\n| Flow | {header} | Risk | Cov |\n"
+                "|---|---|---|---|\n| A | Payments | High | e2e |\n")
+        assert vc._unrecognised_risk_cells(_write(tmp_path, plan)) == []
+
+    def test_a_first_column_Risk_names_risks_and_is_not_rated(self, tmp_path):
+        """PR #207 review round 2 / round 8's rule: `| Risk | ... |` lists
+        risk names in column 0; only the later risk column rates."""
+        plan = ("# T\n\n## Risk Matrix\n"
+                "| Risk | Likelihood | Impact | Residual Risk |\n"
+                "|---|---|---|---|\n"
+                "| Payment double charge | High | High | Medium |\n"
+                "| Session fixation | Low | High | 낮음 |\n")
+        assert vc._unrecognised_risk_cells(_write(tmp_path, plan)) == ["낮음"]
+
     def test_a_plan_without_a_Risk_Matrix_heading_gets_no_vocabulary_WARN(
             self, tmp_path):
         plan = ("# T\n\n## Risks\n| Flow | Likelihood | Impact | Risk | Cov |\n"
