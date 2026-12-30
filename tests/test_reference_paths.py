@@ -760,7 +760,7 @@ class TestReferenceConformanceIsMechanical:
         (notes_dir / "ISSUE-901.md").write_text(body, encoding="utf-8")
 
         monkeypatch.setattr(vc, "_repo_root", lambda: tmp_path)
-        monkeypatch.setattr(vc, "_find_worktree_path", lambda _i: str(tmp_path))
+        monkeypatch.setattr(vc, "_find_worktree_path", lambda _i, **_: str(tmp_path))
         monkeypatch.setattr(vc, "_issue_is_ui", lambda _i: True, raising=False)
         assert vc.verify_review_ui_review("ISSUE-901") is False
 

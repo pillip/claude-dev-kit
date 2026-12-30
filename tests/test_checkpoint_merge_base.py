@@ -114,7 +114,7 @@ class TestMergeBaseHelpers:
 class TestTestsWrittenScopedToBranchDelta:
     @pytest.fixture()
     def _synthetic_issue(self, stale_base_repo, monkeypatch):
-        monkeypatch.setattr(vc, "_find_worktree_path", lambda issue_id: str(stale_base_repo))
+        monkeypatch.setattr(vc, "_find_worktree_path", lambda issue_id, **_: str(stale_base_repo))
         monkeypatch.setattr(vc, "_default_branch", lambda: "main")
         monkeypatch.setattr(vc, "_repo_root", lambda: stale_base_repo)
         # Non-UI issue block, no AC checkboxes -> AC-coverage check is a no-op.

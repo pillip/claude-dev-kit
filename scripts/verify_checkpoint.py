@@ -291,7 +291,19 @@ def _find_issue_block(issue_id: str) -> str | None:
 _SLUG_BOUNDARY = r"(?:-|/|$)"
 
 
-def _worktree_lookup(issue_id: str) -> tuple[str | None, str | None]:
+def _recorded_branch(issue_id: str) -> str:
+    """The issue's `Branch:` value as a local branch name: first token, with
+    `refs/heads/` or `origin/` dropped (PR #199 review round 2)."""
+    raw = _issue_branch_field(_repo_root(), issue_id).split()
+    name = raw[0].strip("`") if raw else ""
+    for prefix in ("refs/heads/", "refs/remotes/origin/", "origin/"):
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return name
+
+
+def _worktree_lookup(issue_id: str, *, follow_recorded_branch: bool = False
+                     ) -> tuple[str | None, str | None]:
     """`(path, None)` for the issue's worktree (path None when there is none),
     or `(None, reason)` when `git worktree list` failed. Prints nothing."""
     result = _run(["git", "worktree", "list", "--porcelain"])
@@ -306,26 +318,32 @@ def _worktree_lookup(issue_id: str) -> tuple[str | None, str | None]:
     # ISSUE-162 item 2: git lists worktrees by NAME, not creation order, so a
     # Spec-Required issue's `issue-ISSUE-NNN-spec` worktree came first
     # whenever the implementation slug sorted after "spec" (measured:
-    # `-tighten-x` lost to `-spec` in both creation orders). Which one a phase
-    # means is recorded, not inferred (PR #199 review): the worktree whose
-    # branch the issue's `Branch:` field names wins. Without that record the
-    # implementation worktree wins, and a -spec worktree is used when alone.
-    matches: list[tuple[str, str]] = []  # (path, branch)
-    path = None
+    # `-tighten-x` lost to `-spec` in both creation orders).
+    # - The implementation worktree wins; a -spec one is used when alone.
+    # - `follow_recorded_branch` (review-phase callers, which may be reviewing
+    #   the SPEC PR itself): the worktree on the issue's recorded `Branch:`
+    #   wins first. Implement-phase callers never follow it: /implement fills
+    #   `Branch:` only when empty, so a spec-phase value can outlive the spec
+    #   phase (PR #199 review round 2).
+    # - A worktree git marks `prunable` (its directory is gone) is no
+    #   candidate.
+    matches: list[list[str]] = []  # [path, branch]
+    current = None
     for line in result.stdout.splitlines():
         if line.startswith("worktree "):
             path = line.split(" ", 1)[1]
-            if wt_pattern.search(path):
-                matches.append((path, ""))
-            else:
-                path = None
-        elif line.startswith("branch ") and path is not None and matches \
-                and matches[-1][0] == path:
-            matches[-1] = (path, line.split(" ", 1)[1].removeprefix("refs/heads/"))
+            current = [path, ""] if wt_pattern.search(path) else None
+            if current is not None:
+                matches.append(current)
+        elif current is not None and line.startswith("branch "):
+            current[1] = line.split(" ", 1)[1].removeprefix("refs/heads/")
+        elif current is not None and line.startswith("prunable"):
+            matches.remove(current)
+            current = None
     if not matches:
         return None, None
-    if len(matches) > 1:
-        recorded = _issue_branch_field(_repo_root(), issue_id)
+    if follow_recorded_branch and len(matches) > 1:
+        recorded = _recorded_branch(issue_id)
         for wt_path, branch in matches:
             if recorded and branch == recorded:
                 return wt_path, None
@@ -336,9 +354,11 @@ def _worktree_lookup(issue_id: str) -> tuple[str | None, str | None]:
     return matches[0][0], None
 
 
-def _find_worktree_path(issue_id: str) -> str | None:
+def _find_worktree_path(issue_id: str, *, follow_recorded_branch: bool = False
+                        ) -> str | None:
     """Find the worktree path for an issue using word-boundary matching."""
-    path, error = _worktree_lookup(issue_id)
+    path, error = _worktree_lookup(
+        issue_id, follow_recorded_branch=follow_recorded_branch)
     if error is not None:
         print(f"FAIL: git worktree list failed: {error}")
         return None
@@ -3872,7 +3892,7 @@ def verify_review_review(issue_id: str, **_) -> bool:
     review that skipped the binding passes here. A receipt that exists and
     cannot be read is a loud FAIL, never a silent pass.
     """
-    wt_path = _find_worktree_path(issue_id)
+    wt_path = _find_worktree_path(issue_id, follow_recorded_branch=True)
     if not wt_path:
         print(f"FAIL: no worktree found for {issue_id}")
         return False
@@ -3949,7 +3969,7 @@ def verify_review_ui_review(issue_id: str, **_) -> bool:
         print(f"PASS: {issue_id} is not a UI issue — ui-review checkpoint skipped")
         return True
 
-    wt_path = _find_worktree_path(issue_id)
+    wt_path = _find_worktree_path(issue_id, follow_recorded_branch=True)
     if not wt_path:
         print(f"FAIL: no worktree found for {issue_id}")
         return False
@@ -3994,7 +4014,7 @@ def verify_review_ui_review(issue_id: str, **_) -> bool:
 
 def verify_review_test_quality(issue_id: str, **_) -> bool:
     """Verify test quality: no hollow tests and coverage threshold met."""
-    wt_path = _find_worktree_path(issue_id)
+    wt_path = _find_worktree_path(issue_id, follow_recorded_branch=True)
     if not wt_path:
         print(f"FAIL: no worktree found for {issue_id}")
         return False
@@ -4046,7 +4066,7 @@ def verify_review_visual_diff(issue_id: str, **_) -> bool:
     no implementation HTML is found (required checks cannot be skipped).
     Only auto-passes when there is genuinely no Figma data to compare against.
     """
-    wt_path = _find_worktree_path(issue_id)
+    wt_path = _find_worktree_path(issue_id, follow_recorded_branch=True)
     if not wt_path:
         print(f"FAIL: no worktree found for {issue_id}")
         return False
@@ -4076,7 +4096,7 @@ def verify_review_computed_styles(issue_id: str, **_) -> bool:
     from every visible element, and compares against Figma design_data.json.
     Catches CSS cascade/specificity/inheritance issues that static analysis misses.
     """
-    wt_path = _find_worktree_path(issue_id)
+    wt_path = _find_worktree_path(issue_id, follow_recorded_branch=True)
     if not wt_path:
         print(f"FAIL: no worktree found for {issue_id}")
         return False
@@ -4120,7 +4140,7 @@ def verify_review_layout(issue_id: str, **_) -> bool:
     Checks container direction (row/column), sibling ordering, and
     spatial relationships. Auto-passes when no Figma data exists.
     """
-    wt_path = _find_worktree_path(issue_id)
+    wt_path = _find_worktree_path(issue_id, follow_recorded_branch=True)
     if not wt_path:
         print(f"FAIL: no worktree found for {issue_id}")
         return False
@@ -4165,7 +4185,7 @@ def verify_review_structural_match(issue_id: str, **_) -> bool:
     exist in the implementation with correct content.
     Auto-passes when no design_data.json exists.
     """
-    wt_path = _find_worktree_path(issue_id)
+    wt_path = _find_worktree_path(issue_id, follow_recorded_branch=True)
     if not wt_path:
         print(f"FAIL: no worktree found for {issue_id}")
         return False
@@ -4209,7 +4229,7 @@ def verify_review_figma_compliance(issue_id: str, **_) -> bool:
     Auto-passes when no figma-export/design_data.json exists (non-Figma issues).
     Fails if hardcoded colors, fonts, or spacings deviate from Figma tokens.
     """
-    wt_path = _find_worktree_path(issue_id)
+    wt_path = _find_worktree_path(issue_id, follow_recorded_branch=True)
     if not wt_path:
         print(f"FAIL: no worktree found for {issue_id}")
         return False
@@ -4261,7 +4281,7 @@ def verify_review_debt(issue_id: str, **_) -> bool:
     should record in review notes. Scans the worktree if one exists, else the
     main repo root.
     """
-    wt_path = _find_worktree_path(issue_id)
+    wt_path = _find_worktree_path(issue_id, follow_recorded_branch=True)
     scan_path = wt_path or str(_repo_root())
 
     result = _run(
@@ -4484,7 +4504,7 @@ def verify_generic_push(issue_id: str, **_) -> bool:
 
 def verify_generic_validate(issue_id: str, **_) -> bool:
     """Worktree has file changes (committed or uncommitted)."""
-    wt_path = _find_worktree_path(issue_id)
+    wt_path = _find_worktree_path(issue_id, follow_recorded_branch=True)
     if not wt_path:
         print(f"FAIL: no worktree found for {issue_id}")
         return False
