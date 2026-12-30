@@ -2971,7 +2971,9 @@ def _yarn_major(wt: Path, cwd: str | None) -> int | None:
     _YARN_PROBE_FAILURE = ""
     result = _run(["yarn", "--version"], cwd=cwd, timeout=_deps_check_timeout(),
                   env=_corepack_env())
-    m = re.match(r"(\d{1,3})\.", (result.stdout or "").strip())
+    # A shim may print a notice before the version; take the first line that
+    # IS a version, not the first line.
+    m = re.search(r"^\s*(\d{1,3})\.\d{1,4}", result.stdout or "", re.MULTILINE)
     if result.returncode == 0 and m:
         return int(m.group(1))
     if _synthesised_reason(result) == _SYNTHESISED_TIMEOUT:

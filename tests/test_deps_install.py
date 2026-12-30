@@ -491,3 +491,10 @@ class TestRoundFour:
         _call(_project(tmp_path, "yarn.lock"), fake)
         out = capsys.readouterr().out
         assert "`yarn --version` timed out after 9s" in out
+
+
+def test_a_notice_line_before_the_yarn_version_is_skipped(tmp_path):
+    calls: list = []
+    _call(_project(tmp_path, "yarn.lock"),
+          _record(calls, yarn_version="! Corepack is about to download yarn\n4.5.1"))
+    assert _installs(calls) == [["yarn", "install", "--immutable"]]
