@@ -922,3 +922,25 @@ class TestIssue166:
     def test_a_comment_after_a_closed_fence_is_still_a_comment(self):
         text = "```\ncode\n```\n### Gate Overrides\n<!-- x -->\n" + self.GATES
         assert vc._legacy_risk_rows(text) == []
+
+    # ── PR #204 review round 2: one fence/comment state machine ──
+
+    @pytest.mark.parametrize("before", [
+        "### Gate Overrides\n<!--\n| x | y |\n-->\n",
+        "~~~~\n~~~\n<!--\n~~~\n~~~~\n### Gate Overrides\n",
+        "````\n```\n<!-- x\n```\n````\n### Gate Overrides\n<!-- c -->\n",
+        "```x``` text\n### Gate Overrides\n<!-- c -->\n",
+        "```\n``` py\n<!-- open\n```\n### Gate Overrides\n",
+    ], ids=["row-in-a-comment", "shorter-tilde-inside", "shorter-backtick-inside",
+            "inline-code-is-no-fence", "info-string-is-no-closer"])
+    def test_fence_and_comment_shapes_keep_the_heading(self, before):
+        assert vc._legacy_risk_rows(before + self.GATES) == [], before
+
+    @pytest.mark.parametrize("text", [
+        "```\n### Gate Overrides\n" + TestIssue164.KO_GATES + "```\n",
+        "\ufeff```\n### Gate Overrides\n" + TestIssue164.KO_GATES + "```\n",
+    ], ids=["heading-in-a-fence", "bom-before-a-fence"])
+    def test_a_heading_that_does_not_render_marks_nothing(self, text, monkeypatch):
+        rows = vc._legacy_risk_rows(text)
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+        assert rows and rows == vc._legacy_risk_rows(text)

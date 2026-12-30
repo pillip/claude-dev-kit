@@ -735,29 +735,46 @@ def _unfenced_lines(content: str):
     render, so it must not split the table around it (round 6), while a fence
     line still leaves a gap and ends a table.
     """
+    hidden = 0
+    lines = content.splitlines()
+    for i, (line, kind) in enumerate(zip(lines, _line_kinds(lines))):
+        if kind == "comment":
+            hidden += 1
+        elif kind == "text":
+            yield i - hidden, line
+
+
+def _line_kinds(lines):
+    """`"text"`, `"fence"` (a fence line or a line inside one) or
+    `"comment"` for each of `lines` — the one CommonMark fence and comment
+    state machine, shared by `_unfenced_lines` and `_template_table_spans`
+    (PR #204 review round 2: a second, looser copy flipped on ```` ```x``` ````,
+    a shorter or info-string closer, and inverted the comment state)."""
     fence: str | None = None
     comment = False
-    hidden = 0
-    for i, line in enumerate(content.splitlines()):
+    for line in lines:
         if comment:
-            hidden += 1
             if "-->" in line:
                 comment = False
+            yield "comment"
             continue
         m = _FENCE_RE.match(line)
         if fence is None:
             if m and not (m.group(1)[0] == "`" and "`" in line[m.end():]):
                 fence = m.group(1)
+                yield "fence"
                 continue
             stripped = line.strip()
             if stripped.startswith("<!--") and _indent(line) < 4:
                 comment = "-->" not in stripped[4:]
-                hidden += 1
+                yield "comment"
                 continue
-            yield i - hidden, line
-        elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
-                and not line.strip()[len(m.group(1)):].strip():
-            fence = None
+            yield "text"
+        else:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
+                    and not line.strip()[len(m.group(1)):].strip():
+                fence = None
+            yield "fence"
 
 
 def _indent(line: str) -> int:
@@ -913,7 +930,6 @@ _TEMPLATE_NON_RISK_TABLES: dict[str, tuple[str, ...]] = {
     "gate overrides": ("gate", "enabled", "blocking", "notes"),
 }
 
-_SPAN_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _ATX_TEXT_RE = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 
 
@@ -939,30 +955,25 @@ def _template_table_spans(content: str) -> list[tuple[int, int]]:
     # width is taken, and a fenced example of THAT is the template's own shape.
     under = ""
     prev = ""
-    in_comment = False
-    fence = ""  # a comment opener inside a code fence is code (#204 review)
-    for line in content.split("\n") + [""]:
+    lines = content.split("\n") + [""]
+    for line, kind in zip(lines, _line_kinds(
+            [l.rstrip("\r").lstrip("\ufeff") for l in lines])):
         end = pos + len(line) + 1
-        is_row = line.strip().startswith("|") and _indent(line) < 4
+        comment = kind == "comment"
+        # A row inside a comment is no row (#204 review round 2).
+        is_row = (line.strip().startswith("|") and _indent(line) < 4
+                  and not comment)
         # `rstrip("\r")`: with CRLF a closing `###` would sit before `\r` and
         # land in the text (#203 review round 2). `lstrip("\ufeff")`: a BOM
         # before a line-1 heading (ISSUE-166); offsets are unaffected.
         bare = line.rstrip("\r").lstrip("\ufeff")
         # An HTML comment (one line or several) between a heading and its
-        # table does not separate them, and a heading inside one is no
-        # heading (ISSUE-166).
-        opener = None if in_comment else _SPAN_FENCE_RE.match(bare)
-        if opener and (not fence or opener.group(1)[0] == fence):
-            fence = "" if fence else opener.group(1)[0]
-        comment = in_comment or (not fence and not opener
-                                 and bare.strip().startswith("<!--")
-                                 and _indent(bare) < 4)
-        if comment:
-            in_comment = "-->" not in bare
-        heading = None if comment else _ATX_TEXT_RE.match(bare)
+        # table does not separate them, and a heading inside a comment or a
+        # fence is no heading (ISSUE-166). A comment opener in a fence is code.
+        heading = _ATX_TEXT_RE.match(bare) if kind == "text" else None
         if heading:  # a CRLF `\r` is stripped by `_plain`
             under = _plain(heading.group(1)).lower()
-        elif not comment and _SETEXT_RE.match(bare) and _is_paragraph_line(prev):
+        elif kind == "text" and _SETEXT_RE.match(bare) and _is_paragraph_line(prev):
             under = _plain(prev).lower()  # setext: the text line above
         elif bare.strip() and not is_row and not comment:
             under = ""
