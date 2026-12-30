@@ -5161,8 +5161,12 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
     has_python = python_signal or (root / "setup.py").exists()
     # A pytest config makes an empty run a BROKEN suite (a typo'd
     # `testpaths`), so it is not "no Python suite" (PR #209 review).
+    # `tox.ini` and `setup.cfg` only when they carry pytest's own section,
+    # as pytest itself reads them (a tox-only `tox.ini` is packaging).
     pytest_config = any((root / n).exists() for n in (
-        "pytest.ini", ".pytest.ini", "tox.ini", "conftest.py")) or (
+        "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml",
+        "conftest.py")) or (
+        "[pytest]" in _read_text_or_empty(root / "tox.ini")) or (
         "[tool:pytest]" in _read_text_or_empty(root / "setup.cfg"))
     setup_py_only_beside_js = has_js and not python_signal and not pytest_config
 

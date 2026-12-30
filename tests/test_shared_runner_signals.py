@@ -67,10 +67,12 @@ def test_setup_py_alone_with_an_empty_pytest_still_fails(tmp_path, capsys):
 @pytest.mark.parametrize("files", [
     {"pyproject.toml": ""}, {"test_x.py": ""}, {"tests/test_a.py": ""},
     {"pytest.ini": "[pytest]\ntestpaths = tset\n"}, {".pytest.ini": ""},
-    {"tox.ini": ""}, {"conftest.py": ""},
+    {"tox.ini": "[pytest]\ntestpaths = tset\n"}, {"conftest.py": ""},
+    {"pytest.toml": ""}, {".pytest.toml": ""},
     {"setup.cfg": "[tool:pytest]\ntestpaths = tset\n"},
 ], ids=["pyproject", "root-test", "tests/test_a.py", "pytest.ini",
-        ".pytest.ini", "tox.ini", "conftest.py", "setup.cfg[tool:pytest]"])
+        ".pytest.ini", "tox.ini[pytest]", "conftest.py", "pytest.toml",
+        ".pytest.toml", "setup.cfg[tool:pytest]"])
 def test_an_empty_pytest_of_a_real_or_configured_suite_still_fails(
         tmp_path, files, capsys):
     """A bad `testpaths` collecting 0 tests is a broken suite, not a
@@ -80,9 +82,14 @@ def test_an_empty_pytest_of_a_real_or_configured_suite_still_fails(
     assert not ok and "Consider reverting" in capsys.readouterr().out
 
 
-def test_a_plain_setup_cfg_is_packaging_not_pytest_config(tmp_path):
-    root = _layout(tmp_path, {"setup.py": "", "package.json": JS,
-                              "setup.cfg": "[metadata]\nname = x\n"})
+@pytest.mark.parametrize("files", [
+    {"setup.cfg": "[metadata]\nname = x\n"},
+    {"tox.ini": "[tox]\nenvlist = py311\n[testenv]\ncommands = x\n"},
+], ids=["setup.cfg", "tox.ini"])
+def test_a_packaging_only_config_is_not_pytest_config(tmp_path, files):
+    """Review round 4: pytest reads `tox.ini` / `setup.cfg` only through its
+    own section; a tox-only `tox.ini` is packaging."""
+    root = _layout(tmp_path, {"setup.py": "", "package.json": JS, **files})
     ok, _ = _smoke(root, pytest_rc=5)
     assert ok
 
