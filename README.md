@@ -706,8 +706,10 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 `docs/troubleshooting.md` ("Checkpoint times out") for details.
 
 Which command the `unit` gate runs: pytest when there is a `pyproject.toml`,
-a root `test_*.py` or a Python-signalling `tests/` directory, otherwise
-`npm test` when there is a `package.json`. A `tests/` directory signals
+a `setup.py`, a root `test_*.py` or a Python-signalling `tests/` directory,
+otherwise `npm test` when there is a `package.json`. If pytest collects no
+tests (exit 5) and `package.json` declares a real `scripts.test`, `npm test`
+runs instead and its verdict is the gate's (ISSUE-170). A `tests/` directory signals
 Python unless `package.json` declares a real `scripts.test` (not `npm
 init`'s "no test specified" placeholder) and the root has no `setup.py`,
 `setup.cfg`, `pytest.ini`, `.pytest.ini`, `tox.ini`, `Pipfile`,
@@ -718,10 +720,11 @@ environments (folders with `pyvenv.cfg` or
 `conda-meta/`) (ISSUE-169). So
 a JS project's `tests/integration/x.test.ts`, or a `conftest.py` or
 fixture script there, runs under `npm test`, not under a pytest that
-collects nothing. `/ship`'s post-merge smoke reads `tests/` through the
-same helper; on other signals the two still differ as in 0.13.1 (the smoke
-counts `setup.py`, the gate a root `test_*.py`).
-Tests: `tests/test_js_tests_dir.py`.
+collects nothing. `/ship`'s post-merge smoke decides with the same two
+helpers (`python_test_signal`, `js_test_signal`). It runs pytest and, for a
+real `scripts.test` only, `npm test`. A pytest exit 5 beside such a JS suite
+is a note, not a regression. Tests: `tests/test_js_tests_dir.py`,
+`tests/test_shared_runner_signals.py`.
 
 **Gates and installing.** The rule is that a gate observes a project and does
 not change it to get a tool. Where the kit holds to that, and where it does not,

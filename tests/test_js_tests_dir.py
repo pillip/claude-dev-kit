@@ -85,10 +85,10 @@ LAYOUTS = [
      {"pytest.ini": "", "package.json": JS, "tests": None}, True, True),
     ("requirements.txt+js+empty-tests",
      {"requirements.txt": "", "package.json": JS, "tests": None}, True, True),
-    ("js+root-test_x.py", {"package.json": JS, "test_x.py": ""}, True, False),
+    ("js+root-test_x.py", {"package.json": JS, "test_x.py": ""}, True, True),
     ("pyproject+js+empty-tests",
      {"pyproject.toml": "", "package.json": JS, "tests": None}, True, True),
-    ("setup.py+js", {"setup.py": "", "package.json": JS}, False, True),
+    ("setup.py+js", {"setup.py": "", "package.json": JS}, True, True),
     ("setup.py+js+tests/test_a.py",
      {"setup.py": "", "package.json": JS, "tests/test_a.py": ""}, True, True),
     ("package.json-without-test-script+tests",
@@ -189,15 +189,13 @@ def test_a_non_UTF8_package_json_does_not_crash_the_smoke(tmp_path):
     assert _ran_pytest(_unit_cmds(root)) is True
 
 
-def test_the_two_sites_agree_with_the_gate_helper_on_tests_dir(tmp_path):
-    """The smoke calls `tests_dir_signals_python`: for every layout without
-    `pyproject.toml` or `setup.py` (which the smoke counts on its own), the
-    smoke runs pytest exactly when the helper says `tests/` is Python."""
-    for i, (_id, files, _u, smoke_py) in enumerate(LAYOUTS):
-        if "pyproject.toml" in files or "setup.py" in files:
-            continue  # the smoke counts these on their own
+def test_the_two_sites_agree_on_every_layout(tmp_path):
+    """ISSUE-170: one `python_test_signal` decides for both sites, so the
+    table's two columns are equal on every row, and equal to it."""
+    for i, (_id, files, unit_py, smoke_py) in enumerate(LAYOUTS):
+        assert unit_py is smoke_py, _id
         root = _layout(tmp_path / str(i), files)
-        assert vg.tests_dir_signals_python(root) is smoke_py, _id
+        assert vg.python_test_signal(root) is smoke_py, _id
 
 
 def test_the_unit_gate_end_to_end_runs_npm_on_a_JS_only_tests_dir(tmp_path):

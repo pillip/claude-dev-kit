@@ -5135,22 +5135,22 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
 
     # Run tests on the default branch
     root = _repo_root()
-    # ISSUE-169: the unit gate's own helper, not a copy, so the two phases
-    # read `tests/` alike. Other signals still differ, as in 0.13.1
-    # (`setup.py` here, a root `test_*.py` in the gate): ISSUE-170.
+    # ISSUE-170: the unit gate's own decisions, not copies, so the smoke and
+    # the gate pick runners from one rule.
     try:
-        from verify_gates import tests_dir_signals_python
+        from verify_gates import js_test_signal, python_test_signal
     except ImportError:  # as the sibling sites: fall back, never crash
-        print("WARN: verify_gates.py not importable — `tests/` read with "
-              "0.13.1's rule (any `tests/` is Python)")
-        def tests_dir_signals_python(p: Path) -> bool:
-            return (p / "tests").is_dir()
-    has_python = (
-        (root / "pyproject.toml").exists()
-        or (root / "setup.py").exists()
-        or tests_dir_signals_python(root)
-    )
-    has_js = (root / "package.json").exists()
+        print("WARN: verify_gates.py not importable — runners chosen with "
+              "0.13.1's rule")
+
+        def python_test_signal(p: Path) -> bool:
+            return ((p / "pyproject.toml").exists()
+                    or (p / "setup.py").exists() or (p / "tests").is_dir())
+
+        def js_test_signal(p: Path) -> bool:
+            return (p / "package.json").exists()
+    has_python = python_test_signal(root)
+    has_js = js_test_signal(root)
 
     ok = True
     timeout = _test_timeout()
@@ -5177,7 +5177,12 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
                   "work. Fix the environment and re-run the smoke phase.")
             return False
         result = _run([*smoke_argv, "-m", "pytest", "-q", "--tb=short"], cwd=str(root), timeout=timeout)
-        if result.returncode != 0:
+        if result.returncode == 5 and has_js:
+            # ISSUE-170: pytest collected nothing beside a declared JS suite
+            # (a `setup.py` next to Jest) — not a regression; npm decides.
+            print("  note: pytest collected no tests; the JS suite below "
+                  "decides the smoke")
+        elif result.returncode != 0:
             print(f"FAIL: post-merge smoke test failed on {default}")
             _print_interpreter(smoke_interp)
             if result.stdout:

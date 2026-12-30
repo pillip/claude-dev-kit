@@ -1151,15 +1151,42 @@ def _holds_python_test_module(top: Path) -> bool:
     return False
 
 
+def python_test_signal(pp: Path) -> bool:
+    """ISSUE-170: whether `pp` is a Python project for test running — the ONE
+    decision the unit gate and the ship smoke share.
+
+    `pyproject.toml`, `setup.py`, a root `test_*.py`, or a `tests/` that
+    `tests_dir_signals_python` reads as Python. Before ISSUE-170 the gate
+    did not count `setup.py` and the smoke did not count a root
+    `test_*.py`, so the two picked different runners for one tree.
+    """
+    return ((pp / "pyproject.toml").exists() or (pp / "setup.py").exists()
+            or any(pp.glob("test_*.py")) or tests_dir_signals_python(pp))
+
+
+def js_test_signal(pp: Path) -> bool:
+    """ISSUE-170: whether `pp` declares a JS test runner — a real
+    `scripts.test`, shared by the unit gate and the ship smoke."""
+    return _declares_js_test_script(pp)
+
+
+#: pytest's documented exit status for "no tests collected".
+PYTEST_NO_TESTS = 5
+
+
 def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
     """Run unit tests (pytest or npm test)."""
     start = time.monotonic()
     pp = project_path
 
-    # Decide: pytest or npm test (ISSUE-169: `tests_dir_signals_python`).
+    # Decide: pytest or npm test (ISSUE-170: `python_test_signal`). One
+    # runner, as before; but a pytest that collects NOTHING in a project
+    # that declares a JS runner hands the verdict to `npm test` — a
+    # `setup.py` beside a Jest suite is not a failing Python suite.
     pkg_json = pp / "package.json"
-    if ((pp / "pyproject.toml").exists() or tests_dir_signals_python(pp)
-            or list(pp.glob("test_*.py"))):
+    result = None
+    provenance = ""
+    if python_test_signal(pp):
         interp = resolve_interpreter(pp)
         if interp.refusal:
             return GateResult(
@@ -1176,7 +1203,10 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
             cwd=str(pp),
         )
         provenance = interp.provenance
-    elif pkg_json.exists():
+        if result.returncode == PYTEST_NO_TESTS and js_test_signal(pp):
+            result = None
+            provenance = ""
+    if result is None and pkg_json.exists():
         # Before spawning, not after timing out: a watch command consumes the
         # full `_test_timeout()` and then reports a timeout that does not name
         # the cause.
@@ -1190,8 +1220,7 @@ def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
                 duration_s=time.monotonic() - start,
             )
         result = _run(["npm", "test"], timeout=_test_timeout(), cwd=str(pp))
-        provenance = ""
-    else:
+    if result is None:
         return GateResult(
             gate="unit",
             status="skip",
