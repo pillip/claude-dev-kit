@@ -125,7 +125,7 @@
 - [x] ISSUE-160: A worktree under `.worktrees/` resolves Node modules from the main checkout, so a JS test phase can pass on dependencies the branch does not have _(track: platform, P1, 1d, Spec-Required — measured 2026-12-29: `require.resolve` found `@react-native/jest-preset` in the main checkout while the worktree lacked it, and the unit gate PASSed; the same tree outside the checkout failed; depends on none)_
 - [x] ISSUE-161: `test-plan`'s Risk Matrix count drops every row whose flow name contains `Flow`, so a filled plan can FAIL as "Risk Matrix is empty" _(track: platform, P2, 0.5d — read during PR #195 review round 2; pre-existing in 0.12.0; sibling of ISSUE-141; depends on none)_
 - [ ] ISSUE-162: Below-bar findings from the review rounds of PRs #193, #194 and #195 (ISSUE-157, 158, 159) _(track: platform, P2, 1d — 9 review rounds; every bar-crossing finding was fixed before merge, these six were not; depends on none)_
-- [ ] ISSUE-163: Risk Matrix shapes PR #198 left at 0.12.0 verdict — a fallback that still passes an unfilled plan _(track: platform, P2, 0.5d — PR #198 review round 8, owner stopping rule 2026-12-30; depends on none)_
+- [x] ISSUE-163: Risk Matrix shapes PR #198 left at 0.12.0 verdict — a fallback that still passes an unfilled plan _(track: platform, P2, 0.5d — PR #198 review round 8, owner stopping rule 2026-12-30; depends on none)_
 - [ ] ISSUE-164: The template-table exclusion (ISSUE-163) matches English template headers only, and follows the template file at run time _(track: platform, P2, 0.5d — PR #200 review round 2, owner stopping rule; depends on none)_
 
 ### Doing
@@ -12370,11 +12370,11 @@ Per item.
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-163-fallback-template-tables
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/200
 - Depends-On: none
 
 #### Goal
