@@ -38,6 +38,8 @@ registers the `api` marker. It is pinned by
 | broken ini | 4 (empty stdout) | 4 |
 | no tests at all | 5 `no tests collected` | 5 |
 | `addopts = --continue-on-collection-errors`, api module import error | 1 `… 1 error` | 1 |
+| the same with `-q` in addopts (verbosity −2) | 1, no summary; `ERROR tests/test_api.py` | 1 |
+| a conftest mapping exit 5 to 0 | 0 `no tests collected (1 deselected)` | 0 |
 | interpreter without pytest | 1, stderr `No module named pytest` | 1 |
 
 The kit's own `_run` turns a timeout into exit 124 and an interpreter it
@@ -90,7 +92,11 @@ reopened here.
   nothing on 0.13.3. The warn's remedy names `uv tool install
   schemathesis`, because the gate looks schemathesis up on PATH and
   `uv add --dev` would not clear the warn. The CLI prints a warn's last
-  lines, as it does for a FAIL (round 4). The installer is deleted.
+  lines, as it does for a FAIL (round 4). "Pytest reported an error" means
+  its `N error(s)` summary or, at verbosity −2 where that line is dropped,
+  an `ERROR <path>` line. Exit 0 whose stdout says `no tests collected` is
+  `absent`: the text can only move exit 0 out of `present`, never into it
+  (round 7). The installer is deleted.
 - **Pros**: every row of the oracle has one stated verdict. The two
   Criticals are closed by construction: a broken suite cannot skip, and a
   machine without pytest cannot produce a blocking FAIL. No text probe

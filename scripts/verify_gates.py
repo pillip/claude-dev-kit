@@ -1778,6 +1778,14 @@ def _api_python_signal(pp: Path) -> bool:
             or any(pp.glob("requirements*.txt")) or (pp / "requirements").is_dir())
 
 
+def _pytest_reported_errors(stdout: str) -> bool:
+    """Whether pytest's stdout reports a collection error: its `N error(s)`
+    summary, or — at verbosity below -1 (`addopts = -q` plus the gate's own
+    `-q`), where that summary is dropped — the short summary's `ERROR <path>`
+    line (measured, PR #214 review round 7)."""
+    return bool(re.search(r"\b\d+ errors?\b|^ERROR \S", stdout, re.M))
+
+
 def _classify_api_collect(interp: Interpreter,
                           collect: subprocess.CompletedProcess) -> tuple[str, str]:
     """ISSUE-150 / SPEC-150: what `pytest --collect-only -q -m api` established.
@@ -1801,13 +1809,18 @@ def _classify_api_collect(interp: Interpreter,
     rc = collect.returncode
     if interp.refusal:
         return "unavailable", "the project's declared interpreter is unusable"
+    if rc == 0 and "no tests collected" in collect.stdout.lower():
+        # A plugin or conftest mapping exit 5 to 0 (`pytest-custom_exit_code`)
+        # — the text may only move exit 0 OUT of `present`, never in
+        # (PR #214 review round 7).
+        return "absent", ""
     if rc == 0:
         return "present", ""
     if rc == 5:
         return "absent", ""
     wrapper = bool(interp.argv) and Path(interp.argv[0]).name in ("uv", "poetry")
     if (rc == 2 and wrapper
-            and not re.search(r"\b\d+ errors?\b", collect.stdout)):
+            and not _pytest_reported_errors(collect.stdout)):
         # `uv run` exits 2 on its own failures too (measured: a bad flag, a
         # broken pyproject.toml), with nothing on stdout; pytest's exit 2
         # always ends stdout with its `N error(s)` summary. Unconfirmed, it is
@@ -1815,7 +1828,7 @@ def _classify_api_collect(interp: Interpreter,
         return "unknown", (
             f"{interp.argv[0]} exited 2 without pytest reporting a collection "
             f"error")
-    if rc in (2, 3, 4) or (rc == 1 and re.search(r"\b\d+ errors?\b", collect.stdout)):
+    if rc in (2, 3, 4) or (rc == 1 and _pytest_reported_errors(collect.stdout)):
         # Exit 1 with pytest's `N error(s)` summary: `--continue-on-collection-
         # errors` in addopts finishes collecting and reports TESTS_FAILED
         # (PR #214 review round 4).

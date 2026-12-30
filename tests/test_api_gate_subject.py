@@ -49,6 +49,13 @@ ORACLE = {
     "continue-on-collection-errors": (
         {"pytest.ini": INI + "addopts = --continue-on-collection-errors\n",
          "tests/test_api.py": "import nope_x\n" + API_OK}, 1),
+    "continue-on-collection-errors, quiet": (
+        {"pytest.ini": INI + "addopts = -q --continue-on-collection-errors\n",
+         "tests/test_api.py": "import nope_x\n" + API_OK}, 1),
+    "exit 5 mapped to 0": (
+        {"pytest.ini": INI, "tests/test_p.py": PLAIN,
+         "conftest.py": "def pytest_sessionfinish(session, exitstatus):\n"
+                        "    if exitstatus == 5:\n        session.exitstatus = 0\n"}, 0),
 }
 
 
@@ -116,6 +123,8 @@ VERDICTS = {
     "broken ini": ("fail", "fail"),
     "no tests at all": ("warn", "skip"),
     "continue-on-collection-errors": ("fail", "fail"),
+    "continue-on-collection-errors, quiet": ("fail", "fail"),
+    "exit 5 mapped to 0": ("warn", "skip"),
 }
 
 
