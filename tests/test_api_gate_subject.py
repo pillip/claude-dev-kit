@@ -393,3 +393,32 @@ def test_the_cli_prints_a_warns_reason(tmp_path, capsys):
     pp = _project(tmp_path, {"package.json": '{"name": "p"}'}, spec=True)
     _main_exit(pp, [sys.executable, "-S"])
     assert "uv tool install schemathesis" in capsys.readouterr().out
+
+
+def test_a_stray_python_file_does_not_stop_schemathesis_testing_a_spec(
+        tmp_path, fake_schemathesis):
+    """PR #214 review round 5: on 0.13.3 schemathesis ran here, and a broken
+    contract was a blocking FAIL."""
+    pp = _project(tmp_path, {"package.json": '{"name": "p"}',
+                             "scripts/test_gen.py": "import nope_x\n"},
+                  spec=True)
+    tool = fake_schemathesis(1)
+    with patch.object(vg, "_run", side_effect=_with_tool(tool)):
+        result = _gate(pp, schemathesis=tool)
+    assert result.status == "fail", result.output
+    assert "schemathesis ran" in result.output
+
+
+@pytest.mark.parametrize("marker", ["requirements.txt", "requirements-dev.txt",
+                                    "requirements/base.txt", None])
+def test_a_python_project_without_the_narrow_signal_still_fails(
+        tmp_path, marker):
+    """PR #214 review round 5: a Flask app with only requirements.txt and api
+    tests under `app/tests/` — or no marker and no package.json at all — is
+    not demoted to a warn."""
+    files = {"app/tests/test_api.py": "import nope_x\n" + API_OK}
+    if marker:
+        files[marker] = "flask\n"
+    files["package.json"] = '{"name": "p"}' if marker else None
+    pp = _project(tmp_path, {k: v for k, v in files.items() if v}, spec=False)
+    assert _gate(pp).status == "fail"

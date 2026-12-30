@@ -81,9 +81,11 @@ reopened here.
   `pyproject.toml`, with stdout empty). Otherwise it is `unknown` (PR #214
   review). Exit 1 with pytest's `N error(s)` summary is also `broken`,
   because `--continue-on-collection-errors` in addopts makes a collection
-  error exit 1. A `broken` state in a project with no Python test signal
-  (the unit gate's signal, any pytest or packaging config, or `setup.py`)
-  is a `warn`, not a FAIL. The api gate also applies to express/fastify
+  error exit 1. A `broken` state in a JS project (`package.json`) with no
+  Python sign at all (the unit gate's signal, any pytest or packaging
+  config, `setup.py`, or requirements files) is a `warn`, not a FAIL. With
+  a spec and schemathesis on PATH, schemathesis still decides there, as on
+  0.13.3 (round 5). The api gate also applies to express/fastify
   projects, whose unit gate runs npm, and there a stray `.py` blocked
   nothing on 0.13.3. The warn's remedy names `uv tool install
   schemathesis`, because the gate looks schemathesis up on PATH and

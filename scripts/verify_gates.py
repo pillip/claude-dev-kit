@@ -1767,10 +1767,16 @@ def run_gate_e2e_mobile(
 
 
 def _api_python_signal(pp: Path) -> bool:
-    """Whether the project shows it has Python tests at all: the unit gate's
-    signal, any pytest or packaging config, or a `setup.py`."""
+    """Whether an uncollectable suite may be this project's api suite: True
+    unless the project is a JS one (`package.json`) with no Python sign at
+    all — the unit gate's signal, pytest or packaging config, `setup.py`, or
+    requirements files. Only that case was a skip on 0.13.3 that nothing
+    else blocked (PR #214 review rounds 4-5)."""
+    if not (pp / "package.json").exists():
+        return True
     return (python_test_signal(pp) or (pp / "setup.py").exists()
-            or any((pp / name).exists() for name in _PYTHON_PROJECT_FILES))
+            or any((pp / name).exists() for name in _PYTHON_PROJECT_FILES)
+            or any(pp.glob("requirements*.txt")) or (pp / "requirements").is_dir())
 
 
 def _classify_api_collect(interp: Interpreter,
@@ -1865,10 +1871,16 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
         return result("fail", _interpreter_refusal_output(interp),
                       interp.provenance)
 
+    schemathesis = shutil.which("schemathesis") if has_openapi else None
     if state == "broken" and not _api_python_signal(pp):
         # A JS project (the api gate applies to express/fastify/…) whose unit
         # gate runs npm: a stray `.py` pytest cannot import blocked nothing on
-        # 0.13.3, so it does not block here (PR #214 review round 4).
+        # 0.13.3, so it does not block here (PR #214 review round 4). It is not
+        # an api suite, so a spec still goes to schemathesis, as on 0.13.3
+        # (round 5).
+        if schemathesis:
+            state = "absent"
+    if state == "broken" and not _api_python_signal(pp):
         return result("warn", (
             f"{_tail(collect.stdout + chr(10) + collect.stderr, 1600)}\n"
             f"{why}, but the project shows no Python test signal, so it is "
@@ -1882,7 +1894,6 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
             f"{why}, so whether `pytest -m api` tests exist — and whether "
             f"they pass — is not established."), interp.provenance)
 
-    schemathesis = shutil.which("schemathesis") if has_openapi else None
     if state != "present" and not schemathesis:
         if not has_openapi:
             if state == "absent":

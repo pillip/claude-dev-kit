@@ -829,9 +829,9 @@ stated rather than implied:
     collector, not a skip, because the broken module may hold the api tests.
     This applies even when the broken module has none; the unit gate fails
     on the same suite. Exit 1 with an error summary, which
-    `--continue-on-collection-errors` produces, is the same FAIL. A project
-    with no Python test signal (an express app with a stray `.py`) gets a
-    **warn** instead.
+    `--continue-on-collection-errors` produces, is the same FAIL. A JS project
+    with no Python sign at all (an express app with a stray `.py`) gets a
+    **warn** instead, or the schemathesis verdict when it has a spec.
   - exit 5: no api tests. With a spec and `schemathesis` on PATH,
     schemathesis runs. With a spec and no schemathesis, the gate reports a
     **warn** naming `uv tool install schemathesis` (the gate looks it up on PATH). With no spec, it skips.
