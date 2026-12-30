@@ -185,9 +185,13 @@ Questions).
 
 1. Add the comparison to `verify_implement_test`, after
    `_ensure_deps_installed`, for a project with JS tests.
-   - **The main checkout is resolved from the worktree.** Take
-     `git -C <wt> rev-parse --git-common-dir` and use its parent. Do not use
-     `_repo_root()`, which depends on the process cwd.
+   - **The main checkout is resolved from the worktree.** It is the nearest
+     ancestor directory that has a `.git` entry and the same
+     `--git-common-dir` as the worktree. Do not use the parent of the common
+     dir, or the first entry of `git worktree list`. Measured in review round
+     2: for a `--separate-git-dir` clone both name the git dir, and for a
+     submodule the common dir is `<super>/.git/modules/<name>`. Do not use
+     `_repo_root()` either, which depends on the process cwd.
    - It is silent only when the answer is known and empty:
      - the worktree is not under the main checkout,
      - the main checkout has no `node_modules/`, or
