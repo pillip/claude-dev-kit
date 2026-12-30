@@ -911,3 +911,14 @@ class TestIssue166:
         rows = vc._legacy_risk_rows(text)
         monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
         assert rows and rows == vc._legacy_risk_rows(text), head
+
+    @pytest.mark.parametrize("fence", ["```html\n<!-- start\n```\n",
+                                       "~~~\n<!-- start\n~~~\n"])
+    def test_an_unclosed_comment_in_a_fence_does_not_hide_later_headings(self, fence):
+        """#204 review: the comment opener in a fence is code."""
+        text = "# Test Plan\n\n" + fence + "\n" + self.MATRIX + "### Gate Overrides\n" + self.GATES
+        assert vc._legacy_risk_rows(text) == []
+
+    def test_a_comment_after_a_closed_fence_is_still_a_comment(self):
+        text = "```\ncode\n```\n### Gate Overrides\n<!-- x -->\n" + self.GATES
+        assert vc._legacy_risk_rows(text) == []

@@ -913,6 +913,7 @@ _TEMPLATE_NON_RISK_TABLES: dict[str, tuple[str, ...]] = {
     "gate overrides": ("gate", "enabled", "blocking", "notes"),
 }
 
+_SPAN_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _ATX_TEXT_RE = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 
 
@@ -939,6 +940,7 @@ def _template_table_spans(content: str) -> list[tuple[int, int]]:
     under = ""
     prev = ""
     in_comment = False
+    fence = ""  # a comment opener inside a code fence is code (#204 review)
     for line in content.split("\n") + [""]:
         end = pos + len(line) + 1
         is_row = line.strip().startswith("|") and _indent(line) < 4
@@ -949,7 +951,11 @@ def _template_table_spans(content: str) -> list[tuple[int, int]]:
         # An HTML comment (one line or several) between a heading and its
         # table does not separate them, and a heading inside one is no
         # heading (ISSUE-166).
-        comment = in_comment or (bare.strip().startswith("<!--")
+        opener = None if in_comment else _SPAN_FENCE_RE.match(bare)
+        if opener and (not fence or opener.group(1)[0] == fence):
+            fence = "" if fence else opener.group(1)[0]
+        comment = in_comment or (not fence and not opener
+                                 and bare.strip().startswith("<!--")
                                  and _indent(bare) < 4)
         if comment:
             in_comment = "-->" not in bare
