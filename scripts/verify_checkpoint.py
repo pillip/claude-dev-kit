@@ -16,6 +16,7 @@ import json
 import os
 import importlib.util
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -3466,8 +3467,7 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
        flag exists for: bare ``npm test`` exits 1 and refuses, with the flag it
        exits 0. A caller on another leg must re-derive the tie-break for its own
        reading of the exit code rather than inherit this one. Those two legs
-       do: `_npm_test_for_a_verdict` (ISSUE-136) runs bare first and retries
-       with the flag on failure unless mocha runs last.
+       do, through `_green_sends_pass_with_no_tests` (ISSUE-136).
 
     When nothing names a runner the flag IS sent. That default is the first
     review's finding: identification reads ``package.json``, so it misses jest
@@ -3552,59 +3552,87 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
     )
 
 
-#: What jest ("No tests found, exiting with code 1") and vitest ("No test
-#: files found, exiting with code 1") print when nothing matched — the one
-#: failure `--passWithNoTests` exists to turn into a pass (ISSUE-136).
-_NO_TESTS_FOUND_RE = re.compile(
-    r"^\s*No test(?:s| files) found, exiting with code 1\s*$", re.M)
-#: A failure summary means tests RAN: jest's "Tests: 1 failed" and vitest's
-#: "Test Files  1 failed" (PR #212 review round 2).
-_TESTS_FAILED_SUMMARY_RE = re.compile(r"^\s*Test(?:s| Files):?\s.*\d+ failed",
-                                      re.M)
+#: `node` options that make a forwarded `--passWithNoTests` an option to node
+#: itself, which rejects it (exit 9, "bad option"), rather than an argument
+#: to a script node runs.
+_NODE_STRICT_OPTIONS = frozenset({"--test", "-e", "--eval", "-p", "--print"})
 
 
-def _npm_test_for_a_verdict(wt: Path, cwd: str | None, timeout: int):
-    """ISSUE-136: `npm test` on a leg that reads non-zero as FAILURE — the
-    GREEN leg and the post-merge smoke.
+def _last_command_binary(script: str) -> tuple[str, list[str]] | None:
+    """The binary (basename) of `scripts.test`'s LAST simple command — the
+    one npm appends forwarded argv to — and that command's words, or None
+    when the script cannot be read that way.
 
-    It runs bare first: that is the command the project itself runs, so its
-    exit 0 is a pass and any other result is the verdict. The one exception
-    is exit 1 with jest's or vitest's own "No tests found, exiting with code
-    1" line and no failure summary: that run is
-    retried with `--passWithNoTests`, and the retry decides only if it
-    passes. So a runner that rejects the flag (`node --test`, `node -e`:
-    exit 9, "bad option") is never handed it on a passing run, and a failing
-    test — flaky or not — is never re-run into a pass.
-
-    Not retried: a result `_run` synthesised (a timeout or a missing
-    binary), and a `scripts.test` that runs mocha LAST, the one runner the
-    kit knows not to recognise the flag. The RED leg's tie-break (an
-    indirect script declaring mocha withholds) is NOT inherited: on this leg
-    withholding is the blocking direction (PR #212 review).
+    `shlex` with shell punctuation splits on unquoted `&&`, `||`, `;`, `|`,
+    `&` and parentheses, so a `|` inside quotes stays an argument. Leading
+    `VAR=value` words and `npx` are skipped. A newline separates commands as
+    `;` does; command substitution is not read.
     """
-    result = _run(["npm", "test"], cwd=cwd, timeout=timeout)
-    if result.returncode != 1 or _synthesised_reason(result) is not None:
-        return result
-    output = f"{result.stdout or ''}\n{result.stderr or ''}"
-    if not _NO_TESTS_FOUND_RE.search(output) \
-            or _TESTS_FAILED_SUMMARY_RE.search(output):
-        return result
+    text = script.replace("\\\n", " ").replace("\n", " ; ")
+    if "`" in text or "$(" in text:
+        return None
+    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()")
+    lex.whitespace_split = True
+    try:
+        words = list(lex)
+    except ValueError:
+        return None
+    commands: list[list[str]] = [[]]
+    for word in words:
+        if word and set(word) <= set(";&|()"):
+            commands.append([])
+        else:
+            commands[-1].append(word)
+    # A trailing `;`, `&` or newline leaves an empty last command; the one
+    # before it is the last that runs.
+    rest = next((c for c in reversed(commands) if c), [])
+    while rest and (re.match(r"[A-Za-z_][A-Za-z0-9_]*=", rest[0])
+                    or rest[0] in {"npx", "exec"}):
+        rest = rest[1:]
+    if not rest:
+        return None
+    return rest[0].rsplit("/", 1)[-1].lower(), rest
+
+
+def _green_sends_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
+    """ISSUE-136: whether the GREEN leg and the post-merge smoke hand `npm
+    test` `--passWithNoTests` — one run, never a retry.
+
+    Withheld only where the LAST command (the one npm appends the flag to)
+    is a runner that rejects it or ignores it: `node` with `--test`, `-e`,
+    `--eval`, `-p` or `--print` (measured: exit 9, `node: bad option`), or
+    mocha. Everywhere else it is sent, exactly as before: jest and vitest
+    need it to pass a run with no matching tests, and a wrapper or an
+    unreadable script is most often jest behind it. Decided from the script
+    alone, so output decoration (colour, a monorepo prefix, an older jest's
+    wording) cannot change the verdict (PR #212 review round 3).
+
+    The RED leg's detector, `_npm_accepts_pass_with_no_tests`, is not used:
+    its tie-break withholds for an indirect script that declares mocha, the
+    blocking direction on these legs.
+    """
     try:
         data = json.loads((wt / "package.json").read_text(
             encoding="utf-8-sig", errors="replace"))
         script = data["scripts"]["test"]
     except (OSError, ValueError, KeyError, TypeError):
-        script = ""
-    named = _runner_named_last(script.lower() if isinstance(script, str) else "")
-    if named in _PASS_WITH_NO_TESTS_BAD:
-        return result
-    retry = _run(["npm", "test", "--", "--passWithNoTests"], cwd=cwd,
-                 timeout=timeout)
-    if retry.returncode != 0:
-        return result
-    print("  note: npm test found no tests (exit 1) and passed with "
-          "--passWithNoTests")
-    return retry
+        return True, "scripts.test unreadable — flag sent (the default)"
+    parsed = _last_command_binary(script) if isinstance(script, str) else None
+    if parsed is None:
+        return True, "scripts.test not read — flag sent (the default)"
+    binary, words = parsed
+    if binary in _PASS_WITH_NO_TESTS_BAD:
+        return False, f"scripts.test runs {binary} last"
+    if binary == "node" and _NODE_STRICT_OPTIONS & set(words[1:]):
+        return False, "scripts.test runs node with an option that rejects it"
+    return True, f"scripts.test runs {_quote_child_stderr(binary)} last"
+
+
+def _npm_test_for_a_verdict(wt: Path, cwd: str | None, timeout: int):
+    """`npm test` on a leg that reads non-zero as FAILURE (ISSUE-136)."""
+    send, _reason = _green_sends_pass_with_no_tests(wt)
+    return _run(["npm", "test", *(["--", "--passWithNoTests"] if send else [])],
+                cwd=cwd, timeout=timeout)
 
 
 def _declares_any_test_script(wt: Path) -> bool:
