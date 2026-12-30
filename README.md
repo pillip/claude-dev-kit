@@ -733,7 +733,10 @@ stated rather than implied:
   `COREPACK_ENABLE_DOWNLOAD_PROMPT=0`, and the probe runs between the two
   snapshots, so a write it makes is still reported. Pinned by
   `tests/test_deps_install.py`. The Python branch (`uv sync`, then
-  `pip install -e .`) is unchanged.
+  `pip install -e .`) is unchanged. A failed install, JS or Python, changes
+  no exit code (SPEC-162): a FAIL that follows it gets one line saying the
+  install may be the cause, and a pass that follows it gets a WARN that the
+  tests ran on dependencies this run did not install.
 - **The same phase reports packages that resolve through the main
   checkout** (SPEC-160). A worktree lives under `<main>/.worktrees/`, and
   Node's resolver walks every parent's `node_modules/`, so a package the
