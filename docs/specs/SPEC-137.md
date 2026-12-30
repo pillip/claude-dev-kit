@@ -81,8 +81,9 @@ Bounding constraints:
   script is a single command, keep `npm test -- <scope>` byte-identical. If the
   FIRST command is the only one naming a known runner and the last does not
   (`jest | tap-spec`, `jest && echo done`), and it holds no word the shell would
-  expand (`$`, `~`, a glob, a brace, a backslash), no `<`/`>` word, no text the
-  parser rewrites (`2>&1`, `&>`, a newline) and the project defines no
+  expand or redirect (every word is one `shlex.quote` leaves untouched), the
+  script holds no quote or backslash, no text the parser rewrites (`2>&1`,
+  `&>`, a newline) and the project defines no
   `pretest`/`posttest`, run that command directly with
   `sh -c '<command> "$@"' sh <flag> <scope>`, with `node_modules/.bin` on
   `PATH`, and read its own exit status. If no command names a runner, keep
@@ -143,7 +144,10 @@ wrong today, and its fallback for anything it cannot read is today's path.
   to a new refusal: a redirected runner (`jest 2>err.log && echo done`) and a
   project with `pretest`/`posttest` keep 0.13.3's behaviour. The direct shell
   is resolved before `node_modules/.bin` is put in front (PR #213 review
-  round 2).
+  round 2). The direct command is re-joined from parsed words, so it runs only
+  when that re-join reproduces the script's text: a quoted assignment
+  (`NODE_OPTIONS="a b"`), a quoted operator (`-t "&&"`) or a glued
+  redirection (`--json>out.json`) keeps npm (round 3).
 - The GREEN leg and the smoke run unscoped, so delivery does not apply to
   them. Pipeline status masking there (`jest | tee` returning 0 while jest
   fails) is not addressed here.

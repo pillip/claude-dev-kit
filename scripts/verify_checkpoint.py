@@ -3753,11 +3753,18 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
         scripts = data.get("scripts") if isinstance(data, dict) else None
         hooks = [h for h in ("pretest", "posttest")
                  if isinstance(scripts, dict) and h in scripts]
+        # Run directly only when re-joining the parsed words reproduces the
+        # script's text: no quote or backslash anywhere in it (a quoted `&&`
+        # or `NAME="a b"` parses into words that re-join as something else),
+        # and every runner word one `shlex.quote` leaves untouched — which
+        # also excludes `$`, `~`, globs, braces and any `<`/`>`, glued
+        # (`--json>out.json`) or not (PR #213 review round 3).
         why = None
-        if any(re.match(r"\d*[<>]", w) for w in words):
-            why = "carries a redirection or a `<`/`>` word"
-        elif any(re.search(r"[$~*?\[\\{}]", w) for w in words):
-            why = "holds a word the shell would expand"
+        if re.search(r"[\'\"\\]", script):
+            why = "sits in a script with quoting the kit cannot re-join verbatim"
+        elif any(shlex.quote(w) != w for w in words):
+            why = ("holds a word the shell would expand or redirect, which the "
+                   "kit cannot re-join verbatim")
         elif re.search(r"[<>]&|&>|\n", script):
             why = "sits in text the kit rewrites to parse it"
         elif hooks:
