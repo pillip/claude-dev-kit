@@ -291,12 +291,12 @@ def _find_issue_block(issue_id: str) -> str | None:
 _SLUG_BOUNDARY = r"(?:-|/|$)"
 
 
-def _find_worktree_path(issue_id: str) -> str | None:
-    """Find the worktree path for an issue using word-boundary matching."""
+def _worktree_lookup(issue_id: str) -> tuple[str | None, str | None]:
+    """`(path, None)` for the issue's worktree (path None when there is none),
+    or `(None, reason)` when `git worktree list` failed. Prints nothing."""
     result = _run(["git", "worktree", "list", "--porcelain"])
     if result.returncode != 0:
-        print(f"FAIL: git worktree list failed: {result.stderr.strip()}")
-        return None
+        return None, result.stderr.strip() or f"exit {result.returncode}"
 
     slug = issue_id.lower()
     wt_pattern = re.compile(
@@ -307,9 +307,18 @@ def _find_worktree_path(issue_id: str) -> str | None:
         if line.startswith("worktree "):
             path = line.split(" ", 1)[1]
             if wt_pattern.search(path):
-                return path
+                return path, None
 
-    return None
+    return None, None
+
+
+def _find_worktree_path(issue_id: str) -> str | None:
+    """Find the worktree path for an issue using word-boundary matching."""
+    path, error = _worktree_lookup(issue_id)
+    if error is not None:
+        print(f"FAIL: git worktree list failed: {error}")
+        return None
+    return path
 
 
 def _extract_pr_number(issue_id: str) -> str | None:
@@ -690,9 +699,42 @@ _RISK_ROW_RE = re.compile(r"^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|",
 
 
 def _risk_matrix_data_rows(content: str) -> list[str]:
-    """Risk Matrix rows that are neither the header nor the separator."""
+    """`implement/test-plan`'s 0.12.0 row count, unchanged on purpose.
+
+    It matches any 5-cell row anywhere in the file and drops rows containing
+    `Flow` or `---` (ISSUE-141). The checkpoint's output for an unchanged plan
+    must not move here, so the decision below uses its own parser instead.
+    """
     return [r for r in _RISK_ROW_RE.findall(content)
             if "Flow" not in r and "---" not in r and r.strip("| \n-")]
+
+
+_HEADING_RE = re.compile(r"^#{1,6}\s")
+_RISK_HEADING_RE = re.compile(r"^##\s+Risk Matrix\b", re.IGNORECASE)
+_SEPARATOR_RE = re.compile(r"^\|(?:\s*:?-+:?\s*\|)+$")
+
+
+def _risk_matrix_section_rows(content: str) -> list[str]:
+    """Data rows of the table under `## Risk Matrix`, and nowhere else.
+
+    The section ends at the next heading of any level. Header and separator
+    are recognised by POSITION and SHAPE (the first table row; a row of
+    dashes and colons), not by substring, so `| Checkout Flow | … |` counts.
+    """
+    rows: list[str] = []
+    inside = False
+    for line in content.splitlines():
+        if _HEADING_RE.match(line):
+            if inside:
+                break
+            inside = bool(_RISK_HEADING_RE.match(line))
+            continue
+        if inside and line.lstrip().startswith("|"):
+            rows.append(line.strip())
+    body = rows[1:]
+    if body and _SEPARATOR_RE.match(body[0]):
+        body = body[1:]
+    return [r for r in body if r.strip("| ")]
 
 
 def _read_bytes_or_none(path: Path) -> bytes | None:
@@ -716,17 +758,25 @@ def _git_bytes(root: Path, *args: str) -> subprocess.CompletedProcess:
         return subprocess.CompletedProcess(cmd, 1, b"", str(exc).encode())
 
 
-def _ref_plan_state(root: Path, ref: str, on_disk: bytes) -> str | None:
-    """`None` when `<ref>:docs/test_plan.md` is byte-identical to `on_disk`;
-    otherwise `"absent"`, `"different"`, or `"unreadable: <reason>"`."""
-    spec = f"{ref}:{_TEST_PLAN_REL.as_posix()}"
-    if _git_bytes(root, "cat-file", "-e", spec).returncode != 0:
+def _ref_plan_state(root: Path, ref: str) -> str | None:
+    """`None` when `<ref>:docs/test_plan.md` is the blob the main checkout's
+    file would be committed as; otherwise `"absent"`, `"different"`, or
+    `"unreadable: <reason>"`.
+
+    Blob ids, not bytes: `git hash-object --path` applies the same
+    `core.autocrlf` / `.gitattributes` eol and clean filters a commit would,
+    so a clean committed plan checked out with CRLF compares equal.
+    """
+    rel = _TEST_PLAN_REL.as_posix()
+    blob = _git_bytes(root, "rev-parse", "--verify", "--quiet",
+                      f"{ref}:{rel}")
+    if blob.returncode != 0:
         return "absent"
-    shown = _git_bytes(root, "show", spec)
-    if shown.returncode != 0:
-        reason = shown.stderr.decode("utf-8", errors="replace").strip()
+    ours = _git_bytes(root, "hash-object", f"--path={rel}", "--", rel)
+    if ours.returncode != 0:
+        reason = ours.stderr.decode("utf-8", errors="replace").strip()
         return f"unreadable: {reason}"
-    return None if shown.stdout == on_disk else "different"
+    return None if ours.stdout.strip() == blob.stdout.strip() else "different"
 
 
 def _issue_branches(root: Path, issue_id: str) -> list[tuple[str, str]]:
@@ -801,7 +851,13 @@ def _test_plan_copy_divergences(issue_id: str, root: Path,
     `on_disk`. A comparison that cannot be made is a divergence, never
     agreement. `notes` qualify a comparison without being a divergence.
     """
-    wt = _find_worktree_path(issue_id)
+    wt, lookup_error = _worktree_lookup(issue_id)
+    if lookup_error is not None:
+        # Not `_find_worktree_path`: it prints `FAIL:`, and this checkpoint
+        # would then print PASS under it. An unknown worktree is a comparison
+        # that could not be made.
+        return [f"could not list worktrees to compare against "
+                f"({lookup_error})"], []
     if wt and Path(wt).resolve() != root.resolve():
         theirs = _read_bytes_or_none(Path(wt) / _TEST_PLAN_REL)
         if theirs is None:
@@ -820,7 +876,7 @@ def _test_plan_copy_divergences(issue_id: str, root: Path,
                          f"the cached `origin/{name}` ref, without fetching; "
                          f"worktree.sh will create the worktree from the "
                          f"live remote tip.")
-        state = _ref_plan_state(root, ref, on_disk)
+        state = _ref_plan_state(root, ref)
         if state == "absent":
             out.append(f"branch `{name}` (existing, so a worktree for it is "
                        f"created from it) has no docs/test_plan.md")
@@ -833,7 +889,7 @@ def _test_plan_copy_divergences(issue_id: str, root: Path,
 
     def check_base(conditional: bool) -> None:
         base = _new_branch_base(root)
-        state = _ref_plan_state(root, base, on_disk)
+        state = _ref_plan_state(root, base)
         lead = (f"if /implement creates a NEW branch for this issue, it is "
                 f"cut from `{base}`'s committed tip — and "
                 if conditional else "")
@@ -898,7 +954,8 @@ def _worktree_test_plan_root(wt: Path) -> tuple[Path, list[str]]:
     theirs = _read_bytes_or_none(root / _TEST_PLAN_REL)
     if theirs is None or ours == theirs:
         return wt, []
-    ours_rows = (_risk_matrix_data_rows(ours.decode("utf-8", errors="replace"))
+    ours_rows = (_risk_matrix_section_rows(
+                     ours.decode("utf-8", errors="replace"))
                  if ours is not None else [])
     if not ours_rows:
         why = ("the worktree has none" if ours is None

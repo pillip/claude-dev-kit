@@ -214,6 +214,59 @@ class TestTestPlanPhase:
         assert r.returncode == 0, r.stdout + r.stderr
         assert r.stdout.startswith("PASS:"), r.stdout
 
+    # -- review round 2, finding 3: blob ids, so eol conversion is not a
+    # difference.
+
+    def test_clean_committed_plan_with_crlf_checkout_PASSES(self, tmp_path):
+        root = _repo(tmp_path, None)
+        (root / ".gitattributes").write_text(
+            "docs/test_plan.md text eol=crlf\n", encoding="utf-8")
+        _set_plan(root, HIGH)
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", "plan")
+        (root / "docs" / "test_plan.md").unlink()
+        _git(root, "checkout", "--", "docs/test_plan.md")
+        assert b"\r\n" in (root / "docs" / "test_plan.md").read_bytes()
+        assert _git(root, "status", "--porcelain").stdout == ""
+        r = _checkpoint(root, "test-plan")
+        assert r.stdout.startswith("PASS:"), r.stdout
+
+    def test_crlf_checkout_with_a_real_edit_still_WARNS(self, tmp_path):
+        root = _repo(tmp_path, None)
+        (root / ".gitattributes").write_text(
+            "docs/test_plan.md text eol=crlf\n", encoding="utf-8")
+        _set_plan(root, LOW)
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", "plan")
+        _set_plan(root, HIGH)
+        r = _checkpoint(root, "test-plan")
+        assert "PASS:" not in r.stdout, r.stdout
+        assert "differs from the version committed on `main`" in r.stdout
+
+    # -- finding 4: a failed worktree lookup is a divergence, never FAIL+PASS.
+
+    def test_failed_worktree_lookup_is_a_WARN_not_FAIL_then_PASS(
+            self, tmp_path, monkeypatch, capsys):
+        root = _repo(tmp_path, HIGH)
+        monkeypatch.chdir(root)
+        real_run = vc._run
+
+        def run(cmd, *a, **kw):
+            if cmd[:3] == ["git", "worktree", "list"]:
+                proc = subprocess.CompletedProcess(cmd, 128)
+                proc.stdout, proc.stderr = "", "fatal: boom"
+                return proc
+            return real_run(cmd, *a, **kw)
+
+        with patch.object(vc, "_run", side_effect=run), \
+             patch.object(vc, "_repo_root", return_value=root):
+            assert vc.verify_implement_test_plan("ISSUE-001") is True
+        out = capsys.readouterr().out
+        assert "FAIL" not in out, out
+        assert "PASS:" not in out, out
+        assert "could not list worktrees to compare against (fatal: boom)" \
+            in out
+
     def test_a_branch_of_a_different_issue_is_not_a_target(self, tmp_path):
         root = _repo(tmp_path, HIGH)
         _git(root, "branch", "issue/ISSUE-0010-other")
@@ -362,6 +415,37 @@ class TestTestPhaseReadsTheGatesCopy:
         assert "the worktree's copy has no Risk Matrix rows" in out
         assert (f"High-risk flows detected in "
                 f"{root / 'docs' / 'test_plan.md'} — gates are BLOCKING") in out
+
+    def test_rows_of_ANOTHER_table_do_not_count_as_risk_rows(
+            self, tmp_path, capsys):
+        """Review round 2, finding 1: the template's 6-column Test Cases table
+        matched the 5-cell row shape, so an empty Risk Matrix plus filled
+        Test Cases defeated the fail-closed fallback."""
+        root = _repo(tmp_path, HIGH)
+        wt = _worktree(root, (
+            "# Test Plan\n\n## Risk Matrix\n"
+            "| Flow | Likelihood | Impact | Risk | Coverage Level |\n"
+            "|------|-----------|--------|------|----------------|\n\n"
+            "## Critical Flows (ordered by risk)\n\n### Flow: Login\n\n"
+            "#### Test Cases\n"
+            "| ID | Platform | Precondition | Action | Expected Result | Type |\n"
+            "|----|----------|-------------|--------|-----------------|------|\n"
+            "| TC-1 | web | none | log in | home | e2e |\n"))
+        gates = _run_test_phase(root, wt)
+        out = capsys.readouterr().out
+        assert gates.call_args.kwargs == {"blocking": True}
+        assert "the worktree's copy has no Risk Matrix rows" in out
+
+    def test_a_data_row_naming_a_Flow_is_a_row(self, tmp_path, capsys):
+        """Finding 2: header and separator by position and shape, not by the
+        substrings `Flow` / `---` — a `| Checkout Flow | … |` row with no High
+        is the branch's own downgrade, and stays authoritative."""
+        root = _repo(tmp_path, HIGH)
+        wt = _worktree(root, LOW.replace("| Login |", "| Checkout Flow |"))
+        gates = _run_test_phase(root, wt)
+        out = capsys.readouterr().out
+        assert gates.call_args.kwargs == {"blocking": False}
+        assert "differs and is not read" in out
 
     def test_identical_copies_keep_the_0_12_0_line(self, tmp_path, capsys):
         root = _repo(tmp_path, HIGH)
