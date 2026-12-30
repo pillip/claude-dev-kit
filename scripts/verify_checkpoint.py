@@ -931,22 +931,36 @@ def _template_table_spans(content: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     pos = 0
     start = None
-    # The template heading whose first table may come next: set by an ATX
-    # heading, cleared by any other non-blank line — so prose, a fence line,
-    # a setext heading's text or another table all end it. A heading inside a
-    # fence needs no tracking: only a table of the template table's width is
-    # taken, and a fenced example of THAT is the template's own shape.
+    # The template heading whose first table may come next: set by an ATX or
+    # setext heading, cleared by any other non-blank line that is not an HTML
+    # comment — so prose, a fence line or another table all end it. A heading
+    # inside a fence needs no tracking: only a table of the template table's
+    # width is taken, and a fenced example of THAT is the template's own shape.
     under = ""
+    prev = ""
+    in_comment = False
     for line in content.split("\n") + [""]:
         end = pos + len(line) + 1
         is_row = line.strip().startswith("|") and _indent(line) < 4
         # `rstrip("\r")`: with CRLF a closing `###` would sit before `\r` and
-        # land in the text (#203 review round 2).
-        heading = _ATX_TEXT_RE.match(line.rstrip("\r"))
+        # land in the text (#203 review round 2). `lstrip("\ufeff")`: a BOM
+        # before a line-1 heading (ISSUE-166); offsets are unaffected.
+        bare = line.rstrip("\r").lstrip("\ufeff")
+        # An HTML comment (one line or several) between a heading and its
+        # table does not separate them, and a heading inside one is no
+        # heading (ISSUE-166).
+        comment = in_comment or (bare.strip().startswith("<!--")
+                                 and _indent(bare) < 4)
+        if comment:
+            in_comment = "-->" not in bare
+        heading = None if comment else _ATX_TEXT_RE.match(bare)
         if heading:  # a CRLF `\r` is stripped by `_plain`
             under = _plain(heading.group(1)).lower()
-        elif line.strip() and not is_row:
+        elif not comment and _SETEXT_RE.match(bare) and _is_paragraph_line(prev):
+            under = _plain(prev).lower()  # setext: the text line above
+        elif bare.strip() and not is_row and not comment:
             under = ""
+        prev = bare
         if start is not None:
             # The excluded table ends at the first line that is not a row of
             # ITS shape — a separator or a row with the header's cell count —
