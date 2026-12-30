@@ -129,7 +129,7 @@
 - [x] ISSUE-164: The template-table exclusion (ISSUE-163) matches English template headers only, and follows the template file at run time _(track: platform, P2, 0.5d — PR #200 review round 2, owner stopping rule; depends on none)_
 - [x] ISSUE-165: SPEC-162's install attribution is missing after a partial npm ci, and after a pip fallback that installed outside the test interpreter _(track: platform, P2, 0.5d — PR #202 review round 1, owner stopping rule; depends on none)_
 - [x] ISSUE-166: The template-heading match (ISSUE-164) misses a heading after a BOM, a comment between heading and table, and setext headings _(track: platform, P2, 0.5d — PR #203 review round 4, owner stopping rule; depends on none)_
-- [ ] ISSUE-167: The template-heading match (ISSUE-166) misses a setext heading after a non-paragraph line, and a heading followed by an unclosed comment _(track: platform, P2, 0.5d — PR #204 review round 4, owner stopping rule; depends on none)_
+- [x] ISSUE-167: The template-heading match (ISSUE-166) misses a setext heading after a non-paragraph line, and a heading followed by an unclosed comment _(track: platform, P2, 0.5d — PR #204 review round 4, owner stopping rule; depends on none)_
 
 ### Doing
 
@@ -12620,11 +12620,11 @@ that boundary.
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-167-heading-edge-shapes
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/206
 - Depends-On: none
 
 #### Goal
