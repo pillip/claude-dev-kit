@@ -410,15 +410,22 @@ def test_a_stray_python_file_does_not_stop_schemathesis_testing_a_spec(
 
 
 @pytest.mark.parametrize("marker", ["requirements.txt", "requirements-dev.txt",
-                                    "requirements/base.txt", None])
+                                    "requirements/base.txt", "setup.py"])
 def test_a_python_project_without_the_narrow_signal_still_fails(
         tmp_path, marker):
     """PR #214 review round 5: a Flask app with only requirements.txt and api
-    tests under `app/tests/` — or no marker and no package.json at all — is
-    not demoted to a warn."""
-    files = {"app/tests/test_api.py": "import nope_x\n" + API_OK}
-    if marker:
-        files[marker] = "flask\n"
-    files["package.json"] = '{"name": "p"}' if marker else None
-    pp = _project(tmp_path, {k: v for k, v in files.items() if v}, spec=False)
+    tests under `app/tests/` is not demoted to a warn."""
+    pp = _project(tmp_path, {"app/tests/test_api.py": "import nope_x\n" + API_OK,
+                             marker: "flask\n"}, spec=False)
     assert _gate(pp).status == "fail"
+
+
+def test_a_go_service_with_a_stray_python_file_lets_schemathesis_decide(
+        tmp_path, fake_schemathesis):
+    """PR #214 review round 6: no `package.json` is not a Python sign."""
+    pp = _project(tmp_path, {"go.mod": "module x\n",
+                             "tools/test_gen.py": "import nope_x\n"}, spec=True)
+    tool = fake_schemathesis(0)
+    with patch.object(vg, "_run", side_effect=_with_tool(tool)):
+        result = _gate(pp, schemathesis=tool)
+    assert result.status == "pass", result.output

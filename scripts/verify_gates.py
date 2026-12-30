@@ -1767,13 +1767,12 @@ def run_gate_e2e_mobile(
 
 
 def _api_python_signal(pp: Path) -> bool:
-    """Whether an uncollectable suite may be this project's api suite: True
-    unless the project is a JS one (`package.json`) with no Python sign at
-    all — the unit gate's signal, pytest or packaging config, `setup.py`, or
-    requirements files. Only that case was a skip on 0.13.3 that nothing
-    else blocked (PR #214 review rounds 4-5)."""
-    if not (pp / "package.json").exists():
-        return True
+    """Whether an uncollectable suite may be this project's api suite: a
+    POSITIVE Python sign — the unit gate's signal, pytest or packaging
+    config, `setup.py`, or requirements files. Without one (an express, Go
+    or Rust service with a stray `.py`), a collection error blocked nothing
+    on 0.13.3 and schemathesis decided a spec, so it does not block here
+    (PR #214 review rounds 4-6)."""
     return (python_test_signal(pp) or (pp / "setup.py").exists()
             or any((pp / name).exists() for name in _PYTHON_PROJECT_FILES)
             or any(pp.glob("requirements*.txt")) or (pp / "requirements").is_dir())
