@@ -3556,28 +3556,33 @@ def _detect_test_runners(wt: Path) -> tuple[bool, bool]:
 
     Returns (has_python, has_js).
 
-    JS is signalled by ``package.json`` declaring a ``scripts.test`` entry —
-    the strongest, least-ambiguous signal a JS/TS project provides.
-
-    Python is signalled by ``pyproject.toml`` or ``setup.py``. A bare
-    ``tests/`` directory or stray ``*.py`` is deliberately NOT treated as a
-    Python signal: JS/TS repos routinely have a ``tests/`` directory (for
-    fixtures or non-Python tooling), which previously forced pytest to run
-    and fail with "no tests ran, 0% coverage" even though the JS suite was
-    green. Loose ``*.py`` detection only kicks in when no JS test runner was
-    found, as a last resort for script-style Python projects without packaging
-    metadata.
+    ISSUE-171: built on the decision the unit gate and the ship smoke share,
+    so the implement phase runs the suites the later phases run.
+    - JS: `package.json` declares a real ``scripts.test`` — not `npm init`'s
+      "no test specified" placeholder or an empty script
+      (`verify_gates._declares_js_test_script`).
+    - Python: `verify_gates.python_test_signal` (``pyproject.toml``, a root
+      ``test_*.py``, or a ``tests/`` that holds Python or sits beside Python
+      packaging), plus ``setup.py``, which this site and the smoke have
+      always counted. A bare ``tests/`` of fixtures or JS tests is NOT a
+      Python signal: it forced pytest to run and fail with "no tests ran"
+      even though the JS suite was green.
+    - Last resort, only when neither is found: any root ``*.py``, for
+      script-style Python projects without packaging metadata.
     """
-    has_js = False
-    pkg = wt / "package.json"
-    if pkg.exists():
+    try:
+        from verify_gates import _declares_js_test_script, python_test_signal
+    except ImportError:  # the pre-ISSUE-171 rule, never a crash
+        has_js = False
         try:
-            data = json.loads(pkg.read_text(encoding="utf-8"))
-            has_js = "test" in (data.get("scripts") or {})
-        except (OSError, json.JSONDecodeError):
+            data = json.loads((wt / "package.json").read_text(encoding="utf-8"))
+            has_js = isinstance(data, dict) and "test" in (data.get("scripts") or {})
+        except (OSError, ValueError, AttributeError, TypeError):
             has_js = False
-
-    has_python = (wt / "pyproject.toml").exists() or (wt / "setup.py").exists()
+        has_python = (wt / "pyproject.toml").exists() or (wt / "setup.py").exists()
+    else:
+        has_js = _declares_js_test_script(wt)
+        has_python = python_test_signal(wt) or (wt / "setup.py").exists()
     if not has_python and not has_js:
         has_python = any(wt.glob("*.py"))
 

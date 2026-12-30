@@ -73,12 +73,18 @@ LAYOUTS = [
     ("requirements/+js+empty-tests",
      {"requirements/base.txt": "", "package.json": JS, "tests": None},
      True, True),
-    ("npm-init-placeholder+tests",
+    # ISSUE-171: a `tests/` with no Python test module and no Python
+    # packaging is not Python, JS runner or not.
+    ("npm-init-placeholder+empty-tests",
      {"package.json": {"scripts": {"test":
       'echo "Error: no test specified" && exit 1'}}, "tests": None},
+     False, False),
+    ("npm-init-placeholder+tests/test_a.py",
+     {"package.json": {"scripts": {"test":
+      'echo "Error: no test specified" && exit 1'}}, "tests/test_a.py": ""},
      True, True),
-    ("empty-test-script+tests",
-     {"package.json": {"scripts": {"test": " "}}, "tests": None}, True, True),
+    ("empty-test-script+empty-tests",
+     {"package.json": {"scripts": {"test": " "}}, "tests": None}, False, False),
     ("js+tests/.cache/test_x.py",
      {"package.json": JS, "tests/.cache/test_x.py": ""}, False, False),
     ("pytest.ini+js+empty-tests",
@@ -91,10 +97,15 @@ LAYOUTS = [
     ("setup.py+js", {"setup.py": "", "package.json": JS}, False, True),
     ("setup.py+js+tests/test_a.py",
      {"setup.py": "", "package.json": JS, "tests/test_a.py": ""}, True, True),
-    ("package.json-without-test-script+tests",
-     {"package.json": NO_TEST_SCRIPT, "tests": None}, True, True),
+    ("package.json-without-test-script+empty-tests",
+     {"package.json": NO_TEST_SCRIPT, "tests": None}, False, False),
     ("no-package.json+tests/test_a.py", {"tests/test_a.py": ""}, True, True),
-    ("no-package.json+empty-tests", {"tests": None}, True, True),
+    ("no-package.json+empty-tests (a Go or Rust repo)", {"tests": None},
+     False, False),
+    ("no-package.json+tests/data.json", {"tests/data.json": "{}"},
+     False, False),
+    ("no-package.json+requirements.txt+empty-tests",
+     {"requirements.txt": "", "tests": None}, True, True),
     ("js-only", {"package.json": JS}, False, False),
 ]
 IDS = [x[0] for x in LAYOUTS]
@@ -143,7 +154,7 @@ def test_the_unit_gate_chooses_its_runner(tmp_path, _id, files, unit_py,
     cmds = _unit_cmds(_layout(tmp_path, files))
     assert _ran_pytest(cmds) is unit_py, cmds
     if not unit_py:
-        assert cmds == [["npm", "test"]]
+        assert cmds == ([["npm", "test"]] if "package.json" in files else [])
 
 
 @pytest.mark.parametrize("_id,files,_unit_py,smoke_py", LAYOUTS, ids=IDS)
@@ -174,7 +185,7 @@ def test_a_malformed_package_json_does_not_crash_and_both_sites_agree(
     """PR #208 review: the smoke used `_detect_test_runners`, which crashed
     on a non-dict package.json and read `"scripts": "test"` as JS while the
     gate did not. One helper now decides for both."""
-    root = _layout(tmp_path, {"tests": None})
+    root = _layout(tmp_path, {"tests/test_a.py": ""})
     (root / "package.json").write_text(pkg)
     ok, cmds = _smoke(root)
     assert _ran_pytest(cmds) is True
@@ -182,7 +193,7 @@ def test_a_malformed_package_json_does_not_crash_and_both_sites_agree(
 
 
 def test_a_non_UTF8_package_json_does_not_crash_the_smoke(tmp_path):
-    root = _layout(tmp_path, {"tests": None})
+    root = _layout(tmp_path, {"tests/test_a.py": ""})
     (root / "package.json").write_bytes(b"\xff\xfe{")
     ok, cmds = _smoke(root)
     assert _ran_pytest(cmds) is True
@@ -250,3 +261,40 @@ def test_the_smoke_falls_back_when_verify_gates_cannot_be_imported(
     ok, cmds = _smoke(root)
     assert ok and _ran_pytest(cmds)
     assert "verify_gates.py not importable" in capsys.readouterr().out
+
+
+# ------------------------------------------------ ISSUE-171: implement/test
+
+@pytest.mark.parametrize("_id,files,_unit_py,smoke_py", LAYOUTS, ids=IDS)
+def test_implement_test_runs_pytest_where_the_smoke_does(tmp_path, _id, files,
+                                                         _unit_py, smoke_py):
+    """`_detect_test_runners` is the smoke's decision (the gate's plus
+    `setup.py`), with its last resort — any root `*.py` — only when no
+    runner is found at all."""
+    root = _layout(tmp_path, files)
+    has_python, has_js = vc._detect_test_runners(root)
+    last_resort = not smoke_py and not has_js and any(root.glob("*.py"))
+    assert has_python is (smoke_py or last_resort), _id
+    assert has_js is vg._declares_js_test_script(root), _id
+
+
+@pytest.mark.parametrize("script", [
+    'echo "Error: no test specified" && exit 1', "", "  "])
+def test_implement_test_does_not_run_a_placeholder_test_script(tmp_path,
+                                                               script):
+    root = _layout(tmp_path, {"package.json": {"scripts": {"test": script}}})
+    assert vc._detect_test_runners(root)[1] is False
+
+
+def test_implement_test_reads_a_JS_projects_python_tests(tmp_path):
+    """Before ISSUE-171 a `tests/test_a.py` beside Jest was ignored here
+    while the unit gate and the smoke ran it."""
+    root = _layout(tmp_path, {"package.json": JS, "tests/test_a.py": ""})
+    assert vc._detect_test_runners(root) == (True, True)
+
+
+def test_implement_test_falls_back_when_verify_gates_cannot_be_imported(
+        tmp_path, monkeypatch):
+    root = _layout(tmp_path, {"package.json": JS, "setup.py": ""})
+    monkeypatch.setitem(sys.modules, "verify_gates", None)
+    assert vc._detect_test_runners(root) == (True, True)

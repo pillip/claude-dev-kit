@@ -708,24 +708,27 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 Which command the `unit` gate runs: pytest when there is a `pyproject.toml`,
 a root `test_*.py` or a Python-signalling `tests/` directory, otherwise
 `npm test` when there is a `package.json`. A `tests/` directory signals
-Python unless `package.json` declares a real `scripts.test` (not `npm
-init`'s "no test specified" placeholder) and the root has no `setup.py`,
-`setup.cfg`, `pytest.ini`, `.pytest.ini`, `tox.ini`, `Pipfile`,
-`conftest.py`, `requirements*.txt` or `requirements/`. In that case it
-signals Python only if it holds a Python test module, `test_*.py` or
-`*_test.py`, outside `node_modules`, `site-packages`, dot-folders and Python
-environments (folders with `pyvenv.cfg` or
-`conda-meta/`) (ISSUE-169). So
-a JS project's `tests/integration/x.test.ts`, or a `conftest.py` or
-fixture script there, runs under `npm test`, not under a pytest that
-collects nothing. `/ship`'s post-merge smoke picks pytest with the same
-helper, `python_test_signal`, and also counts `setup.py`, as it always has.
-When `setup.py` is the only Python signal, a `package.json` is present and
-there is no pytest config (`pytest.ini`, `.pytest.ini`, `tox.ini`,
-`conftest.py`, a `setup.cfg` `[tool:pytest]`), a pytest that collects no
-tests is a note, not a "Consider reverting". The JS suite still runs and
-decides (ISSUE-170). Tests: `tests/test_js_tests_dir.py`,
-`tests/test_shared_runner_signals.py`.
+Python when the root has Python packaging or pytest configuration
+(`setup.py`, `setup.cfg`, `pytest.ini`, `.pytest.ini`, `tox.ini`, `Pipfile`,
+`conftest.py`, `requirements*.txt` or `requirements/`). It also signals
+Python when it holds a Python test module, `test_*.py` or `*_test.py`,
+outside `node_modules`, `site-packages`, dot-folders and Python environments
+(folders with `pyvenv.cfg` or `conda-meta/`) (ISSUE-169, ISSUE-171). So a
+JS project's `tests/integration/x.test.ts`, a `conftest.py` or fixture
+script there, or a Go repo's `tests/` does not start a pytest that collects
+nothing.
+
+`/ship`'s post-merge smoke and `/implement`'s `test` phase pick pytest with
+the same helper, `python_test_signal`, and also count `setup.py`, as they
+always have. `/implement` runs JS tests for a real `scripts.test` only, not
+`npm init`'s "no test specified" placeholder, and keeps its last resort of
+any root `*.py` when no runner is found (ISSUE-171). In the smoke, when
+`setup.py` is the only Python signal, a `package.json` is present and there
+is no pytest config (`pytest.ini`, `.pytest.ini`, `pytest.toml`,
+`conftest.py`, a `tox.ini` `[pytest]` or `setup.cfg` `[tool:pytest]`), a
+pytest that collects no tests is a note, not a "Consider reverting". The JS
+suite still runs and decides (ISSUE-170). Tests:
+`tests/test_js_tests_dir.py`, `tests/test_shared_runner_signals.py`.
 
 **Gates and installing.** The rule is that a gate observes a project and does
 not change it to get a tool. Where the kit holds to that, and where it does not,
