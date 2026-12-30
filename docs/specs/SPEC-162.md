@@ -1,7 +1,7 @@
 # SPEC-162: Say when a failed dependency install is the likely cause of a test-phase verdict
 
 > Linked Issue: ISSUE-162 (item 1)
-> Status: `draft`
+> Status: `accepted`
 > Date: 2026-12-30
 > Author: kit maintainer
 
@@ -94,7 +94,7 @@ phase" out of scope, because deciding it changes the phase's contract.
 
 ## Decision
 
-**Chosen: Option B**
+**Chosen: Option B** (accepted by the owner, 2026-12-30)
 
 The measured defect is attribution, not the verdict, and Option B fixes it
 with "0 exit-code changes; +1 output line on the failed-install path only".
