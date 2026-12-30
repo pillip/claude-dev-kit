@@ -708,9 +708,11 @@ as test-phase checkpoints: 600 seconds by default, overridable via the
 Which command the `unit` gate runs: pytest when there is a `pyproject.toml`,
 a root `test_*.py` or a Python-signalling `tests/` directory, otherwise
 `npm test` when there is a `package.json`. A `tests/` directory signals
-Python unless `package.json` declares `scripts.test`. In that case it
-signals Python only if it holds a Python test module, `test_*.py` or
-`*_test.py`, outside `node_modules` and virtualenv folders (ISSUE-169). So
+Python unless `package.json` declares `scripts.test` and the root has no
+`setup.py`, `setup.cfg`, `pytest.ini`, `tox.ini`, `Pipfile` or
+`requirements*.txt`. In that case it signals Python only if it holds a
+Python test module, `test_*.py` or `*_test.py`, outside `node_modules`,
+`site-packages` and virtualenvs (folders with `pyvenv.cfg`) (ISSUE-169). So
 a JS project's `tests/integration/x.test.ts`, or a `conftest.py` or
 fixture script there, runs under `npm test`, not under a pytest that
 collects nothing. `/ship`'s post-merge smoke calls the same helper.

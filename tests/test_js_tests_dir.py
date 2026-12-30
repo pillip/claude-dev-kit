@@ -51,6 +51,18 @@ LAYOUTS = [
      {"package.json": JS, "tests/node_modules/pkg/test_x.py": ""}, False, False),
     ("js+tests/py/api_test.py",
      {"package.json": JS, "tests/py/api_test.py": ""}, True, True),
+    ("js+tests/env/test_config.py (a test package, not a venv)",
+     {"package.json": JS, "tests/env/test_config.py": ""}, True, True),
+    ("js+tests/.venv-with-pyvenv.cfg",
+     {"package.json": JS, "tests/v/pyvenv.cfg": "",
+      "tests/v/lib/test_x.py": ""}, False, False),
+    ("setup.cfg+js+tests/check_api.py",
+     {"setup.cfg": "[tool:pytest]\npython_files = check_*.py\n",
+      "package.json": JS, "tests/check_api.py": ""}, True, True),
+    ("pytest.ini+js+empty-tests",
+     {"pytest.ini": "", "package.json": JS, "tests": None}, True, True),
+    ("requirements.txt+js+empty-tests",
+     {"requirements.txt": "", "package.json": JS, "tests": None}, True, True),
     ("js+root-test_x.py", {"package.json": JS, "test_x.py": ""}, True, False),
     ("pyproject+js+empty-tests",
      {"pyproject.toml": "", "package.json": JS, "tests": None}, True, True),
@@ -155,12 +167,12 @@ def test_a_non_UTF8_package_json_does_not_crash_the_smoke(tmp_path):
 
 
 def test_the_two_sites_agree_with_the_gate_helper_on_tests_dir(tmp_path):
-    """The smoke's inline rule and `tests_dir_signals_python` are one rule:
-    for every layout with no packaging metadata and no root `*.py`, the
+    """The smoke calls `tests_dir_signals_python`: for every layout without
+    `pyproject.toml` or `setup.py` (which the smoke counts on its own), the
     smoke runs pytest exactly when the helper says `tests/` is Python."""
     for i, (_id, files, _u, smoke_py) in enumerate(LAYOUTS):
-        if any(k in files for k in ("pyproject.toml", "setup.py", "test_x.py")):
-            continue
+        if "pyproject.toml" in files or "setup.py" in files:
+            continue  # the smoke counts these on their own
         root = _layout(tmp_path / str(i), files)
         assert vg.tests_dir_signals_python(root) is smoke_py, _id
 

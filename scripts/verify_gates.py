@@ -1090,9 +1090,10 @@ def tests_dir_signals_python(pp: Path) -> bool:
     """ISSUE-169: whether `pp/tests/` is a Python signal.
 
     Without a declared JS test runner, any `tests/` directory is (0.13.1's
-    rule, unchanged). With one, only a `tests/` that holds a Python TEST
-    MODULE (`test_*.py` / `*_test.py`, outside `node_modules` and virtualenv
-    folders) is: JS repos routinely have `tests/`
+    rule, unchanged), and so does a project with Python packaging or pytest
+    configuration at its root. Otherwise only a `tests/` that holds a Python
+    TEST MODULE (`test_*.py` / `*_test.py`, outside `node_modules` and
+    virtualenvs) is: JS repos routinely have `tests/`
     (`tests/integration/x.test.ts`, a fixture-generating `gen_data.py`, a
     stray `conftest.py`), and pytest then collected nothing and failed a JS
     suite that passes. A mixed project's Python tests under `tests/` still
@@ -1104,17 +1105,30 @@ def tests_dir_signals_python(pp: Path) -> bool:
         return False
     if not _declares_js_test_script(pp):
         return True
+    # Review round 2: any Python packaging or pytest configuration at the
+    # root keeps 0.13.1's rule — such a project may name its modules
+    # through `python_files` (`check_*.py`), and the JS-only projects this
+    # issue measured have none of these files.
+    if any((pp / name).exists() for name in _PYTHON_PROJECT_FILES) \
+            or any(pp.glob("requirements*.txt")):
+        return True
     return any(_is_python_test_module(f, tests) for f in tests.rglob("*.py"))
 
 
-_NOT_PROJECT_DIRS = frozenset({"node_modules", ".venv", "venv", "env",
-                               "__pycache__", "site-packages"})
+_PYTHON_PROJECT_FILES = ("setup.py", "setup.cfg", "pytest.ini", "tox.ini",
+                         "Pipfile")
+_NOT_PROJECT_DIRS = frozenset({"node_modules", "__pycache__", "site-packages"})
 
 
 def _is_python_test_module(path: Path, under: Path) -> bool:
-    if any(part in _NOT_PROJECT_DIRS
-           for part in path.relative_to(under).parts[:-1]):
-        return False
+    """A `test_*.py` / `*_test.py` not inside `node_modules`, `site-packages`
+    or a virtualenv — a folder holding `pyvenv.cfg`, whatever its name
+    (review round 2: `tests/env/` can be a real test package)."""
+    d = under
+    for part in path.relative_to(under).parts[:-1]:
+        d = d / part
+        if part in _NOT_PROJECT_DIRS or (d / "pyvenv.cfg").exists():
+            return False
     name = path.name
     return name.startswith("test_") or name.endswith("_test.py")
 
