@@ -871,8 +871,62 @@ _LEGACY_RISK_ROW_RE = re.compile(r"^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|",
 
 
 def _legacy_risk_rows(content: str) -> list[str]:
+    """0.12.0's count, minus the rows of the template's own NON-risk tables
+    (Test Cases, Load, Dependency Failure, Gate Overrides). ISSUE-163: those
+    tables come pre-filled or are filled for other reasons, so an unfilled
+    matrix passed on Gate Overrides' six rows. Only rows are removed, never
+    added, so this still passes no plan 0.12.0 failed."""
+    content = _blank_template_tables(content)
     return [r for r in _LEGACY_RISK_ROW_RE.findall(content)
             if "Flow" not in r and "---" not in r and r.strip("| \n-")]
+
+
+def _table_key(header: str) -> tuple[str, ...]:
+    return tuple(_plain(c).lower() for c in _cells(header))
+
+
+def _template_non_risk_headers() -> frozenset[tuple[str, ...]]:
+    """Headers of every table in the kit's `templates/test_plan.md` except
+    its Risk Matrix, read from the template (it sits beside `scripts/` in the
+    repo and in a plugin install). Empty when the template is unreadable:
+    the count then is exactly 0.12.0's."""
+    path = Path(__file__).resolve().parents[1] / "templates" / "test_plan.md"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return frozenset()
+    keys = set()
+    prev_pipe = False
+    for line in text.splitlines():
+        is_pipe = line.strip().startswith("|")
+        if is_pipe and not prev_pipe:
+            keys.add(_table_key(line.strip()))
+        prev_pipe = is_pipe
+    return frozenset(k for k in keys if not _risk_columns("|" + "|".join(k) + "|"))
+
+
+def _blank_template_tables(content: str) -> str:
+    """`content` with every line of a table whose header is one of the
+    template's non-risk headers blanked out. (0.12.0's `[^|]+` still spans
+    the blank lines, so cross-line matching between the tables on either side
+    is 0.12.0's behaviour, unchanged.)"""
+    excluded = _template_non_risk_headers()
+    if not excluded:
+        return content
+    lines = content.splitlines()
+    i = 0
+    while i < len(lines):
+        if lines[i].strip().startswith("|") and _indent(lines[i]) < 4:
+            j = i
+            while j < len(lines) and lines[j].strip().startswith("|"):
+                j += 1
+            if _table_key(lines[i].strip()) in excluded:
+                for k in range(i, j):
+                    lines[k] = ""
+            i = j
+        else:
+            i += 1
+    return "\n".join(lines)
 
 
 _NOT_PARAGRAPH_RE = re.compile(r"^ {0,3}(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>|\||<)")

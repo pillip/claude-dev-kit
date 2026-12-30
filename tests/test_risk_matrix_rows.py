@@ -589,3 +589,49 @@ class TestRound8:
                 "| Low | unit ok |\n")
         assert vc._risk_matrix_rows(plan) == []
         assert _checkpoint(tmp_path, plan).returncode == 1
+
+
+# ------------------------------------ ISSUE-163: the fallback skips template tables
+
+def _unfilled_renamed(title: str) -> str:
+    """The template with its matrix renamed and emptied: the round-8 repro."""
+    return (TEMPLATE.replace("# Test Plan", title, 1)
+            .replace("## Risk Matrix\n" + TEMPLATE_MATRIX, "## Risk Assessment\nTBD\n"))
+
+
+class TestIssue163:
+    def test_AC1_the_round_8_reproduction_fails_as_empty(self, tmp_path):
+        r = _checkpoint(tmp_path, _unfilled_renamed("# Test Plan and Risk Matrix"))
+        assert r.returncode == 1, r.stdout
+        assert "Risk Matrix is empty" in r.stdout
+
+    def test_an_unfilled_plan_with_no_matrix_heading_fails_too(self, tmp_path):
+        r = _checkpoint(tmp_path, _unfilled_renamed("# Test Plan"))
+        assert r.returncode == 1, r.stdout
+        assert "no Risk Matrix section" in r.stdout
+
+    def test_AC2_a_Korean_matrix_still_passes_with_the_WARN(self, tmp_path):
+        plan = (_unfilled_renamed("# 테스트 계획") +
+                "\n## 리스크 매트릭스\n| 플로우 | 가능성 | 영향 | 위험도 | 커버리지 |\n"
+                "|---|---|---|---|---|\n| 결제 | 높음 | 높음 | 높음 | e2e |\n")
+        r = _checkpoint(tmp_path, plan)
+        assert r.returncode == 0, r.stdout
+        assert "with 0.12.0's rule" in r.stdout
+        # 0.12.0's rule counts the Korean header too (it has no "Flow"), so
+        # 2 — and not 8: Gate Overrides' six rows are no longer among them.
+        assert "counted 2 row(s)" in r.stdout
+
+    def test_the_excluded_headers_are_read_from_the_template(self):
+        keys = vc._template_non_risk_headers()
+        assert ("gate", "enabled", "blocking", "notes") in keys
+        assert not any("risk" in k for k in keys)  # the matrix is never excluded
+        expected = {vc._table_key(l.strip()) for l in TEMPLATE.splitlines()
+                    if l.strip().startswith("| ") and "---" not in l} - {
+            vc._table_key(TEMPLATE_MATRIX.splitlines()[0])}
+        # every table header the template has, data rows of Gate Overrides aside
+        assert keys <= expected and len(keys) == 4
+
+    def test_an_unreadable_template_leaves_0_12_0s_count(self, tmp_path,
+                                                         monkeypatch):
+        monkeypatch.setattr(vc, "_template_non_risk_headers", frozenset)
+        assert len(vc._legacy_risk_rows(TEMPLATE)) == 6
