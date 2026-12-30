@@ -1075,14 +1075,91 @@ def _run_with_server(
 # ── individual gate runners ──────────────────────────────────────────
 
 
+def _declares_js_test_script(pp: Path) -> bool:
+    """Whether `package.json` declares `scripts.test` — the JS signal
+    `verify_checkpoint._detect_test_runners` uses."""
+    try:
+        data = json.loads((pp / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    if not isinstance(scripts, dict) or "test" not in scripts:
+        return False
+    # Review round 4: `npm init`'s placeholder, or an empty script, is not a
+    # test runner — a Python project with a stub package.json keeps pytest.
+    cmd = scripts["test"]
+    return isinstance(cmd, str) and bool(cmd.strip()) \
+        and "no test specified" not in cmd
+
+
+def tests_dir_signals_python(pp: Path) -> bool:
+    """ISSUE-169: whether `pp/tests/` is a Python signal.
+
+    Without a declared JS test runner, any `tests/` directory is (0.13.1's
+    rule, unchanged), and so does a project with Python packaging or pytest
+    configuration at its root. Otherwise only a `tests/` that holds a Python
+    TEST MODULE (`test_*.py` / `*_test.py`, outside `node_modules` and
+    Python environments) is: JS repos routinely have `tests/`
+    (`tests/integration/x.test.ts`, a fixture-generating `gen_data.py`, a
+    stray `conftest.py`), and pytest then collected nothing and failed a JS
+    suite that passes. A mixed project's Python tests under `tests/` still
+    count, whatever packaging metadata it has or lacks. Both the unit gate
+    and the ship smoke call this, so they agree on `tests/`. (They still
+    differ on other signals, as in 0.13.1: the smoke counts `setup.py`, the
+    gate a root `test_*.py` — ISSUE-170.)
+    """
+    tests = pp / "tests"
+    if not tests.is_dir():
+        return False
+    if not _declares_js_test_script(pp):
+        return True
+    # Review round 2: any Python packaging or pytest configuration at the
+    # root keeps 0.13.1's rule — such a project may name its modules
+    # through `python_files` (`check_*.py`), and the JS-only projects this
+    # issue measured have none of these files.
+    if any((pp / name).exists() for name in _PYTHON_PROJECT_FILES) \
+            or any(pp.glob("requirements*.txt")) \
+            or (pp / "requirements").is_dir():
+        return True
+    return _holds_python_test_module(tests)
+
+
+_PYTHON_PROJECT_FILES = ("setup.py", "setup.cfg", "pytest.ini", ".pytest.ini",
+                         "tox.ini", "Pipfile", "conftest.py")
+_NOT_PROJECT_DIRS = frozenset({"node_modules", "__pycache__", "site-packages"})
+
+
+def _holds_python_test_module(top: Path) -> bool:
+    """Whether `top` holds a `test_*.py` / `*_test.py` outside
+    `node_modules`, `site-packages`, dot-folders and Python environments — a folder with
+    `pyvenv.cfg` (virtualenv) or `conda-meta/` (conda), whatever its name
+    (review round 2: `tests/env/` can be a real test package).
+
+    Pruned before descending (review round 3): a JS-only `tests/` never
+    matches, so the walk must not pay for a nested `node_modules`.
+    """
+    for dirpath, dirnames, filenames in os.walk(top):
+        d = Path(dirpath)
+        dirnames[:] = [n for n in dirnames
+                       if n not in _NOT_PROJECT_DIRS and not n.startswith(".")
+                       and not (d / n / "pyvenv.cfg").exists()
+                       and not (d / n / "conda-meta").is_dir()]
+        if any(f.endswith(".py")
+               and (f.startswith("test_") or f.endswith("_test.py"))
+               for f in filenames):
+            return True
+    return False
+
+
 def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
     """Run unit tests (pytest or npm test)."""
     start = time.monotonic()
     pp = project_path
 
-    # Decide: pytest or npm test
+    # Decide: pytest or npm test (ISSUE-169: `tests_dir_signals_python`).
     pkg_json = pp / "package.json"
-    if (pp / "pyproject.toml").exists() or (pp / "tests").is_dir() or list(pp.glob("test_*.py")):
+    if ((pp / "pyproject.toml").exists() or tests_dir_signals_python(pp)
+            or list(pp.glob("test_*.py"))):
         interp = resolve_interpreter(pp)
         if interp.refusal:
             return GateResult(
