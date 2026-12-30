@@ -12668,3 +12668,125 @@ Under the owner's stopping rule (2026-12-30) they were filed here:
 `git revert`.
 
 ---
+
+### ISSUE-168: A Risk Matrix whose Risk column is not written in English makes the gates non-blocking, and nothing says so
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; review of a 0.13.0 measurement, 2026-12-30)
+- References: none
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+When a Risk cell that the gate decision reads has no recognised risk word,
+print one WARN that names the cell values and the words that are read. Tell
+qa-designer to write the literal English words.
+
+#### Context
+
+`_test_plan_has_high_risk` makes `implement/test`'s gates block when a
+risk-named column holds High or Critical. It matches with `_HIGH_RISK_RE`,
+case-insensitive and with no letter, digit or hyphen allowed straight after
+the word. A plan that gives the same risk in another vocabulary is still
+counted by `test-plan` as risk-assessed flows, and then runs with
+non-blocking gates. Nothing pins the vocabulary.
+`agents/qa-designer.md` shows English cells only as an example, and no kit
+agent or skill gives a language instruction, so a plan generated from a
+non-English PRD may come out localized.
+
+Measured 2026-12-30 on tag claude-dev-kit--v0.13.0. Each plan had a one-row
+matrix under `## Risk Matrix` with Impact `High`, and only the Risk cell
+varied:
+- high-risk True: `High`, `high`, `HIGH`, `**High**`, `Critical`,
+  `High (blocking)`, `High/높음`, `Medium-High`, `높음 (High)`
+- high-risk False: `높음`, `상`, `매우 높음`, `Severe`, `P0`, `Highest`,
+  empty, `—`, `TBD`
+- Two `Risk Matrix` sections (`## Risk Matrix` with
+  `| Flow | Risk Area | Risk | Coverage |`, then `## Risk Matrix (mobile)`)
+  whose Risk cells are all `높음`: False. No notice is printed.
+- The kit's template filled with two rows whose risk words are `높음` and
+  `중간`: `--phase test-plan` reports "2 risk-assessed flow(s)" and gives no
+  notice about the vocabulary.
+
+0.12.0 behaves the same, so this is not a regression. NOT reproduced:
+whether qa-designer actually writes localized risk words, because `/kickoff`
+was not run.
+
+#### Scope (In/Out)
+
+- In:
+  1. A "recognised" cell contains Critical, High, Medium or Low.
+     - Use the same match as `_HIGH_RISK_RE`: case-insensitive, after
+       `_plain` (emphasis removed), and with no letter, digit or hyphen
+       straight after the word.
+     - So `Highest` is NOT recognised. Neither are `Below` and `Lower`,
+       because `low` must start a word. (`_HIGH_RISK_RE` has no lookbehind;
+       the new word match needs one so that `Below` is not recognised.)
+     - Matching the words as plain substrings would label `Highest` as
+       recognised and print no WARN, even though `Highest` does not block.
+  2. Which cells are checked: every cell the gate decision reads. That is
+     every risk-named column (`_risk_columns`) of every table in every
+     section whose heading names the Risk Matrix (`_matrix_headings`), and
+     not only the section `test-plan` counts.
+  3. Where the WARN is printed:
+     - in `--phase test-plan`;
+     - in `--phase test`, next to the blocking decision, whether gates block
+       or not.
+     - Each distinct value is listed once. An empty cell is shown as
+       `(empty)`.
+  4. In `test`, when the worktree's copy and the main checkout's differ
+     (SPEC-158), the unrecognised cells of EACH copy the decision reads are
+     named, with that copy's path.
+  5. `agents/qa-designer.md`, in both `## Output Structure` (greenfield) and
+     `### Output Structure (evidence mode)`: the Risk column's value is one
+     of the literal words Critical, High, Medium or Low, whatever language
+     the rest of the plan is in. In greenfield mode this also applies to the
+     Likelihood and Impact cells and to the `Risk level:` line.
+- Out:
+  - Translating or guessing risk words.
+  - Any change to which column or which cells decide blocking.
+  - Making an unrecognised cell block (fail-closed). The owner considered
+    it on 2026-12-30 and rejected it: WARN only. Blocking would put new
+    blocking gates on existing plans whose cells are `TBD`, empty or
+    `Medium-ish`. The WARN turns the silence into a notice, and that is
+    enough at P2 when no localized plan has been observed.
+  - Plans that have no `Risk Matrix` heading, or no table with a Risk
+    column: these fall back to 0.12.0's rule and already print a WARN, so
+    no vocabulary WARN is added on that path.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a Risk Matrix whose only Risk cell is `높음`, when `--phase test-plan` runs, then the output has exactly one vocabulary WARN, it names `높음` and Critical, High, Medium, Low, and the exit code is unchanged from 0.13.0.
+- [ ] Given a Risk cell `Highest`, or `Below`, when `--phase test-plan` runs, then the WARN names that value (pinned against a plain-substring implementation).
+- [ ] Given two Risk Matrix sections, or a second risk-named column, whose only unrecognised cell is in the section or column `test-plan` does not count, when `--phase test-plan` runs, then the WARN names that cell.
+- [ ] Given the same unrecognised value in several rows, and an empty Risk cell, when `--phase test-plan` runs, then each value is named once and the empty cell appears as `(empty)`.
+- [ ] Given every Risk cell is Critical, High, Medium or Low in any case or emphasis, when `--phase test-plan` and `--phase test` run, then their output is byte-identical to 0.13.0's.
+- [ ] Given a matrix with one unrecognised cell and one `High` cell, when `--phase test` runs, then the gates block as in 0.13.0 and the WARN names only the unrecognised cell.
+- [ ] Given a worktree copy and a main-checkout copy that differ and each have an unrecognised cell, when `--phase test` runs, then the WARN names both cells, each with its path.
+- [ ] Given a plan with no `Risk Matrix` heading, when `--phase test-plan` runs, then no vocabulary WARN is printed and the existing fallback WARN is unchanged.
+- [ ] Given the change, when `agents/qa-designer.md` is read, then both Output Structure sections state the literal-word rule.
+- [ ] Given the change, when `tests/test_risk_matrix_rows.py` runs, then it is green with the new cases.
+
+#### Notes
+
+- Kept-surface bucket: C for the WARN and A for the qa-designer text.
+- Against the ISSUE-156 bar: this licenses a false pass only when a plan is
+  localized, and that was not observed in a real kickoff.
+
+#### Rollback
+
+`git revert`.
+
+---
