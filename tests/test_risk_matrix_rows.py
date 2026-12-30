@@ -1011,3 +1011,185 @@ class TestIssue167:
         counts, as 0.12.0 counted it."""
         text = "<!-- TODO\n| 결제 | 높음 | 높음 | 높음 | e2e |\n"
         assert any("결제" in r for r in vc._legacy_risk_rows(text))
+
+
+# ------------------------------------------------ ISSUE-168: rating vocabulary
+
+VOCAB_WARN = ("WARN: these Risk Matrix rating cells contain none of "
+              "Critical, High, Medium or Low")
+
+
+def _matrix(*risks: str) -> str:
+    return _filled_template(*(f"| Flow {i} | High | High | {r} | e2e |"
+                              for i, r in enumerate(risks)))
+
+
+def _test_phase(wt: Path, root: Path, capsys) -> tuple[bool, str, list]:
+    """`--phase test` with tests passing and the real plan decision."""
+    from unittest.mock import patch
+    gates: list = []
+    with patch.object(vc, "_find_worktree_path", return_value=str(wt)), \
+         patch.object(vc, "_repo_root", return_value=root), \
+         patch.object(vc, "_install_failures", return_value=set()), \
+         patch.object(vc, "_detect_test_runners", return_value=(False, True)), \
+         patch.object(vc, "_report_parent_node_modules_escapes"), \
+         patch.object(vc, "_run_js_tests_in_worktree", return_value=True), \
+         patch.object(vc, "_run_verify_gates",
+                      side_effect=lambda p, blocking=False:
+                      gates.append(blocking) or True):
+        result = vc.verify_implement_test("ISSUE-001")
+    return result, capsys.readouterr().out, gates
+
+
+def _write(d: Path, plan: str) -> Path:
+    (d / "docs").mkdir(parents=True, exist_ok=True)
+    (d / "docs" / "test_plan.md").write_text(plan, encoding="utf-8")
+    return d
+
+
+class TestIssue168:
+    """A Risk cell the gate decision cannot read is named, and nothing else
+    changes."""
+
+    def test_a_Korean_only_Risk_cell_is_named_once_and_the_exit_is_unchanged(
+            self, tmp_path):
+        r = _checkpoint(tmp_path, _matrix("높음"))
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert r.stdout.count(VOCAB_WARN) == 1
+        assert "  - docs/test_plan.md: `높음`\n" in r.stdout
+        assert r.stdout.endswith(
+            "PASS: test_plan.md exists with 1 risk-assessed flow(s)\n")
+
+    @pytest.mark.parametrize("cell", [
+        "High", "high", "HIGH", "**High**", "Critical", "_medium_", "low",
+        "High (blocking)", "High/높음", "높음 (High)", "Medium-High",
+        "Semi-High"])
+    def test_a_recognised_cell_leaves_the_output_as_it_was(self, tmp_path, cell):
+        r = _checkpoint(tmp_path, _matrix(cell))
+        assert r.stdout == ("PASS: test_plan.md exists with 1 risk-assessed "
+                            "flow(s)\n")
+
+    @pytest.mark.parametrize("cell", ["Highest", "Below", "Lower", "Med",
+                                      "Severe", "P0", "상", "매우 높음"])
+    def test_a_word_that_only_CONTAINS_a_rating_is_named(self, tmp_path, cell):
+        """Pinned against a plain-substring match: `Highest` contains High,
+        `Below` contains low, and neither is read as a rating."""
+        assert vc._unrecognised_risk_cells(_write(tmp_path, _matrix(cell))) \
+            == [cell]
+
+    def test_repeats_are_named_once_and_an_empty_cell_is_shown(self, tmp_path):
+        d = _write(tmp_path, _matrix("높음", "High", "높음", "", "중간"))
+        assert vc._unrecognised_risk_cells(d) == ["높음", "(empty)", "중간"]
+
+    def test_a_second_Risk_Matrix_section_is_read_too(self, tmp_path):
+        """The decision reads every Risk-Matrix-headed section, not only the
+        one `test-plan` counts — so the WARN does."""
+        plan = _matrix("High") + (
+            "\n## Risk Matrix (mobile)\n" + TEMPLATE_MATRIX
+            + "| Offline sync | 상 | 상 | 상 | e2e |\n")
+        r = _checkpoint(tmp_path, plan)
+        assert "  - docs/test_plan.md: `상`\n" in r.stdout
+        assert "1 risk-assessed flow(s)" in r.stdout
+
+    def test_a_Risk_Area_column_is_not_a_rating_to_warn_about(self, tmp_path):
+        """A descriptive risk-named column is not rated; its words neither
+        warn (`Auth`) nor excuse the rating beside them (PR #207 review:
+        `Low latency path` hid `높음`)."""
+        plan = ("# T\n\n## Risk Matrix\n| Flow | Risk Area | Risk | Coverage |\n"
+                "|---|---|---|---|\n| A | Auth | High | unit |\n"
+                "| B | Low latency path | 높음 | unit |\n"
+                "| C | 보안 |  | unit |\n")
+        assert vc._unrecognised_risk_cells(_write(tmp_path, plan)) \
+            == ["높음", "(empty)"]
+
+    def test_a_readable_rating_in_a_second_rating_column_excuses_nothing(
+            self, tmp_path):
+        """PR #207 review: `Inherent Risk: Low` must not hide
+        `Residual Risk: 높음`."""
+        plan = ("# T\n\n## Risk Matrix\n"
+                "| Flow | Inherent Risk | Residual Risk | Cov |\n"
+                "|---|---|---|---|\n| Pay | Low | 높음 | e2e |\n")
+        assert vc._unrecognised_risk_cells(_write(tmp_path, plan)) == ["높음"]
+
+    @pytest.mark.parametrize("header", [
+        "Residual Risk (after mitigation)", "Risk (see notes)",
+        "Risk Level (by type)", "Risk Rating", "Risk Factor Rating"])
+    def test_a_descriptive_word_elsewhere_in_a_rating_header_exempts_nothing(
+            self, tmp_path, header):
+        """PR #207 review round 2: the noun must qualify Risk as the whole
+        header, not merely appear in it."""
+        plan = (f"# T\n\n## Risk Matrix\n| Flow | {header} | Cov |\n"
+                "|---|---|---|\n| A | 높음 | e2e |\n")
+        assert vc._unrecognised_risk_cells(_write(tmp_path, plan)) == ["높음"]
+
+    @pytest.mark.parametrize("header", [
+        "Risk Area", "risk notes", "**Risk Category**", "Category of Risk"])
+    def test_a_header_that_names_the_risk_is_not_rated(self, tmp_path, header):
+        plan = (f"# T\n\n## Risk Matrix\n| Flow | {header} | Risk | Cov |\n"
+                "|---|---|---|---|\n| A | Payments | High | e2e |\n")
+        assert vc._unrecognised_risk_cells(_write(tmp_path, plan)) == []
+
+    def test_a_first_column_Risk_names_risks_and_is_not_rated(self, tmp_path):
+        """PR #207 review round 2 / round 8's rule: `| Risk | ... |` lists
+        risk names in column 0; only the later risk column rates."""
+        plan = ("# T\n\n## Risk Matrix\n"
+                "| Risk | Likelihood | Impact | Residual Risk |\n"
+                "|---|---|---|---|\n"
+                "| Payment double charge | High | High | Medium |\n"
+                "| Session fixation | Low | High | 낮음 |\n")
+        assert vc._unrecognised_risk_cells(_write(tmp_path, plan)) == ["낮음"]
+
+    def test_a_plan_without_a_Risk_Matrix_heading_gets_no_vocabulary_WARN(
+            self, tmp_path):
+        plan = ("# T\n\n## Risks\n| Flow | Likelihood | Impact | Risk | Cov |\n"
+                "|---|---|---|---|---|\n| A | 상 | 상 | 높음 | e2e |\n")
+        r = _checkpoint(tmp_path, plan)
+        assert "no `Risk Matrix` heading" in r.stdout
+        assert VOCAB_WARN not in r.stdout
+
+    def test_test_phase_blocks_as_before_and_names_only_the_unread_cell(
+            self, tmp_path, capsys):
+        wt = _write(tmp_path / "wt", _matrix("높음", "High"))
+        ok, out, gates = _test_phase(wt, wt, capsys)
+        assert ok and gates == [True]
+        assert "gates are BLOCKING" in out
+        assert "  - docs/test_plan.md: `높음`\n" in out
+        assert out.count(VOCAB_WARN) == 1
+
+    def test_test_phase_warns_when_gates_do_not_block(self, tmp_path, capsys):
+        wt = _write(tmp_path / "wt", _matrix("높음"))
+        ok, out, gates = _test_phase(wt, wt, capsys)
+        assert gates == [False]
+        assert "  - docs/test_plan.md: `높음`\n" in out
+
+    def test_test_phase_names_each_differing_copy_by_path(self, tmp_path,
+                                                          capsys):
+        wt = _write(tmp_path / "wt", _matrix("상"))
+        root = _write(tmp_path / "root", _matrix("높음", "Low"))
+        ok, out, gates = _test_phase(wt, root, capsys)
+        assert gates == [False]
+        assert f"  - {wt / 'docs' / 'test_plan.md'}: `상`\n" in out
+        assert f"  - {root / 'docs' / 'test_plan.md'}: `높음`\n" in out
+        assert out.count(VOCAB_WARN) == 1
+
+    def test_test_phase_output_is_unchanged_when_every_cell_is_read(
+            self, tmp_path, capsys):
+        wt = _write(tmp_path / "wt", _matrix("High", "low"))
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(vc, "_unrecognised_risk_cells", lambda d: [])
+            _, before, _ = _test_phase(wt, wt, capsys)
+        _, after, _ = _test_phase(wt, wt, capsys)
+        assert after == before and VOCAB_WARN not in after
+
+    @pytest.mark.parametrize("heading", [
+        "## Output Structure (`docs/test_plan.md`)",
+        "### Output Structure (evidence mode)"])
+    def test_qa_designer_states_the_literal_words_in_both_templates(
+            self, heading):
+        text = (REPO / "agents" / "qa-designer.md").read_text(encoding="utf-8")
+        after = text.split(heading + "\n", 1)[1].lstrip("\n")
+        assert after.startswith("Rating vocabulary: ")
+        first = after.split("\n", 1)[0]
+        assert "exactly one of the English words Critical, High, Medium or " \
+               "Low, whatever language the rest of the plan is in" in first
+        assert "High/Med/Low" not in text
