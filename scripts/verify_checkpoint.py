@@ -3697,9 +3697,9 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
       done`), its words re-join faithfully and no pretest/posttest exists.
       npm would hand the scope to the last command and return its status, so
       the runner command is run directly instead.
-    - `("cannot", None, note)`: a script ending inside a subshell, or in
-      `;`, `&` or a newline — shapes where npm turns the scope into a raw
-      shell error (measured exit 2 / 127) whatever the kit does.
+    - `("cannot", None, note)`: a script ending inside a subshell, where npm
+      turns the scope into a shell syntax error (measured exit 2) and no test
+      runs at all. A trailing `;`, `&` or newline stays on npm with a note.
     """
     try:
         data = json.loads((wt / "package.json").read_text(
@@ -3721,9 +3721,15 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
             "scripts.test ends in a subshell, which receives no forwarded "
             "argv (measured: exit 2, a shell syntax error)")
     if not commands[-1]:
-        return "cannot", None, (
-            "scripts.test ends in `;`, `&` or a newline, so npm would run the "
-            "scope as a command of its own (measured: exit 127)")
+        # npm turns the scope into a command of its own here (`; ./a.test.js`,
+        # or `; --passWithNoTests …`). The verdict that produces is 0.13.3's
+        # — exit 127 when the flag goes first, 126 when it is withheld and the
+        # runner already ran its whole suite — so the route stays npm and only
+        # says so; refusing it outright refused `mocha ;`, which 0.13.3
+        # certified (PR #213 review round 4).
+        return "npm", None, (
+            "scripts.test ends in `;`, `&` or a newline, so npm runs the scope "
+            "as a command of its own after the script, and no command receives it")
     last_text = _quote_child_stderr(shlex.join(commands[-1]))
     binaries = [_command_binary(c) for c in commands]
     last = binaries[-1]

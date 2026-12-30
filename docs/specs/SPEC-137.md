@@ -89,8 +89,11 @@ Bounding constraints:
   `PATH`, and read its own exit status. If no command names a runner, keep
   npm and print which command receives the scope. A runner after a context-setting
   prefix (`cd pkg && jest | x`, `tsc && jest | x`) stays on npm too. A script
-  that ends inside a subshell, or in a trailing `;`, `&` or newline, is reported as
-  "cannot scope this scripts.test" instead of a raw shell error.
+  that ends inside a subshell is reported as "cannot scope this scripts.test"
+  instead of a shell syntax error. A trailing `;`, `&` or newline stays on npm
+  with a note: its verdict there is 0.13.3's (exit 127 for jest, which is
+  sent the flag; exit 126 after mocha's full run, which is not), and refusing
+  it refused `mocha ;`, which 0.13.3 certified (PR #213 review round 4).
 - **Pros**:
   - The serious row, a pipeline masking a real failure, becomes a correct RED.
   - Every row that works today keeps its exact argv.

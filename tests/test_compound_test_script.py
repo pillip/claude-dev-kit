@@ -140,8 +140,7 @@ def test_an_unrecognised_last_command_is_named_not_claimed(tmp_path, capsys):
 @needs_npm
 @pytest.mark.parametrize("script,why", [
     ("(jest)", "subshell"), ("(cd . && jest)", "subshell"),
-    ("tsc ; (jest)", "subshell"),
-    ("jest ;", "ends in"), ("jest &", "ends in")])
+    ("tsc ; (jest)", "subshell")])
 def test_shapes_no_runner_can_be_scoped_in_are_declined_plainly(
         tmp_path, capsys, script, why):
     """AC 4: no raw shell error — a stated, inconclusive refusal, and no
@@ -171,7 +170,7 @@ def test_a_single_command_keeps_its_exact_argv(tmp_path, capsys, script):
     ("jest", "npm"), ("jest | tap-spec", "direct"), ("tsc && jest", "npm"),
     ("jest && mocha", "npm"), ("jest | vitest", "npm"),
     ("jest | mocha | tap", "npm"), ("jest | other | tap", "direct"),
-    ("jest && vitest | tap", "npm"), ("(jest)", "cannot"), ("jest ;", "cannot"),
+    ("jest && vitest | tap", "npm"), ("(jest)", "cannot"), ("jest ;", "npm"),
     # PR #213 review
     ("(cd web && npm ci) ; jest", "npm"), ("cd pkg && jest | tap-spec", "npm"),
     ("tsc && jest | tap-spec", "npm"), ("(jest) | tap-spec", "npm"),
@@ -182,14 +181,14 @@ def test_a_single_command_keeps_its_exact_argv(tmp_path, capsys, script):
     ("jest > out.txt | tap-spec", "npm"), ("jest 2>err.log && echo done", "npm"),
     ('jest -t "<Button> renders" | tap-spec', "npm"),
     ("jest {a,b}.test.js | tap", "npm"), ('jest -t "x 2>&1 y" | tap-spec', "npm"),
-    ("jest | tap-spec\n", "cannot"),
+    ("jest | tap-spec\n", "npm"),
     # PR #213 review round 3: words that do not re-join verbatim keep npm
     ('NODE_OPTIONS="--a --b" jest | tap-spec', "npm"),
     ("jest --json>out.json | tap-spec", "npm"), ('jest -t "&&" | tap-spec', "npm"),
     ("jest -t '|' | tap-spec", "npm"), ("jest a\\ b | tap-spec", "npm"),
     ("NODE_OPTIONS=--a jest --ci=true | tap-spec", "direct"),
     ("jest 2>&1 | tap-spec", "npm"), ("jest &> out | tap-spec", "npm"),
-    ("jest\n", "cannot"), ("a && b", "npm"), ("echo $(x) | jest", "npm"),
+    ("jest\n", "npm"), ("a && b", "npm"), ("echo $(x) | jest", "npm"),
     ('jest "unterminated', "npm"), ("", "npm"),
 ])
 def test_the_route_table(tmp_path, script, route):
@@ -265,13 +264,19 @@ def test_the_direct_shell_is_not_taken_from_node_modules(tmp_path, capsys):
 
 
 @needs_npm
-@pytest.mark.parametrize("script", ["jest ;", "jest &", "jest\n"])
-def test_a_trailing_separator_was_already_refused_and_still_is(
-        tmp_path, capsys, script):
-    """PR #213 review round 3 claimed 0.13.3 certified these; measured
-    against 0.13.3's own module it FAILed them with exit 127 (npm runs the
-    scope as a command of its own). The verdict is unchanged; only the
-    reason is now stated."""
-    wt = _project(tmp_path, script, {"jest": FAILS})
-    ok, out, _ = _red(wt, capsys)
-    assert ok is False and "inconclusive" in out
+@pytest.mark.parametrize("script,runner,verdict", [
+    ("jest ;", "jest", False), ("jest &", "jest", False),
+    ("jest\n", "jest", False), ("mocha ;", "mocha", True),
+    ("mocha\n", "mocha", True), ("mocha &", "mocha", True)])
+def test_a_trailing_separator_keeps_the_verdict_0_13_3_gave(
+        tmp_path, capsys, script, runner, verdict):
+    """Measured against 0.13.3's own module (PR #213 review rounds 3-4): jest
+    gets the flag first and npm runs it as a command, exit 127, a FAIL;
+    mocha gets none, its whole suite runs and fails, and `; ./a.test.ts`
+    exits 126, a PASS. Both stay on npm, and the note says where the scope
+    went."""
+    wt = _project(tmp_path, script, {runner: FAILS})
+    ok, out, runs = _red(wt, capsys)
+    assert ok is verdict, out
+    assert runs[-1][0][:2] == ["npm", "test"]
+    assert "no command receives it" in out
