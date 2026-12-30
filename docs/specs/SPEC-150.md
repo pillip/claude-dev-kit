@@ -185,8 +185,9 @@ under 10 minutes.
 
 Decided by ISSUE-175 (each row in `tests/test_api_gate_subject.py`):
 
-- The collect runs with `--verbosity=-1` after the project's addopts, so the
-  summary line is always printed. Without it, `addopts = -q` together with
+- The collect runs with `--verbosity=-1 --color=no` after the project's
+  addopts, so the same plain summary line is always printed (colour forced
+  by addopts or `PY_COLORS`/`FORCE_COLOR` wrapped it in ANSI codes). Without it, `addopts = -q` together with
   a hook that forces exit 0 read as `present`, and the forced-0 api run
   passed. An exit 0 with no summary line is `unconfirmed`: the api tests
   still run, a FAIL there is real, and a pass is a `warn`.

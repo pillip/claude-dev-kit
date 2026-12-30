@@ -1790,14 +1790,19 @@ def _api_python_signal(pp: Path) -> bool:
 #: AFTER the project's addopts, so it overrides any `-q`/`-qq`/`-v` there:
 #: measured with pytest 9.0.3, every addopts verbosity then ends with the
 #: same summary line, which `-q` alone dropped at verbosity -2 (ISSUE-175).
-API_COLLECT_ARGS = ("--collect-only", "-q", "--verbosity=-1", "-m", "api")
+#: `--color=no` likewise overrides `--color=yes` in addopts and a
+#: `PY_COLORS`/`FORCE_COLOR` environment, whose ANSI codes hid the summary
+#: (PR #215 review; measured).
+API_COLLECT_ARGS = ("--collect-only", "-q", "--verbosity=-1", "--color=no",
+                    "-m", "api")
 
 #: pytest's collect-only summary — `1 test collected in 0.01s`,
 #: `1/2 tests collected (1 deselected), 1 error in 0.05s`, `no tests
-#: collected in 0.00s` — `match`ed at the START of a line, which a node ID
+#: collected in 0.00s`, and pytest 5's bare `1 error in 0.04s` (measured) —
+#: `match`ed at the START of a line, which a node ID
 #: (`tests/a.py::t[...]`) never matches.
 _PYTEST_SUMMARY = re.compile(
-    r"=*\s*(\d+(?:/\d+)? tests? collected|no tests collected)\b(.*?)"
+    r"=*\s*(\d+(?:/\d+)? tests? collected|no tests collected|\d+ errors?)\b(.*?)"
     r" in \d+(?:\.\d+)?s\b")
 
 
@@ -1817,7 +1822,7 @@ def _pytest_summary(stdout: str) -> re.Match | None:
 def _pytest_reported_errors(stdout: str) -> bool:
     """Whether pytest's summary line reports a collection error."""
     m = _pytest_summary(stdout)
-    return bool(m and re.search(r"\b\d+ errors?\b", m.group(2)))
+    return bool(m and re.search(r"\b\d+ errors?\b", m.group(0)))
 
 
 def _classify_api_collect(interp: Interpreter,

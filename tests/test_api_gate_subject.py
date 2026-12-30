@@ -91,6 +91,8 @@ ORACLE = {
                         "    session.exitstatus = 0\n"}, 0),
     "a KeyboardInterrupt while collecting": (
         {"pytest.ini": INI, "tests/test_api.py": "raise KeyboardInterrupt\n" + API_OK}, 2),
+    "colour forced by addopts": (
+        {"pytest.ini": INI + "addopts = --color=yes\n", "tests/test_api.py": API_OK}, 0),
     "a plugin printing after the summary": (
         {"pytest.ini": INI, "tests/test_api.py": API_OK,
          "conftest.py": "def pytest_unconfigure(config):\n    print('TOTAL 100%')\n"}, 0),
@@ -176,6 +178,7 @@ VERDICTS = {
     "exit forced to 0, healthy, quieter": ("warn", "pass"),
     "a KeyboardInterrupt while collecting": ("fail", "fail"),
     "a plugin printing after the summary": ("warn", "pass"),
+    "colour forced by addopts": ("warn", "pass"),
 }
 
 
@@ -571,6 +574,7 @@ def test_a_stray_python_file_with_a_spec_and_no_tool_still_names_the_remedy(
     ("1/2 tests collected (1 deselected), 1 error in 0.05s\nTOTAL 100%\n", True),
     ("tests/a.py::t[1 error in 0.1s]\n1 test collected in 0.01s\n", False),
     ("x\nERROR tests/test_api.py\n", False),
+    ("!!!! Interrupted: 1 error during collection !!!!\n1 error in 0.04s\n", True),
     # A test's own print of a summary-shaped line comes BEFORE pytest's.
     ("1 test collected in 0.01s\nno tests collected, 1 error in 0.05s\n", True),
     ("", False)])
@@ -630,3 +634,13 @@ def test_a_node_id_is_never_taken_for_the_summary(stdout):
     """Without pytest's own summary line (an `unconfirmed` exit 0), a
     parametrize ID shaped like one must not confirm the collection."""
     assert vg._pytest_summary(stdout) is None
+
+
+@pytest.mark.parametrize("var", ["PY_COLORS", "FORCE_COLOR"])
+def test_a_colour_forcing_environment_does_not_hide_the_summary(
+        tmp_path, monkeypatch, var):
+    """PR #215 review: CI often forces colour; ANSI codes around the summary
+    turned a healthy suite into `unconfirmed`."""
+    monkeypatch.setenv(var, "1")
+    pp = _project(tmp_path, ORACLE["api tests present"][0], spec=False)
+    assert _gate(pp).status == "pass"
