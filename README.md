@@ -709,9 +709,11 @@ Which command the `unit` gate runs: pytest when there is a `pyproject.toml`,
 a root `test_*.py` or a Python-signalling `tests/` directory, otherwise
 `npm test` when there is a `package.json`. A `tests/` directory signals
 Python unless `package.json` declares a real `scripts.test` (not `npm
-init`'s "no test specified" placeholder) and the root has no `setup.py`,
-`setup.cfg`, `pytest.ini`, `.pytest.ini`, `tox.ini`, `Pipfile`,
-`conftest.py`, `requirements*.txt` or `requirements/`. In that case it
+init`'s "no test specified" placeholder) and the root has no `setup.cfg`,
+`pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `tox.ini`,
+`Pipfile`, `conftest.py`, `requirements*.txt` or `requirements/`. A
+`setup.py` is not on that list: it cannot name test modules, which pytest
+reads only from its config files (ISSUE-172). In that case it
 signals Python only if it holds a Python test module, `test_*.py` or
 `*_test.py`, outside `node_modules`, `site-packages`, dot-folders and Python
 environments (folders with `pyvenv.cfg` or

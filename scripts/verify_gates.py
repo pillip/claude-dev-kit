@@ -1115,6 +1115,11 @@ def tests_dir_signals_python(pp: Path) -> bool:
     # root keeps 0.13.1's rule — such a project may name its modules
     # through `python_files` (`check_*.py`), and the JS-only projects this
     # issue measured have none of these files.
+    # ISSUE-172: `setup.py` is not in that list. It cannot carry
+    # `python_files` (pytest reads its config only from the ini files,
+    # `pyproject.toml`, `setup.cfg`, `tox.ini` or `conftest.py`), so beside
+    # a JS runner it lent a JS-only `tests/` a Python reading that pytest
+    # itself could not collect from.
     if any((pp / name).exists() for name in _PYTHON_PROJECT_FILES) \
             or any(pp.glob("requirements*.txt")) \
             or (pp / "requirements").is_dir():
@@ -1122,8 +1127,9 @@ def tests_dir_signals_python(pp: Path) -> bool:
     return _holds_python_test_module(tests)
 
 
-_PYTHON_PROJECT_FILES = ("setup.py", "setup.cfg", "pytest.ini", ".pytest.ini",
-                         "tox.ini", "Pipfile", "conftest.py")
+_PYTHON_PROJECT_FILES = ("setup.cfg", "pytest.ini", ".pytest.ini",
+                         "pytest.toml", ".pytest.toml", "tox.ini", "Pipfile",
+                         "conftest.py")
 _NOT_PROJECT_DIRS = frozenset({"node_modules", "__pycache__", "site-packages"})
 
 

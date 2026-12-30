@@ -112,3 +112,19 @@ def test_a_root_test_module_beside_Jest_runs_pytest_at_both_sites(tmp_path):
     assert vg.python_test_signal(root) is True
     _, cmds = _smoke(root)
     assert _ran_pytest(cmds)
+
+
+# ------------------------------------------------ ISSUE-172
+
+@pytest.mark.parametrize("tests", [
+    {"tests/integration/x.test.ts": ""}, {"tests": None}],
+    ids=["tests/integration/x.test.ts", "empty-tests"])
+def test_setup_py_and_Jest_with_a_JS_only_tests_dir(tmp_path, tests, capsys):
+    """The gate runs `npm test` alone, and the smoke's empty pytest is a
+    note: `setup.py` cannot name test modules, so it no longer makes the
+    JS-only `tests/` read as Python."""
+    root = _layout(tmp_path, {"setup.py": "", "package.json": JS, **tests})
+    assert vg.python_test_signal(root) is False
+    ok, cmds = _smoke(root, pytest_rc=5, npm_rc=0)
+    out = capsys.readouterr().out
+    assert ok and _ran_npm(cmds) and "Consider reverting" not in out
