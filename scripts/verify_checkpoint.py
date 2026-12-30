@@ -4009,12 +4009,16 @@ def _install_failures(wt: Path, cwd: str | None) -> set[str]:
         if uv.returncode != 0:
             pip = _run(["pip", "install", "-e", "."], cwd=cwd, timeout=60)
             if pip.returncode == 0 and not _pip_is_the_test_interpreters(cwd):
-                # ISSUE-165: the fallback installed somewhere the tests do not
-                # run, so the environment they use is the one uv failed on.
-                print("  WARN: uv sync failed, and `pip install -e .` could "
-                      "not be confirmed to have installed into the "
-                      "environment the tests run in")
-                failed.add("python")
+                # ISSUE-165: the fallback may have installed somewhere the
+                # tests do not run. pip SUCCEEDED, so this is its own state,
+                # worded as unconfirmed, never as failed (#205 review round 3).
+                uv_said = ("uv is not on PATH"
+                           if _synthesised_reason(uv) == _SYNTHESISED_BINARY_ABSENT
+                           else "uv sync failed")
+                print(f"  WARN: {uv_said}, and `pip install -e .` could not be "
+                      f"confirmed to have installed into the environment the "
+                      f"tests run in")
+                failed.add(_PYTHON_UNCONFIRMED)
             elif pip.returncode != 0:
                 print(f"  WARN: dependency install failed (uv sync and pip install both failed)")
                 absent = all(_synthesised_reason(r) == _SYNTHESISED_BINARY_ABSENT
@@ -4113,6 +4117,11 @@ def _report_parent_node_modules_escapes(wt: Path) -> None:
           f"because of one is not evidence about this branch (SPEC-160).")
 
 
+#: In `_install_failures`' result: the Python install SUCCEEDED (the pip
+#: fallback) but could not be confirmed to reach the test interpreter.
+_PYTHON_UNCONFIRMED = "python-unconfirmed"
+
+
 def _install_names(failed: set[str]) -> str:
     return " and ".join({"js": "JS", "python": "Python"}[e] for e in sorted(failed))
 
@@ -4128,6 +4137,10 @@ def _attribute_to_failed_install(runner: str, failed: set[str]) -> None:
         print(f"  The {_install_names({runner})} dependency install above "
               f"failed, so this failure may be the install's rather than the "
               f"code's (SPEC-162).")
+    elif runner == "python" and _PYTHON_UNCONFIRMED in failed:
+        print("  The Python dependency install above could not be confirmed "
+              "to reach the test interpreter, so this failure may be the "
+              "install's rather than the code's (SPEC-162).")
 
 
 def verify_implement_test(issue_id: str, **_) -> bool:
@@ -4202,6 +4215,10 @@ def verify_implement_test(issue_id: str, **_) -> bool:
                   f"failed, so they ran on dependencies already present in "
                   f"this environment, not on ones this run installed "
                   f"(SPEC-162)")
+        if "python" in ran and _PYTHON_UNCONFIRMED in failed_installs:
+            print("WARN: the tests passed, but the Python dependency install "
+                  "above could not be confirmed to reach the test interpreter "
+                  "(SPEC-162)")
 
     # Run verify_gates — blocking if test_plan.md has High/Critical risk flows
     if ok:

@@ -168,7 +168,7 @@ def _py(tmp_path, *, same_env, pip_rc=0):
 
 
 def test_AC2_pip_outside_the_test_interpreter_is_a_python_failure(tmp_path, capsys):
-    assert _py(tmp_path, same_env=False) == {"python"}
+    assert _py(tmp_path, same_env=False) == {vc._PYTHON_UNCONFIRMED}
     assert "could not be confirmed to have installed into" in capsys.readouterr().out
 
 
@@ -186,7 +186,7 @@ def test_a_test_interpreter_without_pip_is_not_confirmed(tmp_path):
         return subprocess.CompletedProcess(cmd, rc, "pip 24 from /x\n", "")
     with patch.object(vc, "_run", side_effect=fake), \
          patch.object(vc, "_pytest_prefix", return_value=([".venv/bin/python"], "", "")):
-        assert vc._install_failures(tmp_path, str(tmp_path)) == {"python"}
+        assert vc._install_failures(tmp_path, str(tmp_path)) == {vc._PYTHON_UNCONFIRMED}
 
 
 def test_a_refused_interpreter_is_not_confirmed(tmp_path):
@@ -194,7 +194,7 @@ def test_a_refused_interpreter_is_not_confirmed(tmp_path):
     with patch.object(vc, "_run", side_effect=lambda cmd, **k: subprocess.CompletedProcess(
             cmd, 1 if cmd[:2] == ["uv", "sync"] else 0, "pip 24 from /x\n", "")), \
          patch.object(vc, "_pytest_prefix", return_value=([], "", "no interpreter")):
-        assert vc._install_failures(tmp_path, str(tmp_path)) == {"python"}
+        assert vc._install_failures(tmp_path, str(tmp_path)) == {vc._PYTHON_UNCONFIRMED}
 
 
 def test_a_successful_uv_sync_asks_nothing_of_pip(tmp_path):
@@ -214,7 +214,7 @@ def test_two_empty_answers_do_not_confirm_the_same_pip(tmp_path):
     with patch.object(vc, "_run", side_effect=lambda cmd, **k: subprocess.CompletedProcess(
             cmd, 1 if cmd[:2] == ["uv", "sync"] else 0, "", "")), \
          patch.object(vc, "_pytest_prefix", return_value=(["python3"], "", "")):
-        assert vc._install_failures(tmp_path, str(tmp_path)) == {"python"}
+        assert vc._install_failures(tmp_path, str(tmp_path)) == {vc._PYTHON_UNCONFIRMED}
 
 
 def test_a_test_tool_cache_is_no_repair(tmp_path, capsys, monkeypatch):
@@ -249,3 +249,52 @@ def test_a_passing_JS_run_forgets_the_failure(tmp_path, capsys, monkeypatch):
     p.write_text("#!/bin/sh\nexit 0\n")  # the tests now pass
     assert _phase(wt) is True
     assert not marker.exists()
+
+
+# ── PR #205 review round 3: pip SUCCEEDED, so never "failed" ─────────
+
+
+def _unconfirmed_phase(tmp_path, capsys, *, tests_ok):
+    with patch.object(vc, "_find_worktree_path", return_value=str(tmp_path)), \
+         patch.object(vc, "_install_failures", return_value={vc._PYTHON_UNCONFIRMED}), \
+         patch.object(vc, "_detect_test_runners", return_value=(True, False)), \
+         patch.object(vc, "_pytest_prefix", return_value=(["python3"], "", "")), \
+         patch.object(vc, "_run_python_tests_with_coverage", return_value=tests_ok), \
+         patch.object(vc, "_plan_risk_decision", return_value=(False, [], [])), \
+         patch.object(vc, "_run_verify_gates", return_value=True):
+        assert vc.verify_implement_test("ISSUE-001") is tests_ok
+    return capsys.readouterr().out
+
+
+def test_an_unconfirmed_install_is_never_called_failed(tmp_path, capsys):
+    out = _unconfirmed_phase(tmp_path, capsys, tests_ok=False)
+    assert "install above failed" not in out
+    assert "could not be confirmed to reach the test interpreter, so this " \
+           "failure may be the install's" in out
+
+
+def test_a_pass_after_an_unconfirmed_install_says_unconfirmed(tmp_path, capsys):
+    out = _unconfirmed_phase(tmp_path, capsys, tests_ok=True)
+    assert "install above failed" not in out
+    assert "WARN: the tests passed, but the Python dependency install above " \
+           "could not be confirmed" in out
+
+
+@pytest.mark.parametrize("absent,said", [(True, "uv is not on PATH"),
+                                         (False, "uv sync failed")])
+def test_the_WARN_says_why_uv_did_not_install(tmp_path, capsys, absent, said):
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='p'\n")
+
+    def fake(cmd, **k):
+        if cmd[:2] == ["uv", "sync"]:
+            if absent:
+                r = subprocess.CompletedProcess(cmd, 127, "", "uv: command not found")
+                setattr(r, vc._SYNTHESISED_ATTR, vc._SYNTHESISED_BINARY_ABSENT)
+                return r
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")  # pip ok, empty --version
+    with patch.object(vc, "_run", side_effect=fake), \
+         patch.object(vc, "_pytest_prefix", return_value=(["python3"], "", "")):
+        vc._install_failures(tmp_path, str(tmp_path))
+    out = capsys.readouterr().out
+    assert f"WARN: {said}, and `pip install -e .` could not be confirmed" in out
