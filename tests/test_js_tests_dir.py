@@ -242,3 +242,13 @@ def test_a_pruned_folder_is_never_descended(tmp_path, monkeypatch):
     monkeypatch.setattr(vg.os, "walk", walk)
     assert vg.tests_dir_signals_python(root) is False
     assert not any("node_modules" in s or s.startswith("tests/v") for s in seen), seen
+
+
+def test_the_smoke_falls_back_when_verify_gates_cannot_be_imported(
+        tmp_path, monkeypatch, capsys):
+    """PR #208 review round 5: no traceback — 0.13.1's rule, with a WARN."""
+    root = _layout(tmp_path, {"package.json": JS, "tests": None})
+    monkeypatch.setitem(sys.modules, "verify_gates", None)  # import -> ImportError
+    ok, cmds = _smoke(root)
+    assert ok and _ran_pytest(cmds)
+    assert "verify_gates.py not importable" in capsys.readouterr().out

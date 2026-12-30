@@ -5138,11 +5138,17 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
     # ISSUE-169: the unit gate's own helper, not a copy, so the two phases
     # read `tests/` alike. Other signals still differ, as in 0.13.1
     # (`setup.py` here, a root `test_*.py` in the gate): ISSUE-170.
-    import verify_gates
+    try:
+        from verify_gates import tests_dir_signals_python
+    except ImportError:  # as the sibling sites: fall back, never crash
+        print("WARN: verify_gates.py not importable — `tests/` read with "
+              "0.13.1's rule (any `tests/` is Python)")
+        def tests_dir_signals_python(p: Path) -> bool:
+            return (p / "tests").is_dir()
     has_python = (
         (root / "pyproject.toml").exists()
         or (root / "setup.py").exists()
-        or verify_gates.tests_dir_signals_python(root)
+        or tests_dir_signals_python(root)
     )
     has_js = (root / "package.json").exists()
 
