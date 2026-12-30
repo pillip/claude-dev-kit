@@ -2535,7 +2535,11 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     #    UsageError at exit 4, which is refused as a no-run code. Fail-closed,
     #    inside the declared boundary, and deliberately not closed — closing it
     #    means validating path shapes, which ADDS a refusal.
-    has_python, has_js = _detect_test_runners(wt)
+    # The RED leg keeps its own JS signal, any `scripts.test` (PR #210
+    # review): ISSUE-171 changed which suites the GREEN phase runs, and a
+    # placeholder script must not move a `.ts` delta onto the pytest leg.
+    has_python, _ = _detect_test_runners(wt)
+    has_js = _declares_any_test_script(wt)
 
     timeout = _test_timeout()
 
@@ -3551,6 +3555,32 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
     )
 
 
+def _declares_any_test_script(wt: Path) -> bool:
+    """`package.json` has a `scripts.test` key, whatever it holds."""
+    try:
+        data = json.loads((wt / "package.json").read_text(encoding="utf-8"))
+        return isinstance(data, dict) and isinstance(data.get("scripts"), dict) \
+            and "test" in data["scripts"]
+    except (OSError, ValueError):
+        return False
+
+
+def _python_coverage_applies(wt: Path) -> bool:
+    """PR #210 review: whether implement/test enforces the coverage floor on
+    the Python run. Yes for a Python project (`pyproject.toml`, `setup.py`)
+    and for the root-`*.py` last resort, as before ISSUE-171. No when the
+    only Python signal is test files (`tests/test_*.py`, a root `test_*.py`)
+    — before ISSUE-171 such a tree ran plain pytest (no runner found) or no
+    pytest at all (beside JS), so `--cov=.` over it would ADD a failure."""
+    if (wt / "pyproject.toml").exists() or (wt / "setup.py").exists():
+        return True
+    try:
+        from verify_gates import python_test_signal
+    except ImportError:
+        return True
+    return not python_test_signal(wt)
+
+
 def _detect_test_runners(wt: Path) -> tuple[bool, bool]:
     """Decide which test runners apply, from explicit project signals.
 
@@ -4340,10 +4370,19 @@ def verify_implement_test(issue_id: str, **_) -> bool:
             _attribute_to_failed_install("python", failed_installs)
             return False
 
-    if has_python:
+    if has_python and _python_coverage_applies(wt):
         ok = _run_python_tests_with_coverage(cwd, test_argv)
         if not ok:
             _attribute_to_failed_install("python", failed_installs)
+    elif has_python:
+        result = _run([*test_argv, "-m", "pytest", "-q", "--tb=short"],
+                      cwd=cwd, timeout=_test_timeout())
+        if result.returncode != 0:
+            print(f"FAIL: pytest failed (exit {result.returncode})")
+            if result.stdout:
+                print(result.stdout[-500:])
+            _attribute_to_failed_install("python", failed_installs)
+            ok = False
 
     if has_js and ok:
         ok = _run_js_tests_in_worktree(cwd)

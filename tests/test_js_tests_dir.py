@@ -298,3 +298,57 @@ def test_implement_test_falls_back_when_verify_gates_cannot_be_imported(
     root = _layout(tmp_path, {"package.json": JS, "setup.py": ""})
     monkeypatch.setitem(sys.modules, "verify_gates", None)
     assert vc._detect_test_runners(root) == (True, True)
+
+
+# ------------------------------------------------ PR #210 review
+
+def test_a_pytest_toml_project_keeps_its_tests_dir(tmp_path):
+    root = _layout(tmp_path, {"pytest.toml": "", "tests/check_api.py": ""})
+    assert vg.tests_dir_signals_python(root) is True
+    assert vg.python_test_signal(root) is True
+
+
+@pytest.mark.parametrize("files,coverage", [
+    ({"pyproject.toml": "", "tests/test_a.py": ""}, True),
+    ({"setup.py": "", "package.json": JS}, True),
+    ({"script.py": ""}, True),  # the root-*.py last resort, as before
+    ({"package.json": JS, "tests/test_tooling.py": ""}, False),
+    ({"tests/test_a.py": ""}, False),
+    ({"package.json": JS, "test_x.py": ""}, False),
+], ids=["pyproject", "setup.py", "last-resort", "js+tests/test_tooling.py",
+        "tests-only", "js+root-test"])
+def test_the_coverage_floor_applies_only_where_it_did(tmp_path, files,
+                                                      coverage):
+    """PR #210 review: a tree whose only Python signal is test files ran
+    plain pytest (or none) before ISSUE-171; `--cov=.` there would add a
+    failure."""
+    assert vc._python_coverage_applies(_layout(tmp_path, files)) is coverage
+
+
+def test_implement_test_runs_plain_pytest_without_the_floor(tmp_path,
+                                                            capsys):
+    root = _layout(tmp_path, {"package.json": JS, "tests/test_tooling.py": ""})
+    cmds = []
+
+    def run(cmd, **_):
+        cmds.append(list(cmd))
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with patch.object(vc, "_find_worktree_path", return_value=str(root)), \
+         patch.object(vc, "_install_failures", return_value=set()), \
+         patch.object(vc, "_report_parent_node_modules_escapes"), \
+         patch.object(vc, "_pytest_prefix", return_value=(["python3"], "", "")), \
+         patch.object(vc, "_run", side_effect=run), \
+         patch.object(vc, "_run_js_tests_in_worktree", return_value=True), \
+         patch.object(vc, "_plan_risk_decision", return_value=(False, [], [])), \
+         patch.object(vc, "_run_verify_gates", return_value=True):
+        assert vc.verify_implement_test("ISSUE-001") is True
+    pytest_runs = [c for c in cmds if "pytest" in c]
+    assert pytest_runs and not any("--cov=." in c for c in pytest_runs)
+
+
+def test_the_RED_leg_keeps_any_scripts_test_as_its_JS_signal(tmp_path):
+    root = _layout(tmp_path, {"package.json": {"scripts": {"test":
+                   'echo "Error: no test specified" && exit 1'}}})
+    assert vc._declares_any_test_script(root) is True
+    assert vc._detect_test_runners(root)[1] is False

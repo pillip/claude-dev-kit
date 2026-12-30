@@ -2686,6 +2686,31 @@ class TestPolyglotRepoRoutesByTheBranchDelta:
         assert runs[0][:2] == ["npm", "test"], runs[0]
         assert not any("pytest" in c for c in runs[0]), runs[0]
 
+    def test_a_placeholder_test_script_still_routes_a_js_delta_to_npm(
+            self, tmp_path):
+        """PR #210 review: ISSUE-171 made `_detect_test_runners` ignore
+        `npm init`'s placeholder for the GREEN phase; the RED leg keeps
+        any `scripts.test` as its JS signal, so a `.ts` delta is not moved
+        onto the pytest leg."""
+        wt = self._polyglot_worktree(tmp_path)
+        (wt / "package.json").write_text(
+            '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}')
+        (wt / "tests/feature.test.ts").write_text(
+            'it("x", () => { expect(1).toBe(2); });\n'
+        )
+        runs: list = []
+        with patch.object(
+            vc, "_run",
+            side_effect=_side_effect(
+                wt, "tests/feature.test.ts\n", runs,
+                _mock_run(1, stdout="Tests:  1 failed, 1 total\n"),
+            ),
+        ):
+            vc.verify_implement_red("ISSUE-001")
+
+        assert runs and runs[0][:2] == ["npm", "test"], runs
+        assert not any("pytest" in c for c in runs[0]), runs[0]
+
     def test_mixed_delta_still_routes_to_npm(self, tmp_path):
         """A delta with BOTH extensions keeps the pre-change runner choice:
         `has_js` wins, so a real JS repo's `.ts` files are never fed to pytest.

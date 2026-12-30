@@ -1120,7 +1120,8 @@ def tests_dir_signals_python(pp: Path) -> bool:
 
 
 _PYTHON_PROJECT_FILES = ("setup.py", "setup.cfg", "pytest.ini", ".pytest.ini",
-                         "tox.ini", "Pipfile", "conftest.py")
+                         "pytest.toml", ".pytest.toml", "tox.ini", "Pipfile",
+                         "conftest.py")
 _NOT_PROJECT_DIRS = frozenset({"node_modules", "__pycache__", "site-packages"})
 
 
