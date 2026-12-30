@@ -29,15 +29,27 @@ def _pkg(node_modules: Path, name: str) -> None:
     (d / "i.js").write_text("module.exports = 1\n")
 
 
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
 def _layout(tmp_path: Path, main_pkgs, wt_pkgs, nested=True):
+    """A real main checkout and a real `git worktree add` worktree."""
     main = tmp_path / "main"
     main.mkdir()
+    _git(main, "init", "-q")
+    _git(main, "config", "user.email", "t@example.invalid")
+    _git(main, "config", "user.name", "t")
+    (main / ".gitignore").write_text("node_modules/\n.worktrees/\n")
+    _git(main, "add", "-A")
+    _git(main, "commit", "-qm", "init")
     if main_pkgs is not None:
         (main / "node_modules").mkdir()
         for p in main_pkgs:
             _pkg(main / "node_modules", p)
     wt = (main / ".worktrees" / "br") if nested else (tmp_path / "elsewhere" / "br")
-    wt.mkdir(parents=True)
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    _git(main, "worktree", "add", "-q", "-b", "br", str(wt))
     if wt_pkgs is not None:
         (wt / "node_modules").mkdir()
         for p in wt_pkgs:
@@ -46,8 +58,7 @@ def _layout(tmp_path: Path, main_pkgs, wt_pkgs, nested=True):
 
 
 def _report(main: Path, wt: Path, capsys) -> str:
-    with patch.object(vc, "_repo_root", return_value=main):
-        vc._report_main_checkout_escapes(wt)
+    vc._report_main_checkout_escapes(wt)
     return capsys.readouterr().out
 
 
@@ -65,7 +76,7 @@ class TestEscapeReport:
         assert "1 package(s)" in warns[0]
         assert "@react-native/jest-preset" in warns[0]
         assert "jest," not in warns[0] and not warns[0].endswith(": jest")
-        assert "A clean clone of this branch would not have them" in out
+        assert "not installed in" in out
 
     def test_the_report_matches_what_node_actually_resolves(self, tmp_path, capsys):
         """The claim is about Node's resolver: check it against Node."""
@@ -100,12 +111,50 @@ class TestEscapeReport:
         main, wt = _layout(tmp_path, None, [])
         assert _report(main, wt, capsys) == ""
 
-    def test_a_worktree_with_no_node_modules_lists_every_main_package(
+    def test_a_worktree_with_no_node_modules_gets_its_own_message(
             self, tmp_path, capsys):
+        """Review round 1: a wholesale miss is not an over-report."""
         main, wt = _layout(tmp_path, ["a", "b"], None)
+        out = _report(main, wt, capsys)
+        assert _warns(out) == []
+        assert "this worktree has no node_modules/" in out
+        assert "every package resolves from the main checkout" in out
+
+    def test_a_half_installed_entry_is_a_miss(self, tmp_path, capsys):
+        """Review round 1: the name exists, the package does not — Node walks up."""
+        main, wt = _layout(tmp_path, ["@rn/jest-preset", "jest"], ["jest"])
+        (wt / "node_modules" / "@rn" / "jest-preset").mkdir(parents=True)  # empty
+        r = subprocess.run(["node", "-e", "console.log(require.resolve('@rn/jest-preset'))"],
+                           cwd=wt, capture_output=True, text=True)
+        if r.returncode == 0:  # the claim is Node's: check it against Node
+            assert str((main / "node_modules").resolve()) in str(Path(r.stdout.strip()).resolve())
         warns = _warns(_report(main, wt, capsys))
-        assert len(warns) == 1 and "2 package(s)" in warns[0]
-        assert "a, b" in warns[0]
+        assert len(warns) == 1 and "@rn/jest-preset" in warns[0]
+
+    def test_the_message_says_where_not_why(self, tmp_path, capsys):
+        main, wt = _layout(tmp_path, ["a"], [])
+        out = _report(main, wt, capsys)
+        assert "not installed in" in out
+        assert "this branch's package.json or an install that did not finish" in out
+        assert "clean clone of this branch would not have" not in out
+
+    def test_an_undeterminable_main_checkout_says_the_check_did_not_run(
+            self, tmp_path, capsys):
+        """Review round 1: 'could not compute' must not read like 'empty'."""
+        lone = tmp_path / "not-a-repo"
+        (lone / "node_modules").mkdir(parents=True)
+        with patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(tmp_path)}):
+            vc._report_main_checkout_escapes(lone)
+        out = capsys.readouterr().out
+        assert "could not determine the main checkout" in out
+        assert _warns(out) == []
+
+    def test_the_main_checkout_is_found_from_the_worktree_not_the_cwd(
+            self, tmp_path, capsys, monkeypatch):
+        main, wt = _layout(tmp_path, ["only-main"], [])
+        monkeypatch.chdir(tmp_path)  # a cwd that is in no repository
+        warns = _warns(_report(main, wt, capsys))
+        assert len(warns) == 1 and "only-main" in warns[0]
 
     def test_scoped_packages_compare_by_full_name(self, tmp_path, capsys):
         main, wt = _layout(tmp_path, ["@s/one", "@s/two"], ["@s/one"])

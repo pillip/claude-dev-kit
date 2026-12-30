@@ -3469,12 +3469,18 @@ def _ensure_deps_installed(wt: Path, cwd: str | None) -> bool:
 _ESCAPES_SHOWN = 20
 
 
-def _node_package_names(node_modules: Path) -> set[str]:
+def _node_package_names(node_modules: Path, *, installed_only: bool = False) -> set[str]:
     """Top-level package names in `node_modules`, `@scope/name` for scoped ones.
 
     Dot-entries (`.bin`, `.package-lock.json`, `.pnpm`) are not packages.
-    Raises OSError when the directory cannot be listed.
+    With `installed_only`, an entry counts only if it has a `package.json`:
+    an empty or half-extracted directory, or a broken link, is a miss for
+    Node's resolver, which then walks up. Raises OSError when a directory
+    cannot be listed.
     """
+    def keep(path: str) -> bool:
+        return not installed_only or os.path.isfile(os.path.join(path, "package.json"))
+
     names: set[str] = set()
     with os.scandir(node_modules) as entries:
         for entry in entries:
@@ -3483,10 +3489,25 @@ def _node_package_names(node_modules: Path) -> set[str]:
             if entry.name.startswith("@") and entry.is_dir():
                 with os.scandir(entry.path) as scoped:
                     names.update(f"{entry.name}/{child.name}" for child in scoped
-                                 if not child.name.startswith("."))
-            elif entry.is_dir():
+                                 if not child.name.startswith(".") and keep(child.path))
+            elif entry.is_dir() and keep(entry.path):
                 names.add(entry.name)
+            elif installed_only is False and entry.is_symlink():
+                names.add(entry.name)  # a dangling link still names a package
     return names
+
+
+def _main_checkout_of(wt: Path) -> Path | None:
+    """The main checkout `wt` belongs to, asked of `wt` itself.
+
+    `_repo_root()` depends on the process cwd; this does not. None when git
+    cannot say.
+    """
+    result = _run(["git", "-C", str(wt), "rev-parse", "--path-format=absolute",
+                   "--git-common-dir"], timeout=30)
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    return Path(result.stdout.strip()).parent
 
 
 def _report_main_checkout_escapes(wt: Path) -> None:
@@ -3498,12 +3519,20 @@ def _report_main_checkout_escapes(wt: Path) -> None:
     package the worktree lacks is found in the main checkout's — and a test
     can pass on a dependency a clean clone of the branch does not have
     (ISSUE-160). This reports what CAN escape, not what did, and changes no
-    result. Silent when nothing can escape.
+    result. Silent only when the answer is known and empty; a check that
+    could not run says so.
     """
-    root = _repo_root()
+    root = _main_checkout_of(wt)
+    if root is None:
+        print("  NOTE: could not determine the main checkout of this worktree "
+              "(git rev-parse --git-common-dir failed), so packages it resolves "
+              "only through the main checkout were not checked")
+        return
     try:
         wt_r, root_r = wt.resolve(), root.resolve()
-    except OSError:
+    except OSError as exc:
+        print(f"  NOTE: could not resolve the worktree path ({exc}); the "
+              f"main-checkout package check did not run")
         return
     if wt_r == root_r or root_r not in wt_r.parents:
         return
@@ -3511,9 +3540,15 @@ def _report_main_checkout_escapes(wt: Path) -> None:
     if not main_nm.is_dir():
         return
     ours_nm = wt_r / "node_modules"
+    if not ours_nm.is_dir():
+        print(f"WARN: this worktree has no node_modules/, so every package "
+              f"resolves from the main checkout's {main_nm} (SPEC-160)")
+        print("  Tests that pass here run on the main checkout's dependencies, "
+              "not on this branch's; check the dependency install above.")
+        return
     try:
         theirs = _node_package_names(main_nm)
-        ours = _node_package_names(ours_nm) if ours_nm.is_dir() else set()
+        ours = _node_package_names(ours_nm, installed_only=True)
     except OSError as exc:
         print(f"  NOTE: could not list node_modules ({exc}), so packages this "
               f"worktree resolves only through the main checkout were not "
@@ -3527,10 +3562,10 @@ def _report_main_checkout_escapes(wt: Path) -> None:
         shown += f" and {len(only) - _ESCAPES_SHOWN} more"
     print(f"WARN: {len(only)} package(s) can resolve only through the main "
           f"checkout's node_modules: {shown}")
-    print(f"  This worktree sits inside the main checkout, so Node finds them "
-          f"in {main_nm} when {ours_nm} lacks them. A clean clone of this "
-          f"branch would not have them; a test that passes only because of one "
-          f"is not evidence about the branch (SPEC-160).")
+    print(f"  They are not installed in {ours_nm}, so Node finds them in "
+          f"{main_nm}. The cause can be this branch's package.json or an "
+          f"install that did not finish; either way a test that passes only "
+          f"because of one is not evidence about this branch (SPEC-160).")
 
 
 def verify_implement_test(issue_id: str, **_) -> bool:
