@@ -192,3 +192,55 @@ class TestRows:
             "## Risk Matrix\n" + TEMPLATE_MATRIX + "| A | H | H | High | e2e |\n"
             "```\nexample\n```\n| B | L | L | Low | unit |\n")
         assert rows == ["| A | H | H | High | e2e |"]
+
+
+# ------------------------------------- the blocking decision reads the same table
+
+def _high(tmp_path: Path, plan: str) -> bool:
+    (tmp_path / "docs").mkdir(exist_ok=True)
+    (tmp_path / "docs" / "test_plan.md").write_text(plan, encoding="utf-8")
+    return vc._test_plan_has_high_risk(tmp_path)
+
+
+class TestHighRisk:
+    """PR #198 review: a matrix the count accepts must be one the gate
+    decision can read — otherwise a Critical flow passes with gates as
+    warnings."""
+
+    def test_a_three_column_Critical_row_blocks(self, tmp_path):
+        assert _high(tmp_path, "## Risk Matrix\n| Flow | Risk | Coverage |\n"
+                               "|---|---|---|\n| Payments | Critical | e2e |\n")
+
+    @pytest.mark.parametrize("risk, expected", [
+        ("High", True), ("Critical", True), ("critical", True),
+        ("Low", False), ("Medium", False), ("High-ish", False)])
+    def test_the_template_Risk_column_decides(self, tmp_path, risk, expected):
+        assert _high(tmp_path, _filled_template(
+            f"| Login | High | High | {risk} | e2e |")) is expected
+
+    def test_High_likelihood_with_Low_risk_does_not_block(self, tmp_path):
+        assert not _high(tmp_path, _filled_template(
+            "| Login | High | Critical | Low | unit |"))
+
+    def test_scan_evidence_header_finds_Risk_by_name(self, tmp_path):
+        plan = ("## Risk Matrix\n"
+                "| Module/Flow | Complexity | Test Coverage | Risk | Priority |\n"
+                "|---|---|---|---|---|\n| auth | High | none | Low | P1 |\n")
+        assert not _high(tmp_path, plan)
+        assert _high(tmp_path, plan.replace("| Low | P1", "| High | P1"))
+
+    def test_Risk_is_found_wherever_the_header_puts_it(self, tmp_path):
+        assert _high(tmp_path, "## Risk Matrix\n| Risk | Flow |\n|---|---|\n"
+                               "| Critical | Pay |\n")
+
+    def test_no_Risk_header_blocks_on_any_High_cell(self, tmp_path):
+        """Fail toward blocking: the gate cannot tell which column is risk."""
+        assert _high(tmp_path, "## Risk Matrix\n| Flow | Severity |\n|---|---|\n"
+                               "| Pay | High |\n")
+        assert not _high(tmp_path, "## Risk Matrix\n| Flow | Severity |\n"
+                                   "|---|---|\n| Pay | Low |\n")
+
+    def test_a_High_in_another_table_does_not_block(self, tmp_path):
+        plan = (_filled_template("| Login | Low | Low | Low | unit |") +
+                "\n## Extra\n| a | b | c | High | e |\n")
+        assert not _high(tmp_path, plan)

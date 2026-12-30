@@ -698,8 +698,8 @@ _FENCE_RE = re.compile(r"^ {0,3}(```|~~~)")
 _TABLE_SEPARATOR_RE = re.compile(r"^\|?(?:\s*:?-+:?\s*\|)+\s*:?-*:?\s*$")
 
 
-def _risk_matrix_rows(content: str) -> list[str] | None:
-    """Data rows of the first table under the `Risk Matrix` heading.
+def _risk_matrix_table(content: str) -> tuple[str, list[str]] | None:
+    """`(header, data rows)` of the first table under the `Risk Matrix` heading.
 
     None when the document has no such heading. ISSUE-141/161: the parser this
     replaces matched a five-cell shape across LINE BREAKS anywhere in the file
@@ -750,8 +750,23 @@ def _risk_matrix_rows(content: str) -> list[str] | None:
             table.append(stripped)
         elif table:
             break
+    if not table:
+        return "", []
     body = [r for r in table[1:] if not _TABLE_SEPARATOR_RE.match(r)]
-    return [r for r in body if r.strip("| \t")]
+    return table[0], [r for r in body if r.strip("| \t")]
+
+
+def _risk_matrix_rows(content: str) -> list[str] | None:
+    """The Risk Matrix's data rows; None when there is no Risk Matrix heading."""
+    found = _risk_matrix_table(content)
+    return None if found is None else found[1]
+
+
+def _cells(row: str) -> list[str]:
+    return [c.strip() for c in row.strip().strip("|").split("|")]
+
+
+_HIGH_RISK_RE = re.compile(r"(?:High|Critical)", re.IGNORECASE)
 
 
 def _read_bytes_or_none(path: Path) -> bytes | None:
@@ -3137,17 +3152,34 @@ def _detect_test_runners(wt: Path) -> tuple[bool, bool]:
 
 
 def _test_plan_has_high_risk(root: Path) -> bool:
-    """Check if test_plan.md Risk Matrix contains High or Critical risk flows."""
+    """Whether the Risk Matrix of `root`'s test_plan.md lists a High or
+    Critical flow.
+
+    It reads the same table `implement/test-plan` counts (PR #198 review: once
+    that count accepted any column count, a three-column matrix's Critical row
+    passed the count and was invisible here, which read the 4th cell of any
+    table in the file). The `Risk` column is found by its header. A matrix with
+    no `Risk` header blocks if ANY cell of a data row is High or Critical: the
+    gate cannot tell which column means risk, and the error that costs a
+    developer a re-run is the cheap one.
+    """
     test_plan = root / "docs" / "test_plan.md"
     if not test_plan.exists():
         return False
-    content = test_plan.read_text(encoding="utf-8")
-    # Look for High or Critical in Risk column of the Risk Matrix table
-    return bool(re.search(
-        r"^\|[^|]+\|[^|]+\|[^|]+\|\s*(?:High|Critical)\s*\|",
-        content,
-        re.MULTILINE | re.IGNORECASE,
-    ))
+    found = _risk_matrix_table(test_plan.read_text(encoding="utf-8"))
+    if found is None:
+        return False
+    header, rows = found
+    names = [c.lower() for c in _cells(header)]
+    col = names.index("risk") if "risk" in names else None
+    for row in rows:
+        cells = _cells(row)
+        if col is None:
+            if any(_HIGH_RISK_RE.fullmatch(c) for c in cells):
+                return True
+        elif col < len(cells) and _HIGH_RISK_RE.fullmatch(cells[col]):
+            return True
+    return False
 
 
 def _run_verify_gates(project_path: str, blocking: bool = False) -> bool:
