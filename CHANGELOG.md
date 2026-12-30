@@ -5,6 +5,25 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.13.2 — 2026-12-31
+
+### Fixed
+
+- **A JS project's `tests/` no longer makes the unit gate and the post-merge
+  smoke run an empty pytest** (ISSUE-169). Both sites read any `tests/`
+  directory as Python, so a JS-only project that followed tests-written's
+  own advice (`tests/integration/`) had pytest collect nothing and fail a
+  passing Jest suite. The smoke then recommended reverting a good merge.
+  - When `package.json` declares a real `scripts.test` (not `npm init`'s
+    placeholder) and the root has no Python packaging or pytest config,
+    `tests/` now selects pytest only if it holds a `test_*.py` /
+    `*_test.py` module outside `node_modules`, dot-folders and Python
+    environments.
+  - Every other layout runs what 0.13.1 ran.
+  - Both sites call one helper, `verify_gates.tests_dir_signals_python`.
+  - Their other differing signals (`setup.py`, a root `test_*.py`, the
+    smoke's `has_js`) are unchanged from 0.13.1 and filed as ISSUE-170.
+
 ## 0.13.1 — 2026-12-30
 
 ### Added
