@@ -905,7 +905,10 @@ class TestTheCodeDerivedOracle:
         # oracle now guards 14 of 16 rather than 13, and the guard narrowed by
         # itself exactly as its docstring says it would. Cause (d) below, and
         # the message named it correctly across the merge.
-        assert unguarded == ["Branch", "Owner"], (
+        # `Branch` left it with ISSUE-158: `_issue_branch_field` reads it
+        # through `_extract_field` to pick the comparison target of
+        # `implement/test-plan` (SPEC-158 §2). Cause (d) again; 15 of 16.
+        assert unguarded == ["Owner"], (
             f"the set of template fields no `_extract_field` call reads has "
             f"changed to {unguarded}. Check which cause, in this order:\n"
             f"  (a) a field was REMOVED FROM THE FENCE. This is the defect the "

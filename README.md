@@ -971,6 +971,21 @@ optional — the defaults are safe for local and CI runs:
 
 ### Configuring gates via `docs/test_plan.md`
 
+**Which copy is read (SPEC-158).** `/implement`'s `tests-written` and `test`
+checkpoints read the issue **worktree's** `docs/test_plan.md`, the copy the
+branch carries, so an edit takes effect once it is committed on the branch the
+worktree is cut from. `test-plan` prints `WARN` instead of `PASS` when the copy
+on disk is not the one a worktree will read. It compares against the issue's
+recorded `Branch:` (or, before that branch exists, the base a new branch is cut
+from), and with no `Branch:` recorded, against every matching `issue/<ID>…`
+branch and the base. An origin-only branch is compared against the cached
+`origin/…` ref, and the output says so. Later phases print which copy they read
+when the two differ. When they differ, or the worktree has none, gates block
+if EITHER copy's Risk Matrix lists a High or Critical flow: a branch cannot
+lower the risk the main checkout records by editing its own plan — commit a
+downgrade on the base branch first. Gate Overrides come from the worktree's
+copy only. Tests: `tests/test_test_plan_one_copy.py`.
+
 `qa-designer` generates a `## Verify Gates Configuration` section in
 `docs/test_plan.md`. Users can edit it to override defaults without
 touching Python:
