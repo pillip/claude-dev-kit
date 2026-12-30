@@ -264,19 +264,25 @@ class TestHighRisk:
         assert not _high(tmp_path, plan)
         assert _high(tmp_path, plan.replace("| Low | P1", "| High | P1"))
 
-    def test_Risk_is_found_wherever_the_header_puts_it(self, tmp_path):
-        assert _high(tmp_path, "## Risk Matrix\n| Risk | Flow |\n|---|---|\n"
-                               "| Critical | Pay |\n")
+    def test_a_Risk_first_table_is_no_matrix_but_the_0_12_0_floor_holds(
+            self, tmp_path):
+        """Round 8: a risk-named FIRST column is a legend's shape, so the table
+        is not a risk table. This plan still blocks — through 0.12.0's own
+        rule, which matches across the line breaks here, as it always did."""
+        plan = "## Risk Matrix\n| Risk | Flow |\n|---|---|\n| Critical | Pay |\n"
+        assert vc._risk_matrix_tables(plan) == []
+        assert _high(tmp_path, plan)
 
-    def test_a_table_with_no_Risk_column_is_counted_with_a_WARN(self, tmp_path):
-        """Round 7: 0.12.0 passed such a matrix, so it passes — with a WARN
-        that says the risk column could not be read."""
+    def test_a_table_with_no_Risk_column_is_judged_as_0_12_0_judged_it(
+            self, tmp_path):
+        """Rounds 7-8: without a usable Risk column the count is 0.12.0's.
+        A two-column matrix failed there, so it fails here."""
         plan = "## Risk Matrix\n| Flow | Severity |\n|---|---|\n| Pay | High |\n"
         assert vc._risk_matrix_rows(plan) == []
         r = _checkpoint(tmp_path, plan)
-        assert r.returncode == 0, r.stdout
-        assert r.stdout.startswith("WARN: no table under `## Risk Matrix` has a "
-                                   "`Risk` column"), r.stdout
+        assert r.returncode == 1
+        assert ("no table under `## Risk Matrix` with a `Risk` column has a "
+                "data row") in r.stdout
 
     def test_a_section_with_no_table_at_all_is_still_empty(self, tmp_path):
         """The fallback reads the section only: TBD plus the rest of the
@@ -551,3 +557,35 @@ class TestRound7:
                 "| Flow | Risk | C |\n|---|---|---|\n| Pay | Critical | e2e |\n")
         assert vc._risk_matrix_rows(plan) == ["| Pay | Critical | e2e |"]
         assert _high(tmp_path, plan)
+
+
+# --------------------------------------------------- review round 8 repros
+
+class TestRound8:
+    def test_a_three_column_Severity_matrix_fails_as_in_0_12_0(self, tmp_path):
+        plan = ("## Risk Matrix\n| Flow | Severity | C |\n|---|---|---|\n"
+                "| Pay | Critical | e2e |\n")
+        assert _checkpoint(tmp_path, plan).returncode == 1
+
+    def test_an_exact_example_section_does_not_hide_the_real_Critical(
+            self, tmp_path):
+        plan = ("## Risk Matrix (v2)\n| Flow | Risk | C |\n|---|---|---|\n"
+                "| Pay | Critical | e2e |\n\n## Appendix\n### Risk Matrix\n"
+                "| Flow | Risk |\n|---|---|\n| Example | Low |\n")
+        assert _high(tmp_path, plan)
+
+    def test_a_heading_that_only_mentions_the_matrix_falls_back_to_the_whole_plan(
+            self, tmp_path):
+        plan = ("## How to read the Risk Matrix\nprose\n\n## Risks\n"
+                "| Flow | Likelihood | Impact | Severity | Coverage |\n"
+                "|---|---|---|---|---|\n| Pay | H | H | Critical | e2e |\n")
+        r = _checkpoint(tmp_path, plan)
+        assert r.returncode == 0, r.stdout
+        assert "counted 1 row(s) with 0.12.0's rule" in r.stdout
+
+    def test_a_Risk_first_legend_does_not_fill_an_empty_matrix(self, tmp_path):
+        plan = ("## Risk Matrix\n" + TEMPLATE_MATRIX + "\n**Legend**\n\n"
+                "| Risk | Meaning |\n|---|---|\n| High | must e2e |\n"
+                "| Low | unit ok |\n")
+        assert vc._risk_matrix_rows(plan) == []
+        assert _checkpoint(tmp_path, plan).returncode == 1
