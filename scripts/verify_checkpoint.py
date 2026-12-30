@@ -2548,6 +2548,7 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # branch is taken only when the branch itself changed JS test files, which
     # keeps the mis-run protection it exists for: a real JS repo's `.ts` files
     # still go to npm and are never fed to pytest.
+    run_env: dict[str, str] | None = None
     js_scoped = [f for f in all_test_files if f.endswith((".ts", ".tsx", ".js", ".jsx"))]
     if has_js and js_scoped:
         runner = "npm test"
@@ -2626,13 +2627,39 @@ def verify_implement_red(issue_id: str, **_) -> bool:
                   "tests fail if `npm test` never finishes running them.")
             return False
 
-        accepts_flag, flag_reason = _npm_accepts_pass_with_no_tests(wt)
+        route, runner_words, route_note = _red_npm_route(wt)
+        if route == "cannot":
+            print(f"FAIL: RED phase — {route_note} — inconclusive, cannot "
+                  f"verify genuine RED (ISSUE-137)")
+            print(f"  Scope requested: {', '.join(scoped)}")
+            print("  Make scripts.test a single runner command, or put the "
+                  "runner last, so the scope reaches it.")
+            return False
+        if route_note:
+            print(f"  {route_note}")
+        direct = route == "direct" and runner_words is not None
+        if direct:
+            binary = _command_binary(runner_words)[0]
+            accepts_flag = binary in _PASS_WITH_NO_TESTS_OK
+            flag_reason = (f"the runner command runs {binary}, which "
+                           f"{'recognises' if accepts_flag else 'does not recognise'}"
+                           f" the flag")
+        else:
+            accepts_flag, flag_reason = _npm_accepts_pass_with_no_tests(wt)
         flag_args = ["--passWithNoTests"] if accepts_flag else []
         print(
             f"  --passWithNoTests: {'sent' if accepts_flag else 'withheld'}"
             f" — {flag_reason}"
         )
-        cmd = ["npm", "test", "--", *flag_args, *(f"./{path}" for path in scoped)]
+        if direct:
+            runner = binary
+            cmd = ["sh", "-c", shlex.join(runner_words) + ' "$@"', "sh",
+                   *flag_args, *(f"./{path}" for path in scoped)]
+            run_env = {**os.environ, "PATH": (
+                f"{Path(wt_path) / 'node_modules' / '.bin'}{os.pathsep}"
+                f"{os.environ.get('PATH', '')}")}
+        else:
+            cmd = ["npm", "test", "--", *flag_args, *(f"./{path}" for path in scoped)]
         no_run_codes: tuple[int, ...] = ()
         attributes_failures = False
     else:
@@ -2725,7 +2752,8 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         print("  Inconclusive: RED cannot be judged without a runnable branch test.")
         return False
 
-    result = _run(cmd, cwd=wt_path, timeout=timeout)
+    result = (_run(cmd, cwd=wt_path, timeout=timeout, env=run_env)
+              if run_env is not None else _run(cmd, cwd=wt_path, timeout=timeout))
 
     # ISSUE-117: branch on WHO chose the code, not on the number. The two
     # synthesised outcomes are could-not-compute and name their own reason; a
@@ -3564,19 +3592,16 @@ _PASS_THROUGH_LAUNCHERS = frozenset({"npx", "exec", "env", "cross-env",
                                      "dotenv", "c8", "nyc"})
 
 
-def _last_command_binary(script: str) -> tuple[str, list[str]] | None:
-    """The binary (basename) of `scripts.test`'s LAST simple command — the
-    one npm appends forwarded argv to — and that command's words from the
-    binary on, or None when the script cannot be read that way.
+def _split_test_script(script: str) -> tuple[list[list[str]], list[str]] | None:
+    """`scripts.test` split into simple commands and the operators between
+    them, or None when it cannot be read that way.
 
     `shlex` with shell punctuation splits on unquoted `&&`, `||`, `;`, `|`,
     `&` and parentheses, so a `|` inside quotes stays an argument. A `#` is
     an ordinary character, and a redirection such as `2>&1` or `>&2` is
     removed first so its `&` is not read as a separator. A newline separates
-    commands as `;` does; a trailing separator returns `("", [])`, because
-    no command receives what npm appends. Leading `VAR=value` words, pass-through launchers (`npx`, `env`,
-    `cross-env`, `dotenv`, `c8`, `nyc`) and their dash-options are skipped.
-    Command substitution is not read.
+    commands as `;` does. Command substitution is not read. A trailing
+    separator leaves the last command empty (ISSUE-136, ISSUE-137).
     """
     text = script.replace("\\\n", " ").replace("\n", " ; ")
     if "`" in text or "$(" in text:
@@ -3591,17 +3616,22 @@ def _last_command_binary(script: str) -> tuple[str, list[str]] | None:
     except ValueError:
         return None
     commands: list[list[str]] = [[]]
+    ops: list[str] = []
     for word in words:
         if word and set(word) <= set(";&|()"):
             commands.append([])
+            ops.append(word)
         else:
             commands[-1].append(word)
-    # A trailing `;`, `&` or newline leaves the last command EMPTY: npm then
-    # appends forwarded argv after the separator, where it runs as a command
-    # of its own and reaches no runner (PR #212 review round 5).
-    rest = commands[-1]
-    if not rest and len(commands) > 1:
-        return "", []
+    return commands, ops
+
+
+def _command_binary(words: list[str]) -> tuple[str, list[str]] | None:
+    """The binary (basename, lowercased) of one simple command and its words
+    from the binary on, skipping leading `VAR=value` words and pass-through
+    launchers (`npx`, `env`, `cross-env`, `dotenv`, `c8`, `nyc`) with their
+    dash-options; None when nothing is left."""
+    rest = list(words)
     launcher = False
     while rest:
         head = rest[0]
@@ -3624,6 +3654,88 @@ def _last_command_binary(script: str) -> tuple[str, list[str]] | None:
     if not rest:
         return None
     return rest[0].rsplit("/", 1)[-1].lower(), rest
+
+
+def _last_command_binary(script: str) -> tuple[str, list[str]] | None:
+    """The binary of `scripts.test`'s LAST simple command — the one npm
+    appends forwarded argv to — and that command's words from the binary on,
+    or None when the script cannot be read that way. A trailing separator
+    returns `("", [])`, because no command receives what npm appends: it
+    runs as a command of its own (PR #212 review round 5)."""
+    split = _split_test_script(script)
+    if split is None:
+        return None
+    commands, _ops = split
+    if not commands[-1] and len(commands) > 1:
+        return "", []
+    return _command_binary(commands[-1])
+
+
+#: The runners the RED leg recognises inside a compound `scripts.test`.
+_RED_JS_RUNNERS = ("jest", "vitest", "mocha", "_mocha")
+
+
+def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
+    """ISSUE-137 / SPEC-137: how the RED leg delivers its scope.
+
+    Returns `(route, command, note)`:
+    - `("npm", None, note)`: `npm test -- <scope>`, exactly as before. This
+      covers a single command, a script that cannot be read, and a compound
+      one whose LAST command names a runner or names none the kit knows. For
+      a compound script the note says which command receives the scope.
+    - `("direct", words, note)`: an EARLIER command names exactly one known
+      runner and the last does not (`jest | tap-spec`, `jest && echo done`).
+      npm would hand the scope to the last command and return its status, so
+      the runner command is run directly instead.
+    - `("cannot", None, note)`: a subshell, a trailing `;` or `&`, or a
+      runner command with a redirection — shapes where no runner can receive
+      the scope through npm, measured as a raw shell error (exit 2 / 127).
+    """
+    try:
+        data = json.loads((wt / "package.json").read_text(
+            encoding="utf-8-sig", errors="replace"))
+        script = data["scripts"]["test"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "npm", None, ""
+    split = _split_test_script(script) if isinstance(script, str) else None
+    if split is None:
+        return "npm", None, ""
+    commands, ops = split
+    if len(commands) == 1:
+        return "npm", None, ""
+    if "(" in ops or ")" in ops:
+        return "cannot", None, (
+            "scripts.test runs a subshell, which receives no forwarded "
+            "argv (measured: exit 2, a shell syntax error)")
+    if not commands[-1]:
+        return "cannot", None, (
+            "scripts.test ends in `;` or `&`, so npm would run the scope as "
+            "a command of its own (measured: exit 127)")
+    last_text = _quote_child_stderr(shlex.join(commands[-1]))
+    binaries = [_command_binary(c) for c in commands]
+    last = binaries[-1]
+    if last is not None and last[0] in _RED_JS_RUNNERS:
+        return "npm", None, (
+            f"scripts.test is compound; the scope goes to its last command, "
+            f"{last_text}, which runs {last[0]}")
+    found = [i for i, b in enumerate(binaries[:-1])
+             if b is not None and b[0] in _RED_JS_RUNNERS]
+    if len(found) == 1:
+        words = commands[found[0]]
+        shown = _quote_child_stderr(shlex.join(words))
+        if any(re.match(r"\d*[<>]", w) for w in words):
+            return "cannot", None, (
+                f"scripts.test's runner command, {shown}, is not its last "
+                f"command and carries a redirection, so the kit cannot run "
+                f"it directly")
+        return "direct", words, (
+            f"scripts.test is compound and its runner command, {shown}, "
+            f"is not its last: npm would hand the scope to {last_text} "
+            f"and return that command's status. The runner command is run "
+            f"directly (no pretest/posttest)")
+    return "npm", None, (
+        f"scripts.test is compound; the scope goes to its last command, "
+        f"{last_text}, which the kit cannot identify as the test runner")
 
 
 def _node_options_reject_the_flag(words: list[str]) -> bool:

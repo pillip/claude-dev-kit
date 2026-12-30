@@ -1,0 +1,193 @@
+"""ISSUE-137 / SPEC-137: the RED leg delivers its scope to the runner when
+`scripts.test` is compound.
+
+Before: `npm test -- <scope>` appends the scope to the END of the script, so
+`jest | tap-spec` handed it to the formatter, jest ran its default suite, and
+npm returned the pipeline's exit 0 — a genuinely failing branch test was
+REFUSED. Now a runner that is not the last command is run directly, a shape
+no runner can receive the scope in is declined with a stated reason, and a
+single command keeps its exact argv.
+
+Measured at real npm: the runners are shell scripts in `node_modules/.bin`
+that dump their own "$@" and exit as told; git is mocked, the runner is not.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import verify_checkpoint as vc  # noqa: E402
+
+needs_npm = pytest.mark.skipif(
+    not (shutil.which("npm") and shutil.which("node")),
+    reason="needs real npm and node")
+
+TEST = "tests/feature.test.ts"
+
+
+def _project(tmp_path: Path, script: str, bins: dict[str, str]) -> Path:
+    wt = tmp_path / "wt" / "issue" / "issue-001-slug"
+    (wt / "tests").mkdir(parents=True)
+    (wt / TEST).write_text('it("x", () => { expect(1).toBe(2); });\n')
+    (wt / "package.json").write_text(json.dumps(
+        {"name": "p", "version": "1.0.0", "scripts": {"test": script}}))
+    for name, body in bins.items():
+        b = wt / "node_modules" / ".bin" / name
+        b.parent.mkdir(parents=True, exist_ok=True)
+        b.write_text("#!/bin/sh\n" f'echo "{name}:$*" >> "{wt}/argv.log"\n' + body)
+        b.chmod(0o755)
+    return wt
+
+
+def _argv(wt: Path) -> list[str]:
+    log = wt / "argv.log"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def _red(wt: Path, capsys) -> tuple[bool, str, list]:
+    """verify_implement_red with git mocked and the runner REAL."""
+    real_run = vc._run
+    runs: list = []
+
+    def run(cmd, **kw):
+        if cmd[:2] == ["git", "worktree"]:
+            return subprocess.CompletedProcess(cmd, 0, f"worktree {wt}\n", "")
+        if cmd[:2] == ["git", "diff"]:
+            return subprocess.CompletedProcess(cmd, 0, f"{TEST}\n", "")
+        if cmd[:1] == ["git"]:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        runs.append((list(cmd), kw))
+        return real_run(cmd, **kw)
+
+    with patch.object(vc, "_run", side_effect=run), \
+         patch.object(vc, "_default_branch", lambda: "main"):
+        ok = vc.verify_implement_red("ISSUE-001")
+    return ok, capsys.readouterr().out, runs
+
+
+FAILS = "exit 1\n"
+PASSES = "exit 0\n"
+FORMATTER = "cat >/dev/null; exit 0\n"
+
+
+@needs_npm
+@pytest.mark.parametrize("script", [
+    "jest | tap-spec", "jest --ci | tap-spec", "jest && tap-spec",
+    "jest ; tap-spec", "CI=1 jest | tap-spec", "npx jest | tap-spec"])
+def test_a_runner_before_a_formatter_receives_the_scope_and_decides(
+        tmp_path, capsys, script):
+    """AC 1-2: the genuinely failing branch test certifies RED, and the
+    runner's own argv carries the scope."""
+    wt = _project(tmp_path, script, {"jest": FAILS, "tap-spec": FORMATTER})
+    ok, out, _ = _red(wt, capsys)
+    assert ok is True, out
+    jest_runs = [a for a in _argv(wt) if a.startswith("jest:")]
+    assert jest_runs and jest_runs[-1].endswith(f"./{TEST}")
+    assert not any(a.startswith("tap-spec:") for a in _argv(wt))
+    assert "run directly" in out
+
+
+@needs_npm
+def test_a_passing_runner_before_a_formatter_still_refuses_RED(tmp_path,
+                                                               capsys):
+    wt = _project(tmp_path, "jest | tap-spec",
+                  {"jest": PASSES, "tap-spec": FORMATTER})
+    ok, out, _ = _red(wt, capsys)
+    assert ok is False and "tests passed but should fail" in out
+
+
+@needs_npm
+def test_mocha_before_a_formatter_gets_no_flag(tmp_path, capsys):
+    wt = _project(tmp_path, "mocha | tap-spec",
+                  {"mocha": FAILS, "tap-spec": FORMATTER})
+    ok, _, _ = _red(wt, capsys)
+    assert ok is True
+    assert _argv(wt) == [f"mocha:./{TEST}"]
+
+
+@needs_npm
+@pytest.mark.parametrize("script", ["tsc && jest", "tsc ; jest"])
+def test_a_runner_that_is_last_stays_on_npm_and_says_so(tmp_path, capsys,
+                                                        script):
+    """AC 3, and the disarm direction for a compound row that already works."""
+    wt = _project(tmp_path, script, {"jest": FAILS, "tsc": PASSES})
+    ok, out, runs = _red(wt, capsys)
+    assert ok is True
+    assert runs[-1][0][:2] == ["npm", "test"]
+    assert "the scope goes to its last command, 'jest', which runs jest" in out
+    assert _argv(wt)[-1].endswith(f"./{TEST}")
+
+
+@needs_npm
+def test_an_unrecognised_last_command_is_named_not_claimed(tmp_path, capsys):
+    """AC 3: `./a.sh && ./b.sh` — the gate says which command received the
+    scope and does not claim it is the runner."""
+    wt = _project(tmp_path, "pre-step && run-suite",
+                  {"pre-step": PASSES, "run-suite": FAILS})
+    ok, out, runs = _red(wt, capsys)
+    assert runs[-1][0][:2] == ["npm", "test"]
+    assert ("the scope goes to its last command, 'run-suite', which the kit "
+            "cannot identify as the test runner") in out
+
+
+@needs_npm
+@pytest.mark.parametrize("script,why", [
+    ("(jest)", "subshell"), ("(cd . && jest)", "subshell"),
+    ("jest ;", "ends in"), ("jest &", "ends in"),
+    ("jest > out.txt | tap-spec", "redirection")])
+def test_shapes_no_runner_can_be_scoped_in_are_declined_plainly(
+        tmp_path, capsys, script, why):
+    """AC 4: no raw shell error — a stated, inconclusive refusal, and no
+    runner is spawned."""
+    wt = _project(tmp_path, script, {"jest": FAILS, "tap-spec": FORMATTER})
+    ok, out, runs = _red(wt, capsys)
+    assert ok is False
+    assert why in out and "inconclusive" in out and "ISSUE-137" in out
+    assert not runs and _argv(wt) == []
+
+
+@needs_npm
+@pytest.mark.parametrize("script", [
+    "jest", "jest --ci", "jest > out.txt", "jest 2>&1", "FOO=1 jest",
+    'jest --testPathPattern="a|b"', "echo $(date) | jest"])
+def test_a_single_command_keeps_its_exact_argv(tmp_path, capsys, script):
+    """AC 5: the disarm direction — byte-identical to before, no new note."""
+    wt = _project(tmp_path, script, {"jest": FAILS})
+    ok, out, runs = _red(wt, capsys)
+    cmd, kw = runs[-1]
+    assert cmd == ["npm", "test", "--", "--passWithNoTests", f"./{TEST}"]
+    assert "env" not in kw
+    assert "compound" not in out
+
+
+@pytest.mark.parametrize("script,route", [
+    ("jest", "npm"), ("jest | tap-spec", "direct"), ("tsc && jest", "npm"),
+    ("jest && mocha", "npm"), ("jest | vitest", "npm"),
+    ("jest | mocha | tap", "npm"), ("jest | other | tap", "direct"),
+    ("jest && vitest | tap", "npm"), ("(jest)", "cannot"), ("jest ;", "cannot"),
+    ("jest\n", "cannot"), ("a && b", "npm"), ("echo $(x) | jest", "npm"),
+    ('jest "unterminated', "npm"), ("", "npm"),
+])
+def test_the_route_table(tmp_path, script, route):
+    (tmp_path / "package.json").write_text(json.dumps(
+        {"scripts": {"test": script}}))
+    assert vc._red_npm_route(tmp_path)[0] == route
+
+
+def test_an_unreadable_package_json_keeps_npm(tmp_path):
+    (tmp_path / "package.json").write_text("{")
+    assert vc._red_npm_route(tmp_path) == ("npm", None, "")
+
+
+def test_two_earlier_runners_keep_npm(tmp_path):
+    """Exactly one earlier runner moves the route; two is ambiguous."""
+    (tmp_path / "package.json").write_text(json.dumps(
+        {"scripts": {"test": "jest | vitest run | tap-spec"}}))
+    assert vc._red_npm_route(tmp_path)[0] == "npm"
