@@ -16,6 +16,7 @@ import json
 import os
 import importlib.util
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -3218,7 +3219,7 @@ def _run_js_tests_in_worktree(cwd: str | None) -> bool:
         print(f"FAIL: {watch_refusal}")
         return False
 
-    result = _run(["npm", "test", "--", "--passWithNoTests"], cwd=cwd, timeout=_test_timeout())
+    result = _npm_test_for_a_verdict(wt, cwd, _test_timeout())
     if result.returncode != 0:
         print(f"FAIL: npm test failed (exit {result.returncode})")
         if result.stdout:
@@ -3465,8 +3466,8 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
        direction — measured at jest 29.7.0 with no matching tests, the shape the
        flag exists for: bare ``npm test`` exits 1 and refuses, with the flag it
        exits 0. A caller on another leg must re-derive the tie-break for its own
-       reading of the exit code rather than inherit this one; ISSUE-136 says so
-       explicitly.
+       reading of the exit code rather than inherit this one. Those two legs
+       do, through `_green_sends_pass_with_no_tests` (ISSUE-136).
 
     When nothing names a runner the flag IS sent. That default is the first
     review's finding: identification reads ``package.json``, so it misses jest
@@ -3549,6 +3550,144 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
         "because the common unidentified case is jest behind a wrapper "
         "(react-scripts/nx/turbo/workspaces) and withholding false-REDs it"
     )
+
+
+#: `node` options that make a forwarded `--passWithNoTests` an option to node
+#: itself, which rejects it (exit 9, "bad option"), rather than an argument
+#: to a script node runs.
+_NODE_STRICT_OPTIONS = frozenset({"--test", "-e", "--eval", "-p", "--print"})
+#: `node` options that take the next word as their value.
+_NODE_VALUE_OPTIONS = frozenset({"-r", "--require", "--import", "--loader",
+                                 "--experimental-loader", "-C", "--conditions"})
+#: Launchers that run the command after them with the same argv tail.
+_PASS_THROUGH_LAUNCHERS = frozenset({"npx", "exec", "env", "cross-env",
+                                     "dotenv", "c8", "nyc"})
+
+
+def _last_command_binary(script: str) -> tuple[str, list[str]] | None:
+    """The binary (basename) of `scripts.test`'s LAST simple command — the
+    one npm appends forwarded argv to — and that command's words from the
+    binary on, or None when the script cannot be read that way.
+
+    `shlex` with shell punctuation splits on unquoted `&&`, `||`, `;`, `|`,
+    `&` and parentheses, so a `|` inside quotes stays an argument. A `#` is
+    an ordinary character, and a redirection such as `2>&1` or `>&2` is
+    removed first so its `&` is not read as a separator. A newline separates
+    commands as `;` does; a trailing separator returns `("", [])`, because
+    no command receives what npm appends. Leading `VAR=value` words, pass-through launchers (`npx`, `env`,
+    `cross-env`, `dotenv`, `c8`, `nyc`) and their dash-options are skipped.
+    Command substitution is not read.
+    """
+    text = script.replace("\\\n", " ").replace("\n", " ; ")
+    if "`" in text or "$(" in text:
+        return None
+    text = re.sub(r"\d*[<>]&\d*-?", " ", text)
+    text = re.sub(r"&>>?", " >", text)
+    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()")
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        words = list(lex)
+    except ValueError:
+        return None
+    commands: list[list[str]] = [[]]
+    for word in words:
+        if word and set(word) <= set(";&|()"):
+            commands.append([])
+        else:
+            commands[-1].append(word)
+    # A trailing `;`, `&` or newline leaves the last command EMPTY: npm then
+    # appends forwarded argv after the separator, where it runs as a command
+    # of its own and reaches no runner (PR #212 review round 5).
+    rest = commands[-1]
+    if not rest and len(commands) > 1:
+        return "", []
+    launcher = False
+    while rest:
+        head = rest[0]
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", head):
+            rest = rest[1:]
+        elif head.rsplit("/", 1)[-1] in _PASS_THROUGH_LAUNCHERS:
+            launcher = True
+            # `dotenv -e .env -- cmd`: its options take values, and `--`
+            # marks where the command starts.
+            if head.rsplit("/", 1)[-1] == "dotenv" and "--" in rest:
+                rest = rest[rest.index("--") + 1:]
+            else:
+                rest = rest[1:]
+        elif launcher and head == "--":
+            rest = rest[1:]
+        elif launcher and head.startswith("-"):
+            rest = rest[1:]
+        else:
+            break
+    if not rest:
+        return None
+    return rest[0].rsplit("/", 1)[-1].lower(), rest
+
+
+def _node_options_reject_the_flag(words: list[str]) -> bool:
+    """Whether `node <words[1:]>` is in a mode that rejects a trailing
+    unknown option: `--test`, `-e`/`--eval`, `-p`/`--print`, in any
+    spelling (`--eval=…`, a cluster such as `-pe`). Only the words BEFORE
+    node's script argument are node's own; the rest belong to the script
+    (PR #212 review round 4)."""
+    i = 1
+    while i < len(words):
+        word = words[i]
+        if word == "--" or not word.startswith("-"):
+            return False
+        name = word.split("=", 1)[0]
+        if name in _NODE_STRICT_OPTIONS:
+            return True
+        if re.fullmatch(r"-[A-Za-z]+", word) and set(word[1:]) & {"e", "p"}:
+            return True
+        i += 2 if name in _NODE_VALUE_OPTIONS and "=" not in word else 1
+    return False
+
+
+def _green_sends_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
+    """ISSUE-136: whether the GREEN leg and the post-merge smoke hand `npm
+    test` `--passWithNoTests` — one run, never a retry.
+
+    Withheld only where the LAST command (the one npm appends the flag to)
+    is a runner that rejects it or ignores it: `node` in `--test`, `-e`,
+    `--eval`, `-p` or `--print` mode (measured: exit 9, `node: bad option`),
+    or mocha. Everywhere else it is sent, exactly as before: jest and vitest
+    need it to pass a run with no matching tests, and a wrapper or an
+    unreadable script is most often jest behind it. Decided from the script
+    alone, so output decoration (colour, a monorepo prefix, an older jest's
+    wording) cannot change the verdict (PR #212 review round 3).
+
+    The RED leg's detector, `_npm_accepts_pass_with_no_tests`, is not used:
+    its tie-break withholds for an indirect script that declares mocha, the
+    blocking direction on these legs.
+    """
+    try:
+        data = json.loads((wt / "package.json").read_text(
+            encoding="utf-8-sig", errors="replace"))
+        script = data["scripts"]["test"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return True, "scripts.test unreadable — flag sent (the default)"
+    parsed = _last_command_binary(script) if isinstance(script, str) else None
+    if parsed is None:
+        return True, "scripts.test not read — flag sent (the default)"
+    binary, words = parsed
+    if not binary:
+        return False, ("scripts.test ends in a separator, so a forwarded "
+                       "flag would run as a command of its own")
+    if binary in _PASS_WITH_NO_TESTS_BAD:
+        return False, f"scripts.test runs {binary} last"
+    if binary == "node" and _node_options_reject_the_flag(words):
+        return False, "scripts.test runs node in a mode that rejects it"
+    return True, f"scripts.test runs {_quote_child_stderr(binary)} last"
+
+
+def _npm_test_for_a_verdict(wt: Path, cwd: str | None, timeout: int):
+    """`npm test` on a leg that reads non-zero as FAILURE (ISSUE-136)."""
+    send, _reason = _green_sends_pass_with_no_tests(wt)
+    return _run(["npm", "test", *(["--", "--passWithNoTests"] if send else [])],
+                cwd=cwd, timeout=timeout)
 
 
 def _declares_any_test_script(wt: Path) -> bool:
@@ -5257,7 +5396,7 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
             print(f"FAIL: {watch_refusal}")
             ok = False
         else:
-            result = _run(["npm", "test", "--", "--passWithNoTests"], cwd=str(root), timeout=timeout)
+            result = _npm_test_for_a_verdict(root, str(root), timeout)
             if result.returncode != 0:
                 print(f"FAIL: npm test failed on {default}")
                 if result.stdout:

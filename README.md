@@ -738,6 +738,21 @@ pytest that collects no tests is a note, not a "Consider reverting". The JS
 suite still runs and decides (ISSUE-170). Tests:
 `tests/test_js_tests_dir.py`, `tests/test_shared_runner_signals.py`.
 
+`/implement`'s `test` phase and `/ship`'s post-merge smoke hand `npm test`
+the jest and vitest flag `--passWithNoTests`, except where `scripts.test`'s
+last command, the one npm appends it to, rejects or ignores it. Those are
+`node` in `--test`, `-e`/`--eval` or `-p`/`--print` mode (measured: exit 9,
+`node: bad option`), read only among node's own options before a script
+path, and mocha. Both are also found behind `npx`, `env`, `cross-env`,
+`dotenv`, `c8` and `nyc` when those launchers' options take no separate
+value. A script ending in `;`, `&` or a newline is withheld the flag too,
+since npm would run the flag as a command of its own. Any other shape
+keeps the earlier behaviour and gets the flag, for example a separate-value
+node option (`--env-file .env`), command substitution, or `time` /
+`pnpm exec` / `yarn`. That is ISSUE-173. It is one run, decided from the
+script alone (ISSUE-136). Tests:
+`tests/test_pass_with_no_tests_green.py`.
+
 **Gates and installing.** The rule is that a gate observes a project and does
 not change it to get a tool. Where the kit holds to that, and where it does not,
 stated rather than implied:
