@@ -12949,19 +12949,33 @@ sites, also unchanged since 0.13.1:
 #### Scope (In/Out)
 
 - In:
-  - One shared `has_python` decision used by both sites.
-  - A shared `has_js` decision: a real `scripts.test`, not the bare existence
-    of `package.json`.
-  - For the smoke, an exit-5 "no tests collected" from pytest in a project
-    whose JS suite ran is not read as a regression.
+  - One shared pytest decision, `verify_gates.python_test_signal`:
+    `pyproject.toml`, a root `test_*.py`, or a Python `tests/`. This is
+    0.13.2's unit-gate rule.
+  - The smoke uses that decision plus `setup.py`, which it has always
+    counted.
+  - In the smoke, an exit 5 is a note, not a regression, when all of these
+    hold: `setup.py` is the only Python signal, a `package.json` is
+    present, and there is no pytest config. The JS suite still runs and
+    decides.
+- Decided in PR #209 review (2026-12-31): counting `setup.py` in the unit
+  gate was tried and rejected. Each variant regressed a layout that 0.13.2
+  ran under `npm test`:
+  - pytest unavailable;
+  - a stray `test_*.py`;
+  - a passing pytest hiding a failing Jest suite;
+  - a JS `tests/` beside `setup.py`.
+  So the gate keeps 0.13.2's rule, and the two sites differ only where the
+  smoke is the stronger check (`setup.py` with no `package.json`).
 - Out:
-  - Running both suites in the unit gate of a mixed project.
+  - Running both suites in the unit gate.
+  - A shared `has_js`: both sites keep "any package.json".
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given `setup.py`, `package.json` with `scripts.test` and no Python test module, when the unit gate and the smoke run, then they choose the same runners and the smoke suggests no revert when `npm test` passes.
+- [ ] Given `setup.py`, `package.json` with `scripts.test` and no Python test module, when the smoke runs, then it suggests no revert when `npm test` passes, and its verdict is npm's.
 - [ ] Given a root `test_*.py` and `package.json` with `scripts.test`, when both sites run, then they choose the same runners.
-- [ ] Given the change, when `tests/test_js_tests_dir.py` runs, then it is green with the two sites' expectations equal on every layout.
+- [ ] Given the change, when `tests/test_js_tests_dir.py` runs, then the gate's column equals `python_test_signal` on every layout and the smoke's equals it or `setup.py`.
 
 #### Rollback
 
