@@ -734,6 +734,18 @@ stated rather than implied:
   snapshots, so a write it makes is still reported. Pinned by
   `tests/test_deps_install.py`. The Python branch (`uv sync`, then
   `pip install -e .`) is unchanged.
+- **The same phase reports packages that resolve through the main
+  checkout** (SPEC-160). A worktree lives under `<main>/.worktrees/`, and
+  Node's resolver walks every parent's `node_modules/`, so a package the
+  worktree lacks is found in the main checkout's — and a test can pass on a
+  dependency a clean clone of the branch does not have. For a JS project the
+  phase compares the top-level package names of both `node_modules/`
+  directories and WARNs naming every one the worktree has only through the
+  main checkout (the first 20, then a count). It reports what CAN escape, not
+  what did, so a package the branch does not use is listed too, and it
+  changes no exit code. Silent when the sets agree, when the main checkout has
+  no `node_modules/`, and for a worktree outside the checkout. Pinned by
+  `tests/test_node_escape_report.py`.
 - The **`load`** gate runs **no package-manager install**. `uv add --dev …`
   would write `pyproject.toml` and `uv.lock` on your issue branch, and that is
   not a gate's to do (ISSUE-147). It **skips**, naming `brew install k6` or

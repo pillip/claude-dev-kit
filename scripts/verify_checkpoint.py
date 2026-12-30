@@ -3465,6 +3465,74 @@ def _ensure_deps_installed(wt: Path, cwd: str | None) -> bool:
     return ok
 
 
+#: How many packages the escape report names before summarising the rest.
+_ESCAPES_SHOWN = 20
+
+
+def _node_package_names(node_modules: Path) -> set[str]:
+    """Top-level package names in `node_modules`, `@scope/name` for scoped ones.
+
+    Dot-entries (`.bin`, `.package-lock.json`, `.pnpm`) are not packages.
+    Raises OSError when the directory cannot be listed.
+    """
+    names: set[str] = set()
+    with os.scandir(node_modules) as entries:
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            if entry.name.startswith("@") and entry.is_dir():
+                with os.scandir(entry.path) as scoped:
+                    names.update(f"{entry.name}/{child.name}" for child in scoped
+                                 if not child.name.startswith("."))
+            elif entry.is_dir():
+                names.add(entry.name)
+    return names
+
+
+def _report_main_checkout_escapes(wt: Path) -> None:
+    """SPEC-160: name the packages `wt` can resolve only through the main
+    checkout's `node_modules/`.
+
+    A worktree under `<main>/.worktrees/` has the main checkout as an
+    ancestor, and Node's resolver walks every ancestor's `node_modules/`, so a
+    package the worktree lacks is found in the main checkout's — and a test
+    can pass on a dependency a clean clone of the branch does not have
+    (ISSUE-160). This reports what CAN escape, not what did, and changes no
+    result. Silent when nothing can escape.
+    """
+    root = _repo_root()
+    try:
+        wt_r, root_r = wt.resolve(), root.resolve()
+    except OSError:
+        return
+    if wt_r == root_r or root_r not in wt_r.parents:
+        return
+    main_nm = root_r / "node_modules"
+    if not main_nm.is_dir():
+        return
+    ours_nm = wt_r / "node_modules"
+    try:
+        theirs = _node_package_names(main_nm)
+        ours = _node_package_names(ours_nm) if ours_nm.is_dir() else set()
+    except OSError as exc:
+        print(f"  NOTE: could not list node_modules ({exc}), so packages this "
+              f"worktree resolves only through the main checkout were not "
+              f"checked")
+        return
+    only = sorted(theirs - ours)
+    if not only:
+        return
+    shown = ", ".join(only[:_ESCAPES_SHOWN])
+    if len(only) > _ESCAPES_SHOWN:
+        shown += f" and {len(only) - _ESCAPES_SHOWN} more"
+    print(f"WARN: {len(only)} package(s) can resolve only through the main "
+          f"checkout's node_modules: {shown}")
+    print(f"  This worktree sits inside the main checkout, so Node finds them "
+          f"in {main_nm} when {ours_nm} lacks them. A clean clone of this "
+          f"branch would not have them; a test that passes only because of one "
+          f"is not evidence about the branch (SPEC-160).")
+
+
 def verify_implement_test(issue_id: str, **_) -> bool:
     """Tests pass AND meet minimum coverage threshold."""
     wt_path = _find_worktree_path(issue_id)
@@ -3475,6 +3543,8 @@ def verify_implement_test(issue_id: str, **_) -> bool:
     _ensure_deps_installed(wt, cwd)
 
     has_python, has_js = _detect_test_runners(wt)
+    if has_js:
+        _report_main_checkout_escapes(wt)
 
     ok = True
     # ISSUE-126: resolved LAZILY, and only when a Python run will actually
