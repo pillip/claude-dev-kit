@@ -2955,25 +2955,31 @@ def _corepack_env() -> dict[str, str]:
             "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"}
 
 
-def _yarn_major(wt: Path, cwd: str | None) -> int | None:
-    """The yarn major this worktree would run, or None if it cannot be told.
+#: Why the last `_yarn_major` returned None, for the WARN that says so.
+_YARN_PROBE_FAILURE = ""
 
-    `packageManager` in package.json wins — corepack honours it over the yarn
-    on PATH. Otherwise ask the `yarn` that would run.
+
+def _yarn_major(wt: Path, cwd: str | None) -> int | None:
+    """The major of the `yarn` that the install will actually run, or None.
+
+    Always asked, never read from `packageManager`: that field says what
+    corepack WOULD run, but with corepack off a global yarn 1.x runs instead,
+    and handing it the 2+ flag `--immutable` leaves it free to rewrite
+    yarn.lock. With corepack on, the shim answers with the pinned version.
     """
-    try:
-        pm = json.loads((wt / "package.json").read_text(encoding="utf-8")).get(
-            "packageManager", "")
-    except (OSError, ValueError, AttributeError):
-        pm = ""
-    m = re.match(r"yarn@(\d{1,3})\.", pm) if isinstance(pm, str) else None
-    if m:
-        return int(m.group(1))
-    result = _run(["yarn", "--version"], cwd=cwd, timeout=30,
+    global _YARN_PROBE_FAILURE
+    _YARN_PROBE_FAILURE = ""
+    result = _run(["yarn", "--version"], cwd=cwd, timeout=_deps_check_timeout(),
                   env=_corepack_env())
     m = re.match(r"(\d{1,3})\.", (result.stdout or "").strip())
     if result.returncode == 0 and m:
         return int(m.group(1))
+    if _synthesised_reason(result) == _SYNTHESISED_TIMEOUT:
+        _YARN_PROBE_FAILURE = (f"`yarn --version` timed out after "
+                               f"{_deps_check_timeout()}s (KIT_DEPS_CHECK_TIMEOUT)")
+    else:
+        _YARN_PROBE_FAILURE = (f"`yarn --version` did not report a version "
+                               f"(exit {result.returncode})")
     return None
 
 
@@ -3023,7 +3029,7 @@ def _tree_snapshot(cwd: str | None,
     root = top.stdout.strip()
     result = _run(["git", "status", "--porcelain=v1", "-z",
                    "--untracked-files=all"], cwd=root,
-                  timeout=_snapshot_timeout())
+                  timeout=_deps_check_timeout())
     if result.returncode != 0:
         _SNAPSHOT_FAILURE = _snapshot_failure(result)
         return None
@@ -3044,7 +3050,7 @@ def _tree_snapshot(cwd: str | None,
     digests: dict[str, str] = {}
     if files:
         h = _run(["git", "hash-object", "--stdin-paths"], cwd=root,
-                 timeout=_snapshot_timeout(), input="\n".join(files) + "\n")
+                 timeout=_deps_check_timeout(), input="\n".join(files) + "\n")
         lines = (h.stdout or "").split()
         if h.returncode != 0 or len(lines) != len(files):
             _SNAPSHOT_FAILURE = _snapshot_failure(h)
@@ -3056,23 +3062,25 @@ def _tree_snapshot(cwd: str | None,
 #: Why the last `_tree_snapshot` returned None, for the NOTE that says so.
 _SNAPSHOT_FAILURE = ""
 
-#: Seconds each git call of the tree snapshot may take by default. A project
-#: that does not ignore `node_modules/` lists every installed file.
-_DEFAULT_SNAPSHOT_TIMEOUT = 120
+#: Seconds each check around the install may take by default: every git call
+#: of the tree snapshot (a project that does not ignore `node_modules/` lists
+#: every installed file) and the `yarn --version` probe (a corepack shim may
+#: download the pinned yarn first).
+_DEFAULT_DEPS_CHECK_TIMEOUT = 120
 
 
-def _snapshot_timeout() -> int:
-    """KIT_DEPS_SNAPSHOT_TIMEOUT (seconds, 1-99999), else the default."""
-    raw = os.environ.get("KIT_DEPS_SNAPSHOT_TIMEOUT", "").strip()
+def _deps_check_timeout() -> int:
+    """KIT_DEPS_CHECK_TIMEOUT (seconds, 1-99999), else the default."""
+    raw = os.environ.get("KIT_DEPS_CHECK_TIMEOUT", "").strip()
     if re.fullmatch(r"[1-9][0-9]{0,4}", raw):
         return int(raw)
-    return _DEFAULT_SNAPSHOT_TIMEOUT
+    return _DEFAULT_DEPS_CHECK_TIMEOUT
 
 
 def _snapshot_failure(result: subprocess.CompletedProcess) -> str:
     if _synthesised_reason(result) == _SYNTHESISED_TIMEOUT:
-        return (f"git timed out after {_snapshot_timeout()}s "
-                f"(KIT_DEPS_SNAPSHOT_TIMEOUT)")
+        return (f"git timed out after {_deps_check_timeout()}s "
+                f"(KIT_DEPS_CHECK_TIMEOUT)")
     return "git status could not be read"
 
 
@@ -3080,6 +3088,27 @@ def _snapshot_failure(result: subprocess.CompletedProcess) -> str:
 #: project that does not ignore `node_modules/` would otherwise print
 #: thousands of them.
 _TOUCHED_SHOWN = 20
+
+
+def _report_tree_change(before: dict[str, str] | None, cwd: str | None) -> None:
+    """WARN naming every non-ignored path changed since `before`."""
+    # A failed first snapshot leaves nothing to compare with, so the second is
+    # not taken: it would only cost time and overwrite the reason.
+    after = None if before is None else _tree_snapshot(cwd, hash_only=set(before))
+    if before is None or after is None:
+        print(f"  NOTE: {_SNAPSHOT_FAILURE or 'git status could not be read'}, "
+              f"so whether the install changed tracked files was not checked")
+        return
+    touched = sorted(p for p in set(before) | set(after)
+                     if before.get(p) != after.get(p))
+    if touched:
+        shown = ", ".join(touched[:_TOUCHED_SHOWN])
+        more = len(touched) - _TOUCHED_SHOWN
+        if more > 0:
+            shown += f" and {more} more"
+        print(f"  WARN: the dependency install changed, created or removed "
+              f"{shown} — the install did this, not your change; nothing was "
+              f"restored")
 
 
 def _install_js_deps(wt: Path, cwd: str | None) -> bool:
@@ -3090,35 +3119,21 @@ def _install_js_deps(wt: Path, cwd: str | None) -> bool:
     peer from it; the next `npm ci` refused that lockfile (ISSUE-157).
     """
     # Taken FIRST: choosing the command can itself run `yarn --version`, and
-    # anything that writes must fall between the two snapshots.
+    # anything that writes must fall between the two snapshots — on EVERY
+    # path out of here, including the one that installs nothing.
     before = _tree_snapshot(cwd)
     install_cmd = _js_install_cmd(wt, cwd)
     if install_cmd is None:
-        print("  WARN: yarn.lock found but the yarn major could not be "
-              "determined, so no install ran — `--frozen-lockfile` (1.x) and "
-              "`--immutable` (2+) are not interchangeable, and a guess could "
-              "rewrite yarn.lock")
+        print(f"  WARN: yarn.lock found but the yarn major could not be "
+              f"determined ({_YARN_PROBE_FAILURE}), so no install ran — "
+              f"`--frozen-lockfile` (1.x) and `--immutable` (2+) are not "
+              f"interchangeable, and a guess could rewrite yarn.lock")
+        _report_tree_change(before, cwd)
         return False
 
     print(f"  Installing JS dependencies in worktree ({' '.join(install_cmd)})...")
     result = _run(install_cmd, cwd=cwd, timeout=120, env=_corepack_env())
-    # A failed first snapshot leaves nothing to compare with, so the second is
-    # not taken: it would only cost time and overwrite the reason.
-    after = None if before is None else _tree_snapshot(cwd, hash_only=set(before))
-    if before is None or after is None:
-        print(f"  NOTE: {_SNAPSHOT_FAILURE or 'git status could not be read'}, "
-              f"so whether the install changed tracked files was not checked")
-    else:
-        touched = sorted(p for p in set(before) | set(after)
-                         if before.get(p) != after.get(p))
-        if touched:
-            shown = ", ".join(touched[:_TOUCHED_SHOWN])
-            more = len(touched) - _TOUCHED_SHOWN
-            if more > 0:
-                shown += f" and {more} more"
-            print(f"  WARN: the dependency install changed, created or "
-                  f"removed {shown} — the install did this, not your "
-                  f"change; nothing was restored")
+    _report_tree_change(before, cwd)
 
     if result.returncode == 0:
         return True

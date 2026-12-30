@@ -95,13 +95,14 @@ class TestInstallArgv:
         _call(_project(tmp_path, "yarn.lock"), _record(calls, yarn_version="4.5.1"))
         assert _installs(calls) == [["yarn", "install", "--immutable"]]
 
-    def test_package_manager_field_wins_over_path_yarn(self, tmp_path):
-        """corepack runs the `packageManager` yarn, not the one on PATH."""
+    def test_the_yarn_that_runs_decides_not_package_manager(self, tmp_path):
+        """corepack off: `packageManager` says 4.x but a global 1.x runs, and
+        `--immutable` would leave yarn 1 free to rewrite yarn.lock."""
         calls: list = []
         wt = _project(tmp_path, "yarn.lock",
-                      package_json='{"name":"p","packageManager":"yarn@3.6.4"}')
+                      package_json='{"name":"p","packageManager":"yarn@4.5.1"}')
         _call(wt, _record(calls, yarn_version="1.22.22"))
-        assert _installs(calls) == [["yarn", "install", "--immutable"]]
+        assert _installs(calls) == [["yarn", "install", "--frozen-lockfile"]]
 
     def test_unknown_yarn_major_installs_nothing(self, tmp_path, capsys):
         calls: list = []
@@ -390,7 +391,7 @@ class TestSnapshotOrderingAndTimeout:
         assert any("package-lock.json" in batch for batch in hashed)
 
     def test_a_timed_out_snapshot_says_timed_out(self, tmp_path, capsys, monkeypatch):
-        monkeypatch.setenv("KIT_DEPS_SNAPSHOT_TIMEOUT", "7")
+        monkeypatch.setenv("KIT_DEPS_CHECK_TIMEOUT", "7")
 
         def fake(cmd, **kwargs):
             if cmd[:2] == ["git", "status"]:
@@ -409,8 +410,8 @@ class TestSnapshotOrderingAndTimeout:
 
     @pytest.mark.parametrize("raw", ["", "0", "-5", "abc", "1e9", "123456", " 9 x"])
     def test_snapshot_timeout_rejects_malformed_values(self, monkeypatch, raw):
-        monkeypatch.setenv("KIT_DEPS_SNAPSHOT_TIMEOUT", raw)
-        assert vc._snapshot_timeout() == vc._DEFAULT_SNAPSHOT_TIMEOUT
+        monkeypatch.setenv("KIT_DEPS_CHECK_TIMEOUT", raw)
+        assert vc._deps_check_timeout() == vc._DEFAULT_DEPS_CHECK_TIMEOUT
 
 
 # ------------------------------------------------- review round 3
@@ -433,7 +434,7 @@ class TestRoundThree:
 
     def test_a_failed_first_snapshot_keeps_its_reason_and_skips_the_second(
             self, tmp_path, capsys, monkeypatch):
-        monkeypatch.setenv("KIT_DEPS_SNAPSHOT_TIMEOUT", "7")
+        monkeypatch.setenv("KIT_DEPS_CHECK_TIMEOUT", "7")
         statuses: list = []
 
         def fake(cmd, **kwargs):
@@ -452,3 +453,41 @@ class TestRoundThree:
         out = capsys.readouterr().out
         assert len(statuses) == 1
         assert "git timed out after 7s" in out
+
+
+# ------------------------------------------------- review round 4
+
+class TestRoundFour:
+    def test_a_probe_write_is_reported_even_when_nothing_installs(self, repo, capsys):
+        (repo / "yarn.lock").write_text("# yarn lockfile v1\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "yarn")
+
+        def fake(cmd, **kwargs):
+            if cmd[:2] == ["yarn", "--version"]:
+                (repo / "package.json").write_text('{"name":"p","packageManager":"yarn@9"}\n')
+                return _cp(cmd, 1, "", "boom")
+            if cmd and cmd[0] in _INSTALLERS:
+                raise AssertionError("nothing may install")
+            return _REAL_RUN(cmd, **kwargs)
+
+        assert _call(repo, fake) is False
+        out = capsys.readouterr().out
+        assert "yarn major could not be determined" in out
+        warns = _warn_lines(out)
+        assert len(warns) == 1 and "package.json" in warns[0]
+
+    def test_a_timed_out_probe_says_so_and_uses_the_knob(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setenv("KIT_DEPS_CHECK_TIMEOUT", "9")
+
+        def fake(cmd, **kwargs):
+            if cmd[:2] == ["yarn", "--version"]:
+                assert kwargs.get("timeout") == 9
+                r = _cp(cmd, 124, "", "timed out")
+                setattr(r, vc._SYNTHESISED_ATTR, vc._SYNTHESISED_TIMEOUT)
+                return r
+            return _cp(cmd, 0, "")
+
+        _call(_project(tmp_path, "yarn.lock"), fake)
+        out = capsys.readouterr().out
+        assert "`yarn --version` timed out after 9s" in out

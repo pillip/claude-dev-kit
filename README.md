@@ -715,8 +715,9 @@ stated rather than implied:
   `package-lock.json` or `npm-shrinkwrap.json`, `npm install
   --no-package-lock` with neither, `pnpm install --frozen-lockfile`, and for
   `yarn.lock` `yarn install --frozen-lockfile` (1.x) or `--immutable` (2+) —
-  the major is taken from `packageManager`, else from `yarn --version`, and
-  when neither answers nothing is installed. No `--legacy-peer-deps` is
+  the major is the one `yarn --version` reports for the yarn that will run
+  (not `packageManager`, which says what corepack would run), and when it
+  does not answer nothing is installed. No `--legacy-peer-deps` is
   passed; a project that needs it sets `legacy-peer-deps=true` in its own
   `.npmrc`. One consequence: a lockfile that an earlier `npm install
   --legacy-peer-deps` wrote lacks the peers `npm ci` expects, so `npm ci`
@@ -725,9 +726,9 @@ stated rather than implied:
   remedy too. The phase also compares `git status --untracked-files=all` and
   file contents before and after the install and WARNs naming the
   non-ignored paths the install changed, created or removed (the first 20,
-  then a count); it restores nothing. Each git call of that comparison may
-  take `KIT_DEPS_SNAPSHOT_TIMEOUT` seconds (default 120); when one times out
-  the phase says so instead of WARNing. The `yarn --version` probe and the
+  then a count); it restores nothing. Each git call of that comparison, and
+  the `yarn --version` probe, may take `KIT_DEPS_CHECK_TIMEOUT` seconds
+  (default 120); a timeout is reported as one. The `yarn --version` probe and the
   install both run with `COREPACK_ENABLE_AUTO_PIN=0` and
   `COREPACK_ENABLE_DOWNLOAD_PROMPT=0`, and the probe runs between the two
   snapshots, so a write it makes is still reported. Pinned by
