@@ -1579,8 +1579,17 @@ class TestRunVerifyGates:
 class TestVerifyGatesIntegration:
     """Integration tests: gates are called from implement_test and ship_smoke."""
 
-    def test_implement_test_runs_gates_as_warning(self, tmp_path):
-        """verify_implement_test calls _run_verify_gates with blocking=False."""
+    def test_implement_test_runs_gates_as_warning(self, tmp_path, monkeypatch):
+        """verify_implement_test calls _run_verify_gates with blocking=False
+        when the plan has no High/Critical flow.
+
+        The decision is pinned to "no High": the mocked worktree path holds no
+        issue id, so the lookup fell back to the kit's OWN checkout and read
+        its docs/test_plan.md, whose `**High**` Risk cell 0.12.0 could not
+        see — the test passed only because of that miss (ISSUE-161 review
+        round 4).
+        """
+        monkeypatch.setattr(vc, "_test_plan_has_high_risk", lambda _root: False)
         wt_path = str(tmp_path)
         (tmp_path / "pyproject.toml").write_text("[tool.pytest]\n")
         wt_stdout = f"worktree {wt_path}\n"

@@ -695,6 +695,7 @@ _TEST_PLAN_REL = Path("docs") / "test_plan.md"
 _RISK_MATRIX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s.*\bRisk\s+Matrix\b",
                                      re.IGNORECASE)
 _ANY_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s")
+_SETEXT_RE = re.compile(r"^ {0,3}(=+|-+)\s*$")
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _TABLE_SEPARATOR_RE = re.compile(r"^\|?(?:\s*:?-+:?\s*\|)+\s*:?-*:?\s*$")
 
@@ -752,31 +753,66 @@ def _risk_matrix_tables(content: str) -> list[tuple[str, list[str]]] | None:
       row counts if any cell has text. Several headings may mention the
       matrix; the first whose section holds a risk table is used.
     """
-    lines = list(_unfenced_lines(content))
-    headings = [(n, len(m.group(1))) for n, (_, line) in enumerate(lines)
+    lines = list(_unfenced_lines(content.lstrip("\ufeff")))  # round 4: BOM
+    headings = [(n, len(m.group(1)), _is_exact_matrix_heading(line))
+                for n, (_, line) in enumerate(lines)
                 if (m := _RISK_MATRIX_HEADING_RE.match(line))]
     if not headings:
         return None
-    # A heading that only MENTIONS the matrix ("Strategy (see Risk Matrix
-    # below)") must not hide the real one: the first section holding a risk
-    # table wins (PR #198 review round 3).
-    for n, level in headings:
+    # The heading that IS "Risk Matrix" decides, even when its section is
+    # empty: a later "Appendix: Risk Matrix example" must not fill it (round
+    # 4). Only when no heading is exactly that do headings that merely mention
+    # it compete, and then the first holding a risk table wins (round 3).
+    exact = [h for h in headings if h[2]]
+    if exact:
+        n, level, _ = exact[0]
+        return _risk_tables_in_section(lines, n + 1, level)
+    for n, level, _ in headings:
         found = _risk_tables_in_section(lines, n + 1, level)
         if found:
             return found
     return []
 
 
+def _plain(text: str) -> str:
+    """Cell or heading text without emphasis, code marks or numbering."""
+    text = re.sub(r"[*_`~]", "", text).strip()
+    return re.sub(r"^(?:\d+(?:\.\d+)*\.?)\s+", "", text).strip()
+
+
+def _is_exact_matrix_heading(line: str) -> bool:
+    body = re.sub(r"^ {0,3}#{1,6}\s+", "", line).rstrip("# ").strip()
+    return _plain(body).lower() == "risk matrix"
+
+
+def _risk_column(header: str) -> int | None:
+    """Index of the header cell naming risk as a word (`Risk`, `Risk Level`,
+    `**Risk**`), or None (PR #198 review round 4)."""
+    for i, cell in enumerate(_cells(header)):
+        if re.search(r"\brisk\b", _plain(cell), re.IGNORECASE):
+            return i
+    return None
+
+
 def _risk_tables_in_section(lines, start: int, level: int
                             ) -> list[tuple[str, list[str]]]:
     tables: list[list[str]] = []
     prev = None
+    last_text = None  # previous line, if it could be a setext heading's text
     for idx, line in lines[start:]:
         heading = _ANY_HEADING_RE.match(line)
         if heading and len(heading.group(1)) <= level:
             break
+        setext = _SETEXT_RE.match(line)
+        if setext and last_text is not None and last_text[0] == idx - 1:
+            # round 4: `Other` over `-----` ends the section like `## Other`
+            if (1 if setext.group(1)[0] == "=" else 2) <= level:
+                break
         stripped = line.strip()
-        if stripped.startswith("|"):
+        indent = len(line) - len(line.lstrip(" "))
+        last_text = ((idx, stripped) if stripped and not stripped.startswith("|")
+                     and indent < 4 else None)
+        if stripped.startswith("|") and indent < 4:  # round 4: 4+ is code
             if prev is not None and idx == prev + 1 and tables:
                 tables[-1].append(stripped)
             else:
@@ -789,7 +825,7 @@ def _risk_tables_in_section(lines, start: int, level: int
         # Only a table with a `Risk` column is a risk matrix: a legend, notes
         # or Gate Overrides table in the same section supplies no flows
         # (PR #198 review round 3 — an empty matrix borrowed a legend's rows).
-        if "risk" not in (c.lower() for c in _cells(table[0])):
+        if _risk_column(table[0]) is None:
             continue
         body = [r for r in table[1:] if not _TABLE_SEPARATOR_RE.match(r)]
         found.append((table[0], [r for r in body if any(_cells(r))]))
@@ -837,7 +873,7 @@ def _cells(row: str, *, code_spans: bool = True) -> list[str]:
     return cells
 
 
-_HIGH_RISK_RE = re.compile(r"(?:High|Critical)", re.IGNORECASE)
+_HIGH_RISK_RE = re.compile(r"(?:High|Critical)(?![\w-])", re.IGNORECASE)
 
 
 def _read_bytes_or_none(path: Path) -> bytes | None:
@@ -3250,10 +3286,11 @@ def _test_plan_has_high_risk(root: Path) -> bool:
     if _LEGACY_HIGH_RISK_RE.search(content):
         return True
     for header, rows in _risk_matrix_tables(content) or []:
-        col = [c.lower() for c in _cells(header)].index("risk")
+        col = _risk_column(header)
         for row in rows:
             cells = _cells(row)
-            if col < len(cells) and _HIGH_RISK_RE.fullmatch(cells[col]):
+            # round 4: `**Critical**`, `Critical 🔴` — the leading word decides
+            if col < len(cells) and _HIGH_RISK_RE.match(_plain(cells[col])):
                 return True
     return False
 

@@ -350,3 +350,58 @@ class TestRound3:
         plan = ("## Risk Matrix\n<!-- note -->\n| F | Risk |\n|---|---|\n"
                 "| A | High |\n")
         assert vc._risk_matrix_rows(plan) == ["| A | High |"]
+
+
+# --------------------------------------------------- review round 4 repros
+
+class TestRound4:
+    @pytest.mark.parametrize("value", ["**Critical**", "Critical 🔴", "`High`",
+                                       "High (payments)"])
+    def test_a_decorated_Risk_value_blocks(self, tmp_path, value):
+        assert _high(tmp_path, "## Risk Matrix\n| Flow | Risk | C |\n|---|---|---|\n"
+                               f"| Pay | {value} | e2e |\n")
+
+    @pytest.mark.parametrize("value", ["Highway", "Low", "Not rated"])
+    def test_a_value_that_is_not_High_does_not(self, tmp_path, value):
+        assert not _high(tmp_path, "## Risk Matrix\n| Flow | Risk | C |\n"
+                                   f"|---|---|---|\n| Pay | {value} | e2e |\n")
+
+    @pytest.mark.parametrize("name", ["Risk Level", "**Risk**", "Risk Score",
+                                      "Overall risk"])
+    def test_a_Risk_header_variant_is_the_Risk_column(self, tmp_path, name):
+        plan = ("## Risk Matrix\n"
+                f"| Flow | Likelihood | Impact | {name} | Coverage |\n"
+                "|---|---|---|---|---|\n| Login | H | H | High | e2e |\n")
+        assert vc._risk_matrix_rows(plan) == ["| Login | H | H | High | e2e |"]
+        assert _checkpoint(tmp_path, plan).returncode == 0
+
+    def test_an_appendix_example_does_not_fill_the_real_empty_matrix(
+            self, tmp_path):
+        plan = ("## Risk Matrix\nTBD\n\n## Appendix: Risk Matrix example\n"
+                + TEMPLATE_MATRIX + "| Login | H | H | High | e2e |\n")
+        assert vc._risk_matrix_rows(plan) == []
+        assert _checkpoint(tmp_path, plan).returncode == 1
+
+    @pytest.mark.parametrize("underline", ["-----", "====="])
+    def test_a_setext_heading_ends_the_section(self, tmp_path, underline):
+        plan = ("## Risk Matrix\nTBD\n\nOther\n" + underline + "\n"
+                + TEMPLATE_MATRIX + "| Login | H | H | High | e2e |\n")
+        assert vc._risk_matrix_rows(plan) == []
+
+    def test_a_thematic_break_after_a_blank_line_does_not_end_it(self):
+        plan = ("## Risk Matrix\nintro\n\n---\n\n" + TEMPLATE_MATRIX +
+                "| Login | H | H | High | e2e |\n")
+        assert vc._risk_matrix_rows(plan) == ["| Login | H | H | High | e2e |"]
+
+    def test_an_indented_code_block_table_is_not_the_matrix(self, tmp_path):
+        plan = ("## Risk Matrix\nExample:\n\n    | Flow | Risk |\n    |---|---|\n"
+                "    | Login | High |\n")
+        assert vc._risk_matrix_rows(plan) == []
+        assert _checkpoint(tmp_path, plan).returncode == 1
+
+    def test_a_BOM_before_the_heading_is_ignored(self, tmp_path):
+        plan = "\ufeff## Risk Matrix\n" + TEMPLATE_MATRIX + \
+            "| Pay | H | H | Critical | e2e |\n"
+        assert vc._risk_matrix_rows(plan) == ["| Pay | H | H | Critical | e2e |"]
+        r = _checkpoint(tmp_path, plan)
+        assert r.returncode == 0, r.stdout
