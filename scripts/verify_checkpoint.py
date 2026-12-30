@@ -3950,6 +3950,71 @@ def _ensure_deps_installed(wt: Path, cwd: str | None) -> bool:
     return not _install_failures(wt, cwd)
 
 
+_JS_INSTALL_FAILED_MARKER = "kit-js-install-failed"
+
+
+def _js_install_failed_marker(wt: Path) -> Path | None:
+    """Where a failed JS install is remembered: this checkout's git dir
+    (`git rev-parse --git-path`), so the marker is in no working tree and no
+    `git status`. None when `wt` is not the TOP of a git checkout: a project
+    in a subdirectory would share its repo's one marker with every other
+    project there (PR #205 review)."""
+    r = _run(["git", "rev-parse", "--show-toplevel", "--git-path",
+              _JS_INSTALL_FAILED_MARKER], cwd=str(wt))
+    out = (r.stdout or "").strip().splitlines()
+    if r.returncode != 0 or len(out) != 2:
+        return None
+    try:
+        if Path(out[0]).resolve() != wt.resolve():
+            return None
+    except OSError:
+        return None
+    path = Path(out[1])
+    return path if path.is_absolute() else wt / path
+
+
+def _installed_signature(nm: Path) -> str:
+    """The installed top-level packages of `nm`, one per line (a package
+    counts only with its `package.json`, as `_node_package_names` has it)."""
+    try:
+        return "\n".join(sorted(_node_package_names(nm, installed_only=True)))
+    except OSError:
+        return ""
+
+
+def _marker_signature(marker: Path) -> str | None:
+    try:
+        return marker.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _set_marker(marker: Path | None, failed: bool, signature: str = "") -> None:
+    if marker is None:
+        return
+    try:
+        if failed:
+            marker.write_text(signature, encoding="utf-8")
+        else:
+            marker.unlink(missing_ok=True)
+    except OSError:
+        pass  # remembering is best-effort; the verdict never depends on it
+
+
+def _pip_is_the_test_interpreters(cwd: str | None) -> bool:
+    """Whether PATH `pip` belongs to the interpreter the tests will run on:
+    the same `pip --version` line (it names pip's site-packages) from both.
+    False when either cannot answer — the attribution's "may be" then
+    stands, which is the safe side for a line that changes no verdict."""
+    argv, _, refusal = _pytest_prefix(cwd or ".", gate="implement/test")
+    if refusal or not argv:
+        return False
+    theirs = _run(["pip", "--version"], cwd=cwd, timeout=60)
+    tests = _run([*argv, "-m", "pip", "--version"], cwd=cwd, timeout=60)
+    return (theirs.returncode == 0 and tests.returncode == 0
+            and theirs.stdout.strip() == tests.stdout.strip() != "")
+
+
 def _install_failures(wt: Path, cwd: str | None) -> set[str]:
     """Install dependencies in worktree if not already present, and return
     the ecosystems whose install was attempted and failed: a subset of
@@ -3961,17 +4026,50 @@ def _install_failures(wt: Path, cwd: str | None) -> set[str]:
     failed: set[str] = set()
 
     # JS/TS: install node_modules if package.json exists but node_modules
-    # doesn't — from the lockfile, never writing it (ISSUE-157).
-    if (wt / "package.json").exists() and not (wt / "node_modules").is_dir():
-        if not _install_js_deps(wt, cwd):
-            failed.add("js")
+    # doesn't — from the lockfile, never writing it (ISSUE-157). A failed
+    # install is REMEMBERED (ISSUE-165): it can leave a partial node_modules/,
+    # and the next run, skipping on it, hid the failure. That run does not
+    # reinstall — `npm ci` deletes node_modules/ first, and the developer may
+    # have repaired it (PR #205 review) — it only keeps the attribution, until
+    # the set of installed packages differs from the one the failure left
+    # (dot-entries such as `.vite` or `.cache`, which test tools write, are
+    # not packages), or a run's JS tests pass. The marker lives in the git
+    # dir, outside the tree.
+    nm = wt / "node_modules"
+    if (wt / "package.json").exists():
+        marker = _js_install_failed_marker(wt)
+        if not nm.is_dir():
+            if _install_js_deps(wt, cwd):
+                _set_marker(marker, False)
+            else:
+                failed.add("js")
+                _set_marker(marker, True, _installed_signature(nm))
+        elif marker is not None and marker.exists():
+            if _installed_signature(nm) != _marker_signature(marker):
+                _set_marker(marker, False)  # repaired after the failure
+            else:
+                print("  WARN: the last JS dependency install in this worktree "
+                      "failed, and node_modules/ has not changed since, so it "
+                      "may be incomplete (ISSUE-165)")
+                failed.add("js")
 
     # Python: install if pyproject.toml exists
     if (wt / "pyproject.toml").exists():
         uv = _run(["uv", "sync"], cwd=cwd, timeout=60)
         if uv.returncode != 0:
             pip = _run(["pip", "install", "-e", "."], cwd=cwd, timeout=60)
-            if pip.returncode != 0:
+            if pip.returncode == 0 and not _pip_is_the_test_interpreters(cwd):
+                # ISSUE-165: the fallback may have installed somewhere the
+                # tests do not run. pip SUCCEEDED, so this is its own state,
+                # worded as unconfirmed, never as failed (#205 review round 3).
+                uv_said = ("uv is not on PATH"
+                           if _synthesised_reason(uv) == _SYNTHESISED_BINARY_ABSENT
+                           else "uv sync failed")
+                print(f"  WARN: {uv_said}, and `pip install -e .` could not be "
+                      f"confirmed to have installed into the environment the "
+                      f"tests run in")
+                failed.add(_PYTHON_UNCONFIRMED)
+            elif pip.returncode != 0:
                 print(f"  WARN: dependency install failed (uv sync and pip install both failed)")
                 absent = all(_synthesised_reason(r) == _SYNTHESISED_BINARY_ABSENT
                              for r in (uv, pip))
@@ -4069,6 +4167,11 @@ def _report_parent_node_modules_escapes(wt: Path) -> None:
           f"because of one is not evidence about this branch (SPEC-160).")
 
 
+#: In `_install_failures`' result: the Python install SUCCEEDED (the pip
+#: fallback) but could not be confirmed to reach the test interpreter.
+_PYTHON_UNCONFIRMED = "python-unconfirmed"
+
+
 def _install_names(failed: set[str]) -> str:
     return " and ".join({"js": "JS", "python": "Python"}[e] for e in sorted(failed))
 
@@ -4084,6 +4187,10 @@ def _attribute_to_failed_install(runner: str, failed: set[str]) -> None:
         print(f"  The {_install_names({runner})} dependency install above "
               f"failed, so this failure may be the install's rather than the "
               f"code's (SPEC-162).")
+    elif runner == "python" and _PYTHON_UNCONFIRMED in failed:
+        print("  The Python dependency install above could not be confirmed "
+              "to reach the test interpreter, so this failure may be the "
+              "install's rather than the code's (SPEC-162).")
 
 
 def verify_implement_test(issue_id: str, **_) -> bool:
@@ -4128,6 +4235,8 @@ def verify_implement_test(issue_id: str, **_) -> bool:
 
     if has_js and ok:
         ok = _run_js_tests_in_worktree(cwd)
+        if ok:  # the JS tests resolved what they need: forget a past failure
+            _set_marker(_js_install_failed_marker(wt), False)
         # A watch-mode refusal is the test script's, whatever the install did.
         if not ok and _npm_watch_mode_refusal(wt) is None:
             _attribute_to_failed_install("js", failed_installs)
@@ -4156,6 +4265,10 @@ def verify_implement_test(issue_id: str, **_) -> bool:
                   f"failed, so they ran on dependencies already present in "
                   f"this environment, not on ones this run installed "
                   f"(SPEC-162)")
+        if "python" in ran and _PYTHON_UNCONFIRMED in failed_installs:
+            print("WARN: the tests passed, but the Python dependency install "
+                  "above could not be confirmed to reach the test interpreter "
+                  "(SPEC-162)")
 
     # Run verify_gates — blocking if test_plan.md has High/Critical risk flows
     if ok:
