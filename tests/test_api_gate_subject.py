@@ -9,6 +9,7 @@ test run's own (or the same one with `-S`, which cannot import pytest).
 from __future__ import annotations
 
 import ast
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -73,6 +74,26 @@ ORACLE = {
         {"pytest.ini": INI, "tests/test_p.py": PLAIN,
          "conftest.py": "def pytest_sessionfinish(session, exitstatus):\n"
                         "    if exitstatus == 5:\n        session.exitstatus = 0\n"}, 0),
+    # ISSUE-175: `-q` in addopts dropped the summary at the old collect
+    # verbosity, so these exit-0 rows read `present` and the forced-0 api run
+    # passed. The gate's `--verbosity=-1` overrides addopts.
+    "exit forced to 0, import error, quiet": (
+        {"pytest.ini": INI + "addopts = -q\n",
+         "tests/test_api.py": "import nope_x\n" + API_OK, "conftest.py": "def pytest_sessionfinish(session, exitstatus):\n"
+                        "    session.exitstatus = 0\n"}, 0),
+    "exit 5 mapped to 0, quiet": (
+        {"pytest.ini": INI + "addopts = -q\n", "tests/test_p.py": PLAIN,
+         "conftest.py": "def pytest_sessionfinish(session, exitstatus):\n"
+                        "    session.exitstatus = 0\n"}, 0),
+    "exit forced to 0, healthy, quieter": (
+        {"pytest.ini": INI + "addopts = -qq\n", "tests/test_api.py": API_OK,
+         "conftest.py": "def pytest_sessionfinish(session, exitstatus):\n"
+                        "    session.exitstatus = 0\n"}, 0),
+    "a KeyboardInterrupt while collecting": (
+        {"pytest.ini": INI, "tests/test_api.py": "raise KeyboardInterrupt\n" + API_OK}, 2),
+    "a plugin printing after the summary": (
+        {"pytest.ini": INI, "tests/test_api.py": API_OK,
+         "conftest.py": "def pytest_unconfigure(config):\n    print('TOTAL 100%')\n"}, 0),
 }
 
 
@@ -115,9 +136,13 @@ def test_the_collect_oracle(tmp_path, name):
     files, rc = ORACLE[name]
     pp = _project(tmp_path, files, spec=False)
     r = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-m", "api"],
+        [sys.executable, "-m", "pytest", *vg.API_COLLECT_ARGS],
         cwd=pp, capture_output=True, text=True)
     assert r.returncode == rc, (r.returncode, r.stdout, r.stderr)
+    # At the pinned verbosity every row that reaches collection, quiet
+    # addopts included, prints pytest's summary line (ISSUE-175); exit 4 (a
+    # broken conftest or ini) stops before it.
+    assert bool(vg._pytest_summary(r.stdout)) is (rc != 4), r.stdout
 
 
 def test_an_interpreter_without_pytest_exits_1_naming_the_module(tmp_path):
@@ -141,20 +166,16 @@ VERDICTS = {
     "no tests at all": ("warn", "skip"),
     "continue-on-collection-errors": ("fail", "fail"),
     "continue-on-collection-errors, quiet": ("fail", "fail"),
-    "exit forced to 0, import error": (
-        {"pytest.ini": INI, "tests/test_api.py": "import nope_x\n" + API_OK,
-         "conftest.py": "def pytest_sessionfinish(session, exitstatus):\n"
-                        "    session.exitstatus = 0\n"}, 0),
     "exit forced to 0, import error": ("fail", "fail"),
-    "a node id reading like a summary": (
-        {"pytest.ini": INI, "tests/test_api.py":
-         "import pytest\n@pytest.mark.api\n"
-         "@pytest.mark.parametrize('case', ['returns 2 errors', 'ok'])\n"
-         "def test_a(case):\n    assert True\n"}, 0),
     "a node id reading like a summary": ("warn", "pass"),
     "a node id reading like no tests": ("warn", "pass"),
     "a test printing ERROR under -s": ("warn", "pass"),
     "exit 5 mapped to 0": ("warn", "skip"),
+    "exit forced to 0, import error, quiet": ("fail", "fail"),
+    "exit 5 mapped to 0, quiet": ("warn", "skip"),
+    "exit forced to 0, healthy, quieter": ("warn", "pass"),
+    "a KeyboardInterrupt while collecting": ("fail", "fail"),
+    "a plugin printing after the summary": ("warn", "pass"),
 }
 
 
@@ -339,17 +360,20 @@ def test_a_wrapper_exit_2_without_pytest_output_is_not_blamed_on_the_tests(
     pp = _project(tmp_path, ORACLE["no api tests"][0], spec=False)
     result = _gate(pp, argv=[str(fake), "run", "python"])
     assert result.status == "warn", result.output
-    assert "without pytest reporting a collection error" in result.output
+    assert "without pytest's collection summary" in result.output
 
 
-def test_a_wrapper_running_a_real_collection_error_still_fails(tmp_path):
-    """The arm direction: through a wrapper, pytest's own exit 2 still names
-    its `N error` summary and stays a blocking FAIL."""
+@pytest.mark.parametrize("row", ["api module import error",
+                                 "a KeyboardInterrupt while collecting"])
+def test_a_wrapper_running_a_real_collection_error_still_fails(tmp_path, row):
+    """The arm direction: through a wrapper, pytest's own exit 2 prints its
+    summary line and stays a blocking FAIL — an error-free exit 2 too, which
+    was a warn before ISSUE-175."""
     fake = tmp_path / "bin" / "uv"
     fake.parent.mkdir()
     fake.write_text(f'#!/bin/sh\nshift 2\nexec "{sys.executable}" "$@"\n')
     fake.chmod(0o755)
-    pp = _project(tmp_path, ORACLE["api module import error"][0], spec=False)
+    pp = _project(tmp_path, ORACLE[row][0], spec=False)
     result = _gate(pp, argv=[str(fake), "run", "python"])
     assert result.status == "fail", result.output
 
@@ -395,22 +419,61 @@ def test_passing_api_tests_do_not_stand_in_for_an_untested_spec(tmp_path):
         "pytest -m api passed, but the OpenAPI spec was not tested")
 
 
-def test_a_server_config_starts_one_server_lifecycle(tmp_path):
-    """PR #214 review round 3: with a server config, only one
-    `_run_with_server` call — schemathesis when present, as on 0.13.3."""
-    pp = _project(tmp_path, ORACLE["api tests present"][0], spec=True)
+def _server_gate(pp, fake_server_run, schemathesis="/x/schemathesis"):
     calls = []
 
     def server(pp_, config, test_cmd, timeout=120):
         calls.append(test_cmd)
-        return subprocess.CompletedProcess([], 0, "ok", "")
+        return fake_server_run(test_cmd)
 
-    a, b, c = _env(schemathesis="/x/schemathesis")
+    a, b, c = _env(schemathesis=schemathesis)
     with a, b, c, patch.object(vg, "_run_with_server", side_effect=server):
         result = vg.run_gate_api(
             pp, config={"server_start_cmd": "x", "server_health_url": "http://h"})
-    assert len(calls) == 1 and calls[0].startswith("schemathesis run"), calls
-    assert result.status == "pass"
+    return result, calls
+
+
+def _shell(pytest_rc=None, tool_rc=0):
+    """Run the gate's server test command in bash, the way gate_server.sh's
+    `eval` does, with pytest and schemathesis replaced by fixed exits."""
+    def run(test_cmd):
+        cmd = test_cmd
+        if pytest_rc is not None:
+            cmd = re.sub(r"\S*python\S* -m pytest [^)]*", f"sh -c 'echo api; exit {pytest_rc}'", cmd)
+        cmd = re.sub(r"schemathesis run [^)]*", f"sh -c 'echo st; exit {tool_rc}'", cmd)
+        return subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
+    return run
+
+
+@pytest.mark.parametrize("pytest_rc,tool_rc,want", [
+    (0, 0, "pass"), (1, 0, "fail"), (0, 1, "fail")])
+def test_a_server_config_runs_both_under_one_server_lifecycle(
+        tmp_path, pytest_rc, tool_rc, want):
+    """PR #214 review round 3 kept one `_run_with_server` call; ISSUE-175:
+    that one lifecycle now runs the collected `pytest -m api` suite too, so
+    a failing suite is not hidden behind a passing schemathesis."""
+    pp = _project(tmp_path, ORACLE["api tests present"][0], spec=True)
+    result, calls = _server_gate(pp, _shell(pytest_rc, tool_rc))
+    assert len(calls) == 1, calls
+    assert "-m pytest" in calls[0] and "schemathesis run" in calls[0]
+    assert result.status == want, result.output
+    assert f"--- pytest -m api (exit {pytest_rc}) ---" in result.output
+    assert f"--- schemathesis (exit {tool_rc}) ---" in result.output
+
+
+def test_a_server_that_never_came_up_is_one_failed_run(tmp_path):
+    pp = _project(tmp_path, ORACLE["api tests present"][0], spec=True)
+    result, _ = _server_gate(pp, lambda cmd: subprocess.CompletedProcess(
+        [], 124, "", "Error: Health check timed out"))
+    assert result.status == "fail", result.output
+    assert "server (gate_server.sh) (exit 124)" in result.output
+
+
+def test_a_server_config_without_a_spec_runs_pytest_alone(tmp_path):
+    pp = _project(tmp_path, ORACLE["api tests present"][0], spec=False)
+    result, calls = _server_gate(pp, _shell(1), schemathesis=None)
+    assert len(calls) == 1 and "schemathesis" not in calls[0], calls
+    assert result.status == "fail", result.output
 
 
 def test_a_js_project_is_not_blocked_by_a_stray_python_file(tmp_path):
@@ -505,8 +568,65 @@ def test_a_stray_python_file_with_a_spec_and_no_tool_still_names_the_remedy(
     ("tests/a.py::t[returns 2 errors]\n\n1 test collected in 0.01s\n", False),
     ("no tests collected, 1 error in 0.05s\n", True),
     ("==== 1 test collected, 2 errors in 0.1s ====\n", True),
-    ("x\nERROR tests/test_api.py\n", True),
-    ("tests/a.py::t[ERROR x]\n1 test collected\n", False),
+    ("1/2 tests collected (1 deselected), 1 error in 0.05s\nTOTAL 100%\n", True),
+    ("tests/a.py::t[1 error in 0.1s]\n1 test collected in 0.01s\n", False),
+    ("x\nERROR tests/test_api.py\n", False),
+    # A test's own print of a summary-shaped line comes BEFORE pytest's.
+    ("1 test collected in 0.01s\nno tests collected, 1 error in 0.05s\n", True),
     ("", False)])
-def test_what_counts_as_pytest_reporting_an_error(stdout, want):
+def test_only_pytests_summary_line_reports_an_error(stdout, want):
     assert vg._pytest_reported_errors(stdout) is want
+
+
+def _collect_then_real(collect_stdout):
+    def run(cmd, **kw):
+        if "--collect-only" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, collect_stdout, "")
+        return _real_run(cmd, **kw)
+    return run
+
+
+@pytest.mark.parametrize("row,want", [("api tests present", "warn"),
+                                      ("api tests failing", "fail")])
+def test_an_exit_0_without_a_summary_runs_the_tests_but_does_not_pass(
+        tmp_path, row, want):
+    """ISSUE-175: exit 0 with no summary at the pinned verbosity is not
+    pytest's ordinary exit 0 — a FAIL is still real, a pass is a warn."""
+    pp = _project(tmp_path, ORACLE[row][0], spec=False)
+    with patch.object(vg, "_run", side_effect=_collect_then_real("")):
+        result = _gate(pp)
+    assert result.status == want, result.output
+    assert "--- pytest -m api" in result.output
+
+
+@pytest.mark.parametrize("files,want", [
+    ({"pyproject.toml": "[project]\nname = 'p'\n"}, "warn"),
+    ({"package.json": '{"name": "p"}'}, "pass")], ids=["python", "js"])
+def test_a_missing_pytest_with_a_passing_schemathesis(
+        tmp_path, fake_schemathesis, files, want):
+    """ISSUE-175: for a Python project schemathesis passing says nothing
+    about its api suite; a JS project keeps schemathesis's verdict."""
+    pp = _project(tmp_path, files, spec=True)
+    tool = fake_schemathesis(0)
+    with patch.object(vg, "_run", side_effect=_with_tool(tool)):
+        result = _gate(pp, argv=[sys.executable, "-S"], schemathesis=tool)
+    assert result.status == want, result.output
+
+
+def test_a_bare_venv_is_still_not_a_python_sign(tmp_path):
+    """ISSUE-175, decided: kept. A bare `.venv/` is not a declaration (PR
+    #157: an abandoned venv in a JS checkout hijacked the gate), so a broken
+    suite outside the root and `tests/` there stays a warn, as it was a skip
+    on 0.13.3."""
+    pp = _project(tmp_path, {"app/tests/test_api.py": "import nope_x\n" + API_OK,
+                             ".venv/pyvenv.cfg": ""}, spec=False)
+    assert _gate(pp).status == "warn"
+
+
+@pytest.mark.parametrize("stdout", [
+    "tests/a.py::t[1 test collected in 0.01s]\n",
+    "tests/a.py::t[no tests collected in 0.01s]\nTOTAL 100%\n"])
+def test_a_node_id_is_never_taken_for_the_summary(stdout):
+    """Without pytest's own summary line (an `unconfirmed` exit 0), a
+    parametrize ID shaped like one must not confirm the collection."""
+    assert vg._pytest_summary(stdout) is None

@@ -893,7 +893,7 @@ class TestRunGateAPI:
     def test_falls_back_to_pytest_m_api(self, mock_run, mock_which, tmp_path):
         # No openapi, but pytest -m api finds tests
         mock_run.side_effect = [
-            _mock_run(0, "2 items\n", ""),  # collect → has tests
+            _mock_run(0, "2 tests collected in 0.01s\n", ""),  # collect → has tests
             _mock_run(0, "2 passed\n", ""),  # pytest -m api
         ]
         result = vg.run_gate_api(tmp_path)
@@ -1543,8 +1543,12 @@ class TestServerCommandIsShellQuoted:
         # The space must be quoted, not merely present: a bare space is what
         # splits the path into two arguments.
         assert "pro ject" in cmd, cmd
-        assert shlex.split(cmd)[0] == str(wrapper), shlex.split(cmd)
-        assert shlex.split(cmd)[1:4] == ["-m", "pytest", "-q"], shlex.split(cmd)
+        # ISSUE-175 wraps each command in a subshell under one server, so
+        # the interpreter is a token of the string, not its head.
+        tokens = shlex.split(cmd)
+        assert str(wrapper) in tokens, tokens
+        i = tokens.index(str(wrapper))
+        assert tokens[i + 1:i + 4] == ["-m", "pytest", "-q"], tokens
 
 
 class TestABareVenvIsNotADeclaration:

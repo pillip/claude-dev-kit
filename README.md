@@ -838,12 +838,17 @@ stated rather than implied:
   phase, so the warn costs nothing but the sentence.
 - The **`api`** gate runs **no package-manager install** either (ISSUE-150,
   `docs/specs/SPEC-150.md`). It decides from the exit code of
-  `pytest --collect-only -q -m api`, never from its text:
+  `pytest --collect-only -q --verbosity=-1 -m api`. The `--verbosity=-1` comes
+  after your addopts, so pytest always prints its summary line, and that one
+  line is the only text the gate reads (ISSUE-175):
   - exit 0: the api tests run, and so does schemathesis when there is an
     OpenAPI spec and `schemathesis` is on PATH. Either one failing is a
-    blocking FAIL. With a server config, schemathesis decides alone (one
-    server start). With a spec and no schemathesis, a pass is a **warn**,
-    because the spec itself was not tested.
+    blocking FAIL. With a server config, both run under one server start.
+    With a spec and no schemathesis, a pass is a **warn**,
+    because the spec itself was not tested. An exit 0 whose summary reports
+    an error, or says `no tests collected` (a hook rewriting the exit code),
+    is treated as exit 2 or exit 5. An exit 0 with no summary line at all
+    still runs the api tests, but a pass is only a **warn**.
   - exit 2, 3 or 4: pytest could not collect the suite (an import or syntax
     error, a broken conftest or ini). That is a blocking FAIL quoting the
     collector, not a skip, because the broken module may hold the api tests.
@@ -858,9 +863,10 @@ stated rather than implied:
   - pytest cannot run at all (no interpreter, or `No module named pytest`):
     the same, except that the skip says api tests were not looked for. A
     JS project with a spec is never blocked because the machine's `python3`
-    lacks pytest.
+    lacks pytest, and its schemathesis pass stays a pass. A Python project's
+    schemathesis pass is a **warn**, because its api tests were not looked for.
   - A collect timeout is a **warn**, even if schemathesis passes. An exit 2
-    from `uv run`/`poetry run` with no pytest error summary is also a warn,
+    from `uv run`/`poetry run` with no pytest summary line is also a warn,
     because the wrapper failed, not the tests. A declared but unusable project
     interpreter is still a blocking FAIL when there is a spec (ISSUE-118).
 
