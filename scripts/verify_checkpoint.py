@@ -3573,8 +3573,8 @@ def _last_command_binary(script: str) -> tuple[str, list[str]] | None:
     `&` and parentheses, so a `|` inside quotes stays an argument. A `#` is
     an ordinary character, and a redirection such as `2>&1` or `>&2` is
     removed first so its `&` is not read as a separator. A newline separates
-    commands as `;` does, and a trailing separator leaves the command before
-    it last. Leading `VAR=value` words, pass-through launchers (`npx`, `env`,
+    commands as `;` does; a trailing separator returns `("", [])`, because
+    no command receives what npm appends. Leading `VAR=value` words, pass-through launchers (`npx`, `env`,
     `cross-env`, `dotenv`, `c8`, `nyc`) and their dash-options are skipped.
     Command substitution is not read.
     """
@@ -3596,9 +3596,12 @@ def _last_command_binary(script: str) -> tuple[str, list[str]] | None:
             commands.append([])
         else:
             commands[-1].append(word)
-    # A trailing `;`, `&` or newline leaves an empty last command; the one
-    # before it is the last that runs.
-    rest = next((c for c in reversed(commands) if c), [])
+    # A trailing `;`, `&` or newline leaves the last command EMPTY: npm then
+    # appends forwarded argv after the separator, where it runs as a command
+    # of its own and reaches no runner (PR #212 review round 5).
+    rest = commands[-1]
+    if not rest and len(commands) > 1:
+        return "", []
     launcher = False
     while rest:
         head = rest[0]
@@ -3670,6 +3673,9 @@ def _green_sends_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
     if parsed is None:
         return True, "scripts.test not read — flag sent (the default)"
     binary, words = parsed
+    if not binary:
+        return False, ("scripts.test ends in a separator, so a forwarded "
+                       "flag would run as a command of its own")
     if binary in _PASS_WITH_NO_TESTS_BAD:
         return False, f"scripts.test runs {binary} last"
     if binary == "node" and _node_options_reject_the_flag(words):

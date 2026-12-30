@@ -158,6 +158,7 @@ def test_the_smoke_passes_a_strict_argv_runner(tmp_path, capsys):
     ("node -- --test", True),
     ("jest --testNamePattern=a#b && node --test", False),
     ("mocha --grep a#b", False),
+    ("jest ;", False), ("jest\n", False),
 ])
 def test_which_last_commands_get_the_flag(tmp_path, script, sent):
     root = _project(tmp_path, script)
@@ -203,8 +204,9 @@ def test_each_call_site_builds_the_decided_argv(tmp_path, site, script, argv):
      ("mocha", ["mocha", "--require", "@babel/register"])),
     ('tsc && FOO=1 npx jest --testPathPattern="a|b"',
      ("jest", ["jest", "--testPathPattern=a|b"])),
-    ("node --test\n", ("node", ["node", "--test"])),
-    ("jest ;", ("jest", ["jest"])),
+    ("node --test\n", ("", [])),
+    ("jest ;", ("", [])),
+    ("jest &", ("", [])),
     ("echo $(date) && node --test", None),  # substitution is not read
     ("echo `date` && node --test", None),
     ('jest "unterminated', None),
