@@ -411,3 +411,44 @@ class TestSnapshotOrderingAndTimeout:
     def test_snapshot_timeout_rejects_malformed_values(self, monkeypatch, raw):
         monkeypatch.setenv("KIT_DEPS_SNAPSHOT_TIMEOUT", raw)
         assert vc._snapshot_timeout() == vc._DEFAULT_SNAPSHOT_TIMEOUT
+
+
+# ------------------------------------------------- review round 3
+
+class TestRoundThree:
+    def test_the_install_itself_runs_with_auto_pin_off(self, tmp_path):
+        seen: list = []
+
+        def fake(cmd, **kwargs):
+            seen.append((list(cmd), kwargs.get("env")))
+            if cmd[:2] == ["yarn", "--version"]:
+                return _cp(cmd, 0, "4.5.1\n")
+            return _cp(cmd, 0, "")
+
+        _call(_project(tmp_path, "yarn.lock"), fake)
+        env = \
+            [e for c, e in seen if c == ["yarn", "install", "--immutable"]][0]
+        assert env["COREPACK_ENABLE_AUTO_PIN"] == "0"
+        assert env["COREPACK_ENABLE_DOWNLOAD_PROMPT"] == "0"
+
+    def test_a_failed_first_snapshot_keeps_its_reason_and_skips_the_second(
+            self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setenv("KIT_DEPS_SNAPSHOT_TIMEOUT", "7")
+        statuses: list = []
+
+        def fake(cmd, **kwargs):
+            if cmd[:2] == ["git", "rev-parse"]:
+                return _cp(cmd, 0, str(tmp_path) + "\n")
+            if cmd[:2] == ["git", "status"]:
+                statuses.append(cmd)
+                if len(statuses) == 1:
+                    r = _cp(cmd, 124, "", "timed out")
+                    setattr(r, vc._SYNTHESISED_ATTR, vc._SYNTHESISED_TIMEOUT)
+                    return r
+                return _cp(cmd, 0, "")
+            return _cp(cmd, 0, "")
+
+        _call(_project(tmp_path, "package-lock.json"), fake)
+        out = capsys.readouterr().out
+        assert len(statuses) == 1
+        assert "git timed out after 7s" in out

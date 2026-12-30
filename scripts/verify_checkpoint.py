@@ -2944,6 +2944,17 @@ _LOCK_OUT_OF_SYNC_MARKERS = {
 }
 
 
+def _corepack_env() -> dict[str, str]:
+    """The environment for every package-manager call the kit makes.
+
+    corepack writes `packageManager` into package.json (auto-pin) the first
+    time a shimmed yarn or pnpm runs in a project without one, and can block
+    on a download prompt. Both the probe and the install run with both off.
+    """
+    return {**os.environ, "COREPACK_ENABLE_AUTO_PIN": "0",
+            "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"}
+
+
 def _yarn_major(wt: Path, cwd: str | None) -> int | None:
     """The yarn major this worktree would run, or None if it cannot be told.
 
@@ -2958,11 +2969,8 @@ def _yarn_major(wt: Path, cwd: str | None) -> int | None:
     m = re.match(r"yarn@(\d{1,3})\.", pm) if isinstance(pm, str) else None
     if m:
         return int(m.group(1))
-    # corepack can write `packageManager` into package.json (auto-pin) or
-    # block on a download prompt when yarn is merely asked its version.
-    env = {**os.environ, "COREPACK_ENABLE_AUTO_PIN": "0",
-           "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"}
-    result = _run(["yarn", "--version"], cwd=cwd, timeout=30, env=env)
+    result = _run(["yarn", "--version"], cwd=cwd, timeout=30,
+                  env=_corepack_env())
     m = re.match(r"(\d{1,3})\.", (result.stdout or "").strip())
     if result.returncode == 0 and m:
         return int(m.group(1))
@@ -3093,8 +3101,10 @@ def _install_js_deps(wt: Path, cwd: str | None) -> bool:
         return False
 
     print(f"  Installing JS dependencies in worktree ({' '.join(install_cmd)})...")
-    result = _run(install_cmd, cwd=cwd, timeout=120)
-    after = _tree_snapshot(cwd, hash_only=set(before) if before is not None else None)
+    result = _run(install_cmd, cwd=cwd, timeout=120, env=_corepack_env())
+    # A failed first snapshot leaves nothing to compare with, so the second is
+    # not taken: it would only cost time and overwrite the reason.
+    after = None if before is None else _tree_snapshot(cwd, hash_only=set(before))
     if before is None or after is None:
         print(f"  NOTE: {_SNAPSHOT_FAILURE or 'git status could not be read'}, "
               f"so whether the install changed tracked files was not checked")
