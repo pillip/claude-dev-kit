@@ -3923,21 +3923,28 @@ def _js_install_failed_marker(wt: Path) -> Path | None:
     return path if path.is_absolute() else wt / path
 
 
-def _changed_since(path: Path, marker: Path) -> bool:
-    """Whether `path` was modified after `marker` was written. An install
-    that adds or removes a top-level package changes the directory's mtime."""
+def _installed_signature(nm: Path) -> str:
+    """The installed top-level packages of `nm`, one per line (a package
+    counts only with its `package.json`, as `_node_package_names` has it)."""
     try:
-        return path.stat().st_mtime_ns > marker.stat().st_mtime_ns
+        return "\n".join(sorted(_node_package_names(nm, installed_only=True)))
     except OSError:
-        return True
+        return ""
 
 
-def _set_marker(marker: Path | None, failed: bool) -> None:
+def _marker_signature(marker: Path) -> str | None:
+    try:
+        return marker.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _set_marker(marker: Path | None, failed: bool, signature: str = "") -> None:
     if marker is None:
         return
     try:
         if failed:
-            marker.write_text("1\n", encoding="utf-8")
+            marker.write_text(signature, encoding="utf-8")
         else:
             marker.unlink(missing_ok=True)
     except OSError:
@@ -3974,7 +3981,9 @@ def _install_failures(wt: Path, cwd: str | None) -> set[str]:
     # and the next run, skipping on it, hid the failure. That run does not
     # reinstall — `npm ci` deletes node_modules/ first, and the developer may
     # have repaired it (PR #205 review) — it only keeps the attribution, until
-    # node_modules/ changes after the failure. The marker lives in the git
+    # the set of installed packages differs from the one the failure left
+    # (dot-entries such as `.vite` or `.cache`, which test tools write, are
+    # not packages), or a run's JS tests pass. The marker lives in the git
     # dir, outside the tree.
     nm = wt / "node_modules"
     if (wt / "package.json").exists():
@@ -3984,9 +3993,9 @@ def _install_failures(wt: Path, cwd: str | None) -> set[str]:
                 _set_marker(marker, False)
             else:
                 failed.add("js")
-                _set_marker(marker, True)
+                _set_marker(marker, True, _installed_signature(nm))
         elif marker is not None and marker.exists():
-            if _changed_since(nm, marker):
+            if _installed_signature(nm) != _marker_signature(marker):
                 _set_marker(marker, False)  # repaired after the failure
             else:
                 print("  WARN: the last JS dependency install in this worktree "
@@ -4163,6 +4172,8 @@ def verify_implement_test(issue_id: str, **_) -> bool:
 
     if has_js and ok:
         ok = _run_js_tests_in_worktree(cwd)
+        if ok:  # the JS tests resolved what they need: forget a past failure
+            _set_marker(_js_install_failed_marker(wt), False)
         # A watch-mode refusal is the test script's, whatever the install did.
         if not ok and _npm_watch_mode_refusal(wt) is None:
             _attribute_to_failed_install("js", failed_installs)

@@ -81,8 +81,8 @@ def test_AC3_a_repaired_node_modules_is_trusted_and_never_reinstalled(
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     _phase(wt)
     marker = vc._js_install_failed_marker(wt)
-    os.utime(marker, ns=(1, 1))  # the failure, long ago
     (wt / "node_modules" / "left-pad").mkdir()  # the repair
+    (wt / "node_modules" / "left-pad" / "package.json").write_text("{}")
     calls = []
     real = vc._run
 
@@ -215,3 +215,37 @@ def test_two_empty_answers_do_not_confirm_the_same_pip(tmp_path):
             cmd, 1 if cmd[:2] == ["uv", "sync"] else 0, "", "")), \
          patch.object(vc, "_pytest_prefix", return_value=(["python3"], "", "")):
         assert vc._install_failures(tmp_path, str(tmp_path)) == {"python"}
+
+
+def test_a_test_tool_cache_is_no_repair(tmp_path, capsys, monkeypatch):
+    """PR #205 review round 2: vitest's `node_modules/.vite` (or a `.cache`)
+    written by run 1's own test step must not read as a repair."""
+    wt = _git_project(tmp_path)
+    bin_dir = tmp_path / "bin"
+    # A failure after one package was fully extracted: the signature is
+    # that package, not empty.
+    _npm(bin_dir, "mkdir -p node_modules/half node_modules/done; "
+                  "echo '{}' > node_modules/done/package.json; exit 1")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    _phase(wt)
+    (wt / "node_modules" / ".vite").mkdir()
+    (wt / "node_modules" / ".cache").mkdir()
+    capsys.readouterr()
+    assert _phase(wt) is False
+    assert ATTRIBUTION in capsys.readouterr().out
+
+
+def test_a_passing_JS_run_forgets_the_failure(tmp_path, capsys, monkeypatch):
+    """An in-place repair (`npm rebuild`) changes no package set; a pass shows
+    the tests resolved what they need, so the memory is cleared."""
+    wt = _git_project(tmp_path)
+    bin_dir = tmp_path / "bin"
+    _npm(bin_dir, "mkdir -p node_modules/half; exit 1")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    _phase(wt)
+    marker = vc._js_install_failed_marker(wt)
+    assert marker.exists()
+    p = bin_dir / "npm"
+    p.write_text("#!/bin/sh\nexit 0\n")  # the tests now pass
+    assert _phase(wt) is True
+    assert not marker.exists()
