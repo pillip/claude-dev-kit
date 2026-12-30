@@ -823,3 +823,20 @@ class TestIssue164:
         text = ("#### Test Cases\n| ID | Platform | Precondition | Action | Expected Result | Type |\n"
                 "|---|---|---|---|---|---|\n| TC-1 | web | a | b | c | e2e |\n")
         assert vc._legacy_risk_rows(text) == []
+
+    # ── PR #203 review round 4: the accepted boundary (owner, 2026-12-30) ──
+
+    def test_a_template_width_matrix_DIRECTLY_under_a_template_heading_fails(
+            self, tmp_path):
+        """Indistinguishable by shape from a translated Gate Overrides table,
+        so it is taken (owner decision, 2026-12-30). 0.12.0 passed it only by
+        its cross-line match. The FAIL is true and its remedy works: a
+        `## Risk Matrix` heading over the table."""
+        matrix = ("| 흐름 | 가능성 | 영향 | 위험도 |\n|---|---|---|---|\n"
+                  "| 결제 | 높음 | 높음 | 높음 |\n| 로그인 | 낮음 | 낮음 | 낮음 |\n")
+        r = _checkpoint(tmp_path, "# Test Plan\n\n### Gate Overrides\n" + matrix)
+        assert r.returncode != 0 and "no Risk Matrix section" in r.stdout
+        assert "Add a `## Risk Matrix` heading" in r.stdout
+        # The remedy, replayed: the heading over the table makes it pass.
+        fixed = _checkpoint(tmp_path / "fixed", "# Test Plan\n\n## Risk Matrix\n" + matrix)
+        assert fixed.returncode == 0, fixed.stdout
