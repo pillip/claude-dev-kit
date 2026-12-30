@@ -26,9 +26,12 @@ def _git(cwd: Path, *args: str) -> None:
                    capture_output=True, text=True, env=ENV)
 
 
-def _repo(tmp_path: Path, *branches: str) -> Path:
+def _repo(tmp_path: Path, *branches: str, recorded: str = "") -> Path:
     root = tmp_path / "repo"
     root.mkdir()
+    (root / "issues.md").write_text(
+        f"# Issues\n\n### ISSUE-007: Thing\n- Status: doing\n"
+        f"- Branch: {recorded}\n- PR:\n", encoding="utf-8")
     _git(root, "init", "-q", "-b", "main")
     _git(root, "-c", "user.email=p@e", "-c", "user.name=p",
          "commit", "-q", "--allow-empty", "-m", "i")
@@ -72,3 +75,24 @@ def test_a_slug_that_merely_starts_with_spec_is_an_implementation(
     """`-spec` is the whole suffix, not a prefix: `-specify-x` is real work."""
     root = _repo(tmp_path, SPEC, "issue/ISSUE-007-specify-x")
     assert _lookup(root, monkeypatch) == "issue-ISSUE-007-specify-x"
+
+
+@pytest.mark.parametrize("recorded, expected", [
+    (SPEC, "issue-ISSUE-007-spec"),
+    ("issue/ISSUE-007-do-thing", "issue-ISSUE-007-do-thing"),
+    ("issue/ISSUE-007-gone", "issue-ISSUE-007-do-thing"),
+], ids=["records-spec", "records-impl", "records-a-branch-with-no-worktree"])
+def test_the_recorded_Branch_decides_when_both_exist(tmp_path, monkeypatch,
+                                                     recorded, expected):
+    """PR #199 review: reviewing the SPEC PR while the implementation
+    worktree exists must read the spec tree — the record says which."""
+    root = _repo(tmp_path, SPEC, "issue/ISSUE-007-do-thing", recorded=recorded)
+    assert _lookup(root, monkeypatch) == expected
+
+
+def test_the_recorded_Branch_of_another_issue_is_not_consulted(
+        tmp_path, monkeypatch):
+    root = _repo(tmp_path, SPEC, "issue/ISSUE-007-tighten-x")
+    with (root / "issues.md").open("a", encoding="utf-8") as f:
+        f.write(f"\n### ISSUE-008: Other\n- Branch: {SPEC}\n")
+    assert _lookup(root, monkeypatch) == "issue-ISSUE-007-tighten-x"

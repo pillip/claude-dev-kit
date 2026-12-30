@@ -304,22 +304,36 @@ def _worktree_lookup(issue_id: str) -> tuple[str | None, str | None]:
     )
 
     # ISSUE-162 item 2: git lists worktrees by NAME, not creation order, so a
-    # Spec-Required issue's `issue-ISSUE-NNN-spec` worktree comes first
-    # whenever the implementation slug sorts after "spec" (measured: `-tighten-x`
-    # lost to `-spec` in both creation orders). The implementation worktree is
-    # the one every phase means; the -spec one is used only when it is alone.
-    spec_name = re.compile(rf"{re.escape(slug)}-spec$", re.IGNORECASE)
-    spec_match = None
+    # Spec-Required issue's `issue-ISSUE-NNN-spec` worktree came first
+    # whenever the implementation slug sorted after "spec" (measured:
+    # `-tighten-x` lost to `-spec` in both creation orders). Which one a phase
+    # means is recorded, not inferred (PR #199 review): the worktree whose
+    # branch the issue's `Branch:` field names wins. Without that record the
+    # implementation worktree wins, and a -spec worktree is used when alone.
+    matches: list[tuple[str, str]] = []  # (path, branch)
+    path = None
     for line in result.stdout.splitlines():
         if line.startswith("worktree "):
             path = line.split(" ", 1)[1]
             if wt_pattern.search(path):
-                if spec_name.search(path.rstrip("/").rsplit("/", 1)[-1]):
-                    spec_match = spec_match or path
-                    continue
-                return path, None
-
-    return spec_match, None
+                matches.append((path, ""))
+            else:
+                path = None
+        elif line.startswith("branch ") and path is not None and matches \
+                and matches[-1][0] == path:
+            matches[-1] = (path, line.split(" ", 1)[1].removeprefix("refs/heads/"))
+    if not matches:
+        return None, None
+    if len(matches) > 1:
+        recorded = _issue_branch_field(_repo_root(), issue_id)
+        for wt_path, branch in matches:
+            if recorded and branch == recorded:
+                return wt_path, None
+    spec_name = re.compile(rf"{re.escape(slug)}-spec$", re.IGNORECASE)
+    for wt_path, _ in matches:
+        if not spec_name.search(wt_path.rstrip("/").rsplit("/", 1)[-1]):
+            return wt_path, None
+    return matches[0][0], None
 
 
 def _find_worktree_path(issue_id: str) -> str | None:
