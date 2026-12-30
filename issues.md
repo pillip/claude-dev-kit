@@ -126,8 +126,9 @@
 - [x] ISSUE-161: `test-plan`'s Risk Matrix count drops every row whose flow name contains `Flow`, so a filled plan can FAIL as "Risk Matrix is empty" _(track: platform, P2, 0.5d — read during PR #195 review round 2; pre-existing in 0.12.0; sibling of ISSUE-141; depends on none)_
 - [x] ISSUE-162: Below-bar findings from the review rounds of PRs #193, #194 and #195 (ISSUE-157, 158, 159) _(track: platform, P2, 1d — 9 review rounds; every bar-crossing finding was fixed before merge, these six were not; depends on none)_
 - [x] ISSUE-163: Risk Matrix shapes PR #198 left at 0.12.0 verdict — a fallback that still passes an unfilled plan _(track: platform, P2, 0.5d — PR #198 review round 8, owner stopping rule 2026-12-30; depends on none)_
-- [ ] ISSUE-164: The template-table exclusion (ISSUE-163) matches English template headers only, and follows the template file at run time _(track: platform, P2, 0.5d — PR #200 review round 2, owner stopping rule; depends on none)_
+- [x] ISSUE-164: The template-table exclusion (ISSUE-163) matches English template headers only, and follows the template file at run time _(track: platform, P2, 0.5d — PR #200 review round 2, owner stopping rule; depends on none)_
 - [ ] ISSUE-165: SPEC-162's install attribution is missing after a partial npm ci, and after a pip fallback that installed outside the test interpreter _(track: platform, P2, 0.5d — PR #202 review round 1, owner stopping rule; depends on none)_
+- [ ] ISSUE-166: The template-heading match (ISSUE-164) misses a heading after a BOM, a comment between heading and table, and setext headings _(track: platform, P2, 0.5d — PR #203 review round 4, owner stopping rule; depends on none)_
 
 ### Doing
 
@@ -12431,11 +12432,11 @@ plan, so this is not a regression. It is still a false pass.
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-164-template-table-headings
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/203
 - Depends-On: none
 
 #### Goal
@@ -12537,6 +12538,68 @@ here rather than fixed:
 - [ ] Given a `node_modules/` left by a failed `npm ci`, when `implement/test` runs again and the tests FAIL, then the attribution line is printed.
 - [ ] Given `uv sync` failing and `pip install -e .` succeeding outside the project interpreter, when the tests FAIL, then the Python attribution line is printed.
 - [ ] Given a completed install, then neither case adds a line (pinned).
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-166: The template-heading match (ISSUE-164) misses a heading after a BOM, a comment between heading and table, and setext headings
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; PR #203 review round 4)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+Recognise a template table by its heading in the three shapes ISSUE-164's
+match misses.
+
+#### Context
+
+PR #203 recognises a translated template table only when it sits directly
+under an ATX template heading. Round 4 of its review found three shapes
+where the match misses. Each falls back to 0.12.0's count, so a plan with an
+empty matrix can still pass on a translated Gate Overrides table. None is
+worse than 0.12.0, so under the owner's stopping rule (2026-12-30) they were
+filed here:
+
+1. A UTF-8 BOM before a heading on line 1. `_fallback_rows` strips the BOM;
+   `_template_table_spans` does not.
+2. An HTML comment, such as `<!-- fill in -->`, or a one-line note between
+   the heading and its table.
+3. A setext heading (`Gate Overrides` over `---`).
+
+The accepted boundary, decided by the owner on 2026-12-30 and pinned by a
+test: a template-width matrix that sits directly under a template heading
+fails, and the FAIL names the missing `## Risk Matrix` heading. Do not widen
+that boundary.
+
+#### Scope (In/Out)
+
+- In: the three shapes above.
+- Out:
+  - any widening of what a heading takes;
+  - tables five or more cells wide.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given each of the three shapes over a 4-wide translated Gate Overrides table and an empty matrix, when `--phase test-plan` runs, then it FAILs as empty.
+- [ ] Given a real five-cell row after a comment line, then it still counts (pinned).
 
 #### Rollback
 
