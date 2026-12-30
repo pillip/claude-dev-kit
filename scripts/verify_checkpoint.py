@@ -735,29 +735,48 @@ def _unfenced_lines(content: str):
     render, so it must not split the table around it (round 6), while a fence
     line still leaves a gap and ends a table.
     """
+    hidden = 0
+    lines = content.splitlines()
+    for i, (line, kind) in enumerate(zip(lines, _line_kinds(lines))):
+        if kind == "comment":
+            hidden += 1
+        elif kind == "text":
+            yield i - hidden, line
+
+
+def _line_kinds(lines):
+    """`"text"`, `"fence"` (a fence line or a line inside one) or
+    `"comment"` for each of `lines` — the one CommonMark fence and comment
+    state machine, shared by `_unfenced_lines` and `_template_table_spans`
+    (PR #204 review round 2: a second, looser copy flipped on ```` ```x``` ````,
+    a shorter or info-string closer, and inverted the comment state)."""
     fence: str | None = None
     comment = False
-    hidden = 0
-    for i, line in enumerate(content.splitlines()):
+    for line in lines:
         if comment:
-            hidden += 1
             if "-->" in line:
                 comment = False
+            yield "comment"
             continue
         m = _FENCE_RE.match(line)
         if fence is None:
             if m and not (m.group(1)[0] == "`" and "`" in line[m.end():]):
                 fence = m.group(1)
+                yield "fence"
                 continue
             stripped = line.strip()
             if stripped.startswith("<!--") and _indent(line) < 4:
-                comment = "-->" not in stripped[4:]
-                hidden += 1
+                # `<!-->` and `<!--->` are complete (CommonMark 0.31).
+                comment = not (stripped.startswith(("<!-->", "<!--->"))
+                               or "-->" in stripped[4:])
+                yield "comment"
                 continue
-            yield i - hidden, line
-        elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
-                and not line.strip()[len(m.group(1)):].strip():
-            fence = None
+            yield "text"
+        else:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
+                    and not line.strip()[len(m.group(1)):].strip():
+                fence = None
+            yield "fence"
 
 
 def _indent(line: str) -> int:
@@ -931,33 +950,64 @@ def _template_table_spans(content: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     pos = 0
     start = None
-    # The template heading whose first table may come next: set by an ATX
-    # heading, cleared by any other non-blank line — so prose, a fence line,
-    # a setext heading's text or another table all end it. A heading inside a
-    # fence needs no tracking: only a table of the template table's width is
-    # taken, and a fenced example of THAT is the template's own shape.
+    # The template heading whose first table may come next: set by an ATX or
+    # setext heading, cleared by any other non-blank line that is not an HTML
+    # comment — so prose, a fence line or another table all end it. A heading
+    # inside a fence needs no tracking: only a table of the template table's
+    # width is taken, and a fenced example of THAT is the template's own shape.
     under = ""
-    for line in content.split("\n") + [""]:
+    prev = prev2 = ""
+    lines = content.split("\n") + [""]
+    kinds = list(_line_kinds([l.rstrip("\r").lstrip("\ufeff") for l in lines]))
+    # A comment that never closes hides nothing here: 0.12.0's pattern still
+    # reads its lines, so they stay text (#204 review round 3).
+    k = len(kinds)
+    while k and kinds[k - 1] == "comment":
+        k -= 1
+    if k < len(kinds):
+        kinds[k:] = ["text"] * (len(kinds) - k)
+    for line, kind in zip(lines, kinds):
         end = pos + len(line) + 1
-        is_row = line.strip().startswith("|") and _indent(line) < 4
+        comment = kind == "comment"
+        # `raw_row`: a table line anywhere, comments included — the exact
+        # template header (ISSUE-163) is excluded even inside a comment, since
+        # 0.12.0's pattern counts commented rows too (#204 review round 3).
+        # `is_row`: a rendered table line, the only kind a heading can take
+        # or that ends a heading (round 2).
+        raw_row = line.strip().startswith("|") and _indent(line) < 4
+        is_row = raw_row and not comment
         # `rstrip("\r")`: with CRLF a closing `###` would sit before `\r` and
-        # land in the text (#203 review round 2).
-        heading = _ATX_TEXT_RE.match(line.rstrip("\r"))
+        # land in the text (#203 review round 2). `lstrip("\ufeff")`: a BOM
+        # before a line-1 heading (ISSUE-166); offsets are unaffected.
+        bare = line.rstrip("\r").lstrip("\ufeff")
+        # An HTML comment (one line or several) between a heading and its
+        # table does not separate them, and a heading inside a comment or a
+        # fence is no heading (ISSUE-166). A comment opener in a fence is code.
+        heading = _ATX_TEXT_RE.match(bare) if kind == "text" else None
         if heading:  # a CRLF `\r` is stripped by `_plain`
             under = _plain(heading.group(1)).lower()
-        elif line.strip() and not is_row:
+        elif (kind == "text" and _SETEXT_RE.match(bare) and _is_paragraph_line(prev)
+              and not _is_paragraph_line(prev2)):
+            # setext: a ONE-line paragraph above is the heading text; a
+            # longer paragraph's last line is not the heading (round 3).
+            under = _plain(prev).lower()
+        elif bare.strip() and not is_row and (
+                not comment or bare.split("-->", 1)[-1].strip()
+                and "-->" in bare):
+            # Text after a comment's `-->` renders: it ends the heading (round 3).
             under = ""
+        prev2, prev = prev, bare
         if start is not None:
             # The excluded table ends at the first line that is not a row of
             # ITS shape — a separator or a row with the header's cell count —
             # so a risk row pasted directly below it is not swallowed (round 2).
             stripped = line.strip()
-            own = is_row and (_TABLE_SEPARATOR_RE.match(stripped)
+            own = raw_row and (_TABLE_SEPARATOR_RE.match(stripped)
                               or len(_cells(stripped)) == width)
             if not own:
                 spans.append((start, pos))
                 start = None
-        if start is None and is_row:
+        if start is None and raw_row:
             key = _table_key(line.strip())
             # By its header, or — for a table whose header was translated or
             # edited — by the template heading it sits under (ISSUE-164).

@@ -840,3 +840,132 @@ class TestIssue164:
         # The remedy, replayed: the heading over the table makes it pass.
         fixed = _checkpoint(tmp_path / "fixed", "# Test Plan\n\n## Risk Matrix\n" + matrix)
         assert fixed.returncode == 0, fixed.stdout
+
+
+class TestIssue166:
+    """The template-heading match covers a BOM before the heading, an HTML
+    comment between heading and table, and setext headings."""
+
+    MATRIX = ("## 리스크 매트릭스\n"
+              "| Flow | Likelihood | Impact | Risk | Coverage Level |\n"
+              "|---|---|---|---|---|\n\n")
+    GATES = TestIssue164.KO_GATES
+    ROW = "| 결제 | 높음 | 높음 | 높음 | e2e |\n"
+
+    SHAPES = {
+        "bom": "\ufeff### Gate Overrides\n{t}",
+        "one-line-comment": "### Gate Overrides\n<!-- fill in -->\n{t}",
+        "multi-line-comment": "### Gate Overrides\n<!--\n  fill in\n-->\n\n{t}",
+        "setext-dash": "Gate Overrides\n--------------\n{t}",
+        "setext-equals": "Gate Overrides\n===\n\n{t}",
+        "crlf-setext": "Gate Overrides\r\n---\r\n{t}",
+    }
+
+    def _plan(self, shape, table):
+        head = self.SHAPES[shape].format(t=table)
+        # the BOM must sit at byte 0 of the plan
+        return head + "\n" + self.MATRIX if shape == "bom" else \
+            "# Test Plan\n\n" + self.MATRIX + head
+
+    @pytest.mark.parametrize("shape", list(SHAPES))
+    def test_AC1_each_shape_marks_the_translated_table(self, shape, monkeypatch):
+        text = self._plan(shape, self.GATES)
+        assert vc._legacy_risk_rows(text) == [], shape
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+        assert vc._legacy_risk_rows(text), "0.12.0 passed this plan"
+
+    @pytest.mark.parametrize("shape", ["bom", "one-line-comment", "setext-dash"])
+    def test_AC1_through_the_checkpoint(self, shape, tmp_path):
+        r = _checkpoint(tmp_path, self._plan(shape, self.GATES))
+        assert r.returncode != 0 and "no Risk Matrix section" in r.stdout, r.stdout
+
+    @pytest.mark.parametrize("shape", list(SHAPES))
+    def test_AC2_a_real_five_cell_row_still_counts(self, shape):
+        text = self._plan(shape, "| 흐름 | 가능성 | 영향 | 위험도 | 커버리지 |\n"
+                                 "|---|---|---|---|---|\n" + self.ROW)
+        assert any("결제" in r for r in vc._legacy_risk_rows(text)), shape
+
+    def test_a_thematic_break_after_a_table_is_no_setext_heading(self, monkeypatch):
+        text = ("| a | b | c | d | e |\n|---|---|---|---|---|\n---\n" + self.GATES)
+        rows = vc._legacy_risk_rows(text)
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+        assert rows == vc._legacy_risk_rows(text)
+
+    def test_prose_between_heading_and_table_still_ends_the_heading(self, monkeypatch):
+        """Only a COMMENT is transparent; prose keeps ending it (ISSUE-164's
+        after-prose pin)."""
+        text = "### Gate Overrides\nA note.\n" + self.GATES
+        rows = vc._legacy_risk_rows(text)
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+        assert rows and rows == vc._legacy_risk_rows(text)
+
+    @pytest.mark.parametrize("head", [
+        "1. Gate Overrides\n---\n",
+        "<!--\n### Gate Overrides\n-->\n",
+        "<!--\nGate Overrides\n---\n-->\n",
+        "### Gate Overrides\n    <!-- indented: code, not a comment -->\n",
+    ], ids=["list-item-over-a-rule", "atx-in-a-comment", "setext-in-a-comment",
+            "indented-comment"])
+    def test_these_are_not_a_template_heading_over_the_table(self, head, monkeypatch):
+        text = head + self.GATES
+        rows = vc._legacy_risk_rows(text)
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+        assert rows and rows == vc._legacy_risk_rows(text), head
+
+    @pytest.mark.parametrize("fence", ["```html\n<!-- start\n```\n",
+                                       "~~~\n<!-- start\n~~~\n"])
+    def test_an_unclosed_comment_in_a_fence_does_not_hide_later_headings(self, fence):
+        """#204 review: the comment opener in a fence is code."""
+        text = "# Test Plan\n\n" + fence + "\n" + self.MATRIX + "### Gate Overrides\n" + self.GATES
+        assert vc._legacy_risk_rows(text) == []
+
+    def test_a_comment_after_a_closed_fence_is_still_a_comment(self):
+        text = "```\ncode\n```\n### Gate Overrides\n<!-- x -->\n" + self.GATES
+        assert vc._legacy_risk_rows(text) == []
+
+    # ── PR #204 review round 2: one fence/comment state machine ──
+
+    @pytest.mark.parametrize("before", [
+        "### Gate Overrides\n<!--\n| x | y |\n-->\n",
+        "~~~~\n~~~\n<!--\n~~~\n~~~~\n### Gate Overrides\n",
+        "````\n```\n<!-- x\n```\n````\n### Gate Overrides\n<!-- c -->\n",
+        "```x``` text\n### Gate Overrides\n<!-- c -->\n",
+        "```\n``` py\n<!-- open\n```\n### Gate Overrides\n",
+    ], ids=["row-in-a-comment", "shorter-tilde-inside", "shorter-backtick-inside",
+            "inline-code-is-no-fence", "info-string-is-no-closer"])
+    def test_fence_and_comment_shapes_keep_the_heading(self, before):
+        assert vc._legacy_risk_rows(before + self.GATES) == [], before
+
+    @pytest.mark.parametrize("text", [
+        "```\n### Gate Overrides\n" + TestIssue164.KO_GATES + "```\n",
+        "\ufeff```\n### Gate Overrides\n" + TestIssue164.KO_GATES + "```\n",
+    ], ids=["heading-in-a-fence", "bom-before-a-fence"])
+    def test_a_heading_that_does_not_render_marks_nothing(self, text, monkeypatch):
+        rows = vc._legacy_risk_rows(text)
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+        assert rows and rows == vc._legacy_risk_rows(text)
+
+    # ── PR #204 review round 3 ──
+
+    EN_GATES = ("| Gate | Enabled | Blocking | Notes |\n|---|---|---|---|\n"
+                + "".join(f"| g{i} | yes | no | - |\n" for i in range(6)))
+
+    @pytest.mark.parametrize("text", [
+        "<!--\n### Gate Overrides\n" + EN_GATES + "-->\n",
+        "<!-- TODO\n### Gate Overrides\n" + TestIssue164.KO_GATES,
+        "### Gate Overrides\n<!-->\n" + TestIssue164.KO_GATES,
+        "### Gate Overrides\n<!--->\n" + TestIssue164.KO_GATES,
+    ], ids=["template-table-in-a-comment", "unclosed-comment", "empty-comment",
+            "empty-comment-dash"])
+    def test_round_3_template_tables_stay_excluded(self, text):
+        assert vc._legacy_risk_rows(text) == [], text
+
+    @pytest.mark.parametrize("head", [
+        "Some notes on\nGate Overrides\n---\n",
+        "### Gate Overrides\n<!-- x --> Real prose note.\n",
+    ], ids=["multi-line-setext-paragraph", "prose-after-a-comment"])
+    def test_round_3_these_end_or_are_not_the_heading(self, head, monkeypatch):
+        text = head + self.GATES
+        rows = vc._legacy_risk_rows(text)
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+        assert rows and rows == vc._legacy_risk_rows(text), head
