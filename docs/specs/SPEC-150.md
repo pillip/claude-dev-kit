@@ -96,7 +96,11 @@ reopened here.
   its `N error(s)` summary or, at verbosity −2 where that line is dropped,
   an `ERROR <path>` line. Exit 0 whose stdout says `no tests collected` is
   `absent`: the text can only move exit 0 out of `present`, never into it
-  (round 7). The installer is deleted.
+  (round 7). Unless pytest reported an error, which makes it `broken`
+  whatever the exit code. A `tests/` folder is a Python sign only when it
+  holds a Python test module (Cargo's `tests/*.rs` is not). A declared
+  locked environment (`uv.lock`, `poetry.lock`, a corroborated `.venv/`)
+  is a sign, but a bare `.venv/` is not, as in ISSUE-118 (round 8). The installer is deleted.
 - **Pros**: every row of the oracle has one stated verdict. The two
   Criticals are closed by construction: a broken suite cannot skip, and a
   machine without pytest cannot produce a blocking FAIL. No text probe

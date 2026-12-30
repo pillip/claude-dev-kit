@@ -1773,7 +1773,15 @@ def _api_python_signal(pp: Path) -> bool:
     or Rust service with a stray `.py`), a collection error blocked nothing
     on 0.13.3 and schemathesis decided a spec, so it does not block here
     (PR #214 review rounds 4-6)."""
-    return (python_test_signal(pp) or (pp / "setup.py").exists()
+    # Not `python_test_signal`: through `tests_dir_signals_python` it counts
+    # a bare `tests/` with no JS test script, which is Cargo's own layout
+    # (`tests/*.rs`) — only a `tests/` HOLDING a Python test module counts.
+    # A declared locked environment (`.venv/`, `uv.lock`, `poetry.lock`) is
+    # the sign `resolve_interpreter` itself trusts (PR #214 review round 8).
+    tests = pp / "tests"
+    return ((pp / "pyproject.toml").exists() or any(pp.glob("test_*.py"))
+            or (tests.is_dir() and _holds_python_test_module(tests))
+            or bool(_declares_locked_env(pp)) or (pp / "setup.py").exists()
             or any((pp / name).exists() for name in _PYTHON_PROJECT_FILES)
             or any(pp.glob("requirements*.txt")) or (pp / "requirements").is_dir())
 
@@ -1809,6 +1817,9 @@ def _classify_api_collect(interp: Interpreter,
     rc = collect.returncode
     if interp.refusal:
         return "unavailable", "the project's declared interpreter is unusable"
+    if rc == 0 and _pytest_reported_errors(collect.stdout):
+        # A hook forcing exit 0 does not hide a reported collection error.
+        return "broken", f"pytest reported a collection error (exit {rc})"
     if rc == 0 and "no tests collected" in collect.stdout.lower():
         # A plugin or conftest mapping exit 5 to 0 (`pytest-custom_exit_code`)
         # — the text may only move exit 0 OUT of `present`, never in

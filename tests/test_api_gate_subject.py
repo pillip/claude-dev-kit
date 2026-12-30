@@ -52,6 +52,10 @@ ORACLE = {
     "continue-on-collection-errors, quiet": (
         {"pytest.ini": INI + "addopts = -q --continue-on-collection-errors\n",
          "tests/test_api.py": "import nope_x\n" + API_OK}, 1),
+    "exit forced to 0, import error": (
+        {"pytest.ini": INI, "tests/test_api.py": "import nope_x\n" + API_OK,
+         "conftest.py": "def pytest_sessionfinish(session, exitstatus):\n"
+                        "    session.exitstatus = 0\n"}, 0),
     "exit 5 mapped to 0": (
         {"pytest.ini": INI, "tests/test_p.py": PLAIN,
          "conftest.py": "def pytest_sessionfinish(session, exitstatus):\n"
@@ -124,6 +128,11 @@ VERDICTS = {
     "no tests at all": ("warn", "skip"),
     "continue-on-collection-errors": ("fail", "fail"),
     "continue-on-collection-errors, quiet": ("fail", "fail"),
+    "exit forced to 0, import error": (
+        {"pytest.ini": INI, "tests/test_api.py": "import nope_x\n" + API_OK,
+         "conftest.py": "def pytest_sessionfinish(session, exitstatus):\n"
+                        "    session.exitstatus = 0\n"}, 0),
+    "exit forced to 0, import error": ("fail", "fail"),
     "exit 5 mapped to 0": ("warn", "skip"),
 }
 
@@ -438,3 +447,24 @@ def test_a_go_service_with_a_stray_python_file_lets_schemathesis_decide(
     with patch.object(vg, "_run", side_effect=_with_tool(tool)):
         result = _gate(pp, schemathesis=tool)
     assert result.status == "pass", result.output
+
+
+def test_a_rust_service_with_a_tests_dir_lets_schemathesis_decide(
+        tmp_path, fake_schemathesis):
+    """PR #214 review round 8: Cargo's `tests/*.rs` is not a Python sign."""
+    pp = _project(tmp_path, {"Cargo.toml": "[package]\n", "tests/it.rs": "",
+                             "scripts/test_gen.py": "import nope_x\n"}, spec=True)
+    tool = fake_schemathesis(0)
+    with patch.object(vg, "_run", side_effect=_with_tool(tool)):
+        result = _gate(pp, schemathesis=tool)
+    assert result.status == "pass", result.output
+
+
+@pytest.mark.parametrize("lock", ["uv.lock", "poetry.lock"])
+def test_a_declared_locked_env_is_a_python_sign(tmp_path, lock):
+    """PR #214 review round 8: the declaration `resolve_interpreter` trusts.
+    A bare `.venv/` is not one (PR #157: an abandoned venv hijacked the
+    gate), so it stays a warn, as it was a skip on 0.13.3."""
+    pp = _project(tmp_path, {"app/tests/test_api.py": "import nope_x\n" + API_OK,
+                             lock: ""}, spec=False)
+    assert _gate(pp).status == "fail"
