@@ -124,9 +124,10 @@
 - [x] ISSUE-159: Below-bar findings from running 0.12.0 on an Expo (JS-only, mobile) project _(track: platform, P2, 0.5d — `/ship` documented without the issue id its checkpoints need; pytest advice in a JS-only project; `main` named literally in ship step 6 and three smoke messages; depends on none)_
 - [x] ISSUE-160: A worktree under `.worktrees/` resolves Node modules from the main checkout, so a JS test phase can pass on dependencies the branch does not have _(track: platform, P1, 1d, Spec-Required — measured 2026-12-29: `require.resolve` found `@react-native/jest-preset` in the main checkout while the worktree lacked it, and the unit gate PASSed; the same tree outside the checkout failed; depends on none)_
 - [x] ISSUE-161: `test-plan`'s Risk Matrix count drops every row whose flow name contains `Flow`, so a filled plan can FAIL as "Risk Matrix is empty" _(track: platform, P2, 0.5d — read during PR #195 review round 2; pre-existing in 0.12.0; sibling of ISSUE-141; depends on none)_
-- [ ] ISSUE-162: Below-bar findings from the review rounds of PRs #193, #194 and #195 (ISSUE-157, 158, 159) _(track: platform, P2, 1d — 9 review rounds; every bar-crossing finding was fixed before merge, these six were not; depends on none)_
+- [x] ISSUE-162: Below-bar findings from the review rounds of PRs #193, #194 and #195 (ISSUE-157, 158, 159) _(track: platform, P2, 1d — 9 review rounds; every bar-crossing finding was fixed before merge, these six were not; depends on none)_
 - [x] ISSUE-163: Risk Matrix shapes PR #198 left at 0.12.0 verdict — a fallback that still passes an unfilled plan _(track: platform, P2, 0.5d — PR #198 review round 8, owner stopping rule 2026-12-30; depends on none)_
 - [ ] ISSUE-164: The template-table exclusion (ISSUE-163) matches English template headers only, and follows the template file at run time _(track: platform, P2, 0.5d — PR #200 review round 2, owner stopping rule; depends on none)_
+- [ ] ISSUE-165: SPEC-162's install attribution is missing after a partial npm ci, and after a pip fallback that installed outside the test interpreter _(track: platform, P2, 0.5d — PR #202 review round 1, owner stopping rule; depends on none)_
 
 ### Doing
 
@@ -12294,11 +12295,11 @@ empty Risk Matrix pass). Fix both with one parser.
 - References: none
 - Priority: P2
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
 - Branch: issue/ISSUE-162-below-bar-batch
 - GH-Issue:
-- PR: https://github.com/pillip/claude-dev-kit/pull/199 (items 2-6; item 1 open: owner decision on whether a failed install fails the test phase)
+- PR: https://github.com/pillip/claude-dev-kit/pull/199 (items 2-6), https://github.com/pillip/claude-dev-kit/pull/202 (item 1, SPEC-162 Option B)
 - Depends-On: none
 
 #### Goal
@@ -12472,6 +12473,70 @@ here rather than fixed:
 
 - [ ] Given a plan with an unfilled matrix and a Gate Overrides table with translated headers under `### Gate Overrides`, when `--phase test-plan` runs, then it FAILs as empty.
 - [ ] Given a plan whose real matrix header equals no template header, when the template gains a table, then its count is unchanged (pinned).
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-165: SPEC-162's install attribution is missing after a partial `npm ci`, and after a pip fallback that installed outside the test interpreter
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: docs/specs/SPEC-162.md
+- PRD-Ref: none (kit self-development; PR #202 review round 1)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+Make SPEC-162's attribution appear in the two cases where a failed install
+is the likely cause but `_install_failures` reports none.
+
+#### Context
+
+PR #202 (SPEC-162 Option B) adds a line under a test-phase FAIL, and a WARN
+on a pass, when that runner's dependency install failed. Round 1 of the
+review found two cases where it stays silent. That silence is the same as
+before #202, so by the owner's stopping rule (2026-12-30) they were filed
+here rather than fixed:
+
+1. **Partial `npm ci`.** A failed or interrupted `npm ci` leaves a partial
+   `node_modules/`. The next run then skips the install, so there is no
+   failure to attribute, and the same `Cannot find module` FAIL appears with
+   no line.
+2. **pip fallback outside the test interpreter.** `uv sync` fails, then
+   `pip install -e .` succeeds into whatever environment PATH's `pip` belongs
+   to. The tests run on the project's `.venv` interpreter
+   (`_pytest_prefix`), which uv failed to sync, and nothing points at the
+   install.
+
+#### Scope (In/Out)
+
+- In:
+  - Decide the JS skip from evidence that the install finished, e.g.
+    `node_modules/.package-lock.json` against the lockfile, or remember the
+    last result.
+  - Count the pip fallback as a success only when it installed into the
+    interpreter the tests use.
+- Out: any exit-code change (SPEC-162 Option B).
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a `node_modules/` left by a failed `npm ci`, when `implement/test` runs again and the tests FAIL, then the attribution line is printed.
+- [ ] Given `uv sync` failing and `pip install -e .` succeeding outside the project interpreter, when the tests FAIL, then the Python attribution line is printed.
+- [ ] Given a completed install, then neither case adds a line (pinned).
 
 #### Rollback
 
