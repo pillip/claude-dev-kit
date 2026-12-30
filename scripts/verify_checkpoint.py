@@ -3733,7 +3733,9 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
     # be run directly (`jest && (echo done)`), so that is decided first; a
     # subshell earlier, before a last command, is left alone (PR #213 review
     # rounds 1 and 5).
-    ends_in_subshell = bool(ops) and ops[-1] == ")" and not commands[-1]
+    # `endswith`: shlex groups adjacent punctuation, so `(cd pkg && (jest))`
+    # ends in the single operator `))` (PR #213 review round 6).
+    ends_in_subshell = bool(ops) and ops[-1].endswith(")") and not commands[-1]
     subshell = ("cannot", None, (
         "scripts.test ends in a subshell, which receives no forwarded argv "
         "(measured: exit 2, a shell syntax error)"))

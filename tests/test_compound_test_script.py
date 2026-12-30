@@ -72,6 +72,21 @@ def _red(wt: Path, capsys) -> tuple[bool, str, list]:
     return ok, capsys.readouterr().out, runs
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_npm_config(tmp_path_factory, monkeypatch):
+    """The route asks `npm config get node-options`, which reads the user and
+    global `.npmrc` too; a developer's own config must not decide these
+    tests (PR #213 review round 6)."""
+    # Two files: npm refuses one file loaded as both ("double-loading
+    # config"), and exits 1 before running the script.
+    d = tmp_path_factory.mktemp("npmrc")
+    for level in ("user", "global"):
+        (d / level).write_text("")
+        monkeypatch.setenv(f"npm_config_{level}config", str(d / level))
+    monkeypatch.delenv("npm_config_node_options", raising=False)
+    monkeypatch.delenv("NPM_CONFIG_NODE_OPTIONS", raising=False)
+
+
 FAILS = "exit 1\n"
 PASSES = "exit 0\n"
 FORMATTER = "cat >/dev/null; exit 0\n"
@@ -192,13 +207,17 @@ def test_a_single_command_keeps_its_exact_argv(tmp_path, capsys, script):
     # directly; with a fallback reason, the trailing subshell still declines
     ("jest && (echo done)", "direct"), ("jest | (tap-spec)", "direct"),
     ("jest $X && (echo done)", "cannot"),
+    ("(cd pkg && (jest))", "cannot"), ("(jest);", "npm"),
+    ("jest &&(tap)", "direct"),
     ("jest\n", "npm"), ("a && b", "npm"), ("echo $(x) | jest", "npm"),
     ('jest "unterminated', "npm"), ("", "npm"),
 ])
 def test_the_route_table(tmp_path, script, route):
+    """Pure: npm's config is pinned to unset, so the table needs no npm."""
     (tmp_path / "package.json").write_text(json.dumps(
         {"scripts": {"test": script}}))
-    assert vc._red_npm_route(tmp_path)[0] == route
+    with patch.object(vc, "_npm_node_options", return_value=""):
+        assert vc._red_npm_route(tmp_path)[0] == route
 
 
 def test_an_unreadable_package_json_keeps_npm(tmp_path):
