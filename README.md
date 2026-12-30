@@ -828,10 +828,13 @@ stated rather than implied:
     error, a broken conftest or ini). That is a blocking FAIL quoting the
     collector, not a skip, because the broken module may hold the api tests.
     This applies even when the broken module has none; the unit gate fails
-    on the same suite.
+    on the same suite. Exit 1 with an error summary, which
+    `--continue-on-collection-errors` produces, is the same FAIL. A project
+    with no Python test signal (an express app with a stray `.py`) gets a
+    **warn** instead.
   - exit 5: no api tests. With a spec and `schemathesis` on PATH,
     schemathesis runs. With a spec and no schemathesis, the gate reports a
-    **warn** naming `uv add --dev schemathesis`. With no spec, it skips.
+    **warn** naming `uv tool install schemathesis` (the gate looks it up on PATH). With no spec, it skips.
   - pytest cannot run at all (no interpreter, or `No module named pytest`):
     the same, except that the skip says api tests were not looked for. A
     JS project with a spec is never blocked because the machine's `python3`

@@ -1766,6 +1766,13 @@ def run_gate_e2e_mobile(
     )
 
 
+def _api_python_signal(pp: Path) -> bool:
+    """Whether the project shows it has Python tests at all: the unit gate's
+    signal, any pytest or packaging config, or a `setup.py`."""
+    return (python_test_signal(pp) or (pp / "setup.py").exists()
+            or any((pp / name).exists() for name in _PYTHON_PROJECT_FILES))
+
+
 def _classify_api_collect(interp: Interpreter,
                           collect: subprocess.CompletedProcess) -> tuple[str, str]:
     """ISSUE-150 / SPEC-150: what `pytest --collect-only -q -m api` established.
@@ -1803,7 +1810,10 @@ def _classify_api_collect(interp: Interpreter,
         return "unknown", (
             f"{interp.argv[0]} exited 2 without pytest reporting a collection "
             f"error")
-    if rc in (2, 3, 4):
+    if rc in (2, 3, 4) or (rc == 1 and re.search(r"\b\d+ errors?\b", collect.stdout)):
+        # Exit 1 with pytest's `N error(s)` summary: `--continue-on-collection-
+        # errors` in addopts finishes collecting and reports TESTS_FAILED
+        # (PR #214 review round 4).
         return "broken", f"pytest could not collect this project's tests (exit {rc})"
     if rc == 127 or (rc == 1 and "No module named pytest" in collect.stderr):
         return "unavailable", (
@@ -1855,6 +1865,14 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
         return result("fail", _interpreter_refusal_output(interp),
                       interp.provenance)
 
+    if state == "broken" and not _api_python_signal(pp):
+        # A JS project (the api gate applies to express/fastify/…) whose unit
+        # gate runs npm: a stray `.py` pytest cannot import blocked nothing on
+        # 0.13.3, so it does not block here (PR #214 review round 4).
+        return result("warn", (
+            f"{_tail(collect.stdout + chr(10) + collect.stderr, 1600)}\n"
+            f"{why}, but the project shows no Python test signal, so it is "
+            f"not taken as an api suite."), interp.provenance)
     if state == "broken":
         # Not a skip: a suite pytest cannot collect may hold the api tests.
         # The reason goes LAST and outside the truncation: `_tail` keeps the
@@ -1878,8 +1896,9 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
                  else f"{why}, so pytest -m api tests were not looked for")
         return result("warn", (
             f"An OpenAPI spec exists, but nothing here tested it: schemathesis "
-            f"is not on PATH and {found}. Install schemathesis (e.g. `uv add "
-            f"--dev schemathesis`) or add `pytest -m api` tests."))
+            f"is not on PATH and {found}. Put schemathesis on PATH (e.g. "
+            f"`uv tool install schemathesis`; the gate looks it up on PATH, so "
+            f"`uv add --dev` does not clear this) or add `pytest -m api` tests."))
 
     runs: list[tuple[str, subprocess.CompletedProcess]] = []
     provenances: list[str] = []
@@ -1938,8 +1957,8 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
         # installer put schemathesis in place first (PR #214 review round 3).
         status = "warn"
         parts.append("pytest -m api passed, but the OpenAPI spec was not "
-                     "tested: schemathesis is not on PATH. Install it (e.g. "
-                     "`uv add --dev schemathesis`).")
+                     "tested: schemathesis is not on PATH. Put it on PATH (e.g. "
+                     "`uv tool install schemathesis`).")
     elif state == "unknown":
         # schemathesis passing says nothing about a pytest suite whose
         # collection could not be established (PR #214 review).
@@ -2439,8 +2458,9 @@ def main(argv: list[str] | None = None) -> int:
             # the gate looks healthy while measuring something CI never runs.
             if r.interpreter:
                 print(f"        interpreter: {r.interpreter}")
-            if r.status == "fail":
-                # Show last few lines of output for failures
+            if r.status in ("fail", "warn"):
+                # Show the last few lines for failures and warns: a warn's
+                # reason and remedy are its whole content (PR #214 review)
                 lines = r.output.strip().splitlines()
                 for line in lines[-5:]:
                     print(f"        {line}")

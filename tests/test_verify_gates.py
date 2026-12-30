@@ -2641,6 +2641,8 @@ class TestTheApiGateDoesNotEditTheProjectEither:
         skip saying "no pytest -m api tests found", which may be false. It is
         now a blocking FAIL (SPEC-150); the real-pytest rows are in
         `tests/test_api_gate_subject.py`."""
+        (tmp_path / "pyproject.toml").write_text("")  # a Python project
+
         def _collect(argv, **kwargs):
             return _mock_run(2, stdout="ImportError: no module named x")
 

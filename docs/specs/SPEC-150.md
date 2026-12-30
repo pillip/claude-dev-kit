@@ -37,6 +37,7 @@ registers the `api` marker. It is pinned by
 | conftest import error | 4 (empty stdout) | 4 |
 | broken ini | 4 (empty stdout) | 4 |
 | no tests at all | 5 `no tests collected` | 5 |
+| `addopts = --continue-on-collection-errors`, api module import error | 1 `… 1 error` | 1 |
 | interpreter without pytest | 1, stderr `No module named pytest` | 1 |
 
 The kit's own `_run` turns a timeout into exit 124 and an interpreter it
@@ -78,7 +79,16 @@ reopened here.
   `broken` only when stdout carries pytest's `N error(s)` summary, because
   `uv run` also exits 2 on its own failures (measured: a bad flag, a broken
   `pyproject.toml`, with stdout empty). Otherwise it is `unknown` (PR #214
-  review). The installer is deleted.
+  review). Exit 1 with pytest's `N error(s)` summary is also `broken`,
+  because `--continue-on-collection-errors` in addopts makes a collection
+  error exit 1. A `broken` state in a project with no Python test signal
+  (the unit gate's signal, any pytest or packaging config, or `setup.py`)
+  is a `warn`, not a FAIL. The api gate also applies to express/fastify
+  projects, whose unit gate runs npm, and there a stray `.py` blocked
+  nothing on 0.13.3. The warn's remedy names `uv tool install
+  schemathesis`, because the gate looks schemathesis up on PATH and
+  `uv add --dev` would not clear the warn. The CLI prints a warn's last
+  lines, as it does for a FAIL (round 4). The installer is deleted.
 - **Pros**: every row of the oracle has one stated verdict. The two
   Criticals are closed by construction: a broken suite cannot skip, and a
   machine without pytest cannot produce a blocking FAIL. No text probe
@@ -161,6 +171,11 @@ under 10 minutes.
   a PASS, the same as 0.13.3. For a Python project, that leaves an api suite
   that was never collected. Lifting it to `warn` would also warn every JS
   project with a spec. Owner: kit maintainer, by ISSUE-175.
+- Same as 0.13.3, also carried by ISSUE-175: with a server config and
+  schemathesis on PATH, a collected `pytest -m api` suite is not run.
+  Through a `uv`/`poetry` wrapper, a pytest exit 2 without an error summary
+  (`pytest.exit()` in a conftest) is a `warn`, where a direct interpreter
+  gives a FAIL.
 
 - Should a spec with no tool be a blocking FAIL once the kit ships its own
   schemathesis runner? Owner: kit maintainer, by the next release that adds

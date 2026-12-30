@@ -46,6 +46,9 @@ ORACLE = {
          "tests/test_api.py": API_OK}, 4),
     "broken ini": ({"pytest.ini": "[pytest\nx", "tests/test_api.py": API_OK}, 4),
     "no tests at all": ({"pytest.ini": INI}, 5),
+    "continue-on-collection-errors": (
+        {"pytest.ini": INI + "addopts = --continue-on-collection-errors\n",
+         "tests/test_api.py": "import nope_x\n" + API_OK}, 1),
 }
 
 
@@ -112,6 +115,7 @@ VERDICTS = {
     "conftest error": ("fail", "fail"),
     "broken ini": ("fail", "fail"),
     "no tests at all": ("warn", "skip"),
+    "continue-on-collection-errors": ("fail", "fail"),
 }
 
 
@@ -151,7 +155,7 @@ def test_a_js_project_with_a_spec_is_not_blocked_by_a_missing_pytest(
     result = _gate(pp, argv=argv)
     assert result.status == "warn", result.output
     assert "schemathesis is not on PATH" in result.output
-    assert "uv add --dev schemathesis" in result.output
+    assert "uv tool install schemathesis" in result.output
     assert _main_exit(pp, argv) == 0
 
 
@@ -368,3 +372,24 @@ def test_a_server_config_starts_one_server_lifecycle(tmp_path):
             pp, config={"server_start_cmd": "x", "server_health_url": "http://h"})
     assert len(calls) == 1 and calls[0].startswith("schemathesis run"), calls
     assert result.status == "pass"
+
+
+def test_a_js_project_is_not_blocked_by_a_stray_python_file(tmp_path):
+    """PR #214 review round 4: the api gate applies to express projects; a
+    `scripts/test_fixtures.py` pytest cannot import blocked nothing on
+    0.13.3, whose unit gate runs npm there."""
+    pp = _project(tmp_path, {"package.json": '{"name": "p"}',
+                             "scripts/test_fixtures.py": "import nope_x\n"},
+                  spec=False)
+    result = _gate(pp)
+    assert result.status == "warn", result.output
+    assert "no Python test signal" in result.output
+    assert _main_exit(pp) == 0
+
+
+def test_the_cli_prints_a_warns_reason(tmp_path, capsys):
+    """PR #214 review round 4: text mode printed output only for a FAIL, so
+    a warn's reason and remedy never reached the screen."""
+    pp = _project(tmp_path, {"package.json": '{"name": "p"}'}, spec=True)
+    _main_exit(pp, [sys.executable, "-S"])
+    assert "uv tool install schemathesis" in capsys.readouterr().out
