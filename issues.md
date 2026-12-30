@@ -13108,3 +13108,65 @@ A fix has to choose between two designs:
 `git revert`.
 
 ---
+
+### ISSUE-173: The GREEN/smoke `--passWithNoTests` decision misses node and mocha behind separate-value options, substitution and more launchers
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; PR #212 review round 5)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-136
+
+#### Goal
+
+`_green_sends_pass_with_no_tests` withholds the flag from every
+`scripts.test` whose last command is node in `--test` / `-e` / `-p` mode or
+mocha. The shapes below are the ones PR #212 measured as missing.
+
+#### Context
+
+ISSUE-136 reads the script's last command word by word. These shapes still
+get the flag, which is 0.13.3's behaviour and not a regression. Each one is a
+passing project that fails GREEN and the smoke with node's exit 9, or mocha
+receiving the flag:
+- node options that take a separate value before `--test`:
+  `--env-file .env`, `--test-reporter spec`, `--test-concurrency 1`,
+  `--input-type module -e 1`;
+- launcher options that take a separate value: `c8 -r lcov node --test`,
+  `nyc --reporter lcov mocha`, `npx -p mocha@10 mocha`;
+- command substitution anywhere in the script:
+  `node --test $(find test -name "*.test.js")`;
+- prefixes not looked through: `time`, `nice`, `xvfb-run`, `npm exec`,
+  `pnpm exec`, `pnpm dlx`, `yarn <bin>`.
+
+Every extension of this parser has been found incomplete by the next review
+(ISSUE-122, PR #212 rounds 3–5). An option to weigh: when the last command
+is node or mocha but cannot be fully read, withhold rather than send.
+
+#### Scope (In/Out)
+
+- In: the shapes above, and the default for a node/mocha last command the
+  parser cannot fully read.
+- Out: the RED leg's detector (ISSUE-122/135); compound scope delivery
+  (ISSUE-137).
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given each shape above with a passing suite, when the GREEN leg runs at real npm, then it passes.
+- [ ] Given `jest` with no matching tests behind each launcher above, when the GREEN leg runs, then it still passes.
+- [ ] Given the change, when the test suite runs, then it is green.
+
+#### Rollback
+
+`git revert`.
