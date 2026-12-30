@@ -1,0 +1,194 @@
+"""ISSUE-141 + ISSUE-161: `implement/test-plan` counts the rows of the Risk
+Matrix table, and only those.
+
+The parser this replaces matched a five-cell shape across LINE BREAKS anywhere
+in the file (ISSUE-141: pipes elsewhere passed an empty matrix; a three-column
+matrix failed) and dropped every row containing `Flow` (ISSUE-161: a filled
+matrix of "… Flow" rows failed as empty).
+
+Fixtures are the kit's own template and the shapes `agents/qa-designer.md`
+emits, not invented tables. The end-to-end tests run the real checkpoint CLI on
+a real git repo with the plan committed, so the copy-divergence WARN of
+SPEC-158 does not apply and the PASS/FAIL line is the whole verdict.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+SCRIPTS = REPO / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import verify_checkpoint as vc  # noqa: E402
+
+ENV = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1"}
+TEMPLATE = (REPO / "templates" / "test_plan.md").read_text(encoding="utf-8")
+TEMPLATE_MATRIX = ("| Flow | Likelihood | Impact | Risk | Coverage Level |\n"
+                   "|------|-----------|--------|------|----------------|\n")
+
+
+def _filled_template(*rows: str) -> str:
+    """The real template with data rows added under its Risk Matrix header."""
+    assert TEMPLATE.count(TEMPLATE_MATRIX) == 1, "template matrix moved"
+    return TEMPLATE.replace(TEMPLATE_MATRIX,
+                            TEMPLATE_MATRIX + "".join(r + "\n" for r in rows))
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=str(cwd), check=True,
+                   capture_output=True, text=True, env=ENV)
+
+
+def _checkpoint(tmp_path: Path, plan: str) -> subprocess.CompletedProcess:
+    root = tmp_path / "repo"
+    (root / "docs").mkdir(parents=True)
+    (root / "docs" / "test_plan.md").write_text(plan, encoding="utf-8")
+    (root / "issues.md").write_text(
+        "# Issues\n\n### ISSUE-001: Thing\n- Status: doing\n- Branch:\n",
+        encoding="utf-8")
+    for args in (("init", "-q", "-b", "main"),
+                 ("config", "user.email", "p@e"), ("config", "user.name", "p"),
+                 ("config", "commit.gpgsign", "false"),
+                 ("add", "-A"), ("commit", "-qm", "init")):
+        _git(root, *args)
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS / "verify_checkpoint.py"),
+         "--skill", "implement", "--phase", "test-plan", "--issue", "ISSUE-001"],
+        cwd=str(root), capture_output=True, text=True, env=ENV, timeout=180)
+
+
+# ------------------------------------------------- end to end, the AC wording
+
+class TestCheckpoint:
+    def test_ISSUE_161_a_Flow_named_row_is_a_flow(self, tmp_path):
+        r = _checkpoint(tmp_path, _filled_template(
+            "| Checkout Flow | High | High | Critical | e2e |"))
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert r.stdout == ("PASS: test_plan.md exists with 1 risk-assessed "
+                            "flow(s)\n")
+
+    def test_the_unfilled_template_is_empty_despite_its_other_tables(
+            self, tmp_path):
+        """ISSUE-141/161: Gate Overrides has six filled rows; they are not
+        the Risk Matrix."""
+        r = _checkpoint(tmp_path, TEMPLATE)
+        assert r.returncode == 1
+        assert "Risk Matrix is empty" in r.stdout
+
+    def test_an_empty_matrix_beside_an_unrelated_table_is_empty(self, tmp_path):
+        plan = ("# Test Plan\n\n## Risk Matrix\n" + TEMPLATE_MATRIX +
+                "\n## Appendix\n| key | value |\n|---|---|\n| a | b |\n"
+                "| c | d |\n")
+        r = _checkpoint(tmp_path, plan)
+        assert r.returncode == 1
+        assert "Risk Matrix is empty" in r.stdout
+
+    def test_no_Risk_Matrix_section_names_the_missing_section(self, tmp_path):
+        """ISSUE-141 AC-2: missing section is a different FAIL from empty."""
+        plan = "# Test Plan\n\n| a | b | c | d | e |\n|---|---|---|---|---|\n" \
+               "| 1 | 2 | 3 | 4 | 5 |\n| 6 | 7 | 8 | 9 | 0 |\n"
+        r = _checkpoint(tmp_path, plan)
+        assert r.returncode == 1
+        assert "no Risk Matrix section" in r.stdout
+        assert "is empty" not in r.stdout
+
+    def test_the_template_shape_with_one_row_passes_unchanged(self, tmp_path):
+        """ISSUE-141 AC-3."""
+        r = _checkpoint(tmp_path, _filled_template(
+            "| Login | High | High | Critical | unit + e2e |"))
+        assert r.returncode == 0
+        assert r.stdout == ("PASS: test_plan.md exists with 1 risk-assessed "
+                            "flow(s)\n")
+
+    def test_a_three_column_matrix_passes(self, tmp_path):
+        """ISSUE-141 AC-4, the verdict stated: any column count is a matrix.
+        The gate's subject is "the developer knows which flows are high-risk";
+        the column set is the template's business, not this check's."""
+        plan = ("# Test Plan\n\n## Risk Matrix\n| Flow | Risk | Coverage |\n"
+                "|---|---|---|\n| Login | High | e2e |\n")
+        r = _checkpoint(tmp_path, plan)
+        assert r.returncode == 0, r.stdout
+        assert "1 risk-assessed flow(s)" in r.stdout
+
+
+# ------------------------------------------------------------- the parser
+
+class TestRows:
+    def test_scan_evidence_mode_shape(self):
+        """agents/qa-designer.md evidence mode: header `Module/Flow` — the old
+        `Flow` substring rule happened to drop it; now it is row 1."""
+        rows = vc._risk_matrix_rows(
+            "## Risk Matrix\n"
+            "| Module/Flow | Complexity | Test Coverage | Risk | Priority |\n"
+            "|-------------|-----------|---------------|------|----------|\n"
+            "| auth | High | none | High | P0 |\n")
+        assert rows == ["| auth | High | none | High | P0 |"]
+
+    def test_qa_designer_indented_example_without_separator(self):
+        """agents/qa-designer.md's greenfield example: indented, no separator."""
+        rows = vc._risk_matrix_rows(
+            "## Risk Matrix\n"
+            "  | Flow | Likelihood | Impact | Risk | Coverage Level |\n"
+            "  | User login | Medium | Critical | High | Unit + Integration + E2E |\n"
+            "\n## Critical Flows (ordered by risk)\n")
+        assert rows == ["| User login | Medium | Critical | High | "
+                        "Unit + Integration + E2E |"]
+
+    def test_every_data_row_counts_and_the_section_ends_at_a_peer_heading(self):
+        rows = vc._risk_matrix_rows(
+            "# Plan\n## Risk Matrix\n" + TEMPLATE_MATRIX +
+            "| A Flow | H | H | High | e2e |\n| B | L | L | Low | unit |\n"
+            "## Next\n| x | y | z | w | v |\n")
+        assert [r.split("|")[1].strip() for r in rows] == ["A Flow", "B"]
+
+    def test_a_subheading_inside_the_section_does_not_end_it(self):
+        rows = vc._risk_matrix_rows(
+            "## Risk Matrix\n### Notes\nsee below\n\n" + TEMPLATE_MATRIX +
+            "| A | H | H | High | e2e |\n")
+        assert len(rows) == 1
+
+    def test_only_the_first_table_of_the_section_counts(self):
+        rows = vc._risk_matrix_rows(
+            "## Risk Matrix\n" + TEMPLATE_MATRIX + "\nprose\n\n"
+            "| other | table |\n|---|---|\n| 1 | 2 |\n")
+        assert rows == []
+
+    def test_a_blank_row_is_not_a_flow(self):
+        assert vc._risk_matrix_rows(
+            "## Risk Matrix\n" + TEMPLATE_MATRIX + "|  |  |  |  |  |\n") == []
+
+    def test_alignment_separators_are_recognised(self):
+        assert vc._risk_matrix_rows(
+            "## Risk Matrix\n| Flow | Risk |\n|:---|---:|\n| A | High |\n"
+        ) == ["| A | High |"]
+
+    @pytest.mark.parametrize("text", [
+        "# Plan\nno matrix here\n",
+        "```\n## Risk Matrix\n| a | b |\n|---|---|\n| 1 | 2 |\n```\n",
+    ], ids=["absent", "only-inside-a-code-fence"])
+    def test_no_heading_is_None_not_empty(self, text):
+        assert vc._risk_matrix_rows(text) is None
+
+    def test_the_heading_is_matched_case_insensitively_at_any_level(self):
+        assert vc._risk_matrix_rows(
+            "#### risk matrix\n| F | R |\n|---|---|\n| A | High |\n"
+        ) == ["| A | High |"]
+
+    def test_a_section_with_no_table_does_not_borrow_the_next_sections(self):
+        """The false-pass direction: an empty Risk Matrix section must not
+        take its rows from whatever table follows the next heading."""
+        rows = vc._risk_matrix_rows(
+            "## Risk Matrix\nTBD\n\n## Critical Flows\n"
+            "| Flow | Likelihood | Impact | Risk | Coverage Level |\n"
+            "|---|---|---|---|---|\n| Login | High | High | High | e2e |\n")
+        assert rows == []
+
+    def test_a_code_fence_after_the_table_ends_it(self):
+        rows = vc._risk_matrix_rows(
+            "## Risk Matrix\n" + TEMPLATE_MATRIX + "| A | H | H | High | e2e |\n"
+            "```\nexample\n```\n| B | L | L | Low | unit |\n")
+        assert rows == ["| A | H | H | High | e2e |"]

@@ -692,21 +692,66 @@ def verify_implement_references(issue_id: str, **_) -> bool:
 
 _TEST_PLAN_REL = Path("docs") / "test_plan.md"
 
-# The Risk Matrix row shape `verify_implement_test_plan` has always counted:
-# | Flow | Likelihood | Impact | Risk | Coverage Level |
-_RISK_ROW_RE = re.compile(r"^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|",
-                          re.MULTILINE)
+_RISK_MATRIX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s+Risk Matrix\b", re.IGNORECASE)
+_ANY_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s")
+_FENCE_RE = re.compile(r"^ {0,3}(```|~~~)")
+_TABLE_SEPARATOR_RE = re.compile(r"^\|?(?:\s*:?-+:?\s*\|)+\s*:?-*:?\s*$")
 
 
-def _risk_matrix_data_rows(content: str) -> list[str]:
-    """`implement/test-plan`'s 0.12.0 row count, unchanged on purpose.
+def _risk_matrix_rows(content: str) -> list[str] | None:
+    """Data rows of the first table under the `Risk Matrix` heading.
 
-    It matches any 5-cell row anywhere in the file and drops rows containing
-    `Flow` or `---` (ISSUE-141). The checkpoint's output for an unchanged plan
-    must not move here, so the decision below uses its own parser instead.
+    None when the document has no such heading. ISSUE-141/161: the parser this
+    replaces matched a five-cell shape across LINE BREAKS anywhere in the file
+    (so pipes in an unrelated table passed an empty matrix) and dropped every
+    row containing `Flow` (so a filled matrix of "… Flow" rows failed).
+
+    - The heading may be any level; the section ends at the next heading of
+      the same or a higher level. Lines inside code fences are not headings.
+    - The table is the first run of `|` lines in the section (indented rows,
+      as `agents/qa-designer.md`'s example writes them, included); a blank
+      or other line after it ends it.
+    - Its first row is the header. A separator row is recognised by its
+      shape and skipped wherever it is; a table without one is accepted.
+    - Any column count is accepted. A data row counts if any cell has text.
     """
-    return [r for r in _RISK_ROW_RE.findall(content)
-            if "Flow" not in r and "---" not in r and r.strip("| \n-")]
+    lines = content.splitlines()
+    level = None
+    start = None
+    in_fence = False
+    for i, line in enumerate(lines):
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = _RISK_MATRIX_HEADING_RE.match(line)
+        if m:
+            level, start = len(m.group(1)), i + 1
+            break
+    if start is None:
+        return None
+
+    table: list[str] = []
+    in_fence = False
+    for line in lines[start:]:
+        if _FENCE_RE.match(line):
+            if table:
+                break
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        heading = _ANY_HEADING_RE.match(line)
+        if heading and len(heading.group(1)) <= level:
+            break
+        stripped = line.strip()
+        if stripped.startswith("|"):
+            table.append(stripped)
+        elif table:
+            break
+    body = [r for r in table[1:] if not _TABLE_SEPARATOR_RE.match(r)]
+    return [r for r in body if r.strip("| \t")]
 
 
 def _read_bytes_or_none(path: Path) -> bytes | None:
@@ -958,7 +1003,12 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
 
     # Check Risk Matrix has at least one data row (not just the header)
     # A filled row would be: | Login | High | High | Critical | unit + e2e |
-    data_rows = _risk_matrix_data_rows(content)
+    data_rows = _risk_matrix_rows(content)
+    if data_rows is None:
+        print("FAIL: docs/test_plan.md has no Risk Matrix section")
+        print("  Add a `## Risk Matrix` heading with a table of flows and their "
+              "risk, as templates/test_plan.md has it.")
+        return False
     if not data_rows:
         print("FAIL: docs/test_plan.md exists but Risk Matrix is empty")
         print("  Fill in the Risk Matrix so developers know which flows need deep testing.")
