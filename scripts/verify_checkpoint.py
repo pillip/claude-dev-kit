@@ -692,78 +692,122 @@ def verify_implement_references(issue_id: str, **_) -> bool:
 
 _TEST_PLAN_REL = Path("docs") / "test_plan.md"
 
-_RISK_MATRIX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s+Risk Matrix\b", re.IGNORECASE)
+_RISK_MATRIX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s.*\bRisk\s+Matrix\b",
+                                     re.IGNORECASE)
 _ANY_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s")
-_FENCE_RE = re.compile(r"^ {0,3}(```|~~~)")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _TABLE_SEPARATOR_RE = re.compile(r"^\|?(?:\s*:?-+:?\s*\|)+\s*:?-*:?\s*$")
 
 
-def _risk_matrix_table(content: str) -> tuple[str, list[str]] | None:
-    """`(header, data rows)` of the first table under the `Risk Matrix` heading.
+def _unfenced_lines(content: str):
+    """`(index, line)` for every line outside a code fence (CommonMark: a
+    fence closes only on the SAME character, at least as long as it opened —
+    PR #198 review round 2: one toggle for both let a `~~~` inside a ```
+    block invert the parse)."""
+    fence: str | None = None
+    for i, line in enumerate(content.splitlines()):
+        m = _FENCE_RE.match(line)
+        if fence is None:
+            if m:
+                fence = m.group(1)
+                continue
+            yield i, line
+        elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
+                and not line.strip()[len(m.group(1)):].strip():
+            fence = None
+
+
+def _risk_matrix_tables(content: str) -> list[tuple[str, list[str]]] | None:
+    """Every table in the `Risk Matrix` section, as `(header, data rows)`.
 
     None when the document has no such heading. ISSUE-141/161: the parser this
     replaces matched a five-cell shape across LINE BREAKS anywhere in the file
     (so pipes in an unrelated table passed an empty matrix) and dropped every
     row containing `Flow` (so a filled matrix of "… Flow" rows failed).
 
-    - The heading may be any level; the section ends at the next heading of
-      the same or a higher level. Lines inside code fences are not headings.
-    - The table is the first run of `|` lines in the section (indented rows,
-      as `agents/qa-designer.md`'s example writes them, included); a blank
-      or other line after it ends it.
-    - Its first row is the header. A separator row is recognised by its
-      shape and skipped wherever it is; a table without one is accepted.
+    - The heading is any level whose text contains `Risk Matrix` (numbered or
+      emphasised headings included). The section ends at the next heading of
+      the same or a higher level; lines inside code fences are not headings
+      and not rows.
+    - A table is a run of consecutive `|` lines (indented rows, as
+      `agents/qa-designer.md`'s example writes them, included). Every table in
+      the section counts: a matrix split under `### Web` / `### Mobile` is one
+      matrix (PR #198 review round 2).
+    - A table's first row is its header. A separator row is recognised by its
+      shape and skipped; a table without one is accepted.
     - Any column count is accepted. A data row counts if any cell has text.
     """
-    lines = content.splitlines()
-    level = None
-    start = None
-    in_fence = False
-    for i, line in enumerate(lines):
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
+    lines = list(_unfenced_lines(content))
+    start = level = None
+    for n, (_, line) in enumerate(lines):
         m = _RISK_MATRIX_HEADING_RE.match(line)
         if m:
-            level, start = len(m.group(1)), i + 1
+            level, start = len(m.group(1)), n + 1
             break
     if start is None:
         return None
 
-    table: list[str] = []
-    in_fence = False
-    for line in lines[start:]:
-        if _FENCE_RE.match(line):
-            if table:
-                break
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
+    tables: list[list[str]] = []
+    prev = None
+    for idx, line in lines[start:]:
         heading = _ANY_HEADING_RE.match(line)
         if heading and len(heading.group(1)) <= level:
             break
         stripped = line.strip()
         if stripped.startswith("|"):
-            table.append(stripped)
-        elif table:
-            break
-    if not table:
-        return "", []
-    body = [r for r in table[1:] if not _TABLE_SEPARATOR_RE.match(r)]
-    return table[0], [r for r in body if r.strip("| \t")]
+            if prev is not None and idx == prev + 1 and tables:
+                tables[-1].append(stripped)
+            else:
+                tables.append([stripped])
+            prev = idx
+        else:
+            prev = None
+    found = []
+    for table in tables:
+        body = [r for r in table[1:] if not _TABLE_SEPARATOR_RE.match(r)]
+        found.append((table[0], [r for r in body if any(_cells(r))]))
+    return found
 
 
 def _risk_matrix_rows(content: str) -> list[str] | None:
     """The Risk Matrix's data rows; None when there is no Risk Matrix heading."""
-    found = _risk_matrix_table(content)
-    return None if found is None else found[1]
+    tables = _risk_matrix_tables(content)
+    return None if tables is None else [r for _, rows in tables for r in rows]
 
 
-def _cells(row: str) -> list[str]:
-    return [c.strip() for c in row.strip().strip("|").split("|")]
+def _cells(row: str, *, code_spans: bool = True) -> list[str]:
+    """A table row's cells. Splits on pipes that are neither escaped (`\\|`)
+    nor inside a backtick code span (PR #198 review round 2). A backtick run
+    that never closes is literal, as in CommonMark."""
+    cells, cur, tick = [], [], 0
+    text = row.strip()
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text):
+            cur.append(text[i:i + 2])
+            i += 2
+            continue
+        if ch == "`" and code_spans:
+            run = len(text[i:]) - len(text[i:].lstrip("`"))
+            tick = 0 if tick == run else (run if tick == 0 else tick)
+            cur.append("`" * run)
+            i += run
+            continue
+        if ch == "|" and not tick:
+            cells.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    if tick:
+        return _cells(row, code_spans=False)
+    cells.append("".join(cur).strip())
+    if text.startswith("|"):
+        cells = cells[1:]
+    if text.endswith("|") and not text.endswith("\\|") and cells:
+        cells = cells[:-1]
+    return cells
 
 
 _HIGH_RISK_RE = re.compile(r"(?:High|Critical)", re.IGNORECASE)
@@ -3155,7 +3199,7 @@ def _test_plan_has_high_risk(root: Path) -> bool:
     """Whether the Risk Matrix of `root`'s test_plan.md lists a High or
     Critical flow.
 
-    It reads the same table `implement/test-plan` counts (PR #198 review: once
+    It reads the same tables `implement/test-plan` counts (PR #198 review: once
     that count accepted any column count, a three-column matrix's Critical row
     passed the count and was invisible here, which read the 4th cell of any
     table in the file). The `Risk` column is found by its header. A matrix with
@@ -3166,19 +3210,17 @@ def _test_plan_has_high_risk(root: Path) -> bool:
     test_plan = root / "docs" / "test_plan.md"
     if not test_plan.exists():
         return False
-    found = _risk_matrix_table(test_plan.read_text(encoding="utf-8"))
-    if found is None:
-        return False
-    header, rows = found
-    names = [c.lower() for c in _cells(header)]
-    col = names.index("risk") if "risk" in names else None
-    for row in rows:
-        cells = _cells(row)
-        if col is None:
-            if any(_HIGH_RISK_RE.fullmatch(c) for c in cells):
+    tables = _risk_matrix_tables(test_plan.read_text(encoding="utf-8"))
+    for header, rows in tables or []:
+        names = [c.lower() for c in _cells(header)]
+        col = names.index("risk") if "risk" in names else None
+        for row in rows:
+            cells = _cells(row)
+            if col is None:
+                if any(_HIGH_RISK_RE.fullmatch(c) for c in cells):
+                    return True
+            elif col < len(cells) and _HIGH_RISK_RE.fullmatch(cells[col]):
                 return True
-        elif col < len(cells) and _HIGH_RISK_RE.fullmatch(cells[col]):
-            return True
     return False
 
 

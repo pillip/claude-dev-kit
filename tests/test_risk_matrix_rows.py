@@ -151,11 +151,16 @@ class TestRows:
             "| A | H | H | High | e2e |\n")
         assert len(rows) == 1
 
-    def test_only_the_first_table_of_the_section_counts(self):
+    def test_every_table_of_the_section_counts(self):
+        """Round 2: a matrix split under subheadings is one matrix. A table
+        inside the Risk Matrix section is a risk table by the document's own
+        structure; the section boundary is what keeps others out."""
         rows = vc._risk_matrix_rows(
-            "## Risk Matrix\n" + TEMPLATE_MATRIX + "\nprose\n\n"
-            "| other | table |\n|---|---|\n| 1 | 2 |\n")
-        assert rows == []
+            "## Risk Matrix\n### Web\n" + TEMPLATE_MATRIX +
+            "| A | L | L | Low | unit |\n\n### Mobile\n" + TEMPLATE_MATRIX +
+            "| B | H | H | Critical | e2e |\n\n## Next\n| x | y |\n|---|---|\n"
+            "| 1 | 2 |\n")
+        assert [r.split("|")[1].strip() for r in rows] == ["A", "B"]
 
     def test_a_blank_row_is_not_a_flow(self):
         assert vc._risk_matrix_rows(
@@ -244,3 +249,52 @@ class TestHighRisk:
         plan = (_filled_template("| Login | Low | Low | Low | unit |") +
                 "\n## Extra\n| a | b | c | High | e |\n")
         assert not _high(tmp_path, plan)
+
+
+# --------------------------------------------------- review round 2 repros
+
+class TestRound2:
+    def test_a_Critical_in_a_second_subtable_blocks(self, tmp_path):
+        plan = ("## Risk Matrix\n### Web\n" + TEMPLATE_MATRIX +
+                "| Browse | L | L | Low | unit |\n\n### Mobile\n" +
+                TEMPLATE_MATRIX + "| Pay | High | High | Critical | e2e |\n")
+        assert _high(tmp_path, plan)
+
+    @pytest.mark.parametrize("prefix", [
+        "```bash\n~~~\n```\n",          # ~~~ inside a ``` block
+        "~~~\n```\n~~~\n",              # the converse
+        "````\n```\n````\n",            # a shorter fence does not close
+    ], ids=["tilde-in-backtick", "backtick-in-tilde", "shorter-fence"])
+    def test_mixed_fences_do_not_invert_the_parse(self, tmp_path, prefix):
+        plan = prefix + "\n## Risk Matrix\n" + TEMPLATE_MATRIX + \
+            "| Pay | H | H | Critical | e2e |\n"
+        assert vc._risk_matrix_rows(plan) == ["| Pay | H | H | Critical | e2e |"]
+        assert _high(tmp_path, plan)
+
+    def test_a_Risk_Matrix_inside_a_fence_is_not_the_section(self):
+        plan = ("````\n## Risk Matrix\n```\n| a | b |\n````\n"
+                "## Risk Matrix\n| F | Risk |\n|---|---|\n| Real | High |\n")
+        assert vc._risk_matrix_rows(plan) == ["| Real | High |"]
+
+    @pytest.mark.parametrize("cell", [r"A \| B", "`a|b`", "``a|`b``"],
+                             ids=["escaped-pipe", "code-span", "double-tick-span"])
+    def test_a_pipe_inside_a_cell_does_not_shift_the_Risk_column(
+            self, tmp_path, cell):
+        plan = _filled_template(f"| {cell} | Low | Medium | Critical | e2e |")
+        assert _high(tmp_path, plan)
+
+    def test_an_unclosed_backtick_is_literal(self, tmp_path):
+        assert _high(tmp_path, _filled_template(
+            "| a`b | Low | Medium | Critical | e2e |"))
+
+    @pytest.mark.parametrize("heading", [
+        "## 3. Risk Matrix", "## **Risk Matrix**", "## Risk  Matrix (v2)",
+        "### 2.1 risk matrix"])
+    def test_a_decorated_heading_is_the_section(self, tmp_path, heading):
+        plan = (f"{heading}\n" + TEMPLATE_MATRIX +
+                "| Pay | H | H | Critical | e2e |\n")
+        assert vc._risk_matrix_rows(plan) == ["| Pay | H | H | Critical | e2e |"]
+        assert _high(tmp_path, plan)
+
+    def test_cells_keeps_the_text_of_every_cell(self):
+        assert vc._cells(r"| A \| B | `x|y` | c |") == [r"A \| B", "`x|y`", "c"]
