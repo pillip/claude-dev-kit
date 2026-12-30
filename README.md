@@ -755,14 +755,16 @@ script alone (ISSUE-136). Tests:
 
 `/implement`'s RED phase hands its scope to npm as `npm test -- ./<paths>`.
 npm appends that to the END of `scripts.test`, so in a compound script only
-the last command receives it. When an earlier command runs jest, vitest or
+the last command receives it. When the FIRST command runs jest, vitest or
 mocha and the last does not (`jest | tap-spec`, `jest && echo done`), the
-RED phase runs that runner command directly with the scope, with
-`node_modules/.bin` on `PATH`. It then reads the runner's own exit status,
-not the pipeline's. That direct run skips `pretest` and `posttest`. A
-subshell, a trailing `;` or `&`, or a runner command with a redirection is
-declined as inconclusive, with the reason stated, instead of ending in a raw
-shell error. Every other script runs through npm exactly as before. When the
+RED phase runs that runner command directly with the scope. Every ancestor's
+`node_modules/.bin` goes on `PATH`, as npm does. It then reads the runner's
+own exit status, not the pipeline's. That direct run skips `pretest` and
+`posttest`. A runner after a prefix such as `cd pkg &&` or `tsc &&`, or one
+with a word the shell would expand (`$JOBS`, a glob), stays on npm. A script
+ending inside a subshell, a trailing `;` or `&`, or a runner command with a
+redirection is declined as inconclusive, with the reason stated, instead of
+ending in a raw shell error. Every other script runs through npm exactly as before. When the
 script is compound, the output names the command that received the scope
 (ISSUE-137, `docs/specs/SPEC-137.md`). Tests:
 `tests/test_compound_test_script.py`.

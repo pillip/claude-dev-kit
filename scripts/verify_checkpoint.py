@@ -2655,9 +2655,14 @@ def verify_implement_red(issue_id: str, **_) -> bool:
             runner = binary
             cmd = ["sh", "-c", shlex.join(runner_words) + ' "$@"', "sh",
                    *flag_args, *(f"./{path}" for path in scoped)]
-            run_env = {**os.environ, "PATH": (
-                f"{Path(wt_path) / 'node_modules' / '.bin'}{os.pathsep}"
-                f"{os.environ.get('PATH', '')}")}
+            # npm puts `node_modules/.bin` of the folder and EVERY ancestor
+            # on PATH, nearest first (@npmcli/run-script set-path) — a
+            # worktree under `.worktrees/` resolves the main checkout's.
+            bins = [str(d / "node_modules" / ".bin")
+                    for d in (Path(wt_path).resolve(),
+                              *Path(wt_path).resolve().parents)]
+            run_env = {**os.environ, "PATH": os.pathsep.join(
+                [*bins, os.environ.get("PATH", "")])}
         else:
             cmd = ["npm", "test", "--", *flag_args, *(f"./{path}" for path in scoped)]
         no_run_codes: tuple[int, ...] = ()
@@ -3703,9 +3708,12 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
     commands, ops = split
     if len(commands) == 1:
         return "npm", None, ""
-    if "(" in ops or ")" in ops:
+    if ops and ops[-1] == ")" and not commands[-1]:
+        # The script ENDS inside a subshell: npm appends the scope after the
+        # `)`, a shell syntax error. A subshell earlier, before a last
+        # command, is left alone (PR #213 review).
         return "cannot", None, (
-            "scripts.test runs a subshell, which receives no forwarded "
+            "scripts.test ends in a subshell, which receives no forwarded "
             "argv (measured: exit 2, a shell syntax error)")
     if not commands[-1]:
         return "cannot", None, (
@@ -3720,19 +3728,34 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
             f"{last_text}, which runs {last[0]}")
     found = [i for i, b in enumerate(binaries[:-1])
              if b is not None and b[0] in _RED_JS_RUNNERS]
-    if len(found) == 1:
-        words = commands[found[0]]
+    # Run directly only the FIRST command: anything before the runner (`cd
+    # pkg &&`, `tsc &&`, a subshell) sets its context, and a word the shell
+    # would expand (`$VAR`, `~`, a glob) cannot be re-quoted faithfully from
+    # parsed words. Those keep npm's route (PR #213 review).
+    if found == [0]:
+        words = commands[0]
         shown = _quote_child_stderr(shlex.join(words))
         if any(re.match(r"\d*[<>]", w) for w in words):
             return "cannot", None, (
                 f"scripts.test's runner command, {shown}, is not its last "
                 f"command and carries a redirection, so the kit cannot run "
                 f"it directly")
+        if any(re.search(r"[$~*?\[\\]", w) for w in words):
+            return "npm", None, (
+                f"scripts.test is compound and its runner command, {shown}, "
+                f"is not its last, but it holds a word the shell would "
+                f"expand, so it is not run directly; the scope goes to "
+                f"{last_text}")
         return "direct", words, (
             f"scripts.test is compound and its runner command, {shown}, "
             f"is not its last: npm would hand the scope to {last_text} "
             f"and return that command's status. The runner command is run "
             f"directly (no pretest/posttest)")
+    if found:
+        return "npm", None, (
+            f"scripts.test is compound and its runner is not its first "
+            f"command, so it is not run directly; the scope goes to its last "
+            f"command, {last_text}")
     return "npm", None, (
         f"scripts.test is compound; the scope goes to its last command, "
         f"{last_text}, which the kit cannot identify as the test runner")

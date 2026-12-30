@@ -78,13 +78,16 @@ Bounding constraints:
 ### Option B: Run the runner stage directly when the runner is not last; otherwise keep npm
 - **Approach**: Split the script into commands with the ISSUE-136 tokenizer.
   If the last command names a known runner (jest, vitest, mocha), or the
-  script is a single command, keep `npm test -- <scope>` byte-identical. If an
-  EARLIER command names exactly one known runner and the last does not
-  (`jest | tap-spec`, `jest && echo done`), run that command directly with
+  script is a single command, keep `npm test -- <scope>` byte-identical. If the
+  FIRST command is the only one naming a known runner and the last does not
+  (`jest | tap-spec`, `jest && echo done`), and it holds no word the shell would
+  expand (`$`, `~`, a glob, a backslash), run that command directly with
   `sh -c '<command> "$@"' sh <flag> <scope>`, with `node_modules/.bin` on
   `PATH`, and read its own exit status. If no command names a runner, keep
-  npm and print which command receives the scope. Subshells, a trailing `;`
-  or `&`, and a runner command carrying a redirection are reported as
+  npm and print which command receives the scope. A runner after a context-setting
+  prefix (`cd pkg && jest | x`, `tsc && jest | x`) stays on npm too. A script
+  that ends inside a subshell, a trailing `;` or `&`, and a runner command
+  carrying a redirection are reported as
   "cannot scope this scripts.test" instead of a raw shell error.
 - **Pros**:
   - The serious row, a pipeline masking a real failure, becomes a correct RED.
@@ -128,6 +131,13 @@ wrong today, and its fallback for anything it cannot read is today's path.
   subject (which tests ran).
 - `npm-run-all`, `concurrently` and workspace fan-out are unmeasured and stay
   on npm.
+- A runner behind a context-setting prefix (`cd pkg && jest | tap-spec`), or
+  one whose words the shell would expand (`jest --maxWorkers=$JOBS | x`),
+  stays on npm and keeps today's misdelivery. The gate says so. Running the
+  prefix as well would mean rebuilding shell text from parsed words, which
+  loses expansion (PR #213 review).
+- The direct run's PATH carries `node_modules/.bin` for the worktree and every
+  ancestor, nearest first, as npm's does.
 - The GREEN leg and the smoke run unscoped, so delivery does not apply to
   them. Pipeline status masking there (`jest | tee` returning 0 while jest
   fails) is not addressed here.

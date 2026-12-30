@@ -140,6 +140,7 @@ def test_an_unrecognised_last_command_is_named_not_claimed(tmp_path, capsys):
 @needs_npm
 @pytest.mark.parametrize("script,why", [
     ("(jest)", "subshell"), ("(cd . && jest)", "subshell"),
+    ("tsc ; (jest)", "subshell"),
     ("jest ;", "ends in"), ("jest &", "ends in"),
     ("jest > out.txt | tap-spec", "redirection")])
 def test_shapes_no_runner_can_be_scoped_in_are_declined_plainly(
@@ -172,6 +173,12 @@ def test_a_single_command_keeps_its_exact_argv(tmp_path, capsys, script):
     ("jest && mocha", "npm"), ("jest | vitest", "npm"),
     ("jest | mocha | tap", "npm"), ("jest | other | tap", "direct"),
     ("jest && vitest | tap", "npm"), ("(jest)", "cannot"), ("jest ;", "cannot"),
+    # PR #213 review
+    ("(cd web && npm ci) ; jest", "npm"), ("cd pkg && jest | tap-spec", "npm"),
+    ("tsc && jest | tap-spec", "npm"), ("(jest) | tap-spec", "npm"),
+    ("jest --maxWorkers=$JOBS | tap-spec", "npm"),
+    ("mocha test/*.spec.js | tap-spec", "npm"), ("jest ~/x | tap-spec", "npm"),
+    ("jest --ci | tap-spec", "direct"),
     ("jest\n", "cannot"), ("a && b", "npm"), ("echo $(x) | jest", "npm"),
     ('jest "unterminated', "npm"), ("", "npm"),
 ])
@@ -191,3 +198,27 @@ def test_two_earlier_runners_keep_npm(tmp_path):
     (tmp_path / "package.json").write_text(json.dumps(
         {"scripts": {"test": "jest | vitest run | tap-spec"}}))
     assert vc._red_npm_route(tmp_path)[0] == "npm"
+
+
+@needs_npm
+def test_a_runner_installed_in_an_ancestor_folder_is_found(tmp_path, capsys):
+    """PR #213 review: npm puts every ancestor's node_modules/.bin on PATH;
+    the kit's worktrees sit under the main checkout, which holds the deps."""
+    wt = _project(tmp_path, "jest | tap-spec", {})
+    for name, body in (("jest", FAILS), ("tap-spec", FORMATTER)):
+        b = tmp_path / "node_modules" / ".bin" / name
+        b.parent.mkdir(parents=True, exist_ok=True)
+        b.write_text("#!/bin/sh\n" f'echo "{name}:$*" >> "{wt}/argv.log"\n' + body)
+        b.chmod(0o755)
+    ok, out, _ = _red(wt, capsys)
+    assert ok is True, out
+    assert _argv(wt) == [f"jest:--passWithNoTests ./{TEST}"]
+
+
+@needs_npm
+def test_an_earlier_subshell_before_a_last_runner_still_runs_on_npm(
+        tmp_path, capsys):
+    wt = _project(tmp_path, "(cd . && true) ; jest", {"jest": FAILS})
+    ok, out, runs = _red(wt, capsys)
+    assert ok is True, out
+    assert runs[-1][0][:2] == ["npm", "test"]
