@@ -3552,26 +3552,35 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
     )
 
 
+#: What jest ("No tests found, exiting with code 1") and vitest ("No test
+#: files found, exiting with code 1") print when nothing matched — the one
+#: failure `--passWithNoTests` exists to turn into a pass (ISSUE-136).
+_NO_TESTS_FOUND_RE = re.compile(r"No test(?:s| files) found")
+
+
 def _npm_test_for_a_verdict(wt: Path, cwd: str | None, timeout: int):
     """ISSUE-136: `npm test` on a leg that reads non-zero as FAILURE — the
     GREEN leg and the post-merge smoke.
 
     It runs bare first: that is the command the project itself runs, so its
-    exit 0 is a pass. Only a non-zero exit retries with `--passWithNoTests`,
-    which turns jest's and vitest's "no tests found" exit 1 into 0. So the
-    flag can only ever turn a failure into a pass where the runner accepts
-    it; a runner that rejects it (`node --test`, `node -e`: exit 9, "bad
-    option") is never handed it on a passing run, and a genuine failure fails
-    both runs.
+    exit 0 is a pass and any other result is the verdict. The one exception
+    is exit 1 with jest's or vitest's "no tests found" message: that run is
+    retried with `--passWithNoTests`, and the retry decides only if it
+    passes. So a runner that rejects the flag (`node --test`, `node -e`:
+    exit 9, "bad option") is never handed it on a passing run, and a failing
+    test — flaky or not — is never re-run into a pass.
 
-    The retry is skipped when `scripts.test` runs mocha LAST, the one runner
-    the kit knows not to recognise the flag. The RED leg's tie-break (an
+    Not retried: a result `_run` synthesised (a timeout or a missing
+    binary), and a `scripts.test` that runs mocha LAST, the one runner the
+    kit knows not to recognise the flag. The RED leg's tie-break (an
     indirect script declaring mocha withholds) is NOT inherited: on this leg
-    withholding is the blocking direction, and with no scope to destroy the
-    flag only reaches mocha's default spec, the run bare already made.
+    withholding is the blocking direction (PR #212 review).
     """
     result = _run(["npm", "test"], cwd=cwd, timeout=timeout)
-    if result.returncode == 0:
+    if result.returncode != 1 or _synthesised_reason(result) is not None:
+        return result
+    output = f"{result.stdout or ''}\n{result.stderr or ''}"
+    if not _NO_TESTS_FOUND_RE.search(output):
         return result
     try:
         data = json.loads((wt / "package.json").read_text(
@@ -3584,10 +3593,10 @@ def _npm_test_for_a_verdict(wt: Path, cwd: str | None, timeout: int):
         return result
     retry = _run(["npm", "test", "--", "--passWithNoTests"], cwd=cwd,
                  timeout=timeout)
-    if retry.returncode == 0:
-        print("  note: npm test exited "
-              f"{result.returncode} bare and 0 with --passWithNoTests "
-              "(no tests matched)")
+    if retry.returncode != 0:
+        return result
+    print("  note: npm test found no tests (exit 1) and passed with "
+          "--passWithNoTests")
     return retry
 
 
