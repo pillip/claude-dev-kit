@@ -223,3 +223,27 @@ def test_the_pass_WARN_names_the_install_that_failed(tmp_path, capsys):
     _, out = _phase(tmp_path, capsys, deps_ok=False, tests_ok=True,
                     runners=(True, True), failed={"js", "python"})
     assert "although the JS and Python dependency install above failed" in out
+
+
+@pytest.mark.parametrize("failed,runners,warned", [
+    ({"js"}, (True, False), False),
+    ({"python"}, (False, True), False),
+    ({"js", "python"}, (True, False), "Python"),
+    ({"js", "python"}, (False, True), "JS"),
+    ({"python"}, (False, False), "Python"),
+], ids=["js-fail-python-ran", "python-fail-js-ran", "both-fail-python-ran",
+        "both-fail-js-ran", "python-fail-fallback-ran"])
+def test_the_pass_WARN_names_only_installs_whose_tests_ran(
+        tmp_path, capsys, failed, runners, warned):
+    """#202 review round 2: a failed install of a runner that never ran says
+    nothing about the pass."""
+    def fake(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    with patch.object(vc, "_run", side_effect=fake):
+        result, out = _phase(tmp_path, capsys, deps_ok=False, tests_ok=True,
+                             runners=runners, failed=failed)
+    assert result is True
+    if warned:
+        assert f"although the {warned} dependency install above failed" in out
+    else:
+        assert PASS_WARN not in out

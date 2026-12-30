@@ -4075,9 +4075,14 @@ def verify_implement_test(issue_id: str, **_) -> bool:
     if ok:
         _print_interpreter(test_interp)
         print("PASS: tests passed")
-        if failed_installs:
+        # Only the installs of runners that RAN: a failed install whose
+        # tests never ran says nothing about this pass (#202 review round 2).
+        ran = ({"python"} if has_python or not has_js else set()) | (
+            {"js"} if has_js else set())
+        relevant = failed_installs & ran
+        if relevant:
             print(f"WARN: the tests passed although the "
-                  f"{_install_names(failed_installs)} dependency install above "
+                  f"{_install_names(relevant)} dependency install above "
                   f"failed, so they ran on dependencies already present in "
                   f"this environment, not on ones this run installed "
                   f"(SPEC-162)")
