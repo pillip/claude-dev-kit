@@ -944,3 +944,28 @@ class TestIssue166:
         rows = vc._legacy_risk_rows(text)
         monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
         assert rows and rows == vc._legacy_risk_rows(text)
+
+    # ── PR #204 review round 3 ──
+
+    EN_GATES = ("| Gate | Enabled | Blocking | Notes |\n|---|---|---|---|\n"
+                + "".join(f"| g{i} | yes | no | - |\n" for i in range(6)))
+
+    @pytest.mark.parametrize("text", [
+        "<!--\n### Gate Overrides\n" + EN_GATES + "-->\n",
+        "<!-- TODO\n### Gate Overrides\n" + TestIssue164.KO_GATES,
+        "### Gate Overrides\n<!-->\n" + TestIssue164.KO_GATES,
+        "### Gate Overrides\n<!--->\n" + TestIssue164.KO_GATES,
+    ], ids=["template-table-in-a-comment", "unclosed-comment", "empty-comment",
+            "empty-comment-dash"])
+    def test_round_3_template_tables_stay_excluded(self, text):
+        assert vc._legacy_risk_rows(text) == [], text
+
+    @pytest.mark.parametrize("head", [
+        "Some notes on\nGate Overrides\n---\n",
+        "### Gate Overrides\n<!-- x --> Real prose note.\n",
+    ], ids=["multi-line-setext-paragraph", "prose-after-a-comment"])
+    def test_round_3_these_end_or_are_not_the_heading(self, head, monkeypatch):
+        text = head + self.GATES
+        rows = vc._legacy_risk_rows(text)
+        monkeypatch.setattr(vc, "_TEMPLATE_NON_RISK_TABLES", {})
+        assert rows and rows == vc._legacy_risk_rows(text), head
