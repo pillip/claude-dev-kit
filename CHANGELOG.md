@@ -5,6 +5,76 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.13.0 — 2026-12-30
+
+Three issues filed from a 0.12.0 field run on an Expo (JS-only, mobile) project
+(ISSUE-157..159), the Node-resolution leak it uncovered (ISSUE-160), the Risk
+Matrix parser (ISSUE-141, 161) and the follow-ups their reviews produced
+(ISSUE-162..167). Every PR was reviewed against the ISSUE-156 bar: a finding
+counts only if it licenses a false pass or blocks legitimate work. Under the
+owner's stopping rule (2026-12-30), a PR merged once no finding was worse than
+0.12.0; the rest were filed and are all closed in this release.
+
+### Added
+
+- **`implement/test` reports Node packages a worktree resolves only through a
+  parent directory** (ISSUE-160 / SPEC-160). A worktree under
+  `<main>/.worktrees/` finds what it lacks in the main checkout's
+  `node_modules/` (or any ancestor's), so a test could pass on a dependency
+  the branch does not have. One WARN names those packages (the first 20, then
+  a count); a worktree with no `node_modules/` gets its own WARN, and a check
+  that could not run prints a NOTE. No exit code changes.
+- **A failed dependency install is named on the verdict it may explain**
+  (ISSUE-162 item 1 / SPEC-162 Option B). A FAIL after that runner's failed
+  install gets one line saying the failure may be the install's; a pass gets
+  a WARN that the tests ran on dependencies this run did not install. The
+  line gives no remedy, a watch-mode refusal is never attributed, and a
+  missing `uv`/`pip` is not a failed install. A failed JS install is
+  remembered in the checkout's git dir, so a later run whose `node_modules/`
+  the failure left keeps the attribution without reinstalling; a pip
+  fallback counts only when PATH `pip` is the test interpreter's, otherwise
+  it is reported as unconfirmed (ISSUE-165). No exit code changes.
+
+### Changed
+
+- **The worktree JS install installs from the lockfile and never writes it**
+  (ISSUE-157): `npm ci` (or `npm install --no-package-lock` with no lock),
+  `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile` (1.x) or
+  `--immutable` (2+). No `--legacy-peer-deps`; a lock that an earlier
+  `--legacy-peer-deps` install wrote makes `npm ci` refuse, and the WARN
+  gives both remedies. Paths the install changed are reported, not restored.
+- **One run reads one copy of `docs/test_plan.md`** (ISSUE-158 / SPEC-158):
+  `tests-written` and `test` read the worktree's copy, as the gates do; a
+  WARN names the copy read when the two differ, and `--phase test-plan`
+  WARNs when the copy `/implement` will use differs from the main checkout's.
+- **The Risk Matrix count reads the Risk Matrix** (ISSUE-141, 161, 163, 164,
+  166, 167). 0.12.0 passed the unfilled template on six rows of other tables
+  and failed a three-column matrix. The count now reads the tables with a
+  `Risk` column under the `Risk Matrix` heading (any ATX or setext level;
+  fences, HTML comments and indented code excluded). With no recognisable
+  heading it falls back to 0.12.0's rule with a WARN, minus the template's
+  own Test Cases, Load, Dependency Failure and Gate Overrides tables —
+  recognised by header, or under four cells wide directly under their
+  heading. Owner-accepted boundary: a four-cell matrix placed directly under
+  `### Gate Overrides` fails, naming the missing `## Risk Matrix` heading.
+- **The blocking decision is never less blocking than 0.12.0's**: it also
+  blocks on a High or Critical word in any risk-named column. **This repo's
+  own `implement/test` gates now run blocking**, because its plan's
+  `**High**` row is finally seen.
+- **Every phase reads the implementation worktree, not `-spec`** (ISSUE-162
+  item 2). `git worktree list` sorts by name, so an implementation slug after
+  `spec` made every checkpoint read the spec tree.
+- **`/ship` takes the issue id and names the resolved default branch**
+  (ISSUE-159); its integration advice names the `integration/` path the check
+  counts and no longer suggests a pytest marker.
+
+### Fixed
+
+- Prose corrected against the code (ISSUE-162 items 4–6): `/diagnose`
+  registers an issue only when `issues.md` exists; `/ship`'s default-branch
+  fallback is stated; the test-plan divergence WARN says a High or Critical
+  flow in either copy blocks.
+
 ## 0.12.0 — 2026-12-29
 
 Four issues filed from running 0.11.0 against a real Expo/React Native PRD.
