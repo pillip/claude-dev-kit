@@ -12968,3 +12968,62 @@ sites, also unchanged since 0.13.1:
 `git revert`.
 
 ---
+
+### ISSUE-171: implement/test's `_detect_test_runners` is a third runner decision, separate from the unit gate's and the smoke's
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; PR #209 review round 1)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-170
+
+#### Goal
+
+Make `implement --phase test` choose its test runners from the decision
+that the unit gate and the ship smoke share (`verify_gates.python_test_signal`),
+or record why it should differ.
+
+#### Context
+
+After ISSUE-170, `run_gate_unit` and `verify_ship_smoke` pick pytest with
+`python_test_signal`. `_detect_test_runners` (scripts/verify_checkpoint.py),
+which `implement/test` uses, still follows its own rule, unchanged since
+0.13.2:
+- it ignores `tests_dir_signals_python` and a root `test_*.py` when JS is
+  present;
+- it counts any `scripts.test` as JS, including `npm init`'s placeholder;
+- it has no handoff for a `setup.py`-only exit 5.
+
+Review round 1 of PR #209 found a failure scenario. The project has a
+`package.json` with the placeholder test script and a `tests/test_a.py`.
+The implement phase then runs npm only, while the unit gate and the smoke
+run pytest. Not a regression, so under the owner's stopping rule it was
+filed here.
+
+#### Scope (In/Out)
+
+- In: `_detect_test_runners` built on `python_test_signal` and
+  `_declares_js_test_script`, keeping its "run both when both" behaviour.
+- Out: running both suites in the unit gate.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given each layout of `tests/test_js_tests_dir.py`, when `implement --phase test` runs, then it runs pytest exactly when the unit gate does.
+- [ ] Given the change, when the test suite runs, then it is green.
+
+#### Rollback
+
+`git revert`.
+
+---
