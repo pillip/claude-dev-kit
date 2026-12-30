@@ -741,9 +741,11 @@ suite still runs and decides (ISSUE-170). Tests:
 `/implement`'s `test` phase and `/ship`'s post-merge smoke hand `npm test`
 the jest and vitest flag `--passWithNoTests`, except where `scripts.test`'s
 last command, the one npm appends it to, rejects or ignores it. Those are
-`node` with `--test`, `-e`, `--eval`, `-p` or `--print` (measured: exit 9,
-`node: bad option`) and mocha. It is one run, decided from the script
-alone (ISSUE-136). Tests:
+`node` in `--test`, `-e`/`--eval` or `-p`/`--print` mode (measured: exit 9,
+`node: bad option`), in any spelling and only among node's own options
+before a script path, and mocha. Both are also found behind `npx`, `env`,
+`cross-env`, `dotenv`, `c8` and `nyc`. It is one run, decided from the
+script alone (ISSUE-136). Tests:
 `tests/test_pass_with_no_tests_green.py`.
 
 **Gates and installing.** The rule is that a gate observes a project and does

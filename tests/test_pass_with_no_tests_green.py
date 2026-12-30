@@ -147,6 +147,17 @@ def test_the_smoke_passes_a_strict_argv_runner(tmp_path, capsys):
     ("jest --testPathIgnorePatterns mocha", True), ("mocha && jest", True),
     ('jest --testPathPattern="a|b"', True), ("echo $(node --test)", True),
     ("", True),
+    # PR #212 review round 4
+    ("node --test 2>&1", False), ("mocha >&2", False), ("node --test &>log", False),
+    ("c8 node --test", False), ("nyc mocha", False), ("nyc --reporter=lcov mocha", False),
+    ("cross-env CI=1 mocha", False), ("env FOO=1 node --test", False),
+    ("npx --yes mocha", False), ("dotenv -e .env -- node --test", False),
+    ('node -pe "1"', False), ("node --eval=1", False), ("node --print=1", False),
+    ("node -r ts-node/register --test", False), ("node --require=x --test", False),
+    ("node ./run-jest.js --test", True), ("node scripts/test.js -p 1", True),
+    ("node -- --test", True),
+    ("jest --testNamePattern=a#b && node --test", False),
+    ("mocha --grep a#b", False),
 ])
 def test_which_last_commands_get_the_flag(tmp_path, script, sent):
     root = _project(tmp_path, script)
@@ -186,6 +197,8 @@ def test_each_call_site_builds_the_decided_argv(tmp_path, site, script, argv):
 
 
 @pytest.mark.parametrize("script,parsed", [
+    ("mocha --grep a#b", ("mocha", ["mocha", "--grep", "a#b"])),
+    ("node --test 2>&1", ("node", ["node", "--test"])),
     ("mocha --require @babel/register",
      ("mocha", ["mocha", "--require", "@babel/register"])),
     ('tsc && FOO=1 npx jest --testPathPattern="a|b"',

@@ -3556,23 +3556,36 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
 #: itself, which rejects it (exit 9, "bad option"), rather than an argument
 #: to a script node runs.
 _NODE_STRICT_OPTIONS = frozenset({"--test", "-e", "--eval", "-p", "--print"})
+#: `node` options that take the next word as their value.
+_NODE_VALUE_OPTIONS = frozenset({"-r", "--require", "--import", "--loader",
+                                 "--experimental-loader", "-C", "--conditions"})
+#: Launchers that run the command after them with the same argv tail.
+_PASS_THROUGH_LAUNCHERS = frozenset({"npx", "exec", "env", "cross-env",
+                                     "dotenv", "c8", "nyc"})
 
 
 def _last_command_binary(script: str) -> tuple[str, list[str]] | None:
     """The binary (basename) of `scripts.test`'s LAST simple command — the
-    one npm appends forwarded argv to — and that command's words, or None
-    when the script cannot be read that way.
+    one npm appends forwarded argv to — and that command's words from the
+    binary on, or None when the script cannot be read that way.
 
     `shlex` with shell punctuation splits on unquoted `&&`, `||`, `;`, `|`,
-    `&` and parentheses, so a `|` inside quotes stays an argument. Leading
-    `VAR=value` words and `npx` are skipped. A newline separates commands as
-    `;` does; command substitution is not read.
+    `&` and parentheses, so a `|` inside quotes stays an argument. A `#` is
+    an ordinary character, and a redirection such as `2>&1` or `>&2` is
+    removed first so its `&` is not read as a separator. A newline separates
+    commands as `;` does, and a trailing separator leaves the command before
+    it last. Leading `VAR=value` words, pass-through launchers (`npx`, `env`,
+    `cross-env`, `dotenv`, `c8`, `nyc`) and their dash-options are skipped.
+    Command substitution is not read.
     """
     text = script.replace("\\\n", " ").replace("\n", " ; ")
     if "`" in text or "$(" in text:
         return None
+    text = re.sub(r"\d*[<>]&\d*-?", " ", text)
+    text = re.sub(r"&>>?", " >", text)
     lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()")
     lex.whitespace_split = True
+    lex.commenters = ""
     try:
         words = list(lex)
     except ValueError:
@@ -3586,12 +3599,48 @@ def _last_command_binary(script: str) -> tuple[str, list[str]] | None:
     # A trailing `;`, `&` or newline leaves an empty last command; the one
     # before it is the last that runs.
     rest = next((c for c in reversed(commands) if c), [])
-    while rest and (re.match(r"[A-Za-z_][A-Za-z0-9_]*=", rest[0])
-                    or rest[0] in {"npx", "exec"}):
-        rest = rest[1:]
+    launcher = False
+    while rest:
+        head = rest[0]
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", head):
+            rest = rest[1:]
+        elif head.rsplit("/", 1)[-1] in _PASS_THROUGH_LAUNCHERS:
+            launcher = True
+            # `dotenv -e .env -- cmd`: its options take values, and `--`
+            # marks where the command starts.
+            if head.rsplit("/", 1)[-1] == "dotenv" and "--" in rest:
+                rest = rest[rest.index("--") + 1:]
+            else:
+                rest = rest[1:]
+        elif launcher and head == "--":
+            rest = rest[1:]
+        elif launcher and head.startswith("-"):
+            rest = rest[1:]
+        else:
+            break
     if not rest:
         return None
     return rest[0].rsplit("/", 1)[-1].lower(), rest
+
+
+def _node_options_reject_the_flag(words: list[str]) -> bool:
+    """Whether `node <words[1:]>` is in a mode that rejects a trailing
+    unknown option: `--test`, `-e`/`--eval`, `-p`/`--print`, in any
+    spelling (`--eval=…`, a cluster such as `-pe`). Only the words BEFORE
+    node's script argument are node's own; the rest belong to the script
+    (PR #212 review round 4)."""
+    i = 1
+    while i < len(words):
+        word = words[i]
+        if word == "--" or not word.startswith("-"):
+            return False
+        name = word.split("=", 1)[0]
+        if name in _NODE_STRICT_OPTIONS:
+            return True
+        if re.fullmatch(r"-[A-Za-z]+", word) and set(word[1:]) & {"e", "p"}:
+            return True
+        i += 2 if name in _NODE_VALUE_OPTIONS and "=" not in word else 1
+    return False
 
 
 def _green_sends_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
@@ -3599,9 +3648,9 @@ def _green_sends_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
     test` `--passWithNoTests` — one run, never a retry.
 
     Withheld only where the LAST command (the one npm appends the flag to)
-    is a runner that rejects it or ignores it: `node` with `--test`, `-e`,
-    `--eval`, `-p` or `--print` (measured: exit 9, `node: bad option`), or
-    mocha. Everywhere else it is sent, exactly as before: jest and vitest
+    is a runner that rejects it or ignores it: `node` in `--test`, `-e`,
+    `--eval`, `-p` or `--print` mode (measured: exit 9, `node: bad option`),
+    or mocha. Everywhere else it is sent, exactly as before: jest and vitest
     need it to pass a run with no matching tests, and a wrapper or an
     unreadable script is most often jest behind it. Decided from the script
     alone, so output decoration (colour, a monorepo prefix, an older jest's
@@ -3623,8 +3672,8 @@ def _green_sends_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
     binary, words = parsed
     if binary in _PASS_WITH_NO_TESTS_BAD:
         return False, f"scripts.test runs {binary} last"
-    if binary == "node" and _NODE_STRICT_OPTIONS & set(words[1:]):
-        return False, "scripts.test runs node with an option that rejects it"
+    if binary == "node" and _node_options_reject_the_flag(words):
+        return False, "scripts.test runs node in a mode that rejects it"
     return True, f"scripts.test runs {_quote_child_stderr(binary)} last"
 
 
