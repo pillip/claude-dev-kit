@@ -876,9 +876,18 @@ def _legacy_risk_rows(content: str) -> list[str]:
     tables come pre-filled or are filled for other reasons, so an unfilled
     matrix passed on Gate Overrides' six rows. Only rows are removed, never
     added, so this still passes no plan 0.12.0 failed."""
-    content = _blank_template_tables(content)
-    return [r for r in _LEGACY_RISK_ROW_RE.findall(content)
-            if "Flow" not in r and "---" not in r and r.strip("| \n-")]
+    excluded = _template_table_spans(content)
+    return [m.group(0) for m in _LEGACY_RISK_ROW_RE.finditer(content)
+            if not any(a <= m.start() < b for a, b in excluded)
+            and "Flow" not in m.group(0) and "---" not in m.group(0)
+            and m.group(0).strip("| \n-")]
+
+
+def _warn_if_template_unread() -> None:
+    if not _template_non_risk_headers():
+        print("  WARN: templates/test_plan.md could not be read next to this "
+              "script, so the template's own tables (Gate Overrides, Test "
+              "Cases, …) are counted as 0.12.0 counted them (ISSUE-163)")
 
 
 def _table_key(header: str) -> tuple[str, ...]:
@@ -905,28 +914,30 @@ def _template_non_risk_headers() -> frozenset[tuple[str, ...]]:
     return frozenset(k for k in keys if not _risk_columns("|" + "|".join(k) + "|"))
 
 
-def _blank_template_tables(content: str) -> str:
-    """`content` with every line of a table whose header is one of the
-    template's non-risk headers blanked out. (0.12.0's `[^|]+` still spans
-    the blank lines, so cross-line matching between the tables on either side
-    is 0.12.0's behaviour, unchanged.)"""
+def _template_table_spans(content: str) -> list[tuple[int, int]]:
+    """Character ranges of the tables in `content` whose header is one of the
+    template's non-risk headers. 0.12.0's matches are taken on the ORIGINAL
+    text and only those STARTING in such a range are dropped, so the result is
+    a subset of 0.12.0's — editing the text first changed how `[^|]+` spans
+    and could add a row (PR #200 review). Lines split on `\n` only, as the
+    pattern's `^` does."""
     excluded = _template_non_risk_headers()
     if not excluded:
-        return content
-    lines = content.splitlines()
-    i = 0
-    while i < len(lines):
-        if lines[i].strip().startswith("|") and _indent(lines[i]) < 4:
-            j = i
-            while j < len(lines) and lines[j].strip().startswith("|"):
-                j += 1
-            if _table_key(lines[i].strip()) in excluded:
-                for k in range(i, j):
-                    lines[k] = ""
-            i = j
-        else:
-            i += 1
-    return "\n".join(lines)
+        return []
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    start = None
+    for line in content.split("\n") + [""]:
+        end = pos + len(line) + 1
+        is_row = line.strip().startswith("|") and _indent(line) < 4
+        if is_row and start is None:
+            start, key = pos, _table_key(line.strip())
+        elif not is_row and start is not None:
+            if key in excluded:
+                spans.append((start, pos))
+            start = None
+        pos = end
+    return spans
 
 
 _NOT_PARAGRAPH_RE = re.compile(r"^ {0,3}(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>|\||<)")
@@ -1304,6 +1315,7 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
     section = _risk_matrix_section(content)
     if section is None:
         data_rows = _legacy_risk_rows(content)
+        _warn_if_template_unread()
         if not data_rows:
             print("FAIL: docs/test_plan.md has no Risk Matrix section")
             print("  Add a `## Risk Matrix` heading with a table of flows and "
@@ -1319,6 +1331,7 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
         data_rows = [r for _, rows in tables for r in rows]
         if not tables:
             fallback = _fallback_rows(content, section)
+            _warn_if_template_unread()
             if fallback:
                 print(f"WARN: no table under `{heading}` has a `Risk` column; "
                       f"counted {len(fallback)} row(s) with 0.12.0's rule "

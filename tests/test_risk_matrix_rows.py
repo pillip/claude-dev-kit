@@ -635,3 +635,33 @@ class TestIssue163:
                                                          monkeypatch):
         monkeypatch.setattr(vc, "_template_non_risk_headers", frozenset)
         assert len(vc._legacy_risk_rows(TEMPLATE)) == 6
+
+    @pytest.mark.parametrize("text", [
+        "| Dependency | Failure Mode | Expected Behavior |\n|---|---|---|\n"
+        "|---|---|\ntext\n| p | q | r | s | t |\n",
+        "x\x0c| p | q | r | s | t |\n",
+        TEMPLATE,
+        _filled_template("| Login | High | High | Critical | unit + e2e |"),
+    ], ids=["swallowed-row", "form-feed", "template", "filled-template"])
+    def test_the_count_is_a_subset_of_0_12_0s(self, text, monkeypatch):
+        """PR #200 review: the fallback may drop 0.12.0's rows, never add."""
+        new = vc._legacy_risk_rows(text)
+        monkeypatch.setattr(vc, "_template_non_risk_headers", frozenset)
+        old = vc._legacy_risk_rows(text)
+        assert all(r in old for r in new) and len(new) <= len(old)
+
+    def test_an_unread_template_says_so(self, tmp_path, monkeypatch, capsys):
+        """PR #200 review: the exclusion turning itself off must be visible."""
+        monkeypatch.setattr(vc, "_template_non_risk_headers", frozenset)
+        vc._warn_if_template_unread()
+        assert "templates/test_plan.md could not be read" in capsys.readouterr().out
+
+    def test_a_read_template_is_silent(self, capsys):
+        vc._warn_if_template_unread()
+        assert capsys.readouterr().out == ""
+
+    def test_a_CRLF_plan_excludes_the_template_tables_too(self):
+        """Offsets are computed on `\\n` splits, so `\\r\\n` lines do not drift
+        the excluded ranges off the tables (a Windows-saved plan)."""
+        crlf = TEMPLATE.replace(TEMPLATE_MATRIX, "").replace("\n", "\r\n")
+        assert vc._legacy_risk_rows(crlf) == []
