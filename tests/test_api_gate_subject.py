@@ -103,11 +103,11 @@ def test_an_interpreter_without_pytest_exits_1_naming_the_module(tmp_path):
 #: name -> (status with a spec and no schemathesis, status with no spec)
 VERDICTS = {
     "no api tests": ("warn", "skip"),
-    "api tests present": ("pass", "pass"),
+    "api tests present": ("warn", "pass"),
     "api tests failing": ("fail", "fail"),
     "api module import error": ("fail", "fail"),
     "api module syntax error": ("fail", "fail"),
-    "unregistered marker, strict": ("pass", "pass"),
+    "unregistered marker, strict": ("warn", "pass"),
     "unrelated import error": ("fail", "fail"),
     "conftest error": ("fail", "fail"),
     "broken ini": ("fail", "fail"),
@@ -340,3 +340,31 @@ def test_a_long_collector_traceback_keeps_the_reason_last(tmp_path):
     assert result.output.splitlines()[-1].startswith(
         "pytest could not collect this project's tests (exit 2)")
     assert len(result.output) <= 2100, len(result.output)
+
+
+def test_passing_api_tests_do_not_stand_in_for_an_untested_spec(tmp_path):
+    """PR #214 review round 3: on 0.13.3 the installer put schemathesis in
+    place and the spec was checked; with no tool, a pass says so."""
+    pp = _project(tmp_path, ORACLE["api tests present"][0], spec=True)
+    result = _gate(pp)
+    assert result.status == "warn", result.output
+    assert result.output.splitlines()[-1].startswith(
+        "pytest -m api passed, but the OpenAPI spec was not tested")
+
+
+def test_a_server_config_starts_one_server_lifecycle(tmp_path):
+    """PR #214 review round 3: with a server config, only one
+    `_run_with_server` call — schemathesis when present, as on 0.13.3."""
+    pp = _project(tmp_path, ORACLE["api tests present"][0], spec=True)
+    calls = []
+
+    def server(pp_, config, test_cmd, timeout=120):
+        calls.append(test_cmd)
+        return subprocess.CompletedProcess([], 0, "ok", "")
+
+    a, b, c = _env(schemathesis="/x/schemathesis")
+    with a, b, c, patch.object(vg, "_run_with_server", side_effect=server):
+        result = vg.run_gate_api(
+            pp, config={"server_start_cmd": "x", "server_health_url": "http://h"})
+    assert len(calls) == 1 and calls[0].startswith("schemathesis run"), calls
+    assert result.status == "pass"

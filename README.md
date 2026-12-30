@@ -821,7 +821,9 @@ stated rather than implied:
   `pytest --collect-only -q -m api`, never from its text:
   - exit 0: the api tests run, and so does schemathesis when there is an
     OpenAPI spec and `schemathesis` is on PATH. Either one failing is a
-    blocking FAIL.
+    blocking FAIL. With a server config, schemathesis decides alone (one
+    server start). With a spec and no schemathesis, a pass is a **warn**,
+    because the spec itself was not tested.
   - exit 2, 3 or 4: pytest could not collect the suite (an import or syntax
     error, a broken conftest or ini). That is a blocking FAIL quoting the
     collector, not a skip, because the broken module may hold the api tests.

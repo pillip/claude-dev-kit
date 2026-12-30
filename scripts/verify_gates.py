@@ -1883,7 +1883,13 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
 
     runs: list[tuple[str, subprocess.CompletedProcess]] = []
     provenances: list[str] = []
-    if state == "present":
+    with_server = bool(config.get("server_start_cmd") and config.get("server_health_url"))
+    # One server lifecycle per gate run: with a server config, schemathesis
+    # (when present) decides alone, as on 0.13.3. Starting `gate_server.sh`
+    # twice let a timed-out first run leave its server holding the port for
+    # the second (PR #214 review round 3).
+    run_pytest = state == "present" and not (with_server and schemathesis)
+    if run_pytest:
         # This branch really does run through the resolved interpreter, so it
         # is the one that may claim it.
         provenances.append(interp.provenance)
@@ -1927,6 +1933,13 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
     status = "fail" if failed else "pass"
     if failed:
         parts.append(f"api gate FAIL: {', '.join(failed)} failed")
+    elif has_openapi and not schemathesis:
+        # api tests passed, but nothing checked the spec — on 0.13.3 the
+        # installer put schemathesis in place first (PR #214 review round 3).
+        status = "warn"
+        parts.append("pytest -m api passed, but the OpenAPI spec was not "
+                     "tested: schemathesis is not on PATH. Install it (e.g. "
+                     "`uv add --dev schemathesis`).")
     elif state == "unknown":
         # schemathesis passing says nothing about a pytest suite whose
         # collection could not be established (PR #214 review).

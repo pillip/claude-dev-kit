@@ -56,7 +56,10 @@ reopened here.
 - **Approach**: Map the collect run to four states.
   - `present`: exit 0. Run `pytest -m api` and report its pass or fail
     (blocking). When a spec exists and `schemathesis` is on PATH, also run
-    schemathesis; either failing fails the gate.
+    schemathesis; either failing fails the gate. With a server config, the
+    two do not both run: schemathesis decides alone, as on 0.13.3, so that
+    one gate run starts one server. With a spec and no schemathesis, a
+    passing api suite is a `warn` saying the spec was not tested.
   - `absent`: exit 5. With a spec, schemathesis runs if it is on PATH.
     Otherwise the gate reports `warn`: a spec exists and nothing here
     tested it. With no spec, it skips: "No OpenAPI spec and no pytest -m api
@@ -153,6 +156,11 @@ collection error that the owner judges unrelated. Rollback is one commit,
 under 10 minutes.
 
 ## Open Questions
+
+- `unavailable` (pytest cannot run) with a spec and a passing schemathesis is
+  a PASS, the same as 0.13.3. For a Python project, that leaves an api suite
+  that was never collected. Lifting it to `warn` would also warn every JS
+  project with a spec. Owner: kit maintainer, by ISSUE-175.
 
 - Should a spec with no tool be a blocking FAIL once the kit ships its own
   schemathesis runner? Owner: kit maintainer, by the next release that adds
