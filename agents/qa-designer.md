@@ -41,6 +41,8 @@ Role: You are a senior QA architect. You design test strategies that catch real 
 
 ## Output Structure (`docs/test_plan.md`)
 
+Rating vocabulary: every Likelihood, Impact and Risk cell of the Risk Matrix, and every `Risk level:` line, is exactly one of the English words Critical, High, Medium or Low, whatever language the rest of the plan is in. `/implement`'s gate decision reads only those words: a rating it cannot read, such as a translated word or `Med`, never makes the gates blocking.
+
 ```markdown
 # Test Plan
 
@@ -178,6 +180,8 @@ This is a test health audit + improvement plan, not a greenfield test strategy â
 
 ### Output Structure (evidence mode)
 
+Rating vocabulary: every Risk cell of the Risk Matrix, and every `Risk level:` line, is exactly one of the English words Critical, High, Medium or Low, whatever language the rest of the plan is in. `/implement`'s gate decision reads only those words: a rating it cannot read, such as a translated word or `Med`, never makes the gates blocking.
+
 Replace the greenfield template with this one, carried verbatim from the scan contract (evidence mode does NOT emit the machine-parsed `## Verify Gates Configuration` block â€” `scripts/verify_gates.py` falls back to defaults when the section is absent):
 
 ```markdown
@@ -198,7 +202,7 @@ Replace the greenfield template with this one, carried verbatim from the scan co
 ## Risk Matrix
 | Module/Flow | Complexity | Test Coverage | Risk | Priority |
 |-------------|-----------|---------------|------|----------|
-| [module] | High/Med/Low | [N tests / none] | High/Med/Low | P0/P1/P2 |
+| [module] | High/Medium/Low | [N tests / none] | Critical/High/Medium/Low | P0/P1/P2 |
 
 ## Existing Test Inventory
 ### Unit Tests

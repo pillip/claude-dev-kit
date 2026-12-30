@@ -1456,6 +1456,10 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
         print("  Fill in the Risk Matrix so developers know which flows need deep testing.")
         return False
 
+    for line in _risk_vocabulary_warning(
+            [("docs/test_plan.md", _unrecognised_risk_rows(root))]):
+        print(line)
+
     divergences, notes = _test_plan_copy_divergences(issue_id, root, on_disk)
     if divergences:
         # SPEC-158 §2. WARN, not FAIL: the documented flow (kickoff, then
@@ -3612,17 +3616,76 @@ def _test_plan_has_high_risk(root: Path) -> bool:
     # quirk can at worst fall back to 0.12.0's rule above, never below it.
     # Every risk-named column is read (`| Risk Area | Risk |`), and a
     # High/Critical word anywhere in such a cell blocks (`🔴 Critical`).
+    return any(_HIGH_RISK_RE.search(cell)
+               for row in _decision_risk_cells(content) for cell in row)
+
+
+def _decision_risk_cells(content: str) -> list[list[str]]:
+    """The risk-named cells, `_plain`ed, of each row the gate decision reads:
+    every table of every section whose heading mentions the Risk Matrix.
+
+    One list per row; a row shorter than its header contributes only the
+    cells it has.
+    """
     lines = list(_unfenced_lines(content.lstrip("\ufeff")))
     every_section = [t for n, level, _, _ in _matrix_headings(lines)
                      for t in _risk_tables_in_section(lines, n + 1, level)]
+    out = []
     for header, rows in every_section:
         cols = _risk_columns(header)
         for row in rows:
             cells = _cells(row)
-            if any(c < len(cells) and _HIGH_RISK_RE.search(_plain(cells[c]))
-                   for c in cols):
-                return True
-    return False
+            out.append([_plain(cells[c]) for c in cols if c < len(cells)])
+    return out
+
+
+# ISSUE-168: a rating word the plan can use. A lookbehind as well as the
+# lookahead, so `Below`, `Lower` and `Highest` are NOT ratings — unlike
+# `_HIGH_RISK_RE`, whose blocking is deliberately loose.
+_RISK_WORD_RE = re.compile(r"(?<![\w-])(?:Critical|High|Medium|Low)(?![\w-])",
+                           re.IGNORECASE)
+
+
+def _unrecognised_risk_rows(root: Path) -> list[str]:
+    """ISSUE-168: the distinct risk values, in document order, of the rows the
+    gate decision reads that hold no rating it can read.
+
+    A row counts when none of its risk-named cells holds Critical, High,
+    Medium or Low and none would block. Per ROW, not per cell: a
+    `| Risk Area | Risk |` table rates in one column and names an area in the
+    other, and the area is not a rating to warn about. A row's value is its
+    risk-named cells joined with ` / `; an empty one is `(empty)`.
+    """
+    try:
+        content = (root / _TEST_PLAN_REL).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    seen: list[str] = []
+    for row in _decision_risk_cells(content):
+        if any(_RISK_WORD_RE.search(c) or _HIGH_RISK_RE.search(c)
+               for c in row):
+            continue
+        value = " / ".join(c or "(empty)" for c in row) or "(empty)"
+        if value not in seen:
+            seen.append(value)
+    return seen
+
+
+def _risk_vocabulary_warning(found: list[tuple[str, list[str]]]) -> list[str]:
+    """The ISSUE-168 WARN for `(label, values)` pairs; `[]` when none has a
+    value, so a plan rated only in the four words prints what 0.13.0 did."""
+    found = [(label, values) for label, values in found if values]
+    if not found:
+        return []
+    out = ["WARN: these Risk Matrix rows' Risk cells contain none of "
+           "Critical, High, Medium or Low — the only words the gate decision "
+           "reads, in any case or emphasis — so they cannot make the gates "
+           "blocking:"]
+    out += [f"  - {label}: " + ", ".join(f"`{v}`" for v in values)
+            for label, values in found]
+    out.append("  Write each rating as one of those four words, whatever "
+               "language the rest of the plan is in.")
+    return out
 
 
 def _run_verify_gates(project_path: str, blocking: bool = False) -> bool:
@@ -4304,6 +4367,13 @@ def verify_implement_test(issue_id: str, **_) -> bool:
             where = (" and ".join(str(p) for p in high_in) if plan_note
                      else "test_plan.md")
             print(f"  High-risk flows detected in {where} — gates are BLOCKING")
+        # ISSUE-168: the copies the decision read — both when they differ.
+        read = [wt] if not plan_note else [wt, _repo_root()]
+        for line in _risk_vocabulary_warning(
+                [(str(d / _TEST_PLAN_REL) if plan_note else "docs/test_plan.md",
+                  _unrecognised_risk_rows(d)) for d in read]):
+            print(line)
+        if has_high_risk:
             ok = ok and _run_verify_gates(str(wt), blocking=True)
         else:
             _run_verify_gates(str(wt), blocking=False)

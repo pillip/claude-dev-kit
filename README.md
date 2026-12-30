@@ -1013,6 +1013,16 @@ lower the risk the main checkout records by editing its own plan — commit a
 downgrade on the base branch first. Gate Overrides come from the worktree's
 copy only. Tests: `tests/test_test_plan_one_copy.py`.
 
+**Rating words (ISSUE-168).** The gate decision reads a risk rating only as
+one of the English words Critical, High, Medium or Low, in any case or
+emphasis. A translated rating such as `높음`, or `Med`, is still counted as a
+risk-assessed flow, but that rating cannot make the gates blocking. So `test-plan`
+prints one `WARN` that names each Risk Matrix row with no readable rating,
+and `test` prints it next to its blocking decision, naming each copy it read.
+Neither changes the exit code. `qa-designer` is told to write those words
+whatever language the plan is in. Tests: `tests/test_risk_matrix_rows.py`
+(`TestIssue168`).
+
 `qa-designer` generates a `## Verify Gates Configuration` section in
 `docs/test_plan.md`. Users can edit it to override defaults without
 touching Python:
