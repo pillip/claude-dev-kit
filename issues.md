@@ -13091,12 +13091,14 @@ A fix has to choose between two designs:
 #### Scope (In/Out)
 
 - In: the decision above, and the layout's behaviour at both sites.
+- In: `pytest.toml` and `.pytest.toml` in `verify_gates._PYTHON_PROJECT_FILES`, which lists the other pytest configs but not these (PR #210 review round 3).
 - Out: running both suites in the unit gate.
 
 #### Acceptance Criteria (DoD)
 
 - [ ] Given `setup.py`, a Jest `scripts.test` and `tests/integration/x.test.ts`, when the unit gate and the smoke run, then neither fails on an empty pytest when `npm test` passes.
 - [ ] Given `setup.py`, a Jest `scripts.test`, `setup.cfg` with `[tool:pytest] python_files = check_*.py` and `tests/check_api.py`, when the unit gate runs, then pytest still runs.
+- [ ] Given a Jest `scripts.test`, `pytest.toml` with `python_files = check_*.py` and `tests/check_api.py`, when the unit gate runs, then pytest runs.
 - [ ] Given the change, when the test suite runs, then it is green.
 
 #### Rollback
