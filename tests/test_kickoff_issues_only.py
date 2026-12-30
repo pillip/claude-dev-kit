@@ -428,9 +428,9 @@ Add the thing.
 ---
 """
 
-    #: The kit's own template shape — five columns. A three-column matrix is
-    #: not what `verify_implement_test_plan` parses, and the way it fails is
-    #: itself a defect: see ISSUE-141.
+    #: The kit's own template shape — five columns. Since ISSUE-141 the
+    #: checkpoint counts the rows of the table under `## Risk Matrix`, of any
+    #: column count (tests/test_risk_matrix_rows.py).
     TEST_PLAN = ("# Test Plan\n\n## Strategy\n\nRisk-based.\n\n"
                  "## Critical Flows\n\n- login\n\n## Risk Matrix\n\n"
                  "| Flow | Likelihood | Impact | Risk | Coverage Level |\n"

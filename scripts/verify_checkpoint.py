@@ -716,21 +716,286 @@ def verify_implement_references(issue_id: str, **_) -> bool:
 
 _TEST_PLAN_REL = Path("docs") / "test_plan.md"
 
-# The Risk Matrix row shape `verify_implement_test_plan` has always counted:
-# | Flow | Likelihood | Impact | Risk | Coverage Level |
-_RISK_ROW_RE = re.compile(r"^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|",
-                          re.MULTILINE)
+_RISK_MATRIX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s.*\bRisk\s+Matrix\b",
+                                     re.IGNORECASE)
+_ANY_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s")
+_SETEXT_RE = re.compile(r"^ {0,3}(=+|-+)\s*$")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_TABLE_SEPARATOR_RE = re.compile(r"^\|?(?:\s*:?-+:?\s*\|)+\s*:?-*:?\s*$")
 
 
-def _risk_matrix_data_rows(content: str) -> list[str]:
-    """`implement/test-plan`'s 0.12.0 row count, unchanged on purpose.
+def _unfenced_lines(content: str):
+    """`(index, line)` for every line that renders as text: outside code
+    fences and HTML comments.
 
-    It matches any 5-cell row anywhere in the file and drops rows containing
-    `Flow` or `---` (ISSUE-141). The checkpoint's output for an unchanged plan
-    must not move here, so the decision below uses its own parser instead.
+    CommonMark fences close only on the SAME character, at least as long as
+    they opened, and a backtick fence's info string has no backtick (so
+    ```` ```x``` ```` is inline code, not a fence) — PR #198 review rounds 2-3.
+    `index` counts source lines EXCEPT comment lines: a comment does not
+    render, so it must not split the table around it (round 6), while a fence
+    line still leaves a gap and ends a table.
     """
-    return [r for r in _RISK_ROW_RE.findall(content)
+    fence: str | None = None
+    comment = False
+    hidden = 0
+    for i, line in enumerate(content.splitlines()):
+        if comment:
+            hidden += 1
+            if "-->" in line:
+                comment = False
+            continue
+        m = _FENCE_RE.match(line)
+        if fence is None:
+            if m and not (m.group(1)[0] == "`" and "`" in line[m.end():]):
+                fence = m.group(1)
+                continue
+            stripped = line.strip()
+            if stripped.startswith("<!--") and _indent(line) < 4:
+                comment = "-->" not in stripped[4:]
+                hidden += 1
+                continue
+            yield i - hidden, line
+        elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
+                and not line.strip()[len(m.group(1)):].strip():
+            fence = None
+
+
+def _indent(line: str) -> int:
+    """Leading indentation in columns, a tab advancing to the next multiple
+    of 4 as in CommonMark (review round 6: `\t| … |` is a code block)."""
+    width = 0
+    for ch in line:
+        if ch == " ":
+            width += 1
+        elif ch == "\t":
+            width += 4 - width % 4
+        else:
+            break
+    return width
+
+
+def _risk_matrix_tables(content: str) -> list[tuple[str, list[str]]] | None:
+    """Every table in the `Risk Matrix` section; see `_risk_matrix_section`."""
+    found = _risk_matrix_section(content)
+    return None if found is None else found[1]
+
+
+def _fallback_rows(content: str, section) -> list[str]:
+    """0.12.0's count, for a section whose tables have no usable risk column
+    (Korean or `Score` headers): inside the section when its heading is
+    exactly `Risk Matrix`, over the whole document otherwise — exactly the
+    plans 0.12.0 passed, so no plan starts failing and none passes that
+    0.12.0 failed (review rounds 7-8, owner decision 2026-12-30)."""
+    heading, _, start, level = section
+    if not _is_exact_matrix_heading(heading):
+        return _legacy_risk_rows(content)
+    lines = list(_unfenced_lines(content.lstrip("\ufeff")))
+    text = "\n".join(line for _, line in _section_lines(lines, start, level))
+    return _legacy_risk_rows(text)
+
+
+def _matrix_headings(lines) -> list[tuple[int, int, bool, str]]:
+    """`(line number, level, is exactly "Risk Matrix", text)` of every ATX or
+    setext heading whose text mentions the Risk Matrix, in document order."""
+    headings = [(n, len(m.group(1)), _is_exact_matrix_heading(line),
+                 line.strip())
+                for n, (_, line) in enumerate(lines)
+                if (m := _RISK_MATRIX_HEADING_RE.match(line))]
+    # Setext: `Risk Matrix` over `===` (level 1) or `---` (level 2) — review
+    # round 5: 0.12.0 passed such a plan, so not recognising it blocks work.
+    for n in range(1, len(lines)):
+        (i_text, text), (i_line, line) = lines[n - 1], lines[n]
+        setext = _SETEXT_RE.match(line)
+        if setext and i_line == i_text + 1 and _is_paragraph_line(text) \
+                and re.search(r"\bRisk\s+Matrix\b", text, re.IGNORECASE):
+            headings.append((n, 1 if setext.group(1)[0] == "=" else 2,
+                             _plain(text).lower() == "risk matrix",
+                             text.strip()))
+    headings.sort()
+    return headings
+
+
+def _risk_matrix_section(content: str
+                         ) -> tuple[str, list[tuple[str, list[str]]], int, int] | None:
+    """`(heading text, tables, start, level)` of the `Risk Matrix` section,
+    each table as `(header, data rows)`; `start`/`level` locate the section
+    in `_unfenced_lines`.
+
+    None when the document has no such heading. ISSUE-141/161: the parser this
+    replaces matched a five-cell shape across LINE BREAKS anywhere in the file
+    (so pipes in an unrelated table passed an empty matrix) and dropped every
+    row containing `Flow` (so a filled matrix of "… Flow" rows failed).
+
+    - The heading is any level whose text contains `Risk Matrix` (numbered or
+      emphasised headings included). The section ends at the next heading of
+      the same or a higher level; lines inside code fences are not headings
+      and not rows.
+    - A table is a run of consecutive `|` lines (indented rows, as
+      `agents/qa-designer.md`'s example writes them, included). Every table in
+      the section whose header has a `Risk` cell counts: a matrix split under
+      `### Web` / `### Mobile` is one matrix (PR #198 review round 2), and a
+      legend beside an empty matrix is not (round 3).
+    - A table's first row is its header. A separator row is recognised by its
+      shape and skipped; a table without one is accepted.
+    - Any column count is accepted, provided one header cell is `Risk`. A data
+      row counts if any cell has text. Several headings may mention the
+      matrix; the first whose section holds a risk table is used.
+    """
+    lines = list(_unfenced_lines(content.lstrip("\ufeff")))  # round 4: BOM
+    headings = _matrix_headings(lines)
+    if not headings:
+        return None
+    # The heading that IS "Risk Matrix" decides, even when its section is
+    # empty: a later "Appendix: Risk Matrix example" must not fill it (round
+    # 4). Only when no heading is exactly that do headings that merely mention
+    # it compete, and then the first holding a risk table wins (round 3).
+    # (Owner decision, 2026-12-30: exact wins; a wrong pick fails CLOSED with
+    # the heading named, rather than passing on an appendix example.)
+    exact = [h for h in headings if h[2]]
+    if exact:
+        n, level, _, text = exact[0]
+        return text, _risk_tables_in_section(lines, n + 1, level), n + 1, level
+    for n, level, _, text in headings:
+        found = _risk_tables_in_section(lines, n + 1, level)
+        if found:
+            return text, found, n + 1, level
+    n, level, _, text = headings[0]
+    return text, [], n + 1, level
+
+
+# 0.12.0's count, kept ONLY for a plan with no recognisable `Risk Matrix`
+# heading (owner decision, 2026-12-30): a plan 0.12.0 passed — one written in
+# another language, say — must not start failing; it gets a WARN instead.
+_LEGACY_RISK_ROW_RE = re.compile(r"^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|",
+                                 re.MULTILINE)
+
+
+def _legacy_risk_rows(content: str) -> list[str]:
+    return [r for r in _LEGACY_RISK_ROW_RE.findall(content)
             if "Flow" not in r and "---" not in r and r.strip("| \n-")]
+
+
+_NOT_PARAGRAPH_RE = re.compile(r"^ {0,3}(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>|\||<)")
+
+
+def _is_paragraph_line(line: str) -> bool:
+    """Whether `line` can be setext heading text: non-blank, indented < 4, and
+    not a list item, ATX heading, blockquote, table row or HTML line — under
+    those a `---` is a thematic break (review round 5)."""
+    return bool(line.strip()) and _indent(line) < 4 \
+        and not _NOT_PARAGRAPH_RE.match(line)
+
+
+def _plain(text: str) -> str:
+    """Cell or heading text without emphasis, code marks or numbering."""
+    text = re.sub(r"[*_`~]", "", text).strip()
+    return re.sub(r"^(?:\d+(?:\.\d+)*\.?)\s+", "", text).strip()
+
+
+def _is_exact_matrix_heading(line: str) -> bool:
+    body = re.sub(r"^ {0,3}#{1,6}\s+", "", line).rstrip("# ").strip()
+    return _plain(body).lower() == "risk matrix"
+
+
+def _risk_columns(header: str) -> list[int]:
+    """Indexes of the header cells naming risk as a word (`Risk`, `Risk Level`,
+    `**Risk**`, `Risk Area`) — all of them, since which one holds the rating
+    cannot be told from the header alone (review rounds 4-5)."""
+    return [i for i, cell in enumerate(_cells(header))
+            if re.search(r"\brisk\b", _plain(cell), re.IGNORECASE)]
+
+
+def _section_lines(lines, start: int, level: int) -> list[tuple[int, str]]:
+    """The `_unfenced_lines` entries of the section starting at `start`, up to
+    the next ATX or setext heading of level <= `level` (level 0: no end)."""
+    out: list[tuple[int, str]] = []
+    last_text = None  # previous line, if it could be a setext heading's text
+    for idx, line in lines[start:]:
+        heading = _ANY_HEADING_RE.match(line)
+        if heading and len(heading.group(1)) <= level:
+            break
+        setext = _SETEXT_RE.match(line)
+        if setext and last_text is not None and last_text[0] == idx - 1:
+            # round 4: `Other` over `-----` ends the section like `## Other`
+            if (1 if setext.group(1)[0] == "=" else 2) <= level:
+                break
+        last_text = (idx, line) if _is_paragraph_line(line) else None
+        out.append((idx, line))
+    return out
+
+
+def _risk_tables_in_section(lines, start: int, level: int
+                            ) -> list[tuple[str, list[str]]]:
+    tables: list[list[str]] = []
+    prev = None
+    for idx, line in _section_lines(lines, start, level):
+        stripped = line.strip()
+        if stripped.startswith("|") and _indent(line) < 4:  # round 4: 4+ is code
+            if prev is not None and idx == prev + 1 and tables:
+                tables[-1].append(stripped)
+            else:
+                tables.append([stripped])
+            prev = idx
+        else:
+            prev = None
+    found = []
+    for table in tables:
+        # Only a table with a `Risk` column is a risk matrix: a legend, notes
+        # or Gate Overrides table in the same section supplies no flows
+        # (PR #198 review round 3 — an empty matrix borrowed a legend's rows).
+        # Round 8: the risk column must not be the FIRST column — a
+        # `| Risk | Meaning |` legend names risk first and rates nothing.
+        if not any(c > 0 for c in _risk_columns(table[0])):
+            continue
+        body = [r for r in table[1:] if not _TABLE_SEPARATOR_RE.match(r)]
+        found.append((table[0], [r for r in body if any(_cells(r))]))
+    return found
+
+
+def _risk_matrix_rows(content: str) -> list[str] | None:
+    """The Risk Matrix's data rows; None when there is no Risk Matrix heading."""
+    tables = _risk_matrix_tables(content)
+    return None if tables is None else [r for _, rows in tables for r in rows]
+
+
+def _cells(row: str, *, code_spans: bool = True) -> list[str]:
+    """A table row's cells. Splits on pipes that are neither escaped (`\\|`)
+    nor inside a backtick code span (PR #198 review round 2). A backtick run
+    that never closes is literal, as in CommonMark."""
+    cells, cur, tick = [], [], 0
+    text = row.strip()
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text):
+            cur.append(text[i:i + 2])
+            i += 2
+            continue
+        if ch == "`" and code_spans:
+            run = len(text[i:]) - len(text[i:].lstrip("`"))
+            tick = 0 if tick == run else (run if tick == 0 else tick)
+            cur.append("`" * run)
+            i += run
+            continue
+        if ch == "|" and not tick:
+            cells.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    if tick:
+        return _cells(row, code_spans=False)
+    cells.append("".join(cur).strip())
+    if text.startswith("|"):
+        cells = cells[1:]
+    if text.endswith("|") and not text.endswith("\\|") and cells:
+        cells = cells[:-1]
+    return cells
+
+
+# No lookbehind: `Semi-High` blocking is the cheap error. The lookahead keeps
+# `Highway` and `High-ish` from blocking (pinned).
+_HIGH_RISK_RE = re.compile(r"(?:High|Critical)(?![\w-])", re.IGNORECASE)
 
 
 def _read_bytes_or_none(path: Path) -> bytes | None:
@@ -982,9 +1247,37 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
 
     # Check Risk Matrix has at least one data row (not just the header)
     # A filled row would be: | Login | High | High | Critical | unit + e2e |
-    data_rows = _risk_matrix_data_rows(content)
+    section = _risk_matrix_section(content)
+    if section is None:
+        data_rows = _legacy_risk_rows(content)
+        if not data_rows:
+            print("FAIL: docs/test_plan.md has no Risk Matrix section")
+            print("  Add a `## Risk Matrix` heading with a table of flows and "
+                  "their risk, as templates/test_plan.md has it.")
+            return False
+        print(f"WARN: docs/test_plan.md has no `Risk Matrix` heading, so its "
+              f"Risk Matrix was not located; counted {len(data_rows)} row(s) "
+              f"with 0.12.0's rule, which counts five-cell rows of ANY table")
+        print("  Add a `## Risk Matrix` heading over the risk table (with a "
+              "`Risk` column) so the check reads that table only.")
+    else:
+        heading, tables, _, _ = section
+        data_rows = [r for _, rows in tables for r in rows]
+        if not tables:
+            fallback = _fallback_rows(content, section)
+            if fallback:
+                print(f"WARN: no table under `{heading}` has a `Risk` column; "
+                      f"counted {len(fallback)} row(s) with 0.12.0's rule "
+                      f"instead")
+                print("  Name the risk column `Risk` so the check can read "
+                      "it, and the gate decision can see a High or Critical "
+                      "flow in it.")
+                data_rows = fallback
     if not data_rows:
-        print("FAIL: docs/test_plan.md exists but Risk Matrix is empty")
+        # One sentence true of both causes (no table with a Risk column, or
+        # one with no data row), naming the section that was read.
+        print(f"FAIL: docs/test_plan.md exists but Risk Matrix is empty: no "
+              f"table under `{heading}` with a `Risk` column has a data row")
         print("  Fill in the Risk Matrix so developers know which flows need deep testing.")
         return False
 
@@ -3112,18 +3405,49 @@ def _detect_test_runners(wt: Path) -> tuple[bool, bool]:
     return has_python, has_js
 
 
+# 0.12.0's whole-file rule: a High/Critical 4th cell in any row of 5+ cells.
+_LEGACY_HIGH_RISK_RE = re.compile(r"^\|[^|]+\|[^|]+\|[^|]+\|\s*(?:High|Critical)\s*\|",
+                                  re.MULTILINE | re.IGNORECASE)
+
+
 def _test_plan_has_high_risk(root: Path) -> bool:
-    """Check if test_plan.md Risk Matrix contains High or Critical risk flows."""
+    """Whether `root`'s test_plan.md lists a High or Critical flow.
+
+    True if EITHER rule fires:
+    - the Risk column of the Risk Matrix tables `implement/test-plan` counts,
+      found by header and matched on the whole cell (PR #198 review: once the
+      count accepted any column count, a three-column matrix's Critical row
+      passed it and was invisible to the 0.12.0 rule);
+    - 0.12.0's rule, kept so that no plan blocks LESS than it did (review
+      round 3: an unrecognised heading, a setext heading or a fence quirk
+      must not turn a Critical flow's gates into warnings).
+    Over-blocking costs a re-run when a gate fails; under-blocking ships it.
+    """
     test_plan = root / "docs" / "test_plan.md"
     if not test_plan.exists():
         return False
-    content = test_plan.read_text(encoding="utf-8")
-    # Look for High or Critical in Risk column of the Risk Matrix table
-    return bool(re.search(
-        r"^\|[^|]+\|[^|]+\|[^|]+\|\s*(?:High|Critical)\s*\|",
-        content,
-        re.MULTILINE | re.IGNORECASE,
-    ))
+    content = test_plan.read_text(encoding="utf-8").lstrip("\ufeff")
+    if _LEGACY_HIGH_RISK_RE.search(content):
+        return True
+    # Round 8: every section whose heading mentions the Risk Matrix, not only
+    # the one the count picked — an exact-titled example must not hide the
+    # real matrix's Critical row. Not the whole document (review round 7: every
+    # risk-headed table in the document blocked a Low-only plan on a
+    # `| Risk | Mitigation |` row saying "High traffic"). A section-parse
+    # quirk can at worst fall back to 0.12.0's rule above, never below it.
+    # Every risk-named column is read (`| Risk Area | Risk |`), and a
+    # High/Critical word anywhere in such a cell blocks (`🔴 Critical`).
+    lines = list(_unfenced_lines(content.lstrip("\ufeff")))
+    every_section = [t for n, level, _, _ in _matrix_headings(lines)
+                     for t in _risk_tables_in_section(lines, n + 1, level)]
+    for header, rows in every_section:
+        cols = _risk_columns(header)
+        for row in rows:
+            cells = _cells(row)
+            if any(c < len(cells) and _HIGH_RISK_RE.search(_plain(cells[c]))
+                   for c in cols):
+                return True
+    return False
 
 
 def _run_verify_gates(project_path: str, blocking: bool = False) -> bool:
