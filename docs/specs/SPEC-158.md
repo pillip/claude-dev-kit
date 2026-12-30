@@ -115,14 +115,31 @@ state. It also makes a tracked file look like a gitignored one to
      non-blocking because rows are missing — a relaxation reached by accident.
      A worktree copy WITH rows and no High row stays authoritative: that is a
      downgrade the branch made, visible in its diff.
+     "Rows" means data rows of the table under the `## Risk Matrix` heading
+     only (the section ends at the next heading), with the header recognised
+     as the first table row and the separator by its shape. Not the
+     whole-file, substring-filtered count `test-plan` uses: that count matches
+     the template's 6-column Test Cases table and drops a `| Checkout Flow |`
+     row, and both would decide the wrong copy here. `test-plan`'s own count
+     is left as 0.12.0 had it, so its output does not move (ISSUE-141 carries
+     that count's defects).
+     Rejected for now: blocking when EITHER copy has High. Simpler and strictly
+     fail-closed, but it removes the branch-level downgrade decided above.
      Gate Overrides are not affected: the gates read the worktree, which has
      none, so they run with defaults, which is the stricter configuration.
      The line from 1. says so.
 2. **`test-plan` checks the copy the worktree will be read from**, and prints
    `WARN:` instead of `PASS:` — exit 0 either way — when it differs from the
-   main checkout's file. Comparisons are byte-for-byte (`git show` output is
-   not decoded, so a non-ASCII plan compares equal under any locale). The
-   target depends on how `worktree.sh create` will source the branch:
+   main checkout's file. A branch or base is compared by BLOB ID:
+   `git hash-object --path=docs/test_plan.md` of the file on disk against
+   `git rev-parse <ref>:docs/test_plan.md`. That applies `core.autocrlf`,
+   `.gitattributes` eol rules and clean filters as a commit would, so a clean
+   committed plan checked out with CRLF compares equal, and no output is
+   locale-decoded. An existing worktree's copy is compared byte-for-byte: both
+   are checkouts of the same repository. A `git worktree list` that fails is
+   a comparison that could not be made (WARN), not a `FAIL:` line followed by
+   a PASS. The target depends on how `worktree.sh create` will source the
+   branch:
 
    | state | compared against |
    |---|---|
