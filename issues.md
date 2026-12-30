@@ -12995,11 +12995,11 @@ sites, also unchanged since 0.13.1:
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-171-one-runner-decision
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/210
 - Depends-On: ISSUE-170
 
 #### Goal
@@ -13033,8 +13033,10 @@ filed here.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given each layout of `tests/test_js_tests_dir.py`, when `implement --phase test` runs, then it runs pytest exactly when the unit gate does.
-- [ ] Given the change, when the test suite runs, then it is green.
+- [x] Given each layout of `tests/test_js_tests_dir.py`, when `implement --phase test` runs, then it runs pytest exactly when the unit gate does.
+- [x] Given the change, when the test suite runs, then it is green.
+
+Delivered (PR #210): implement/test runs pytest where the smoke does — the gate's `python_test_signal` plus `setup.py`, the difference ISSUE-170 kept — and keeps its root-`*.py` last resort. Its JS signal (any `scripts.test`), coverage floor and verdicts are 0.13.2's; a pytest it newly runs is plain, and beside JS with no pytest config an empty collection is a note. The merged commit title says "tests/ is Python by content": that gate change was reverted in review and `verify_gates.py` is unchanged.
 
 #### Rollback
 
