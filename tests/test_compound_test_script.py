@@ -141,8 +141,7 @@ def test_an_unrecognised_last_command_is_named_not_claimed(tmp_path, capsys):
 @pytest.mark.parametrize("script,why", [
     ("(jest)", "subshell"), ("(cd . && jest)", "subshell"),
     ("tsc ; (jest)", "subshell"),
-    ("jest ;", "ends in"), ("jest &", "ends in"),
-    ("jest > out.txt | tap-spec", "redirection")])
+    ("jest ;", "ends in"), ("jest &", "ends in")])
 def test_shapes_no_runner_can_be_scoped_in_are_declined_plainly(
         tmp_path, capsys, script, why):
     """AC 4: no raw shell error — a stated, inconclusive refusal, and no
@@ -179,6 +178,11 @@ def test_a_single_command_keeps_its_exact_argv(tmp_path, capsys, script):
     ("jest --maxWorkers=$JOBS | tap-spec", "npm"),
     ("mocha test/*.spec.js | tap-spec", "npm"), ("jest ~/x | tap-spec", "npm"),
     ("jest --ci | tap-spec", "direct"),
+    # PR #213 review round 2: each falls back to npm, never to a refusal
+    ("jest > out.txt | tap-spec", "npm"), ("jest 2>err.log && echo done", "npm"),
+    ('jest -t "<Button> renders" | tap-spec', "npm"),
+    ("jest {a,b}.test.js | tap", "npm"), ('jest -t "x 2>&1 y" | tap-spec', "npm"),
+    ("jest | tap-spec\n", "cannot"),
     ("jest\n", "cannot"), ("a && b", "npm"), ("echo $(x) | jest", "npm"),
     ('jest "unterminated', "npm"), ("", "npm"),
 ])
@@ -222,3 +226,33 @@ def test_an_earlier_subshell_before_a_last_runner_still_runs_on_npm(
     ok, out, runs = _red(wt, capsys)
     assert ok is True, out
     assert runs[-1][0][:2] == ["npm", "test"]
+
+
+@pytest.mark.parametrize("hook", ["pretest", "posttest"])
+def test_a_lifecycle_hook_keeps_npm(tmp_path, hook):
+    """PR #213 review round 2: a direct run would skip the hook, and a suite
+    failing for want of it would read as RED."""
+    (tmp_path / "package.json").write_text(json.dumps(
+        {"scripts": {"test": "jest | tap-spec", hook: "node gen.js"}}))
+    route, _, note = vc._red_npm_route(tmp_path)
+    assert route == "npm" and f"scripts.{hook}" in note
+
+
+@needs_npm
+def test_a_redirected_first_runner_keeps_todays_verdict(tmp_path, capsys):
+    """PR #213 review round 2: 0.13.3 certified this through npm; it must
+    not become a refusal."""
+    wt = _project(tmp_path, "jest 2>err.log && echo done", {"jest": FAILS})
+    ok, out, runs = _red(wt, capsys)
+    assert ok is True, out
+    assert runs[-1][0][:2] == ["npm", "test"]
+
+
+@needs_npm
+def test_the_direct_shell_is_not_taken_from_node_modules(tmp_path, capsys):
+    wt = _project(tmp_path, "jest | tap-spec",
+                  {"jest": FAILS, "tap-spec": FORMATTER, "sh": "exit 0\n"})
+    ok, out, runs = _red(wt, capsys)
+    assert ok is True, out
+    assert runs[-1][0][0] != "sh" and Path(runs[-1][0][0]).name == "sh"
+    assert not any(a.startswith("sh:") for a in _argv(wt))

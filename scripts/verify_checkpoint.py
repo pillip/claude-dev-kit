@@ -17,6 +17,7 @@ import os
 import importlib.util
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -2663,6 +2664,9 @@ def verify_implement_red(issue_id: str, **_) -> bool:
                               *Path(wt_path).resolve().parents)]
             run_env = {**os.environ, "PATH": os.pathsep.join(
                 [*bins, os.environ.get("PATH", "")])}
+            # The shell itself is resolved BEFORE node_modules/.bin is put in
+            # front, so a package's `.bin/sh` cannot stand in for it.
+            cmd[0] = shutil.which("sh") or "/bin/sh"
         else:
             cmd = ["npm", "test", "--", *flag_args, *(f"./{path}" for path in scoped)]
         no_run_codes: tuple[int, ...] = ()
@@ -3688,13 +3692,14 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
       covers a single command, a script that cannot be read, and a compound
       one whose LAST command names a runner or names none the kit knows. For
       a compound script the note says which command receives the scope.
-    - `("direct", words, note)`: an EARLIER command names exactly one known
-      runner and the last does not (`jest | tap-spec`, `jest && echo done`).
+    - `("direct", words, note)`: the FIRST command is the only one naming a
+      known runner and the last does not (`jest | tap-spec`, `jest && echo
+      done`), its words re-join faithfully and no pretest/posttest exists.
       npm would hand the scope to the last command and return its status, so
       the runner command is run directly instead.
-    - `("cannot", None, note)`: a subshell, a trailing `;` or `&`, or a
-      runner command with a redirection — shapes where no runner can receive
-      the scope through npm, measured as a raw shell error (exit 2 / 127).
+    - `("cannot", None, note)`: a script ending inside a subshell, or in
+      `;`, `&` or a newline — shapes where npm turns the scope into a raw
+      shell error (measured exit 2 / 127) whatever the kit does.
     """
     try:
         data = json.loads((wt / "package.json").read_text(
@@ -3717,8 +3722,8 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
             "argv (measured: exit 2, a shell syntax error)")
     if not commands[-1]:
         return "cannot", None, (
-            "scripts.test ends in `;` or `&`, so npm would run the scope as "
-            "a command of its own (measured: exit 127)")
+            "scripts.test ends in `;`, `&` or a newline, so npm would run the "
+            "scope as a command of its own (measured: exit 127)")
     last_text = _quote_child_stderr(shlex.join(commands[-1]))
     binaries = [_command_binary(c) for c in commands]
     last = binaries[-1]
@@ -3735,17 +3740,33 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
     if found == [0]:
         words = commands[0]
         shown = _quote_child_stderr(shlex.join(words))
+        # Every reason not to run it directly falls back to npm's route —
+        # today's behaviour — never to a new refusal (SPEC-137; PR #213
+        # review round 2). The words are re-joined from a parse, so anything
+        # that parse does not reproduce exactly stays on npm: a `<`/`>`
+        # word (a redirection, or a quoted `"<Button>"` the parse cannot
+        # tell from one), a word the shell expands (`$`, `~`, a glob, a
+        # brace), and any text `_split_test_script` rewrote before splitting
+        # (`2>&1`, `&>`, a newline — rewritten even inside quotes). A
+        # pretest/posttest hook would be skipped by a direct run and could
+        # fail the suite for an unrelated reason that then reads as RED.
+        scripts = data.get("scripts") if isinstance(data, dict) else None
+        hooks = [h for h in ("pretest", "posttest")
+                 if isinstance(scripts, dict) and h in scripts]
+        why = None
         if any(re.match(r"\d*[<>]", w) for w in words):
-            return "cannot", None, (
-                f"scripts.test's runner command, {shown}, is not its last "
-                f"command and carries a redirection, so the kit cannot run "
-                f"it directly")
-        if any(re.search(r"[$~*?\[\\]", w) for w in words):
+            why = "carries a redirection or a `<`/`>` word"
+        elif any(re.search(r"[$~*?\[\\{}]", w) for w in words):
+            why = "holds a word the shell would expand"
+        elif re.search(r"[<>]&|&>|\n", script):
+            why = "sits in text the kit rewrites to parse it"
+        elif hooks:
+            why = f"would skip scripts.{hooks[0]}, which npm runs"
+        if why:
             return "npm", None, (
                 f"scripts.test is compound and its runner command, {shown}, "
-                f"is not its last, but it holds a word the shell would "
-                f"expand, so it is not run directly; the scope goes to "
-                f"{last_text}")
+                f"is not its last, but it {why}, so it is not run directly; "
+                f"the scope goes to {last_text}")
         return "direct", words, (
             f"scripts.test is compound and its runner command, {shown}, "
             f"is not its last: npm would hand the scope to {last_text} "

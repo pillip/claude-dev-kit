@@ -81,13 +81,14 @@ Bounding constraints:
   script is a single command, keep `npm test -- <scope>` byte-identical. If the
   FIRST command is the only one naming a known runner and the last does not
   (`jest | tap-spec`, `jest && echo done`), and it holds no word the shell would
-  expand (`$`, `~`, a glob, a backslash), run that command directly with
+  expand (`$`, `~`, a glob, a brace, a backslash), no `<`/`>` word, no text the
+  parser rewrites (`2>&1`, `&>`, a newline) and the project defines no
+  `pretest`/`posttest`, run that command directly with
   `sh -c '<command> "$@"' sh <flag> <scope>`, with `node_modules/.bin` on
   `PATH`, and read its own exit status. If no command names a runner, keep
   npm and print which command receives the scope. A runner after a context-setting
   prefix (`cd pkg && jest | x`, `tsc && jest | x`) stays on npm too. A script
-  that ends inside a subshell, a trailing `;` or `&`, and a runner command
-  carrying a redirection are reported as
+  that ends inside a subshell, or in a trailing `;`, `&` or newline, is reported as
   "cannot scope this scripts.test" instead of a raw shell error.
 - **Pros**:
   - The serious row, a pipeline masking a real failure, becomes a correct RED.
@@ -138,6 +139,11 @@ wrong today, and its fallback for anything it cannot read is today's path.
   loses expansion (PR #213 review).
 - The direct run's PATH carries `node_modules/.bin` for the worktree and every
   ancestor, nearest first, as npm's does.
+- Every reason not to run a runner directly falls back to npm's route, never
+  to a new refusal: a redirected runner (`jest 2>err.log && echo done`) and a
+  project with `pretest`/`posttest` keep 0.13.3's behaviour. The direct shell
+  is resolved before `node_modules/.bin` is put in front (PR #213 review
+  round 2).
 - The GREEN leg and the smoke run unscoped, so delivery does not apply to
   them. Pipeline status masking there (`jest | tee` returning 0 while jest
   fails) is not addressed here.
