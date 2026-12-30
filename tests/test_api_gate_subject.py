@@ -61,6 +61,14 @@ ORACLE = {
          "import pytest\n@pytest.mark.api\n"
          "@pytest.mark.parametrize('case', ['returns 2 errors', 'ok'])\n"
          "def test_a(case):\n    assert True\n"}, 0),
+    "a node id reading like no tests": (
+        {"pytest.ini": INI, "tests/test_api.py":
+         "import pytest\n@pytest.mark.api\n"
+         "@pytest.mark.parametrize('m', ['no tests collected'])\n"
+         "def test_a(m):\n    assert True\n"}, 0),
+    "a test printing ERROR under -s": (
+        {"pytest.ini": INI + "addopts = -s\n",
+         "tests/test_api.py": "print('ERROR connecting to cache')\n" + API_OK}, 0),
     "exit 5 mapped to 0": (
         {"pytest.ini": INI, "tests/test_p.py": PLAIN,
          "conftest.py": "def pytest_sessionfinish(session, exitstatus):\n"
@@ -144,6 +152,8 @@ VERDICTS = {
          "@pytest.mark.parametrize('case', ['returns 2 errors', 'ok'])\n"
          "def test_a(case):\n    assert True\n"}, 0),
     "a node id reading like a summary": ("warn", "pass"),
+    "a node id reading like no tests": ("warn", "pass"),
+    "a test printing ERROR under -s": ("warn", "pass"),
     "exit 5 mapped to 0": ("warn", "skip"),
 }
 

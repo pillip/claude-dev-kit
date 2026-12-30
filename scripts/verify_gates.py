@@ -1786,7 +1786,15 @@ def _api_python_signal(pp: Path) -> bool:
             or any(pp.glob("requirements*.txt")) or (pp / "requirements").is_dir())
 
 
-def _pytest_reported_errors(stdout: str) -> bool:
+def _pytest_summary_line(stdout: str) -> str:
+    """pytest's final summary line — the only line of collect-only stdout
+    that is pytest's own verdict; every other line may be a node ID or a
+    test's print (PR #214 review rounds 9-10)."""
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    return lines[-1].strip("= ").lower() if lines else ""
+
+
+def _pytest_reported_errors(stdout: str, error_lines: bool = True) -> bool:
     """Whether pytest's stdout reports a collection error: its `N error(s)`
     summary, or — at verbosity below -1 (`addopts = -q` plus the gate's own
     `-q`), where that summary is dropped — the short summary's `ERROR <path>`
@@ -1795,10 +1803,15 @@ def _pytest_reported_errors(stdout: str) -> bool:
     # lines starting `ERROR `. Collect-only stdout also lists every node ID,
     # and a parametrize ID such as `[returns 2 errors]` matched a whole-text
     # search and failed a healthy suite (PR #214 review round 9).
-    lines = [line for line in stdout.splitlines() if line.strip()]
-    last = lines[-1].strip("= ") if lines else ""
-    return (bool(re.search(r"\bcollected\b.*\b\d+ errors?\b|^\d+ errors?\b", last))
-            or any(re.match(r"ERROR \S", line) for line in lines))
+    # `error_lines=False` on exit 0: a test printing `ERROR …` under `-s`
+    # must not turn a clean collection into a FAIL (round 10). The `ERROR
+    # <path>` lines are needed only where the summary is dropped (exit 1 at
+    # verbosity -2).
+    last = _pytest_summary_line(stdout)
+    if re.search(r"\bcollected\b.*\b\d+ errors?\b|^\d+ errors?\b", last):
+        return True
+    return error_lines and any(re.match(r"ERROR \S", line)
+                               for line in stdout.splitlines())
 
 
 def _classify_api_collect(interp: Interpreter,
@@ -1824,10 +1837,10 @@ def _classify_api_collect(interp: Interpreter,
     rc = collect.returncode
     if interp.refusal:
         return "unavailable", "the project's declared interpreter is unusable"
-    if rc == 0 and _pytest_reported_errors(collect.stdout):
+    if rc == 0 and _pytest_reported_errors(collect.stdout, error_lines=False):
         # A hook forcing exit 0 does not hide a reported collection error.
         return "broken", f"pytest reported a collection error (exit {rc})"
-    if rc == 0 and "no tests collected" in collect.stdout.lower():
+    if rc == 0 and _pytest_summary_line(collect.stdout).startswith("no tests collected"):
         # A plugin or conftest mapping exit 5 to 0 (`pytest-custom_exit_code`)
         # — the text may only move exit 0 OUT of `present`, never in
         # (PR #214 review round 7).

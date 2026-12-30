@@ -95,7 +95,10 @@ reopened here.
   lines, as it does for a FAIL (round 4). "Pytest reported an error" means
   its final summary line carries `N error(s)`, or, at verbosity −2 where
   that line is dropped, a line starts with `ERROR <path>`. A node ID such as
-  `[returns 2 errors]` is never read (round 9). Exit 0 whose stdout says `no tests collected` is
+  `[returns 2 errors]` is never read (round 9). On exit 0, only the final
+  summary line is read, both for an error and for `no tests collected`, so
+  a test printing `ERROR …` under `-s` or a node ID `[no tests collected]`
+  changes nothing (round 10). Exit 0 whose stdout says `no tests collected` is
   `absent`: the text can only move exit 0 out of `present`, never into it
   (round 7). Unless pytest reported an error, which makes it `broken`
   whatever the exit code. A `tests/` folder is a Python sign only when it
