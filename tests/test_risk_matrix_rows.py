@@ -405,3 +405,52 @@ class TestRound4:
         assert vc._risk_matrix_rows(plan) == ["| Pay | H | H | Critical | e2e |"]
         r = _checkpoint(tmp_path, plan)
         assert r.returncode == 0, r.stdout
+
+
+# --------------------------------------------------- review round 5 repros
+
+class TestRound5:
+    @pytest.mark.parametrize("underline", ["===", "---"])
+    def test_a_setext_Risk_Matrix_heading_is_the_section(self, tmp_path,
+                                                         underline):
+        plan = (f"Risk Matrix\n{underline}\n" + TEMPLATE_MATRIX +
+                "| Pay | H | H | Critical | e2e |\n")
+        assert vc._risk_matrix_rows(plan) == ["| Pay | H | H | Critical | e2e |"]
+        r = _checkpoint(tmp_path, plan)
+        assert r.returncode == 0, r.stdout
+
+    @pytest.mark.parametrize("before", ["- Scored by QA", "### Web", "> note",
+                                        "1. first"])
+    def test_a_rule_under_a_non_paragraph_line_does_not_end_the_section(
+            self, tmp_path, before):
+        plan = (f"## Risk Matrix\n{before}\n---\n| Flow | Risk | C |\n"
+                "|---|---|---|\n| Pay | Critical | e2e |\n")
+        assert vc._risk_matrix_rows(plan) == ["| Pay | Critical | e2e |"]
+        assert _high(tmp_path, plan)
+
+    @pytest.mark.parametrize("header, row", [
+        ("| Risk Area | Risk | Coverage |", "| Payments | Critical | e2e |"),
+        ("| Risk ID | Flow | Risk |", "| R1 | Pay | Critical |"),
+    ], ids=["risk-area-first", "risk-id-first"])
+    def test_every_risk_named_column_is_read(self, tmp_path, header, row):
+        n = header.count("|") - 1
+        plan = f"## Risk Matrix\n{header}\n|{'---|' * n}\n{row}\n"
+        assert _high(tmp_path, plan)
+
+    @pytest.mark.parametrize("value", ["🔴 Critical", "⚠️ High", "P0 – Critical"])
+    def test_a_leading_decoration_still_blocks(self, tmp_path, value):
+        assert _high(tmp_path, "## Risk Matrix\n| Flow | Risk | C |\n"
+                               f"|---|---|---|\n| Pay | {value} | e2e |\n")
+
+    @pytest.mark.parametrize("value", ["Low (was High)", "High-ish"])
+    def test_the_word_rule_has_its_stated_reach(self, tmp_path, value):
+        """A standalone High/Critical word blocks, wherever it sits in a risk
+        cell: `Low (was High)` blocks too — over-blocking costs a re-run."""
+        blocks = value == "Low (was High)"
+        assert _high(tmp_path, "## Risk Matrix\n| Flow | Risk | C |\n"
+                               f"|---|---|---|\n| Pay | {value} | e2e |\n") is blocks
+
+    def test_the_decision_does_not_depend_on_finding_the_section(self, tmp_path):
+        """A risk table under ANY heading blocks: no section quirk un-blocks."""
+        assert _high(tmp_path, "## Something else\n| Flow | Risk | C |\n"
+                               "|---|---|---|\n| Pay | Critical | e2e |\n")

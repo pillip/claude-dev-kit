@@ -757,6 +757,16 @@ def _risk_matrix_tables(content: str) -> list[tuple[str, list[str]]] | None:
     headings = [(n, len(m.group(1)), _is_exact_matrix_heading(line))
                 for n, (_, line) in enumerate(lines)
                 if (m := _RISK_MATRIX_HEADING_RE.match(line))]
+    # Setext: `Risk Matrix` over `===` (level 1) or `---` (level 2) — review
+    # round 5: 0.12.0 passed such a plan, so not recognising it blocks work.
+    for n in range(1, len(lines)):
+        (i_text, text), (i_line, line) = lines[n - 1], lines[n]
+        setext = _SETEXT_RE.match(line)
+        if setext and i_line == i_text + 1 and _is_paragraph_line(text) \
+                and re.search(r"\bRisk\s+Matrix\b", text, re.IGNORECASE):
+            headings.append((n, 1 if setext.group(1)[0] == "=" else 2,
+                             _plain(text).lower() == "risk matrix"))
+    headings.sort()
     if not headings:
         return None
     # The heading that IS "Risk Matrix" decides, even when its section is
@@ -774,6 +784,17 @@ def _risk_matrix_tables(content: str) -> list[tuple[str, list[str]]] | None:
     return []
 
 
+_NOT_PARAGRAPH_RE = re.compile(r"^ {0,3}(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>|\||<)")
+
+
+def _is_paragraph_line(line: str) -> bool:
+    """Whether `line` can be setext heading text: non-blank, indented < 4, and
+    not a list item, ATX heading, blockquote, table row or HTML line — under
+    those a `---` is a thematic break (review round 5)."""
+    return bool(line.strip()) and len(line) - len(line.lstrip(" ")) < 4 \
+        and not _NOT_PARAGRAPH_RE.match(line)
+
+
 def _plain(text: str) -> str:
     """Cell or heading text without emphasis, code marks or numbering."""
     text = re.sub(r"[*_`~]", "", text).strip()
@@ -785,13 +806,12 @@ def _is_exact_matrix_heading(line: str) -> bool:
     return _plain(body).lower() == "risk matrix"
 
 
-def _risk_column(header: str) -> int | None:
-    """Index of the header cell naming risk as a word (`Risk`, `Risk Level`,
-    `**Risk**`), or None (PR #198 review round 4)."""
-    for i, cell in enumerate(_cells(header)):
-        if re.search(r"\brisk\b", _plain(cell), re.IGNORECASE):
-            return i
-    return None
+def _risk_columns(header: str) -> list[int]:
+    """Indexes of the header cells naming risk as a word (`Risk`, `Risk Level`,
+    `**Risk**`, `Risk Area`) — all of them, since which one holds the rating
+    cannot be told from the header alone (review rounds 4-5)."""
+    return [i for i, cell in enumerate(_cells(header))
+            if re.search(r"\brisk\b", _plain(cell), re.IGNORECASE)]
 
 
 def _risk_tables_in_section(lines, start: int, level: int
@@ -810,8 +830,7 @@ def _risk_tables_in_section(lines, start: int, level: int
                 break
         stripped = line.strip()
         indent = len(line) - len(line.lstrip(" "))
-        last_text = ((idx, stripped) if stripped and not stripped.startswith("|")
-                     and indent < 4 else None)
+        last_text = (idx, stripped) if _is_paragraph_line(line) else None
         if stripped.startswith("|") and indent < 4:  # round 4: 4+ is code
             if prev is not None and idx == prev + 1 and tables:
                 tables[-1].append(stripped)
@@ -825,7 +844,7 @@ def _risk_tables_in_section(lines, start: int, level: int
         # Only a table with a `Risk` column is a risk matrix: a legend, notes
         # or Gate Overrides table in the same section supplies no flows
         # (PR #198 review round 3 — an empty matrix borrowed a legend's rows).
-        if _risk_column(table[0]) is None:
+        if not _risk_columns(table[0]):
             continue
         body = [r for r in table[1:] if not _TABLE_SEPARATOR_RE.match(r)]
         found.append((table[0], [r for r in body if any(_cells(r))]))
@@ -873,6 +892,8 @@ def _cells(row: str, *, code_spans: bool = True) -> list[str]:
     return cells
 
 
+# No lookbehind: `Semi-High` blocking is the cheap error. The lookahead keeps
+# `Highway` and `High-ish` from blocking (pinned).
 _HIGH_RISK_RE = re.compile(r"(?:High|Critical)(?![\w-])", re.IGNORECASE)
 
 
@@ -3282,15 +3303,21 @@ def _test_plan_has_high_risk(root: Path) -> bool:
     test_plan = root / "docs" / "test_plan.md"
     if not test_plan.exists():
         return False
-    content = test_plan.read_text(encoding="utf-8")
+    content = test_plan.read_text(encoding="utf-8").lstrip("\ufeff")
     if _LEGACY_HIGH_RISK_RE.search(content):
         return True
-    for header, rows in _risk_matrix_tables(content) or []:
-        col = _risk_column(header)
+    # Every risk-header table in the DOCUMENT, not the Risk Matrix section:
+    # the decision must not depend on how a heading or section boundary is
+    # parsed (review round 5 — each parse quirk was a way to un-block). Every
+    # column whose header names risk is read (`| Risk Area | Risk |`), and a
+    # High/Critical word anywhere in such a cell blocks (`🔴 Critical`).
+    everywhere = _risk_tables_in_section(list(_unfenced_lines(content)), 0, 0)
+    for header, rows in everywhere:
+        cols = _risk_columns(header)
         for row in rows:
             cells = _cells(row)
-            # round 4: `**Critical**`, `Critical 🔴` — the leading word decides
-            if col < len(cells) and _HIGH_RISK_RE.match(_plain(cells[col])):
+            if any(c < len(cells) and _HIGH_RISK_RE.search(_plain(cells[c]))
+                   for c in cols):
                 return True
     return False
 
