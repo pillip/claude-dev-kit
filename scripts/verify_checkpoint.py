@@ -3497,88 +3497,46 @@ def _node_package_names(node_modules: Path, *, installed_only: bool = False) -> 
     return names
 
 
-def _git_common_dir(path: Path) -> Path | None:
-    result = _run(["git", "-C", str(path), "rev-parse", "--path-format=absolute",
-                   "--git-common-dir"], timeout=30)
-    if result.returncode != 0 or not result.stdout.strip():
-        return None
-    try:
-        return Path(result.stdout.strip()).resolve()
-    except OSError:
-        return None
+def _report_parent_node_modules_escapes(wt: Path) -> None:
+    """SPEC-160: name the packages `wt` can resolve only through a PARENT
+    directory's `node_modules/`.
 
-
-def _main_checkout_of(wt: Path) -> tuple[Path | None, str]:
-    """The checkout of the same repository that CONTAINS `wt`, asked of `wt`.
-
-    The nearest ancestor directory with a `.git` entry whose common dir is
-    `wt`'s own. Neither the parent of `--git-common-dir` nor the first entry of
-    `git worktree list` is the main checkout for a `--separate-git-dir` clone
-    (both name the git dir) or a submodule (`<super>/.git/modules/<name>`) —
-    measured in review round 2. `_repo_root()` depends on the process cwd;
-    this does not.
-
-    Returns `(path, "")`, `(None, "")` when no ancestor belongs to the same
-    repository (the worktree is not nested), or `(None, reason)` when git
-    could not answer.
+    Node's resolver walks every ancestor's `node_modules/`. A worktree under
+    `<main>/.worktrees/` therefore finds what it lacks in the main checkout's,
+    and in any other ancestor's, such as a stray `.worktrees/node_modules` or
+    `~/node_modules` (review round 3). A test can then pass on a dependency a
+    clean clone of the branch does not have (ISSUE-160). Every ancestor is
+    compared, nearest first, which is the order Node uses. This reports what
+    CAN escape, not what did, and changes no result. It is silent only when
+    the answer is known and empty: no ancestor has a `node_modules/`, or none
+    adds a package. A listing that failed says so.
     """
-    common = _git_common_dir(wt)
-    if common is None:
-        return None, "git rev-parse --git-common-dir failed in the worktree"
     try:
-        ancestors = list(wt.resolve().parents)
-    except OSError as exc:
-        return None, f"could not resolve the worktree path ({exc})"
-    for directory in ancestors:
-        if (directory / ".git").exists() and _git_common_dir(directory) == common:
-            return directory, ""
-    return None, ""
-
-
-def _report_main_checkout_escapes(wt: Path) -> None:
-    """SPEC-160: name the packages `wt` can resolve only through the main
-    checkout's `node_modules/`.
-
-    A worktree under `<main>/.worktrees/` has the main checkout as an
-    ancestor, and Node's resolver walks every ancestor's `node_modules/`, so a
-    package the worktree lacks is found in the main checkout's — and a test
-    can pass on a dependency a clean clone of the branch does not have
-    (ISSUE-160). This reports what CAN escape, not what did, and changes no
-    result. Silent only when the answer is known and empty; a check that
-    could not run says so.
-    """
-    root, why_not = _main_checkout_of(wt)
-    if why_not:
-        print(f"  NOTE: could not determine the main checkout of this worktree "
-              f"({why_not}), so packages it resolves only through the main "
-              f"checkout were not checked")
-        return
-    if root is None:
-        return  # no checkout of this repository contains the worktree
-    try:
-        wt_r, root_r = wt.resolve(), root.resolve()
+        wt_r = wt.resolve()
     except OSError as exc:
         print(f"  NOTE: could not resolve the worktree path ({exc}); the "
-              f"main-checkout package check did not run")
+              f"parent node_modules check did not run")
         return
-    if wt_r == root_r or root_r not in wt_r.parents:
+    parents = [d / "node_modules" for d in wt_r.parents
+               if (d / "node_modules").is_dir()]
+    if not parents:
         return
-    main_nm = root_r / "node_modules"
-    if not main_nm.is_dir():
-        return
+    where = ", ".join(str(p) for p in parents)
     ours_nm = wt_r / "node_modules"
     if not ours_nm.is_dir():
         print(f"WARN: this worktree has no node_modules/, so every package "
-              f"resolves from the main checkout's {main_nm} (SPEC-160)")
-        print("  Tests that pass here run on the main checkout's dependencies, "
+              f"resolves from a parent directory: {where} (SPEC-160)")
+        print("  Tests that pass here run on those directories' dependencies, "
               "not on this branch's; check the dependency install above.")
         return
     try:
-        theirs = _node_package_names(main_nm)
         ours = _node_package_names(ours_nm, installed_only=True)
+        theirs: set[str] = set()
+        for nm in parents:
+            theirs |= _node_package_names(nm)
     except OSError as exc:
         print(f"  NOTE: could not list node_modules ({exc}), so packages this "
-              f"worktree resolves only through the main checkout were not "
+              f"worktree resolves only through a parent directory were not "
               f"checked")
         return
     only = sorted(theirs - ours)
@@ -3587,10 +3545,10 @@ def _report_main_checkout_escapes(wt: Path) -> None:
     shown = ", ".join(only[:_ESCAPES_SHOWN])
     if len(only) > _ESCAPES_SHOWN:
         shown += f" and {len(only) - _ESCAPES_SHOWN} more"
-    print(f"WARN: {len(only)} package(s) can resolve only through the main "
-          f"checkout's node_modules: {shown}")
+    print(f"WARN: {len(only)} package(s) can resolve only through a parent "
+          f"directory's node_modules: {shown}")
     print(f"  They are not installed in {ours_nm}, so Node finds them in "
-          f"{main_nm}. The cause can be this branch's package.json or an "
+          f"{where}. The cause can be this branch's package.json or an "
           f"install that did not finish; either way a test that passes only "
           f"because of one is not evidence about this branch (SPEC-160).")
 
@@ -3606,7 +3564,7 @@ def verify_implement_test(issue_id: str, **_) -> bool:
 
     has_python, has_js = _detect_test_runners(wt)
     if has_js:
-        _report_main_checkout_escapes(wt)
+        _report_parent_node_modules_escapes(wt)
 
     ok = True
     # ISSUE-126: resolved LAZILY, and only when a Python run will actually

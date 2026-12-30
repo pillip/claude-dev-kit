@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import verify_checkpoint as vc  # noqa: E402
 
 WARN_PREFIX = "WARN: "
-MARK = "can resolve only through the main checkout's node_modules"
+MARK = "can resolve only through a parent directory's node_modules"
 
 
 def _pkg(node_modules: Path, name: str) -> None:
@@ -59,7 +59,7 @@ def _layout(tmp_path: Path, main_pkgs, wt_pkgs, nested=True):
 
 
 def _report(main: Path, wt: Path, capsys) -> str:
-    vc._report_main_checkout_escapes(wt)
+    vc._report_parent_node_modules_escapes(wt)
     return capsys.readouterr().out
 
 
@@ -119,7 +119,7 @@ class TestEscapeReport:
         out = _report(main, wt, capsys)
         assert _warns(out) == []
         assert "this worktree has no node_modules/" in out
-        assert "every package resolves from the main checkout" in out
+        assert "every package resolves from a parent directory" in out
 
     def test_a_half_installed_entry_is_a_miss(self, tmp_path, capsys):
         """Review round 1: the name exists, the package does not — Node walks up."""
@@ -141,16 +141,26 @@ class TestEscapeReport:
         assert "this branch's package.json or an install that did not finish" in out
         assert "clean clone of this branch would not have" not in out
 
-    def test_an_undeterminable_main_checkout_says_the_check_did_not_run(
+    def test_a_stray_node_modules_between_worktree_and_main_is_reported(
             self, tmp_path, capsys):
-        """Review round 1: 'could not compute' must not read like 'empty'."""
-        lone = tmp_path / "not-a-repo"
+        """Review round 3: Node walks EVERY ancestor, not only the main
+        checkout's — `.worktrees/node_modules` is one of them."""
+        main, wt = _layout(tmp_path, ["a", "deep"], ["a"])
+        _pkg(main / ".worktrees" / "node_modules", "stray")
+        out = _report(main, wt, capsys)
+        warns = _warns(out)
+        assert len(warns) == 1 and "2 package(s)" in warns[0]
+        assert "stray" in warns[0] and "deep" in warns[0]  # nearest AND farther
+        assert str((main / ".worktrees" / "node_modules").resolve()) in out
+
+    def test_no_git_is_needed(self, tmp_path, capsys):
+        """The check is about the filesystem Node walks, not about git."""
+        _pkg(tmp_path / "node_modules", "above")
+        lone = tmp_path / "plain" / "dir"
         (lone / "node_modules").mkdir(parents=True)
-        with patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(tmp_path)}):
-            vc._report_main_checkout_escapes(lone)
-        out = capsys.readouterr().out
-        assert "could not determine the main checkout" in out
-        assert _warns(out) == []
+        vc._report_parent_node_modules_escapes(lone)
+        warns = _warns(capsys.readouterr().out)
+        assert len(warns) == 1 and "above" in warns[0]
 
     def test_the_main_checkout_is_found_from_the_worktree_not_the_cwd(
             self, tmp_path, capsys, monkeypatch):
@@ -200,7 +210,7 @@ class TestWiring:
              patch.object(vc, "_find_worktree_path", return_value=str(tmp_path)), \
              patch.object(vc, "_ensure_deps_installed", return_value=True), \
              patch.object(vc, "_detect_test_runners", return_value=(not has_js, has_js)), \
-             patch.object(vc, "_report_main_checkout_escapes",
+             patch.object(vc, "_report_parent_node_modules_escapes",
                           side_effect=lambda wt: calls.append(wt)), \
              patch.object(vc, "_test_plan_has_high_risk", return_value=False), \
              patch.object(vc, "_run_verify_gates", return_value=True):
@@ -262,9 +272,9 @@ def test_a_submodule_worktree_finds_its_own_checkout(tmp_path, capsys):
     assert len(_warns(out)) == 1 and "only-in-sub" in out
 
 
-def test_an_ancestor_from_another_repository_is_not_the_main_checkout(tmp_path, capsys):
-    """Repo A's worktree inside repo B's directory: B's node_modules is not
-    the checkout A's worktree came from, so nothing is attributed to it."""
+def test_an_ancestor_from_another_repository_is_reported_too(tmp_path, capsys):
+    """Repo A's worktree inside repo B's directory: Node walks into B's
+    node_modules, so the report names what it would find there."""
     (tmp_path / "a").mkdir()
     a_main, _ = _layout(tmp_path / "a", ["x"], [])
     b = tmp_path / "b"
@@ -274,5 +284,9 @@ def test_an_ancestor_from_another_repository_is_not_the_main_checkout(tmp_path, 
     wt = b / "wt-of-a"
     _git(a_main, "worktree", "add", "-q", "-b", "other", str(wt))
     (wt / "node_modules").mkdir()
-    out = _report(a_main, wt, capsys)
-    assert out == ""
+    if shutil.which("node"):
+        r = subprocess.run(["node", "-e", "console.log(require.resolve('only-in-b'))"],
+                           cwd=wt, capture_output=True, text=True)
+        assert r.returncode == 0 and "only-in-b" in r.stdout
+    warns = _warns(_report(a_main, wt, capsys))
+    assert len(warns) == 1 and "only-in-b" in warns[0]
