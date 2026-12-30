@@ -734,6 +734,24 @@ stated rather than implied:
   snapshots, so a write it makes is still reported. Pinned by
   `tests/test_deps_install.py`. The Python branch (`uv sync`, then
   `pip install -e .`) is unchanged.
+- **The same phase reports packages that resolve through the main
+  checkout** (SPEC-160). A worktree lives under `<main>/.worktrees/`, and
+  Node's resolver walks every parent's `node_modules/`, so a package the
+  worktree lacks is found in the main checkout's — or in any other
+  ancestor's, such as a stray `.worktrees/node_modules` or `~/node_modules` —
+  and a test can pass on a dependency a clean clone of the branch does not
+  have. For a JS project the phase compares the worktree's top-level package
+  names with those of every ancestor `node_modules/` — a worktree entry counts
+  only if it has a `package.json`, since an empty or half-extracted one is a
+  miss Node walks past — and WARNs naming every package the worktree has only
+  through a parent directory (the first 20, then a count). The message says
+  where they are missing, not why: the branch's `package.json` and an
+  unfinished install produce the same list. A worktree with no
+  `node_modules/` at all gets its own WARN. It reports what CAN escape, not
+  what did, so a package the branch does not use is listed too, and it changes
+  no exit code. Silent when no ancestor has a `node_modules/` or none adds a
+  package; when a directory cannot be listed it prints a NOTE saying the
+  check did not run. Pinned by `tests/test_node_escape_report.py`.
 - The **`load`** gate runs **no package-manager install**. `uv add --dev …`
   would write `pyproject.toml` and `uv.lock` on your issue branch, and that is
   not a gate's to do (ISSUE-147). It **skips**, naming `brew install k6` or

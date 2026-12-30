@@ -3465,6 +3465,94 @@ def _ensure_deps_installed(wt: Path, cwd: str | None) -> bool:
     return ok
 
 
+#: How many packages the escape report names before summarising the rest.
+_ESCAPES_SHOWN = 20
+
+
+def _node_package_names(node_modules: Path, *, installed_only: bool = False) -> set[str]:
+    """Top-level package names in `node_modules`, `@scope/name` for scoped ones.
+
+    Dot-entries (`.bin`, `.package-lock.json`, `.pnpm`) are not packages.
+    With `installed_only`, an entry counts only if it has a `package.json`:
+    an empty or half-extracted directory, or a broken link, is a miss for
+    Node's resolver, which then walks up. Raises OSError when a directory
+    cannot be listed.
+    """
+    def keep(path: str) -> bool:
+        return not installed_only or os.path.isfile(os.path.join(path, "package.json"))
+
+    names: set[str] = set()
+    with os.scandir(node_modules) as entries:
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            if entry.name.startswith("@") and entry.is_dir():
+                with os.scandir(entry.path) as scoped:
+                    names.update(f"{entry.name}/{child.name}" for child in scoped
+                                 if not child.name.startswith(".") and keep(child.path))
+            elif entry.is_dir() and keep(entry.path):
+                names.add(entry.name)
+            elif installed_only is False and entry.is_symlink():
+                names.add(entry.name)  # a dangling link still names a package
+    return names
+
+
+def _report_parent_node_modules_escapes(wt: Path) -> None:
+    """SPEC-160: name the packages `wt` can resolve only through a PARENT
+    directory's `node_modules/`.
+
+    Node's resolver walks every ancestor's `node_modules/`. A worktree under
+    `<main>/.worktrees/` therefore finds what it lacks in the main checkout's,
+    and in any other ancestor's, such as a stray `.worktrees/node_modules` or
+    `~/node_modules` (review round 3). A test can then pass on a dependency a
+    clean clone of the branch does not have (ISSUE-160). Every ancestor is
+    compared, nearest first, which is the order Node uses. This reports what
+    CAN escape, not what did, and changes no result. It is silent only when
+    the answer is known and empty: no ancestor has a `node_modules/`, or none
+    adds a package. A listing that failed says so.
+    """
+    try:
+        wt_r = wt.resolve()
+    except OSError as exc:
+        print(f"  NOTE: could not resolve the worktree path ({exc}); the "
+              f"parent node_modules check did not run")
+        return
+    parents = [d / "node_modules" for d in wt_r.parents
+               if (d / "node_modules").is_dir()]
+    if not parents:
+        return
+    where = ", ".join(str(p) for p in parents)
+    ours_nm = wt_r / "node_modules"
+    if not ours_nm.is_dir():
+        print(f"WARN: this worktree has no node_modules/, so every package "
+              f"resolves from a parent directory: {where} (SPEC-160)")
+        print("  Tests that pass here run on those directories' dependencies, "
+              "not on this branch's; check the dependency install above.")
+        return
+    try:
+        ours = _node_package_names(ours_nm, installed_only=True)
+        theirs: set[str] = set()
+        for nm in parents:
+            theirs |= _node_package_names(nm)
+    except OSError as exc:
+        print(f"  NOTE: could not list node_modules ({exc}), so packages this "
+              f"worktree resolves only through a parent directory were not "
+              f"checked")
+        return
+    only = sorted(theirs - ours)
+    if not only:
+        return
+    shown = ", ".join(only[:_ESCAPES_SHOWN])
+    if len(only) > _ESCAPES_SHOWN:
+        shown += f" and {len(only) - _ESCAPES_SHOWN} more"
+    print(f"WARN: {len(only)} package(s) can resolve only through a parent "
+          f"directory's node_modules: {shown}")
+    print(f"  They are not installed in {ours_nm}, so Node finds them in "
+          f"{where}. The cause can be this branch's package.json or an "
+          f"install that did not finish; either way a test that passes only "
+          f"because of one is not evidence about this branch (SPEC-160).")
+
+
 def verify_implement_test(issue_id: str, **_) -> bool:
     """Tests pass AND meet minimum coverage threshold."""
     wt_path = _find_worktree_path(issue_id)
@@ -3475,6 +3563,8 @@ def verify_implement_test(issue_id: str, **_) -> bool:
     _ensure_deps_installed(wt, cwd)
 
     has_python, has_js = _detect_test_runners(wt)
+    if has_js:
+        _report_parent_node_modules_escapes(wt)
 
     ok = True
     # ISSUE-126: resolved LAZILY, and only when a Python run will actually

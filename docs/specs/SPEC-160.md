@@ -63,9 +63,9 @@ dependencies that a clean clone of the branch does not have.
 ### Option A: Report the packages that resolve only through the main checkout
 
 - **Approach**: In `implement/test`, after the dependency install and only for
-  a JS project whose worktree is nested in the main checkout, compare the
-  top-level package names of `<main>/node_modules/` (scoped names included)
-  with those of `<wt>/node_modules/`. A worktree entry counts as present only
+  a JS project, compare the top-level package names (scoped names included)
+  of every ancestor `node_modules/` of the worktree, the main checkout's among
+  them, with those of `<wt>/node_modules/`. A worktree entry counts as present only
   if it has a `package.json`: an empty or half-extracted directory, or a broken
   link, is a miss for Node, which then walks up. Every name present in the
   first set and not present in the second is a package the worktree can
@@ -176,40 +176,40 @@ Questions).
   not "resolved through".
 - **Top-level names only.** A difference inside a package's own nested
   `node_modules/` is not compared.
-- **Scope of the report.** It covers the main checkout's `node_modules/` only,
-  not any further ancestor (a monorepo root above it, or `~/node_modules`). A
-  project whose main checkout has no `node_modules/` gets no report, because
-  nothing there can be escaped to.
+- **Scope of the report.** Every ancestor's `node_modules/` is compared, not
+  only the main checkout's, because that is what Node walks: a stray
+  `.worktrees/node_modules`, a monorepo root, or `~/node_modules`. This was
+  revised in review round 3 of PR #197; the first version disclosed this as a
+  boundary, and closing it was cheaper than keeping the disclosure true. A
+  worktree with no ancestor `node_modules/` gets no report, because nothing
+  can be escaped to.
 
 ## Migration
 
 1. Add the comparison to `verify_implement_test`, after
    `_ensure_deps_installed`, for a project with JS tests.
-   - **The main checkout is resolved from the worktree.** It is the nearest
-     ancestor directory that has a `.git` entry and the same
-     `--git-common-dir` as the worktree. Do not use the parent of the common
-     dir, or the first entry of `git worktree list`. Measured in review round
-     2: for a `--separate-git-dir` clone both name the git dir, and for a
-     submodule the common dir is `<super>/.git/modules/<name>`. Do not use
-     `_repo_root()` either, which depends on the process cwd.
-   - It is silent only when the answer is known and empty:
-     - the worktree is not under the main checkout,
-     - the main checkout has no `node_modules/`, or
-     - the sets agree.
-   - When the main checkout cannot be determined, or a directory cannot be
-     listed, print one `NOTE:` saying the check did not run and why. "Could
-     not compute" must not read like "computed and empty".
+   - **The directories compared are the worktree's ancestors**, nearest
+     first: every `<ancestor>/node_modules/` that exists. No git lookup is
+     involved. Review round 2 had resolved "the main checkout" from git. Round
+     3 made that unnecessary: the question is which directories Node walks,
+     and the filesystem answers it directly.
+   - It is silent only when the answer is known and empty: no ancestor has a
+     `node_modules/`, or the sets agree.
+   - When a directory cannot be listed, print one `NOTE:` saying the check did
+     not run and why. "Could not compute" must not read like "computed and
+     empty".
    - Read both top-level directories:
      - a `@scope/` entry contributes its children;
      - dot-entries such as `.bin` and `.package-lock.json` are ignored;
      - a worktree entry counts only with a `package.json`.
 2. Messages:
    - **The worktree has no `node_modules/` at all.** One `WARN:` saying so,
-     and that every package resolves from `<main>/node_modules/`. It does not
+     and name every ancestor `node_modules/` it resolves from instead. It does not
      list them, because a wholesale miss is not an over-report.
    - **Otherwise.** One `WARN:` naming at most 20 packages, then
      `and N more`. A second line says they are not present in
-     `<wt>/node_modules/` and resolve only from `<main>/node_modules/`, and
+     `<wt>/node_modules/` and name the ancestor directories they resolve from,
+     and
      that the cause can be the branch's `package.json` or an install that did
      not finish.
 
@@ -217,12 +217,14 @@ Questions).
 3. Tests, on real directory trees with no registry:
    - The measured shape: the package exists in main only and is reported.
    - Identical sets: no output change.
-   - The worktree is not nested: no report.
-   - Main has no `node_modules/`: no report.
+   - No ancestor has a `node_modules/`: no report.
+   - A stray `.worktrees/node_modules`, plus a package only in a farther
+     ancestor: both are reported.
+   - A `--separate-git-dir` clone, a submodule, and a worktree inside another
+     repository's directory: reported by the same rule.
    - A worktree entry with no `package.json`: reported, and checked against
      Node's actual resolution.
    - The worktree has no `node_modules/`: the distinct message.
-   - The main checkout cannot be determined: a `NOTE:`.
    - Scoped names are handled.
    - The 20-name cap holds.
    - Mutation-check the nesting condition and the set difference.
