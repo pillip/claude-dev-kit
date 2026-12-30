@@ -1104,9 +1104,7 @@ def tests_dir_signals_python(pp: Path) -> bool:
     stray `conftest.py`), and pytest then collected nothing and failed a JS
     suite that passes. A mixed project's Python tests under `tests/` still
     count, whatever packaging metadata it has or lacks. Both the unit gate
-    and the ship smoke call this, so they agree on `tests/`. (They still
-    differ on other signals, as in 0.13.1: the smoke counts `setup.py`, the
-    gate a root `test_*.py` — ISSUE-170.)
+    and the ship smoke reach this through `python_test_signal`.
     """
     tests = pp / "tests"
     if not tests.is_dir():
@@ -1151,15 +1149,31 @@ def _holds_python_test_module(top: Path) -> bool:
     return False
 
 
+def python_test_signal(pp: Path) -> bool:
+    """ISSUE-170: whether to run pytest — the decision the unit gate and the
+    ship smoke share: `pyproject.toml`, a root `test_*.py`, or a `tests/`
+    that `tests_dir_signals_python` reads as Python.
+
+    `setup.py` is deliberately absent, as it always was from the gate: a
+    `setup.py` beside a JS suite (`npm test`) is not a Python test suite,
+    and counting it made pytest collect nothing and fail a good tree
+    (PR #209 review: every attempt to count it here regressed a layout
+    0.13.2's gate ran under `npm test`). The smoke adds `setup.py` only
+    when there is no `package.json`, where 0.13.2 ran pytest for it.
+    """
+    return ((pp / "pyproject.toml").exists() or any(pp.glob("test_*.py"))
+            or tests_dir_signals_python(pp))
+
+
 def run_gate_unit(project_path: Path, **_kwargs) -> GateResult:
     """Run unit tests (pytest or npm test)."""
     start = time.monotonic()
     pp = project_path
 
-    # Decide: pytest or npm test (ISSUE-169: `tests_dir_signals_python`).
+    # Decide: pytest or npm test (ISSUE-170: `python_test_signal`, shared
+    # with the ship smoke).
     pkg_json = pp / "package.json"
-    if ((pp / "pyproject.toml").exists() or tests_dir_signals_python(pp)
-            or list(pp.glob("test_*.py"))):
+    if python_test_signal(pp):
         interp = resolve_interpreter(pp)
         if interp.refusal:
             return GateResult(

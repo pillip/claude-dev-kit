@@ -718,10 +718,14 @@ environments (folders with `pyvenv.cfg` or
 `conda-meta/`) (ISSUE-169). So
 a JS project's `tests/integration/x.test.ts`, or a `conftest.py` or
 fixture script there, runs under `npm test`, not under a pytest that
-collects nothing. `/ship`'s post-merge smoke reads `tests/` through the
-same helper; on other signals the two still differ as in 0.13.1 (the smoke
-counts `setup.py`, the gate a root `test_*.py`).
-Tests: `tests/test_js_tests_dir.py`.
+collects nothing. `/ship`'s post-merge smoke picks pytest with the same
+helper, `python_test_signal`, and also counts `setup.py`, as it always has.
+When `setup.py` is the only Python signal, a `package.json` is present and
+there is no pytest config (`pytest.ini`, `.pytest.ini`, `tox.ini`,
+`conftest.py`, a `setup.cfg` `[tool:pytest]`), a pytest that collects no
+tests is a note, not a "Consider reverting". The JS suite still runs and
+decides (ISSUE-170). Tests: `tests/test_js_tests_dir.py`,
+`tests/test_shared_runner_signals.py`.
 
 **Gates and installing.** The rule is that a gate observes a project and does
 not change it to get a tool. Where the kit holds to that, and where it does not,

@@ -5118,6 +5118,13 @@ def verify_ship_merge(issue_id: str, **_) -> bool:
     return True
 
 
+def _read_text_or_empty(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def verify_ship_smoke(issue_id: str, **_) -> bool:
     """Post-merge smoke test: run tests on the default branch to verify no regression."""
     # Verify we're on the default branch
@@ -5135,22 +5142,33 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
 
     # Run tests on the default branch
     root = _repo_root()
-    # ISSUE-169: the unit gate's own helper, not a copy, so the two phases
-    # read `tests/` alike. Other signals still differ, as in 0.13.1
-    # (`setup.py` here, a root `test_*.py` in the gate): ISSUE-170.
-    try:
-        from verify_gates import tests_dir_signals_python
-    except ImportError:  # as the sibling sites: fall back, never crash
-        print("WARN: verify_gates.py not importable — `tests/` read with "
-              "0.13.1's rule (any `tests/` is Python)")
-        def tests_dir_signals_python(p: Path) -> bool:
-            return (p / "tests").is_dir()
-    has_python = (
-        (root / "pyproject.toml").exists()
-        or (root / "setup.py").exists()
-        or tests_dir_signals_python(root)
-    )
+    # ISSUE-170: the unit gate's own decision (`python_test_signal`), not a
+    # copy, plus `setup.py`, which this site has always counted (the gate
+    # does not). When `setup.py` is the ONLY Python signal and a JS suite is
+    # present, a pytest that collects nothing (exit 5) means there is no
+    # Python suite — the JS suite still runs below and decides; any other
+    # pytest outcome is the verdict it was in 0.13.2.
     has_js = (root / "package.json").exists()
+    try:
+        from verify_gates import python_test_signal
+    except ImportError:  # as the sibling sites: fall back, never crash
+        print("WARN: verify_gates.py not importable — runners chosen with "
+              "0.13.1's rule")
+
+        def python_test_signal(p: Path) -> bool:
+            return (p / "pyproject.toml").exists() or (p / "tests").is_dir()
+    python_signal = python_test_signal(root)
+    has_python = python_signal or (root / "setup.py").exists()
+    # A pytest config makes an empty run a BROKEN suite (a typo'd
+    # `testpaths`), so it is not "no Python suite" (PR #209 review).
+    # `tox.ini` and `setup.cfg` only when they carry pytest's own section,
+    # as pytest itself reads them (a tox-only `tox.ini` is packaging).
+    pytest_config = any((root / n).exists() for n in (
+        "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml",
+        "conftest.py")) or (
+        "[pytest]" in _read_text_or_empty(root / "tox.ini")) or (
+        "[tool:pytest]" in _read_text_or_empty(root / "setup.cfg"))
+    setup_py_only_beside_js = has_js and not python_signal and not pytest_config
 
     ok = True
     timeout = _test_timeout()
@@ -5177,7 +5195,10 @@ def verify_ship_smoke(issue_id: str, **_) -> bool:
                   "work. Fix the environment and re-run the smoke phase.")
             return False
         result = _run([*smoke_argv, "-m", "pytest", "-q", "--tb=short"], cwd=str(root), timeout=timeout)
-        if result.returncode != 0:
+        if result.returncode == 5 and setup_py_only_beside_js:
+            print("  note: pytest collected no tests (setup.py is the only "
+                  "Python signal); the JS suite below decides the smoke")
+        elif result.returncode != 0:
             print(f"FAIL: post-merge smoke test failed on {default}")
             _print_interpreter(smoke_interp)
             if result.stdout:
