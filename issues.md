@@ -12131,16 +12131,16 @@ test for 1 and step 6.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-160.md
 - PRD-Ref: none (kit self-development; split out of ISSUE-157's Out of scope)
 - References: none
 - Priority: P1
 - Estimate: 1d
 - Status: backlog
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-160-spec
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/196 (spec)
 - Depends-On: none
 
 #### Goal
