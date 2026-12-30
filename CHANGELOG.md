@@ -5,6 +5,27 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.13.1 — 2026-12-30
+
+### Added
+
+- **A Risk Matrix rating the gate decision cannot read is named** (ISSUE-168).
+  The decision reads a rating only as Critical, High, Medium or Low (any case
+  or emphasis); a translated rating such as `높음`, or `Med` or `Highest`, was
+  counted as a risk-assessed flow and then ran with non-blocking gates, with
+  no notice. `implement/test-plan`, and `implement/test` next to its blocking
+  decision, now print one WARN naming each such cell, over every cell the
+  decision reads (each differing copy by path). A header that is wholly
+  `Risk Area`, `Risk Notes` or the like, and a first column that lists risk
+  names, are not rating columns. No exit code changes, and a plan rated only
+  in the four words prints exactly what 0.13.0 did.
+
+### Changed
+
+- `agents/qa-designer.md` tells both templates to write ratings as those four
+  English words whatever language the plan is in, and the evidence template's
+  `High/Med/Low` placeholder (which invited an unreadable `Med`) is replaced.
+
 ## 0.13.0 — 2026-12-30
 
 Three issues filed from a 0.12.0 field run on an Expo (JS-only, mobile) project
