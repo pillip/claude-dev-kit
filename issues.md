@@ -10073,15 +10073,15 @@ Delivered (PR #212): the GREEN leg and the smoke decide from `scripts.test`'s la
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-137.md
 - PRD-Ref: none (kit self-development; measured 2026-12-25/26 during the third and fourth independent reviews of PR #176)
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-137-compound-test-script
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/213
 - Depends-On: none
 
 #### Goal
@@ -10110,12 +10110,12 @@ different command.
 - Establishing which tests ran — ISSUE-135.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a project whose `scripts.test` is `<runner> | <formatter>` and whose scoped test genuinely FAILS, when the RED checkpoint runs, then it does not refuse the phase — measured at a real runner, because today the pipeline's exit 0 makes the gate read a real failure as a pass.
-- [ ] Given that same project, when the checkpoint runs, then the runner receives the scope — measured by dumping the runner's own `"$@"`, because today it receives nothing and runs its default suite.
-- [ ] Given a project whose `scripts.test` is `./a.sh && ./b.sh`, when the checkpoint runs, then the gate's output states which command received the scope, or states that it cannot scope this script — rather than reporting a scoped run it did not perform.
+- [x] Given a project whose `scripts.test` is `<runner> | <formatter>` and whose scoped test genuinely FAILS, when the RED checkpoint runs, then it does not refuse the phase — measured at a real runner, because today the pipeline's exit 0 makes the gate read a real failure as a pass.
+- [x] Given that same project, when the checkpoint runs, then the runner receives the scope — measured by dumping the runner's own `"$@"`, because today it receives nothing and runs its default suite.
+- [x] Given a project whose `scripts.test` is `./a.sh && ./b.sh`, when the checkpoint runs, then the gate's output states which command received the scope, or states that it cannot scope this script — rather than reporting a scoped run it did not perform.
 - [ ] Given a project whose `scripts.test` ends in `;` or `&`, or is a subshell, when the checkpoint runs, then it does not fail with a raw shell error — measured, those exit 127 and 2 with nothing run.
-- [ ] Given an ordinary single-command `scripts.test`, when the checkpoint runs, then its behaviour is byte-identical to today's — the disarm direction, so the control is not a blanket refusal of npm projects.
-- [ ] Given the compound-form matrix, when it is recorded, then every row is measured at real npm or labelled unmeasured; no row is inferred from another form.
+- [x] Given an ordinary single-command `scripts.test`, when the checkpoint runs, then its behaviour is byte-identical to today's — the disarm direction, so the control is not a blanket refusal of npm projects.
+- [x] Given the compound-form matrix, when it is recorded, then every row is measured at real npm or labelled unmeasured; no row is inferred from another form.
 
 #### Implementation Notes
 - The armed direction is a pipeline masking a real failure, which presents as
@@ -10130,6 +10130,8 @@ different command.
   directly, gives up on `scripts.test` as the source of truth, which
   `_detect_test_runners` relies on everywhere else. That trade-off is this
   issue's decision to make.
+
+Delivered (PR #213, SPEC-137 Option B): when the FIRST command of a compound `scripts.test` is the only jest/vitest/mocha and the last is not (`jest | tap-spec`, `jest && echo done`), the RED leg runs that command directly with the scope and reads its own status — only when its words re-join verbatim, no pretest/posttest and no npm `node-options` exist; every other shape keeps npm's route, with a note naming where the scope went. A script ending in a subshell is declined. AC 4 is met for subshells only: a trailing `;`/`&`/newline keeps npm's route and 0.13.3's verdict (jest exit 127, mocha exit 126 after its full run), because refusing it refused `mocha ;` — the remainder is ISSUE-174.
 
 ---
 
@@ -13172,3 +13174,59 @@ is node or mocha but cannot be fully read, withhold rather than send.
 #### Rollback
 
 `git revert`.
+
+---
+
+### ISSUE-174: The RED leg's direct route misses a runner before a trailing separator, and ignores npm's `script-shell`
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; PR #213 review round 7)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-137
+
+#### Goal
+
+ISSUE-137 runs a first-command runner directly when `scripts.test` pipes or
+chains it into another command. Two shapes found in PR #213's final review
+round are still not handled. Both keep 0.13.3's verdict, so neither is a
+regression.
+
+#### Context
+
+- **A trailing separator.** `_red_npm_route` returns npm's route when the
+  last command is empty (`jest | tap-spec\n`, `mocha | tap-spec ;`), before
+  it reaches the first-command-runner decision. npm then runs
+  `… ; --passWithNoTests ./x.test.ts`: exit 127 with jest, 126 with mocha.
+  The pipeline masking that ISSUE-137 fixed comes back whenever the script
+  ends in `;`, `&` or a newline. The trailing-subshell case already decides
+  the direct route first; this case should do the same. That also closes
+  ISSUE-137's remaining AC 4 (the trailing-separator half).
+- **`script-shell`.** The direct run always uses the `sh` on PATH and falls
+  back to `/bin/sh`. npm uses its `script-shell` config, which is `cmd.exe`
+  on Windows. On a machine with no `sh`, the direct route says the runner
+  "could not be executed" where 0.13.3 refused it as passing. Both
+  verdicts refuse, but the reason given is wrong. With a non-default
+  `script-shell` set, the words the direct route allows (no quotes, no
+  expansion) behave the same in sh and bash, but this is unmeasured on
+  other shells.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given `scripts.test` = `jest | tap-spec\n` with a genuinely failing scoped test, when the RED leg runs, then jest receives the scope and RED is certified, measured at real npm.
+- [ ] Given `mocha ;`, when the RED leg runs, then the verdict is still 0.13.3's PASS (the direction measured in PR #213 round 4).
+- [ ] Given no `sh` on PATH, or an npm `script-shell` config, when the route is decided, then it keeps npm's route, and the output states why.
+
+#### Rollback
+
+`git revert`. The route returns to ISSUE-137's form.
