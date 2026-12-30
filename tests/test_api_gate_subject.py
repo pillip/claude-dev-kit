@@ -56,6 +56,11 @@ ORACLE = {
         {"pytest.ini": INI, "tests/test_api.py": "import nope_x\n" + API_OK,
          "conftest.py": "def pytest_sessionfinish(session, exitstatus):\n"
                         "    session.exitstatus = 0\n"}, 0),
+    "a node id reading like a summary": (
+        {"pytest.ini": INI, "tests/test_api.py":
+         "import pytest\n@pytest.mark.api\n"
+         "@pytest.mark.parametrize('case', ['returns 2 errors', 'ok'])\n"
+         "def test_a(case):\n    assert True\n"}, 0),
     "exit 5 mapped to 0": (
         {"pytest.ini": INI, "tests/test_p.py": PLAIN,
          "conftest.py": "def pytest_sessionfinish(session, exitstatus):\n"
@@ -133,6 +138,12 @@ VERDICTS = {
          "conftest.py": "def pytest_sessionfinish(session, exitstatus):\n"
                         "    session.exitstatus = 0\n"}, 0),
     "exit forced to 0, import error": ("fail", "fail"),
+    "a node id reading like a summary": (
+        {"pytest.ini": INI, "tests/test_api.py":
+         "import pytest\n@pytest.mark.api\n"
+         "@pytest.mark.parametrize('case', ['returns 2 errors', 'ok'])\n"
+         "def test_a(case):\n    assert True\n"}, 0),
+    "a node id reading like a summary": ("warn", "pass"),
     "exit 5 mapped to 0": ("warn", "skip"),
 }
 
@@ -468,3 +479,24 @@ def test_a_declared_locked_env_is_a_python_sign(tmp_path, lock):
     pp = _project(tmp_path, {"app/tests/test_api.py": "import nope_x\n" + API_OK,
                              lock: ""}, spec=False)
     assert _gate(pp).status == "fail"
+
+
+def test_a_stray_python_file_with_a_spec_and_no_tool_still_names_the_remedy(
+        tmp_path):
+    """PR #214 review round 9."""
+    pp = _project(tmp_path, {"package.json": '{"name": "p"}',
+                             "scripts/test_x.py": "import nope_x\n"}, spec=True)
+    result = _gate(pp)
+    assert result.status == "warn", result.output
+    assert "uv tool install schemathesis" in result.output
+
+
+@pytest.mark.parametrize("stdout,want", [
+    ("tests/a.py::t[returns 2 errors]\n\n1 test collected in 0.01s\n", False),
+    ("no tests collected, 1 error in 0.05s\n", True),
+    ("==== 1 test collected, 2 errors in 0.1s ====\n", True),
+    ("x\nERROR tests/test_api.py\n", True),
+    ("tests/a.py::t[ERROR x]\n1 test collected\n", False),
+    ("", False)])
+def test_what_counts_as_pytest_reporting_an_error(stdout, want):
+    assert vg._pytest_reported_errors(stdout) is want

@@ -1791,7 +1791,14 @@ def _pytest_reported_errors(stdout: str) -> bool:
     summary, or — at verbosity below -1 (`addopts = -q` plus the gate's own
     `-q`), where that summary is dropped — the short summary's `ERROR <path>`
     line (measured, PR #214 review round 7)."""
-    return bool(re.search(r"\b\d+ errors?\b|^ERROR \S", stdout, re.M))
+    # Only pytest's own lines: the FINAL summary line, and short-summary
+    # lines starting `ERROR `. Collect-only stdout also lists every node ID,
+    # and a parametrize ID such as `[returns 2 errors]` matched a whole-text
+    # search and failed a healthy suite (PR #214 review round 9).
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    last = lines[-1].strip("= ") if lines else ""
+    return (bool(re.search(r"\bcollected\b.*\b\d+ errors?\b|^\d+ errors?\b", last))
+            or any(re.match(r"ERROR \S", line) for line in lines))
 
 
 def _classify_api_collect(interp: Interpreter,
@@ -1901,7 +1908,9 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
         # 0.13.3, so it does not block here (PR #214 review round 4). It is not
         # an api suite, so a spec still goes to schemathesis, as on 0.13.3
         # (round 5).
-        if schemathesis:
+        if has_openapi:
+            # schemathesis decides, or the spec-without-tool warn names the
+            # remedy (round 9).
             state = "absent"
     if state == "broken" and not _api_python_signal(pp):
         return result("warn", (

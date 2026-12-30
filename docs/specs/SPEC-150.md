@@ -93,8 +93,9 @@ reopened here.
   schemathesis`, because the gate looks schemathesis up on PATH and
   `uv add --dev` would not clear the warn. The CLI prints a warn's last
   lines, as it does for a FAIL (round 4). "Pytest reported an error" means
-  its `N error(s)` summary or, at verbosity −2 where that line is dropped,
-  an `ERROR <path>` line. Exit 0 whose stdout says `no tests collected` is
+  its final summary line carries `N error(s)`, or, at verbosity −2 where
+  that line is dropped, a line starts with `ERROR <path>`. A node ID such as
+  `[returns 2 errors]` is never read (round 9). Exit 0 whose stdout says `no tests collected` is
   `absent`: the text can only move exit 0 out of `present`, never into it
   (round 7). Unless pytest reported an error, which makes it `broken`
   whatever the exit code. A `tests/` folder is a Python sign only when it
