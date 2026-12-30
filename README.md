@@ -740,12 +740,16 @@ suite still runs and decides (ISSUE-170). Tests:
 
 `/implement`'s `test` phase and `/ship`'s post-merge smoke run `npm test`
 bare, and that run's result is the verdict. The one exception is exit 1
-with jest's or vitest's "No tests found" / "No test files found" message.
+with jest's or vitest's own "No tests found, exiting with code 1" (or "No
+test files found, …") line and no failure summary.
 That run is retried with `--passWithNoTests`, and the retry decides only if
 it passes. There is no retry after a timeout, a missing binary, or a
 `scripts.test` that runs mocha last. A runner that rejects the flag, such as
 `node --test` or `node -e`, is never handed it on a passing run, and a
-failing test is never re-run into a pass (ISSUE-136). Tests:
+failing test is never re-run into a pass (ISSUE-136). This covers the
+smoke's own JS step only. The smoke then runs the blocking `unit` gate,
+which runs `npm test` bare, so a jest project with no matching tests still
+fails the smoke there, as it did before. Tests:
 `tests/test_pass_with_no_tests_green.py`.
 
 **Gates and installing.** The rule is that a gate observes a project and does

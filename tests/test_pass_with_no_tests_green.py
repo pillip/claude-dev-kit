@@ -15,6 +15,7 @@ bare and 0 with the flag.
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -77,7 +78,8 @@ def test_mocha_is_never_handed_the_flag(tmp_path, rc, ok):
     # mocha prints "No test files found" too: the retry guard must not be
     # what keeps the flag away from it.
     root = _project(tmp_path, "mocha",
-                    {"mocha": f'echo "Error: No test files found"; exit {rc}\n'})
+                    {"mocha": ('echo "No test files found, exiting with code '
+                               f'1"; exit {rc}\n')})
     assert _green(root) is ok
     assert _argv(root) and not any("--passWithNoTests" in a for a in _argv(root))
 
@@ -121,7 +123,8 @@ def test_a_failing_strict_argv_runner_reports_its_own_failure(tmp_path,
 @pytest.mark.parametrize("why", ["timeout", "absent"])
 def test_a_synthesised_result_is_not_retried(tmp_path, why):
     root = _project(tmp_path, "jest")
-    synth = MagicMock(returncode=1, stdout="No tests found", stderr="")
+    synth = MagicMock(returncode=1,
+                      stdout="No tests found, exiting with code 1\n", stderr="")
     calls = []
 
     def run(cmd, **_):
@@ -207,3 +210,26 @@ def test_a_failed_retry_reports_the_bare_run(tmp_path, capsys):
     assert _green(root) is False
     out = capsys.readouterr().out
     assert "exit 1" in out and "No tests found" in out and "bad option" not in out
+
+
+@needs_npm
+@pytest.mark.parametrize("printed", [
+    "the CLI said: No tests found\n",
+    "No tests found, exiting with code 1\nTests:       1 failed, 3 passed\n",
+], ids=["text-inside-a-test", "with-a-failure-summary"])
+def test_a_real_failure_that_prints_the_words_is_not_retried(tmp_path, printed):
+    """PR #212 review round 2: only jest's/vitest's own terminal line, with
+    no failure summary, means nothing ran."""
+    body = (f"printf '%s' {shlex.quote(printed)}\n"
+            'if [ -e "$0.ran" ]; then exit 0; fi; touch "$0.ran"; exit 1\n')
+    root = _project(tmp_path, "jest", {"jest": body})
+    assert _green(root) is False
+    assert _argv(root) == [""]
+
+
+@needs_npm
+def test_vitest_no_test_files_is_retried(tmp_path):
+    root = _project(tmp_path, "vitest", {"vitest": (
+        'case "$*" in *--passWithNoTests*) exit 0;; esac\n'
+        'echo "No test files found, exiting with code 1"; exit 1\n')})
+    assert _green(root) is True

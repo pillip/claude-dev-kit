@@ -3555,7 +3555,12 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
 #: What jest ("No tests found, exiting with code 1") and vitest ("No test
 #: files found, exiting with code 1") print when nothing matched — the one
 #: failure `--passWithNoTests` exists to turn into a pass (ISSUE-136).
-_NO_TESTS_FOUND_RE = re.compile(r"No test(?:s| files) found")
+_NO_TESTS_FOUND_RE = re.compile(
+    r"^\s*No test(?:s| files) found, exiting with code 1\s*$", re.M)
+#: A failure summary means tests RAN: jest's "Tests: 1 failed" and vitest's
+#: "Test Files  1 failed" (PR #212 review round 2).
+_TESTS_FAILED_SUMMARY_RE = re.compile(r"^\s*Test(?:s| Files):?\s.*\d+ failed",
+                                      re.M)
 
 
 def _npm_test_for_a_verdict(wt: Path, cwd: str | None, timeout: int):
@@ -3564,7 +3569,8 @@ def _npm_test_for_a_verdict(wt: Path, cwd: str | None, timeout: int):
 
     It runs bare first: that is the command the project itself runs, so its
     exit 0 is a pass and any other result is the verdict. The one exception
-    is exit 1 with jest's or vitest's "no tests found" message: that run is
+    is exit 1 with jest's or vitest's own "No tests found, exiting with code
+    1" line and no failure summary: that run is
     retried with `--passWithNoTests`, and the retry decides only if it
     passes. So a runner that rejects the flag (`node --test`, `node -e`:
     exit 9, "bad option") is never handed it on a passing run, and a failing
@@ -3580,7 +3586,8 @@ def _npm_test_for_a_verdict(wt: Path, cwd: str | None, timeout: int):
     if result.returncode != 1 or _synthesised_reason(result) is not None:
         return result
     output = f"{result.stdout or ''}\n{result.stderr or ''}"
-    if not _NO_TESTS_FOUND_RE.search(output):
+    if not _NO_TESTS_FOUND_RE.search(output) \
+            or _TESTS_FAILED_SUMMARY_RE.search(output):
         return result
     try:
         data = json.loads((wt / "package.json").read_text(
