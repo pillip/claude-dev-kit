@@ -126,6 +126,7 @@
 - [x] ISSUE-161: `test-plan`'s Risk Matrix count drops every row whose flow name contains `Flow`, so a filled plan can FAIL as "Risk Matrix is empty" _(track: platform, P2, 0.5d — read during PR #195 review round 2; pre-existing in 0.12.0; sibling of ISSUE-141; depends on none)_
 - [ ] ISSUE-162: Below-bar findings from the review rounds of PRs #193, #194 and #195 (ISSUE-157, 158, 159) _(track: platform, P2, 1d — 9 review rounds; every bar-crossing finding was fixed before merge, these six were not; depends on none)_
 - [ ] ISSUE-163: Risk Matrix shapes PR #198 left at 0.12.0 verdict — a fallback that still passes an unfilled plan _(track: platform, P2, 0.5d — PR #198 review round 8, owner stopping rule 2026-12-30; depends on none)_
+- [ ] ISSUE-164: The template-table exclusion (ISSUE-163) matches English template headers only, and follows the template file at run time _(track: platform, P2, 0.5d — PR #200 review round 2, owner stopping rule; depends on none)_
 
 ### Doing
 
@@ -12410,6 +12411,67 @@ plan, so this is not a regression. It is still a false pass.
 - [ ] Given the round-8 reproduction above, when `--phase test-plan` runs, then it FAILs as empty.
 - [ ] Given a Korean-headed five-column matrix with one row, when `--phase test-plan` runs, then it still passes with the WARN.
 - [ ] Given the change, when `tests/test_risk_matrix_rows.py` runs, then it is green.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-164: The template-table exclusion (ISSUE-163) matches English template headers only, and follows the template file at run time
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; PR #200 review round 2)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+Make the fallback count's exclusion of the template's own tables hold for
+plans whose template tables were translated or edited, and keep it from
+silently changing when the template does.
+
+#### Context
+
+PR #200 (ISSUE-163) drops the rows of tables whose header is, cell for cell,
+one of `templates/test_plan.md`'s non-risk headers. It reads those headers
+from the template at run time. Round 2 of the review found two
+below-bar gaps. By the owner's stopping rule (2026-12-30) they were filed
+here rather than fixed:
+
+1. A translated or edited template table, such as `| 게이트 | 활성 | 차단 | 비고 |`
+   or Gate Overrides with an extra column, is not excluded. Such a plan gets
+   0.12.0's count, which is no worse than 0.12.0. A Korean plan with an
+   unfilled matrix can still pass on its translated Gate Overrides rows.
+2. Editing the template changes what the gate excludes. A future template
+   table whose header has no risk-named cell and happens to equal a plan's
+   real matrix header would drop that matrix's rows. Today no such header
+   exists.
+
+#### Scope (In/Out)
+
+- In: recognise the template tables by the heading above them as well as by
+  their header (`### Gate Overrides`, as verify_gates.py reads it). Decide
+  whether the header set is a constant pinned by a test or stays derived,
+  and record why.
+- Out: the blocking decision, which is unaffected.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a plan with an unfilled matrix and a Gate Overrides table with translated headers under `### Gate Overrides`, when `--phase test-plan` runs, then it FAILs as empty.
+- [ ] Given a plan whose real matrix header equals no template header, when the template gains a table, then its count is unchanged (pinned).
 
 #### Rollback
 
