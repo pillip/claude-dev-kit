@@ -996,7 +996,10 @@ class TestIssue167:
     @pytest.mark.parametrize("head", [
         "Some notes on\nGate Overrides\n---\n",
         "Intro line\n***\nmore\nGate Overrides\n---\n",
-    ], ids=["two-line-paragraph", "two-line-paragraph-after-a-break"])
+        "Intro\n\n===\nGate Overrides\n---\n",
+        "Intro\n\n--\nGate Overrides\n---\n",
+    ], ids=["two-line-paragraph", "two-line-paragraph-after-a-break",
+            "equals-line-is-paragraph-text", "dash-pair-is-paragraph-text"])
     def test_AC2_a_multi_line_paragraph_is_no_heading(self, head, monkeypatch):
         text = head + self.G
         rows = vc._legacy_risk_rows(text)

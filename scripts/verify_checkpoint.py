@@ -1012,8 +1012,12 @@ def _template_table_spans(content: str) -> list[tuple[int, int]]:
                 and "-->" in bare):
             # Text after a comment's `-->` renders: it ends the heading (round 3).
             under = ""
-        para = (para + 1 if kind == "text" and not heading
-                and _is_paragraph_line(bare) and not _SETEXT_RE.match(bare)
+        # A `===`/`--` line underlines only a paragraph directly above it;
+        # after anything else it is paragraph text itself (#206 review), and
+        # a `---`/`***` there is a thematic break.
+        underline = para >= 1 and _SETEXT_RE.match(bare)
+        para = (para + 1 if kind == "text" and not heading and not underline
+                and _is_paragraph_line(bare)
                 and not _THEMATIC_BREAK_RE.match(bare) else 0)
         prev = bare
         if start is not None:
