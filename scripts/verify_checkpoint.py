@@ -700,16 +700,28 @@ _TABLE_SEPARATOR_RE = re.compile(r"^\|?(?:\s*:?-+:?\s*\|)+\s*:?-*:?\s*$")
 
 
 def _unfenced_lines(content: str):
-    """`(index, line)` for every line outside a code fence (CommonMark: a
-    fence closes only on the SAME character, at least as long as it opened —
-    PR #198 review round 2: one toggle for both let a `~~~` inside a ```
-    block invert the parse)."""
+    """`(index, line)` for every line that renders as text: outside code
+    fences and HTML comments.
+
+    CommonMark fences close only on the SAME character, at least as long as
+    they opened, and a backtick fence's info string has no backtick (so
+    ```` ```x``` ```` is inline code, not a fence) — PR #198 review rounds 2-3.
+    """
     fence: str | None = None
+    comment = False
     for i, line in enumerate(content.splitlines()):
+        if comment:
+            if "-->" in line:
+                comment = False
+            continue
         m = _FENCE_RE.match(line)
         if fence is None:
-            if m:
+            if m and not (m.group(1)[0] == "`" and "`" in line[m.end():]):
                 fence = m.group(1)
+                continue
+            stripped = line.strip()
+            if stripped.startswith("<!--"):
+                comment = "-->" not in stripped[4:]
                 continue
             yield i, line
         elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
@@ -731,22 +743,32 @@ def _risk_matrix_tables(content: str) -> list[tuple[str, list[str]]] | None:
       and not rows.
     - A table is a run of consecutive `|` lines (indented rows, as
       `agents/qa-designer.md`'s example writes them, included). Every table in
-      the section counts: a matrix split under `### Web` / `### Mobile` is one
-      matrix (PR #198 review round 2).
+      the section whose header has a `Risk` cell counts: a matrix split under
+      `### Web` / `### Mobile` is one matrix (PR #198 review round 2), and a
+      legend beside an empty matrix is not (round 3).
     - A table's first row is its header. A separator row is recognised by its
       shape and skipped; a table without one is accepted.
-    - Any column count is accepted. A data row counts if any cell has text.
+    - Any column count is accepted, provided one header cell is `Risk`. A data
+      row counts if any cell has text. Several headings may mention the
+      matrix; the first whose section holds a risk table is used.
     """
     lines = list(_unfenced_lines(content))
-    start = level = None
-    for n, (_, line) in enumerate(lines):
-        m = _RISK_MATRIX_HEADING_RE.match(line)
-        if m:
-            level, start = len(m.group(1)), n + 1
-            break
-    if start is None:
+    headings = [(n, len(m.group(1))) for n, (_, line) in enumerate(lines)
+                if (m := _RISK_MATRIX_HEADING_RE.match(line))]
+    if not headings:
         return None
+    # A heading that only MENTIONS the matrix ("Strategy (see Risk Matrix
+    # below)") must not hide the real one: the first section holding a risk
+    # table wins (PR #198 review round 3).
+    for n, level in headings:
+        found = _risk_tables_in_section(lines, n + 1, level)
+        if found:
+            return found
+    return []
 
+
+def _risk_tables_in_section(lines, start: int, level: int
+                            ) -> list[tuple[str, list[str]]]:
     tables: list[list[str]] = []
     prev = None
     for idx, line in lines[start:]:
@@ -764,6 +786,11 @@ def _risk_matrix_tables(content: str) -> list[tuple[str, list[str]]] | None:
             prev = None
     found = []
     for table in tables:
+        # Only a table with a `Risk` column is a risk matrix: a legend, notes
+        # or Gate Overrides table in the same section supplies no flows
+        # (PR #198 review round 3 — an empty matrix borrowed a legend's rows).
+        if "risk" not in (c.lower() for c in _cells(table[0])):
+            continue
         body = [r for r in table[1:] if not _TABLE_SEPARATOR_RE.match(r)]
         found.append((table[0], [r for r in body if any(_cells(r))]))
     return found
@@ -1069,7 +1096,10 @@ def verify_implement_test_plan(issue_id: str, **_) -> bool:
               "risk, as templates/test_plan.md has it.")
         return False
     if not data_rows:
-        print("FAIL: docs/test_plan.md exists but Risk Matrix is empty")
+        # One sentence true of both causes: no table with a Risk column, or
+        # one with no data row.
+        print("FAIL: docs/test_plan.md exists but Risk Matrix is empty: no "
+              "table under it with a `Risk` column has a data row")
         print("  Fill in the Risk Matrix so developers know which flows need deep testing.")
         return False
 
@@ -3195,31 +3225,35 @@ def _detect_test_runners(wt: Path) -> tuple[bool, bool]:
     return has_python, has_js
 
 
-def _test_plan_has_high_risk(root: Path) -> bool:
-    """Whether the Risk Matrix of `root`'s test_plan.md lists a High or
-    Critical flow.
+# 0.12.0's whole-file rule: a High/Critical 4th cell in any row of 5+ cells.
+_LEGACY_HIGH_RISK_RE = re.compile(r"^\|[^|]+\|[^|]+\|[^|]+\|\s*(?:High|Critical)\s*\|",
+                                  re.MULTILINE | re.IGNORECASE)
 
-    It reads the same tables `implement/test-plan` counts (PR #198 review: once
-    that count accepted any column count, a three-column matrix's Critical row
-    passed the count and was invisible here, which read the 4th cell of any
-    table in the file). The `Risk` column is found by its header. A matrix with
-    no `Risk` header blocks if ANY cell of a data row is High or Critical: the
-    gate cannot tell which column means risk, and the error that costs a
-    developer a re-run is the cheap one.
+
+def _test_plan_has_high_risk(root: Path) -> bool:
+    """Whether `root`'s test_plan.md lists a High or Critical flow.
+
+    True if EITHER rule fires:
+    - the Risk column of the Risk Matrix tables `implement/test-plan` counts,
+      found by header and matched on the whole cell (PR #198 review: once the
+      count accepted any column count, a three-column matrix's Critical row
+      passed it and was invisible to the 0.12.0 rule);
+    - 0.12.0's rule, kept so that no plan blocks LESS than it did (review
+      round 3: an unrecognised heading, a setext heading or a fence quirk
+      must not turn a Critical flow's gates into warnings).
+    Over-blocking costs a re-run when a gate fails; under-blocking ships it.
     """
     test_plan = root / "docs" / "test_plan.md"
     if not test_plan.exists():
         return False
-    tables = _risk_matrix_tables(test_plan.read_text(encoding="utf-8"))
-    for header, rows in tables or []:
-        names = [c.lower() for c in _cells(header)]
-        col = names.index("risk") if "risk" in names else None
+    content = test_plan.read_text(encoding="utf-8")
+    if _LEGACY_HIGH_RISK_RE.search(content):
+        return True
+    for header, rows in _risk_matrix_tables(content) or []:
+        col = [c.lower() for c in _cells(header)].index("risk")
         for row in rows:
             cells = _cells(row)
-            if col is None:
-                if any(_HIGH_RISK_RE.fullmatch(c) for c in cells):
-                    return True
-            elif col < len(cells) and _HIGH_RISK_RE.fullmatch(cells[col]):
+            if col < len(cells) and _HIGH_RISK_RE.fullmatch(cells[col]):
                 return True
     return False
 
