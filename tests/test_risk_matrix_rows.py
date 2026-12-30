@@ -1015,7 +1015,7 @@ class TestIssue167:
 
 # ------------------------------------------------ ISSUE-168: rating vocabulary
 
-VOCAB_WARN = ("WARN: these Risk Matrix rows' Risk cells contain none of "
+VOCAB_WARN = ("WARN: these Risk Matrix rating cells contain none of "
               "Critical, High, Medium or Low")
 
 
@@ -1074,12 +1074,12 @@ class TestIssue168:
     def test_a_word_that_only_CONTAINS_a_rating_is_named(self, tmp_path, cell):
         """Pinned against a plain-substring match: `Highest` contains High,
         `Below` contains low, and neither is read as a rating."""
-        assert vc._unrecognised_risk_rows(_write(tmp_path, _matrix(cell))) \
+        assert vc._unrecognised_risk_cells(_write(tmp_path, _matrix(cell))) \
             == [cell]
 
     def test_repeats_are_named_once_and_an_empty_cell_is_shown(self, tmp_path):
         d = _write(tmp_path, _matrix("높음", "High", "높음", "", "중간"))
-        assert vc._unrecognised_risk_rows(d) == ["높음", "(empty)", "중간"]
+        assert vc._unrecognised_risk_cells(d) == ["높음", "(empty)", "중간"]
 
     def test_a_second_Risk_Matrix_section_is_read_too(self, tmp_path):
         """The decision reads every Risk-Matrix-headed section, not only the
@@ -1092,16 +1092,24 @@ class TestIssue168:
         assert "1 risk-assessed flow(s)" in r.stdout
 
     def test_a_Risk_Area_column_is_not_a_rating_to_warn_about(self, tmp_path):
-        """Per row: an area named beside a readable rating is not flagged;
-        a row with no readable rating names all its risk cells."""
+        """A descriptive risk-named column is not rated; its words neither
+        warn (`Auth`) nor excuse the rating beside them (PR #207 review:
+        `Low latency path` hid `높음`)."""
         plan = ("# T\n\n## Risk Matrix\n| Flow | Risk Area | Risk | Coverage |\n"
                 "|---|---|---|---|\n| A | Auth | High | unit |\n"
-                "| B | 보안 | 높음 | unit |\n")
-        assert vc._unrecognised_risk_rows(_write(tmp_path, plan)) \
-            == ["보안 / 높음"]
-        plan += "| C | 보안 |  | unit |\n"
-        assert vc._unrecognised_risk_rows(_write(tmp_path, plan)) \
-            == ["보안 / 높음", "보안 / (empty)"]
+                "| B | Low latency path | 높음 | unit |\n"
+                "| C | 보안 |  | unit |\n")
+        assert vc._unrecognised_risk_cells(_write(tmp_path, plan)) \
+            == ["높음", "(empty)"]
+
+    def test_a_readable_rating_in_a_second_rating_column_excuses_nothing(
+            self, tmp_path):
+        """PR #207 review: `Inherent Risk: Low` must not hide
+        `Residual Risk: 높음`."""
+        plan = ("# T\n\n## Risk Matrix\n"
+                "| Flow | Inherent Risk | Residual Risk | Cov |\n"
+                "|---|---|---|---|\n| Pay | Low | 높음 | e2e |\n")
+        assert vc._unrecognised_risk_cells(_write(tmp_path, plan)) == ["높음"]
 
     def test_a_plan_without_a_Risk_Matrix_heading_gets_no_vocabulary_WARN(
             self, tmp_path):
@@ -1140,7 +1148,7 @@ class TestIssue168:
             self, tmp_path, capsys):
         wt = _write(tmp_path / "wt", _matrix("High", "low"))
         with pytest.MonkeyPatch.context() as m:
-            m.setattr(vc, "_unrecognised_risk_rows", lambda d: [])
+            m.setattr(vc, "_unrecognised_risk_cells", lambda d: [])
             _, before, _ = _test_phase(wt, wt, capsys)
         _, after, _ = _test_phase(wt, wt, capsys)
         assert after == before and VOCAB_WARN not in after

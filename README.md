@@ -1017,7 +1017,9 @@ copy only. Tests: `tests/test_test_plan_one_copy.py`.
 one of the English words Critical, High, Medium or Low, in any case or
 emphasis. A translated rating such as `높음`, or `Med`, is still counted as a
 risk-assessed flow, but that rating cannot make the gates blocking. So `test-plan`
-prints one `WARN` that names each Risk Matrix row with no readable rating,
+prints one `WARN` that names each Risk Matrix rating cell it cannot read
+(a risk-named column whose header names an area, notes or the like is not
+a rating column),
 and `test` prints it next to its blocking decision, naming each copy it read.
 Neither changes the exit code. `qa-designer` is told to write those words
 whatever language the plan is in. Tests: `tests/test_risk_matrix_rows.py`
