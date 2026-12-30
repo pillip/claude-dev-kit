@@ -3900,6 +3900,48 @@ def _ensure_deps_installed(wt: Path, cwd: str | None) -> bool:
     return not _install_failures(wt, cwd)
 
 
+_JS_INSTALL_FAILED_MARKER = "kit-js-install-failed"
+
+
+def _js_install_failed_marker(wt: Path) -> Path | None:
+    """Where a failed JS install is remembered: this checkout's git dir
+    (`git rev-parse --git-path`), so the marker is in no working tree and no
+    `git status`. None when `wt` is not a git checkout."""
+    r = _run(["git", "rev-parse", "--git-path", _JS_INSTALL_FAILED_MARKER],
+             cwd=str(wt))
+    out = (r.stdout or "").strip()
+    if r.returncode != 0 or not out:
+        return None
+    path = Path(out)
+    return path if path.is_absolute() else wt / path
+
+
+def _set_marker(marker: Path | None, failed: bool) -> None:
+    if marker is None:
+        return
+    try:
+        if failed:
+            marker.write_text("1\n", encoding="utf-8")
+        else:
+            marker.unlink(missing_ok=True)
+    except OSError:
+        pass  # remembering is best-effort; the verdict never depends on it
+
+
+def _pip_is_the_test_interpreters(cwd: str | None) -> bool:
+    """Whether PATH `pip` belongs to the interpreter the tests will run on:
+    the same `pip --version` line (it names pip's site-packages) from both.
+    False when either cannot answer — the attribution's "may be" then
+    stands, which is the safe side for a line that changes no verdict."""
+    argv, _, refusal = _pytest_prefix(cwd or ".", gate="implement/test")
+    if refusal or not argv:
+        return False
+    theirs = _run(["pip", "--version"], cwd=cwd, timeout=60)
+    tests = _run([*argv, "-m", "pip", "--version"], cwd=cwd, timeout=60)
+    return (theirs.returncode == 0 and tests.returncode == 0
+            and theirs.stdout.strip() == tests.stdout.strip() != "")
+
+
 def _install_failures(wt: Path, cwd: str | None) -> set[str]:
     """Install dependencies in worktree if not already present, and return
     the ecosystems whose install was attempted and failed: a subset of
@@ -3911,17 +3953,33 @@ def _install_failures(wt: Path, cwd: str | None) -> set[str]:
     failed: set[str] = set()
 
     # JS/TS: install node_modules if package.json exists but node_modules
-    # doesn't — from the lockfile, never writing it (ISSUE-157).
-    if (wt / "package.json").exists() and not (wt / "node_modules").is_dir():
-        if not _install_js_deps(wt, cwd):
+    # doesn't — from the lockfile, never writing it (ISSUE-157). Also when
+    # the LAST install here failed (ISSUE-165): a failed `npm ci` can leave a
+    # partial node_modules/, and skipping on it hid the failure from the
+    # next run. The marker lives in the git dir, outside the tree.
+    marker = _js_install_failed_marker(wt)
+    if (wt / "package.json").exists() and (
+            not (wt / "node_modules").is_dir()
+            or (marker is not None and marker.exists())):
+        if _install_js_deps(wt, cwd):
+            _set_marker(marker, False)
+        else:
             failed.add("js")
+            _set_marker(marker, True)
 
     # Python: install if pyproject.toml exists
     if (wt / "pyproject.toml").exists():
         uv = _run(["uv", "sync"], cwd=cwd, timeout=60)
         if uv.returncode != 0:
             pip = _run(["pip", "install", "-e", "."], cwd=cwd, timeout=60)
-            if pip.returncode != 0:
+            if pip.returncode == 0 and not _pip_is_the_test_interpreters(cwd):
+                # ISSUE-165: the fallback installed somewhere the tests do not
+                # run, so the environment they use is the one uv failed on.
+                print("  WARN: uv sync failed, and `pip install -e .` could "
+                      "not be confirmed to have installed into the "
+                      "environment the tests run in")
+                failed.add("python")
+            elif pip.returncode != 0:
                 print(f"  WARN: dependency install failed (uv sync and pip install both failed)")
                 absent = all(_synthesised_reason(r) == _SYNTHESISED_BINARY_ABSENT
                              for r in (uv, pip))
