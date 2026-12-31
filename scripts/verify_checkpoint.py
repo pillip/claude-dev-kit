@@ -12,7 +12,6 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
-import bisect
 import json
 import os
 import importlib.util
@@ -1714,52 +1713,76 @@ _JS_ASSERTION_WORD_RE = re.compile(
     r"|expectType|expectNotType|expectAssignable|expectNotAssignable"
     r"|expectError|expectDeprecated|expectNotDeprecated)\b")
 
-#: What follows a test's title when the test is EMPTY: `, () => {}`,
-#: `, async ({ page }) => {}`, `, function () {}`, with nothing but blanks
-#: and whole `//` comment lines in the body (PR #219 review round 12). A
-#: comment must run to its newline, so a `}` inside one cannot close the
-#: body, and `\s` and `//` cannot split the same text two ways (round 13).
-_JS_EMPTY_TEST_FN_RE = re.compile(
-    r"\s{0,200},\s{0,200}(?:async\s{0,20})?"
-    r"(?:(?:\([^()]{0,500}\)|[\w$]{1,100})\s{0,200}=>|function\b[^(){};]{0,100}\([^()]{0,500}\))"
-    r"\s{0,200}\{(?:\s|//[^\n]{0,500}\n){0,500}\}")
+#: ISSUE-177: the statements a refusable JS/TS test file may consist of,
+#: and nothing else. The word search passes an empty `test()` whose only
+#: assertion word is in `import { test, expect }`, a `// TODO expect` or a
+#: title ("should render"). Fifteen review rounds of guessing which parts of
+#: free-form JS to discount each refused a real test (PR #219), so the
+#: refusal is a whitelist: the file, read statement by statement past
+#: whitespace and comments, must be only imports, `require` bindings,
+#: `describe` wrappers and EMPTY tests, or the verdict is the word search's.
+#: Every quantifier is bounded or followed by a fixed token, and a statement
+#: that is not on the list ends the read, so it is linear.
+_JS_T = (r"""(?:'(?:[^'\\\n]|\\.){0,500}'|"(?:[^"\\\n]|\\.){0,500}"|"""
+         r"""`(?:[^`\\$]|\\.|\$(?!\{)|\$\{[\w$. ]{0,100}\}){0,500}`)""")
+_JS_FN = (r"(?:async\s*)?(?:\([^()]{0,300}\)|[\w$]{1,100})\s*=>"
+          r"|(?:async\s+)?function\s*[\w$]{0,100}\s*\([^()]{0,300}\)")
+_JS_SRC = r"""(['"])[^'"\n]{1,300}\1"""
+_JS_STATEMENT_RES = (
+    ("import", re.compile(r"import\s+[^;'\"`()=]{1,500}?\s*from\s*" + _JS_SRC + r"\s*;?")),
+    ("import", re.compile(r"import\s*" + _JS_SRC + r"\s*;?")),
+    ("import", re.compile(r"(?:(?:const|let|var)\s+[^;'\"`()=]{1,300}=\s*)?"
+                          r"require\s*\(\s*" + _JS_SRC + r"\s*\)\s*;?")),
+    ("import", re.compile(r"""(['"])use strict\1\s*;?""")),
+    ("test", re.compile(r"(?:[fx]?it|test|specify)(?:\s*\.\s*(?:only|skip|concurrent)){0,2}"
+                        r"\s*\(\s*" + _JS_T + r"\s*,\s*(?:" + _JS_FN + r")\s*\{")),
+    ("describe", re.compile(r"(?:[fx]?describe|context|suite|test\s*\.\s*describe)"
+                            r"(?:\s*\.\s*(?:only|skip|parallel|serial)){0,2}"
+                            r"\s*\(\s*" + _JS_T + r"\s*,\s*(?:" + _JS_FN + r")\s*\{")),
+)
+_JS_CLOSE_RE = re.compile(r"\}\s*(?:,\s*(?:\d{1,9}\s*,?\s*)?)?\)\s*;?")
+_JS_BLANK_RE = re.compile(r"\s+")
 
 
-def _js_block_comment_spans(text: str) -> list[tuple[int, int]]:
-    """`/* … */` spans, found in one linear pass (an unclosed `/*` ends it)."""
-    spans, i = [], text.find("/*")
-    while i != -1:
-        j = text.find("*/", i + 2)
-        if j == -1:
-            break
-        spans.append((i, j + 2))
-        i = text.find("/*", j + 2)
-    return spans
-
-
-#: A test call with a literal one-line title, matched AT a test-block call:
-#: `test('x', …`, `it.only("x", …`, `test(\n  'long title',\n  …`.
-_JS_TITLED_TEST_RE = re.compile(
-    r"(?:it|test)(?:\.\w+){0,3}[ \t]*\(\s{0,200}"
-    r"(['\"`])(?:\\.|(?!\1)[^\\\n]){0,500}\1(?=\s{0,200},)")
-#: What may precede an empty test on its line: only blanks, `;`, braces
-#: and parens — so a call inside a string, a regex, JSX text or after a
-#: `//` is never one (PR #219 review rounds 13 and 15).
-_JS_STATEMENT_PREFIX_RE = re.compile(r"^[ \t;{}()]*$")
-#: The only names a refusable file may call: the test API itself, `require`
-#: and the `async`/`function` keywords that precede a parameter list. Any
-#: other call — an unknown test definer (`suite`, `Scenario`, `bench`), a
-#: shared-behaviour helper, a setup call — keeps main's verdict (round 15).
-_JS_CALL_RE = re.compile(r"([\w$]+)\s{0,200}\(")
-_JS_REFUSABLE_CALLEES = frozenset({"it", "test", "describe", "context", "only",
-                                   "skip", "parallel", "serial", "require",
-                                   "async", "function"})
-#: The test-API calls whose shape the refusal reads, through any member
-#: chain and across newlines (`it\n  ('x', …)`). Any other callee already
-#: kept main's verdict (`_JS_REFUSABLE_CALLEES`).
-_JS_ANY_TEST_CALL_RE = re.compile(
-    r"\b(?:it|test)"
-    r"(?:\s{0,200}\.\s{0,200}\w+){0,10}\s{0,200}[(`]")
+def _js_only_empty_tests(content: str) -> bool:
+    """True when the file is nothing but imports, `require` bindings,
+    comments, `describe` wrappers and EMPTY tests — at least one."""
+    text = content.lstrip("\ufeff")
+    pos, tests = 0, 0
+    stack: list[str] = []  # "test" (an open, still empty body) or "describe"
+    while True:
+        while True:  # whitespace and comments
+            m = _JS_BLANK_RE.match(text, pos)
+            if m:
+                pos = m.end()
+            if text.startswith("//", pos):
+                nl = text.find("\n", pos)
+                pos = len(text) if nl == -1 else nl + 1
+            elif text.startswith("/*", pos):
+                end = text.find("*/", pos + 2)
+                if end == -1:
+                    return False
+                pos = end + 2
+            elif not m:
+                break
+        if pos >= len(text):
+            return tests > 0 and not stack
+        m = _JS_CLOSE_RE.match(text, pos)
+        if stack and m:
+            tests += stack.pop() == "test"
+            pos = m.end()
+            continue
+        if stack and stack[-1] == "test":
+            return False  # the test's body holds something
+        for kind, rx in _JS_STATEMENT_RES:
+            m = rx.match(text, pos)
+            if m:
+                break
+        else:
+            return False
+        if kind != "import":
+            stack.append(kind)
+        pos = m.end()
 
 
 def _has_real_tests(filepath: str, wt_path: str) -> bool:
@@ -1789,70 +1812,7 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
     if filepath.endswith((".ts", ".tsx", ".js", ".jsx")):
         has_test_block = bool(re.search(_JS_TEST_BLOCK_RE, content))
         main_verdict = has_test_block and bool(_JS_ASSERTION_WORD_RE.search(content))
-        if not main_verdict:
-            return False
-        # ISSUE-177: the word search passes an empty `test()` whose only
-        # assertion word is in `import { test, expect }`, a `// TODO expect`
-        # or a title ("should render"). A file is refused when EVERY titled
-        # test in it is empty (`() => {}`, a body of blanks and `//`
-        # comments). A test that does anything keeps the word search's
-        # verdict: what counts as an assertion there is the vocabulary's
-        # guess, and eleven review rounds of narrowing that guess each
-        # refused a real test (PR #219 review round 12).
-        # The refusal needs POSITIVE evidence for every test call in the
-        # file. One call it cannot classify — `test.each(...)(...)`,
-        # `test(name, …)`, a hook, a call inside a `/* */` span (which a
-        # `'src/*.ts'` string can fake), or after a `//` on its line — keeps
-        # main's verdict, so an unread shape never refuses (round 13).
-        text = content
-        line_starts = [0] + [m.end() for m in re.finditer(r"\n", text)]
-        blocks = _js_block_comment_spans(text)
-        block_starts = [b[0] for b in blocks]
-        ticks = [i for i, c in enumerate(text) if c == "`"]
-        # Calls are looked for outside whole-line `//` comments, `/* */`
-        # spans and test titles, which name calls without making them.
-        skip = [(b0, b1) for b0, b1 in blocks]
-        skip += [(t.start(1), t.end()) for t in _JS_TITLED_TEST_RE.finditer(text)]
-        skip += [(c.start(), c.end()) for c in re.finditer(r"^[ \t]*//[^\n]*", text, re.M)]
-        merged: list[list[int]] = []
-        for a0, a1 in sorted(skip):
-            if merged and a0 <= merged[-1][1]:
-                merged[-1][1] = max(merged[-1][1], a1)
-            else:
-                merged.append([a0, a1])
-        starts = [a0 for a0, _ in merged]
-
-        def _skipped(i: int) -> bool:
-            j = bisect.bisect_right(starts, i) - 1
-            return j >= 0 and i < merged[j][1]
-
-        for c in _JS_CALL_RE.finditer(text):
-            name = c.group(1)
-            if name in _JS_REFUSABLE_CALLEES or _skipped(c.start()):
-                continue
-            if text[max(0, c.start() - 20):c.start()].rstrip().endswith("function"):
-                continue  # `function named(` declares, it does not call
-            return main_verdict
-        if len(ticks) % 2:
-            return main_verdict
-        tests = 0
-        for b in _JS_ANY_TEST_CALL_RE.finditer(text):
-            p = b.start()
-            chain = re.findall(r"\w+", b.group(0))
-            if "describe" in chain:
-                continue  # `describe(` / `test.describe(` title a group
-            if bisect.bisect_left(ticks, p) % 2:
-                return main_verdict  # inside a template literal (round 14)
-            ls = line_starts[bisect.bisect_right(line_starts, p) - 1]
-            k = bisect.bisect_right(block_starts, p) - 1
-            prefix = text[max(ls, p - 2000):p]
-            m = _JS_TITLED_TEST_RE.match(text, p)
-            if (m is None or (k >= 0 and p < blocks[k][1]) or p - ls > 2000
-                    or not _JS_STATEMENT_PREFIX_RE.search(prefix)
-                    or not _JS_EMPTY_TEST_FN_RE.match(text, m.end())):
-                return main_verdict
-            tests += 1
-        return tests == 0 and main_verdict
+        return main_verdict and not _js_only_empty_tests(content)
 
     return True  # Unknown language, pass through
 

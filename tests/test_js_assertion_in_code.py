@@ -239,8 +239,6 @@ def test_python_files_are_unchanged(tmp_path):
     "import { expect } from 'vitest'\nconst s = schema.test('n', v => !!v)\ntest('a', () => {})\n",
     "import { expect } from 'vitest'\nconst s = \"it('a', b)\"\ntest('a', () => {})\n",
     "import { expect } from 'vitest'\nconst s = `test('a', b)`\ntest('a', () => {})\n",
-    "import { expect } from 'vitest'\n// test('a', () => { run() })\ntest('b', () => {})\n",
-    "import { expect } from 'vitest'\n/**\n * test('a', () => { run() })\n */\ntest('b', () => {})\n",
     "test('x', () => {\n  // returns {}\n  expect(f()).toEqual({})\n})\n",
     "const g = 'src/*.ts'\ntest('a', () => { expect(1).toBe(1) })\n/* end */\ntest('b', () => {})\n",
     "import {expect} from 'vitest'\nfoo() // e.g. test('a', () => {})\n",
@@ -265,9 +263,23 @@ def test_python_files_are_unchanged(tmp_path):
     "import {expect} from 'vitest'\n// odd ` tick\nconst s = `\nit('a', () => {})\n`\n",
     "import { expect } from 'vitest'\nexport const src = \"a; it('b', () => {})\"\n",
     "import { expect } from 'vitest'\nconst r = /x; it('b', () => {})/\n",
-    "describe('s', () => {}) // expect\n",
-    # An empty test that does not start its line is not read (round 15).
-    "import { expect } from 'vitest'\ndescribe('s', () => { it('a', () => {}); it('b', () => {}) })\n",
+    # PR #219 review round 15 (second pass)
+    "import {expect} from 'x'\ntest('a', () => {})\nconst img = '" + "A" * 5000 + "'\n",
+    "import { expect } from 'vitest'\nconst inc = 'src/*.ts'\nexpect.extend(m)\nsuite('real', () => { assert(1) })\nconst exc = '**/x'\ntest('b', () => {})\n",
+    "import { expectType } from 'tsd'\nexpectType<string>(value)\ntest('t', () => {})\n",
+    "import { expect } from 'vitest'\nsharedBehaviour?.()\nit('todo', () => {})\n",
+    "import {expect} from 'vitest'\nconst s = `\n// ${suite('r', () => { assert(1) })}\n`\ntest('a', () => {})\n",
+    "import { expect } from 'vitest'\nrequire('./shared')(Store)\nit('todo', () => {})\n",
+    "require('should');\nmodule.exports = { 'real': function () { x.should.be.ok } };\nit('todo', () => {})\n",
+    "import { expect } from 'vitest'\n// runs the shared behaviour function\nsharedBehaviour()\nit('todo', () => {})\n",
+    "import { expect } from 'vitest'\ntest('a', () => {})\n/* unterminated\n",
+    # Round 16: the reader's own edges.
+    "import { expect } from 'vitest'\ntest('a', () => { require('./x') })\n",
+    "import { expect } from 'vitest'\ndescribe('s', () => {\n  it('a', () => {})\n",
+    "describe('s', () => {})\n// test('x') expect\n",
+    "import { expect } from 'vitest'\ntest('a', () => {})\n})\n",
+    "import { expect } from 'vitest'\nit(`a ${setup()}`, () => {})\n",
+    "import { expect } from 'vitest'\ntest('a', () => run() || {})\n",
     # PR #219 review round 14
     "fit('a', () => { expect(1).toBe(1) })\nit('todo', () => {})\n",
     "specify('a', () => { expect(1).toBe(1) })\nit('todo', () => {})\n",
@@ -290,6 +302,14 @@ def test_round_twelve_keeps_mains_verdict(tmp_path, content):
     "import { expect } from 'vitest'\ndescribe('s', () => {\n  it('a', () => {})\n})\n",
     "import { expect } from 'vitest'\ncontext('s', () => {\n  it.only('a', () => {})\n})\n",
     "import { expect } from 'vitest'\ntest.describe.parallel('s', () => {\n  test('a', async ({ page }) => {})\n})\n",
+    # PR #219 review round 16: the file is read statement by statement, so a
+    # commented-out test, a one-line describe, a multi-line call are read.
+    "import { expect } from 'vitest'\n/**\n * test('a', () => { run() })\n */\ntest('b', () => {})\n",
+    "import { expect } from 'vitest'\n// test('a', () => { run() })\ntest('b', () => {})\n",
+    "import { expect } from 'vitest'\ndescribe('s', () => { it('a', () => {}); it('b', () => {}) })\n",
+    "import {\n  test,\n  expect,\n} from 'vitest'\ntest(\n  'a long title',\n  async () => {\n    // TODO\n  },\n)\n",
+    "import 'should'\nconst { expect } = require('chai')\nit(`a ${1}`, () => {})\n",
+    "require('should')\ntest('t', () => {})\nfit('a', () => {})\nxit('b', () => {})\nspecify('c', () => {})\n",
 ])
 def test_every_titled_test_empty_is_refused(tmp_path, content):
     assert _verdict(tmp_path, "tests/a.test.ts", content) is False
