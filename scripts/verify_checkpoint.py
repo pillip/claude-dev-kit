@@ -1753,7 +1753,10 @@ _HANGUL_SUFFIXES = tuple(sorted((
     "되고", "하는", "되는", "된다면", "한다면", "하여", "하게", "되게", "하지",
     "되지", "해도", "니다", "어야", "아야", "여야", "하도록", "되도록", "도록",
     "되면", "지만", "으며", "려고", "어서", "아서",
-    "했다", "됐다", "했", "됐", "인다",
+    "했다", "됐다", "했", "됐", "인다", "에는", "이다", "이고", "이며",
+    "되었는지", "하였는지", "었는지", "았는지", "였는지", "했는지", "됐는지",
+    "하는지", "되는지", "는지", "되었다", "하였다", "었다", "았다", "였다",
+    "하기", "되기",
     "된", "한", "할", "될", "됨", "함", "해", "은", "는",
     "이", "가", "을", "를", "에", "로", "와", "과", "의", "도", "만", "면", "다",
 ), key=len, reverse=True))
@@ -1764,7 +1767,7 @@ _HANGUL_STOP_STEMS = frozenset({
     "위해", "때문", "사용", "그리고", "또는", "모든", "각각", "해당", "다음",
     "이후", "이전", "통해", "대한", "같은", "같이", "이상", "이하", "미만",
     "초과", "그리", "또한", "그러나", "그래서", "하지만", "따라서", "되면",
-    "하도록"})
+    "하도록", "되었", "하였"})
 #: Stems that begin with a negation or existence auxiliary (`않습니`,
 #: `못하`, `없습니`) are grammar too (PR #220 review round 3).
 _HANGUL_STOP_PREFIXES = ("않", "못하", "없", "있")
@@ -1779,7 +1782,10 @@ _AC_STOP_WORDS = frozenset({"given", "which", "should", "their", "there",
 def _ac_old_keywords(ac: str) -> list[str]:
     """The pre-ISSUE-178 keywords of `ac`: its words of 5+ characters. An
     AC with any could FAIL before, and only such an AC may still block."""
-    return [w.lower() for w in re.findall(r"\b\w{5,}\b", unicodedata.normalize("NFC", ac))
+    # Counted on the AC as written, as main did: NFD `로그인` is 6
+    # characters there and was a keyword (PR #220 review round 7). Returned
+    # in NFC, to match the NFC test text.
+    return [unicodedata.normalize("NFC", w).lower() for w in re.findall(r"\b\w{5,}\b", ac)
             if w.lower() not in _AC_STOP_WORDS]
 
 
@@ -1804,8 +1810,12 @@ def _ac_keywords(ac: str) -> list[str]:
                 # `값이`, `후에`: a dependent noun AND a particle. `수정`,
                 # `등록`, `전송` start with one of those syllables and are
                 # nouns (PR #220 review round 4).
-                if (len(part) == 2 and part[0] in _HANGUL_DEPENDENT_NOUNS
-                        and part[1] in _HANGUL_SUFFIXES):
+                # `것으로`, `후에는`, `수있다`: the noun plus a particle or
+                # an auxiliary, however long (PR #220 review round 7).
+                rest = part[1:]
+                if (part[0] in _HANGUL_DEPENDENT_NOUNS and rest
+                        and (rest in _HANGUL_SUFFIXES or rest in _HANGUL_STOP_STEMS
+                             or rest.startswith(_HANGUL_STOP_PREFIXES))):
                     continue
                 suffix = next((x for x in _HANGUL_SUFFIXES
                                if part.endswith(x) and len(part) - len(x) >= 2), "")

@@ -92,7 +92,12 @@ def test_unchecked_and_uncovered_are_both_reported(tmp_path, capsys):
     ("수가", None), ("값이", None), ("바뀌어야", "바뀌"),
     ("수정", "수정"), ("등록", "등록"), ("전송", "전송"), ("안내", "안내"),
     ("위치", "위치"), ("저장됐다", "저장"), ("이동했다", "이동"), ("보인다", "보인"), ("저장되도록", "저장"),
-    ("저장되지", "저장"), ("저장되면", "저장"),
+    ("저장되지", "저장"),
+    # PR #220 review round 7
+    ("것으로", None), ("것이다", None), ("후에는", None), ("수있다", None), ("값으로", None),
+    ("되었는지", None), ("하는지", None), ("되었다", None), ("했는지", None),
+    ("갱신되었는지", "갱신"), ("표시하기", "표시"), ("중지", "중지"), ("데이터", "데이터"),
+    ("것같은", None), ("수없습니다", None), ("알리는지", "알리"), ("저장되면", "저장"),
 ])
 def test_a_hangul_word_keeps_at_least_two_syllables(word, stem):
     assert vc._ac_keywords(word) == ([stem] if stem else [])
@@ -219,3 +224,14 @@ def test_a_mixed_word_does_not_lend_its_hangul_fragment(tmp_path, capsys, ac):
     """PR #220 review round 6: `요청` / `화면` covered an AC main FAILed."""
     failed, out = _check(tmp_path, [ac], "// 요청 헤더 화면\nit('x', () => {})\n", capsys)
     assert failed is True, out
+
+
+def test_an_nfd_ac_main_could_fail_still_fails(tmp_path, capsys):
+    """PR #220 review round 7: NFD `로그인 버튼` had 5+ character words for
+    main, which FAILed it; NFC first made it advisory."""
+    import unicodedata
+    ac = unicodedata.normalize("NFD", "로그인 버튼")
+    failed, out = _check(tmp_path, [ac], "it('renders', () => {})\n", capsys)
+    assert failed is True, out
+    failed, out = _check(tmp_path, [ac], "it('로그인', () => {})\n", capsys)
+    assert failed is False, out
