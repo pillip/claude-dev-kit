@@ -51,13 +51,12 @@ VITEST_NO_FILES = "No test files found, exiting with code 1\n"
 @pytest.mark.parametrize("output,marker", [
     (JEST_VALIDATION, "\u25cf Validation Error"),
     (JEST_VALIDATION_PLAIN, "\u25cf Validation Error"),
-    (JEST_LOAD_FAIL, "Tests:       0 total"),
-    (vc._SGR_RE.sub("", JEST_LOAD_FAIL), "Tests:       0 total"),
+    ("Tests:       0 total\n", "Tests:       0 total"),
     (JEST_NO_TESTS, "No tests found, exiting with code"),
-    (VITEST_NO_TESTS, "Tests  no tests"),
-    (VITEST_LOAD_FAIL, "Tests  no tests"),
+    (VITEST_NO_TESTS, "Test Files  no tests"),
     (VITEST_NO_FILES, "No test files found, exiting with code"),
     # A count of 0 failed is not a failure.
+    (VITEST_NO_TESTS + "Test Files  0 failed (0)\n", "Test Files  no tests"),
     (JEST_NO_TESTS + "Tests  0 failed (0)\n", "No tests found, exiting with code"),
 ])
 def test_a_no_run_output_is_named(output, marker):
@@ -71,6 +70,10 @@ def test_a_no_run_output_is_named(output, marker):
     "Tests:       1 failed, 2 passed, 3 total\n", "Tests:       12 failed, 12 total\n",
     # A prefixed failure line alongside an unprefixed marker: not refused.
     JEST_LOAD_FAIL + "pkg-b:test: Tests:       1 failed, 1 total\n",
+    # A test file that failed to LOAD — it imports a module not written
+    # yet — is a genuine TDD RED (PR #221 review).
+    JEST_LOAD_FAIL, vc._SGR_RE.sub("", JEST_LOAD_FAIL), VITEST_LOAD_FAIL,
+    VITEST_NO_TESTS + VITEST_LOAD_FAIL, "Tests:       0 total\n" + JEST_LOAD_FAIL,
     # Output the markers do not cover keeps 0.13.4's verdict.
     "", "1 failing\n", "pkg:test: Tests:       0 total\n",
     "  expect(received).toBe(expected) // Tests: 0 total inside a message\n",
@@ -133,7 +136,7 @@ def _hermetic_npm(tmp_path_factory, monkeypatch):
 
 @needs_npm
 @pytest.mark.parametrize("stdout,stderr", [
-    ("", JEST_VALIDATION), ("", JEST_VALIDATION_PLAIN), ("", JEST_LOAD_FAIL),
+    ("", JEST_VALIDATION), ("", JEST_VALIDATION_PLAIN), ("", JEST_NO_TESTS),
     (VITEST_NO_TESTS, ""), (VITEST_NO_FILES, ""),
 ])
 def test_red_refuses_a_run_that_says_no_test_ran(tmp_path, capsys, stdout, stderr):
@@ -146,7 +149,7 @@ def test_red_refuses_a_run_that_says_no_test_ran(tmp_path, capsys, stdout, stder
 @needs_npm
 @pytest.mark.parametrize("stdout,stderr", [
     ("", JEST_FAIL), ("", JEST_FAIL_PLAIN), (VITEST_FAIL, ""),
-    ("", JEST_LOAD_FAIL + JEST_FAIL),
+    ("", JEST_LOAD_FAIL + JEST_FAIL), ("", JEST_LOAD_FAIL), (VITEST_LOAD_FAIL, ""),
     # A runner the decision cannot read: 0.13.4's verdict.
     ("", ""), ("1 failing\n", ""),
 ])
@@ -209,3 +212,24 @@ def test_real_vitest(tmp_path, capsys, monkeypatch, color):
     bad = "export default { test: { environment: 'nonexistent-env-xyz' } }\n"
     ok, out = _red(_vitest_project(tmp_path / "b", bad), capsys)
     assert ok is False and "but its output says no test ran" in out, out
+
+
+@needs_npm
+@needs_jest
+def test_real_jest_missing_module_is_red(tmp_path, capsys):
+    """PR #221 review: TDD's first RED imports what is not written yet."""
+    wt = _project(tmp_path, node_modules=_JEST_NM)
+    (wt / TEST).write_text("const { add } = require('../src/add')\n"
+                           "test('x', () => { expect(add(1, 1)).toBe(2) })\n")
+    ok, out = _red(wt, capsys)
+    assert ok is True, out
+
+
+@needs_npm
+@needs_vitest
+def test_real_vitest_missing_module_is_red(tmp_path, capsys):
+    wt = _vitest_project(tmp_path, None)
+    (wt / TEST).write_text("import { test, expect } from 'vitest'\nimport { add } from '../src/add'\n"
+                           "test('x', () => { expect(add(1, 1)).toBe(2) })\n")
+    ok, out = _red(wt, capsys)
+    assert ok is True, out

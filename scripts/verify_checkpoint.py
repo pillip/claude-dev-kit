@@ -2135,19 +2135,26 @@ _SUMMARY_DELIMITERS = ("::", " - ")
 #: them when colour is forced, which the RED leg's own FORCE_COLOR may do.
 _SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
 #: Lines jest (30.5.2) and vitest (4.1.10) print when they ran no test
-#: (SPEC-179). Line-anchored, after SGR codes are stripped.
+#: (SPEC-179). Line-anchored, after SGR codes are stripped. A suite that
+#: failed to LOAD is not one of them: a test importing a module not yet
+#: written is a genuine RED, as a collection error is on the pytest leg
+#: (PR #221 review) — jest's `Tests: 0 total` beside `Test Suites: 1
+#: failed`, and vitest's `Tests  no tests` beside `Test Files  1 failed`,
+#: are excused by the failed-suite count below.
 _NO_TEST_RAN_RE = re.compile(
     r"^[ \t]*(?:Tests:[ \t]+0 total"
     r"|\u25cf[ \t]+Validation Error"
     r"|No tests found, exiting with code"
-    r"|Tests[ \t]+no tests"
+    r"|Test Files[ \t]+no tests"
     r"|No test files found, exiting with code)",
     re.MULTILINE)
-#: A summary that reports at least one failed test: jest `Tests:  2 failed,
-#: 3 total`, vitest `Tests  2 failed (3)` — both print the failed count
+#: A summary that reports at least one failed test or test FILE: jest
+#: `Tests:  2 failed, 3 total` / `Test Suites: 1 failed`, vitest `Tests  2
+#: failed (3)` / `Test Files  1 failed (1)` — each prints the failed count
 #: first. Not line-anchored: one anywhere, a monorepo-prefixed line included,
 #: keeps the verdict 0.13.4's, the direction that refuses less.
-_SOME_TEST_FAILED_RE = re.compile(r"\bTests:?[ \t]+[1-9][0-9]* failed\b")
+_SOME_TEST_FAILED_RE = re.compile(
+    r"\b(?:Tests:?|Test Suites:|Test Files)[ \t]+[1-9][0-9]* failed\b")
 
 
 def _npm_no_test_ran(output: str) -> str | None:
@@ -2951,8 +2958,10 @@ def verify_implement_red(issue_id: str, **_) -> bool:
             f"says no test ran ({no_run!r}) — inconclusive, cannot verify genuine RED"
         )
         print(f"  Scope requested: {', '.join(scoped)}")
-        print(f"  Re-run `{' '.join(cmd)}` in the worktree and fix the configuration "
-              f"or load error it reports, so the branch's tests run and fail.")
+        print(f"  Re-run `{' '.join(cmd)}` in the worktree: the runner stopped before "
+              f"loading any test file (a configuration error, or no file matched the "
+              f"scope). A test file that fails to load — a module not written yet — "
+              f"is RED and is not refused here.")
         return False
     print(
         f"PASS: RED phase — the branch's own tests fail as expected "

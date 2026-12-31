@@ -65,11 +65,19 @@ With colour on, jest wraps every token in SGR codes, e.g.
   marker:
   - jest: `Tests: 0 total`, `● Validation Error`, `No tests found, exiting
     with code`.
-  - vitest: `Tests  no tests`, `No test files found, exiting with code`.
+  - vitest: `Test Files  no tests`, `No test files found, exiting with code`.
 
-  Refuse when a marker is present **and** no line reports a failed-test
-  count of at least 1 (jest `Tests: … N failed`, vitest `Tests  N failed`).
-  Otherwise the verdict is 0.13.4's.
+  Refuse when a marker is present **and** no line reports a failed test or
+  failed test FILE count of at least 1 (jest `Tests: … N failed` /
+  `Test Suites: N failed`, vitest `Tests  N failed` / `Test Files  N
+  failed`). Otherwise the verdict is 0.13.4's.
+
+  A test file that failed to LOAD is therefore not refused. This is the
+  first RED in TDD: the test imports a module that is not written yet
+  (`Cannot find module '../src/add'`). jest prints `Test Suites: 1 failed`
+  beside `Tests: 0 total`, and vitest prints `Test Files  1 failed (1)`
+  beside `Tests  no tests`. The pytest leg counts a collection error as RED
+  the same way (added after the PR #221 review).
 - **Pros**:
   - It only ever removes a PASS, so it stays inside SPEC-103.
   - An unknown runner, a prefixed line, or a reporter with no summary keeps
@@ -82,7 +90,7 @@ With colour on, jest wraps every token in SGR codes, e.g.
   - A failing test whose own output prints a line that looks exactly like a
     marker, with no real failure count anywhere, would be refused. That needs
     a run with no summary, which jest and vitest always print.
-- **Trade-off**: closes 6/6 measured no-run shapes; +0 refusals for a run that prints a failure count; +0 injected flags.
+- **Trade-off**: closes 4/6 measured no-run shapes (the 2 load failures stay RED, as TDD needs); +0 refusals for a run that prints a failed test or file; +0 injected flags.
 
 ### Option C: Ask the runner for a machine-readable count
 - **Approach**: Inject `--json --outputFile=<tmp>` (both runners support a
@@ -100,12 +108,16 @@ With colour on, jest wraps every token in SGR codes, e.g.
 
 **Chosen: Option B.** Its trade-off line is the only one with 0 new
 refusals for a run that reports a failure, and 0 injected flags, while it
-still closes all 6 measured no-run shapes. Option A's added refusals of
+still closes every no-run shape in which no test file loaded. Option A's added refusals of
 genuine REDs are the direction SPEC-103 forbids. Option C pays ISSUE-173's
 cost again and still fails open behind a wrapper.
 
 ## Trade-offs Accepted
 
+- A test file that fails to load is RED, whatever the cause: a missing
+  module (TDD), and also a broken transform that fails every file. The
+  two print the same summary. Telling them apart needs the error text,
+  which varies by transformer.
 - A no-run that prints no listed marker is still certified, as in 0.13.4.
   This covers a prefixed monorepo line, a custom reporter, another runner,
   and a future message change.
