@@ -196,7 +196,11 @@ def test_a_single_command_keeps_its_exact_argv(tmp_path, capsys, script):
     ("jest > out.txt | tap-spec", "npm"), ("jest 2>err.log && echo done", "npm"),
     ('jest -t "<Button> renders" | tap-spec', "npm"),
     ("jest {a,b}.test.js | tap", "npm"), ('jest -t "x 2>&1 y" | tap-spec', "npm"),
-    ("jest | tap-spec\n", "npm"),
+    # ISSUE-174: a trailing separator no longer hides a first-command runner
+    ("jest | tap-spec\n", "direct"), ("jest | tap-spec ;", "direct"),
+    ("jest | tap-spec\n\n", "direct"), ("mocha ;", "npm"),
+    ("tsc && jest ;", "npm"), ("jest $X | tap-spec ;", "npm"),
+    ("jest\n\n", "npm"), ("jest ; ;", "npm"), ("jest | tap ; ;", "direct"),
     # PR #213 review round 3: words that do not re-join verbatim keep npm
     ('NODE_OPTIONS="--a --b" jest | tap-spec', "npm"),
     ("jest --json>out.json | tap-spec", "npm"), ('jest -t "&&" | tap-spec', "npm"),
@@ -216,7 +220,8 @@ def test_the_route_table(tmp_path, script, route):
     """Pure: npm's config is pinned to unset, so the table needs no npm."""
     (tmp_path / "package.json").write_text(json.dumps(
         {"scripts": {"test": script}}))
-    with patch.object(vc, "_npm_node_options", return_value=""):
+    with patch.object(vc, "_npm_node_options", return_value=""), \
+         patch.object(vc, "_npm_script_shell", return_value=""):
         assert vc._red_npm_route(tmp_path)[0] == route
 
 
@@ -338,3 +343,99 @@ def test_the_node_options_reading(tmp_path, stdout, want):
         assert vc._npm_node_options(tmp_path) is None
     with patch.object(vc.subprocess, "run", side_effect=OSError("no npm")):
         assert vc._npm_node_options(tmp_path) is None
+
+
+@needs_npm
+@pytest.mark.parametrize("script,runner", [
+    ("jest | tap-spec\n", "jest"), ("jest | tap-spec ;", "jest"),
+    ("jest && tap-spec &", "jest"), ("mocha | tap-spec ;", "mocha")])
+def test_a_runner_before_a_formatter_and_a_trailing_separator_receives_the_scope(
+        tmp_path, capsys, script, runner):
+    """ISSUE-174 AC 1: the trailing separator returned npm's route before
+    the first-command runner was decided, so npm ran the scope as a command
+    of its own (127 for jest, 126 for mocha) and the pipeline masked the
+    runner's status. The empty last command is dropped and the runner runs
+    directly, measured at real npm."""
+    wt = _project(tmp_path, script, {runner: FAILS, "tap-spec": FORMATTER})
+    ok, out, runs = _red(wt, capsys)
+    assert ok is True, out
+    assert Path(runs[-1][0][0]).name == "sh", runs[-1][0]
+    got = [a for a in _argv(wt) if a.startswith(f"{runner}:")]
+    assert got and got[-1].endswith(f"./{TEST}"), _argv(wt)
+    assert "no command receives it" in out and "run directly" in out
+
+
+def test_npms_script_shell_keeps_npm(tmp_path):
+    """ISSUE-174 AC 3: npm runs the script in its `script-shell`; a direct
+    run in `sh` is only known to match npm's default."""
+    (tmp_path / "package.json").write_text(json.dumps(
+        {"name": "p", "version": "1.0.0", "scripts": {"test": "jest | tap-spec"}}))
+    with patch.object(vc, "_npm_script_shell", return_value="/bin/bash"), \
+         patch.object(vc, "_npm_node_options", return_value=""):
+        route, _, note = vc._red_npm_route(tmp_path)
+    assert route == "npm" and "script-shell" in note and "/bin/bash" in note
+
+
+@needs_npm
+def test_the_script_shell_is_read_through_npm(tmp_path):
+    (tmp_path / ".npmrc").write_text("script-shell=/bin/bash\n")
+    assert vc._npm_script_shell(tmp_path) == "/bin/bash"
+    (tmp_path / ".npmrc").write_text("")
+    assert vc._npm_script_shell(tmp_path) == ""
+
+
+@pytest.mark.parametrize("patches,want", [
+    ({"which": None}, "would need an `sh` on PATH, and there is none"),
+    ({"script_shell": None}, "could not read")], ids=["no sh", "npm unreadable"])
+def test_no_sh_or_an_unreadable_npm_keeps_npm_and_says_why(tmp_path, patches, want):
+    """ISSUE-174 AC 3: with no `sh` the direct route said the runner "could
+    not be executed"; it now keeps npm's route and names the reason."""
+    (tmp_path / "package.json").write_text(json.dumps(
+        {"scripts": {"test": "jest | tap-spec"}}))
+    which = (lambda name: None) if "which" in patches else vc.shutil.which
+    with patch.object(vc.shutil, "which", side_effect=which), \
+         patch.object(vc, "_npm_script_shell",
+                      return_value=patches.get("script_shell", "")), \
+         patch.object(vc, "_npm_node_options", return_value=""):
+        route, _, note = vc._red_npm_route(tmp_path)
+    assert route == "npm" and want in note, note
+
+
+@pytest.mark.parametrize("script", ["tsc && jest ;", "jest ;", "jest $X | tap ;"])
+def test_a_trailing_separator_not_run_directly_says_no_command_receives_it(
+        tmp_path, script):
+    """Not "the scope goes to its last command": npm runs it as a command of
+    its own after the script."""
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": script}}))
+    with patch.object(vc, "_npm_node_options", return_value=""), \
+         patch.object(vc, "_npm_script_shell", return_value=""):
+        route, _, note = vc._red_npm_route(tmp_path)
+    assert route == "npm" and "no command receives it" in note, note
+
+
+@pytest.mark.parametrize("platform", ["win32", "cygwin", "msys"])
+@pytest.mark.parametrize("script", ["jest | tap-spec", "jest | tap-spec ;"])
+def test_windows_keeps_npm_whatever_sh_is_on_path(tmp_path, platform, script):
+    """PR #217 review: npm runs scripts in cmd.exe on Windows with
+    `script-shell` unset, so a Git Bash `sh` on PATH is not npm's shell —
+    from an MSYS2 or Cygwin Python too. With a trailing separator, the
+    reason is still printed."""
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": script}}))
+    with patch.object(vc.sys, "platform", platform), \
+         patch.object(vc.shutil, "which", return_value="C:/Git/usr/bin/sh.exe"), \
+         patch.object(vc, "_npm_script_shell", return_value=""), \
+         patch.object(vc, "_npm_node_options", return_value=""):
+        route, _, note = vc._red_npm_route(tmp_path)
+    assert route == "npm" and "cmd.exe" in note, note
+
+
+@pytest.mark.parametrize("script", ["jest | tap-spec ;", "jest | tap-spec\n"])
+def test_a_trailing_separator_still_names_why_the_runner_is_not_run_directly(
+        tmp_path, script):
+    """PR #217 review round 2: the trailing note replaced the reason."""
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": script}}))
+    with patch.object(vc, "_npm_script_shell", return_value="/bin/bash"), \
+         patch.object(vc, "_npm_node_options", return_value=""):
+        route, _, note = vc._red_npm_route(tmp_path)
+    assert route == "npm", note
+    assert "no command receives it" in note and "script-shell" in note, note

@@ -3688,8 +3688,19 @@ def _npm_node_options(wt: Path) -> str | None:
     """npm's effective `node-options` config for `wt`: "" when unset, None
     when npm could not be asked. Read through npm itself, so a project, user
     and global `.npmrc` are all counted the way `npm test` counts them."""
+    return _npm_config_get(wt, "node-options")
+
+
+def _npm_script_shell(wt: Path) -> str | None:
+    """npm's effective `script-shell` config for `wt` — the shell `npm test`
+    runs `scripts.test` in (`cmd.exe` by default on Windows): "" when unset,
+    None when npm could not be asked (ISSUE-174)."""
+    return _npm_config_get(wt, "script-shell")
+
+
+def _npm_config_get(wt: Path, key: str) -> str | None:
     try:
-        r = subprocess.run(["npm", "config", "get", "node-options"], cwd=wt,
+        r = subprocess.run(["npm", "config", "get", key], cwd=wt,
                            capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -3736,19 +3747,43 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
     # `endswith`: shlex groups adjacent punctuation, so `(cd pkg && (jest))`
     # ends in the single operator `))` (PR #213 review round 6).
     ends_in_subshell = bool(ops) and ops[-1].endswith(")") and not commands[-1]
-    subshell = ("cannot", None, (
-        "scripts.test ends in a subshell, which receives no forwarded argv "
-        "(measured: exit 2, a shell syntax error)"))
     if not commands[-1] and not ends_in_subshell:
         # npm turns the scope into a command of its own here (`; ./a.test.js`,
         # or `; --passWithNoTests …`). The verdict that produces is 0.13.3's
         # — exit 127 when the flag goes first, 126 when it is withheld and the
-        # runner already ran its whole suite — so the route stays npm and only
-        # says so; refusing it outright refused `mocha ;`, which 0.13.3
-        # certified (PR #213 review round 4).
-        return "npm", None, (
+        # runner already ran its whole suite — so an npm route only says so;
+        # refusing it outright refused `mocha ;`, which 0.13.3 certified (PR
+        # #213 review round 4). The empty last command is dropped and the
+        # direct route is still decided over the rest, as for a trailing
+        # subshell: `jest | tap-spec\n` lost its scope (ISSUE-174).
+        trailing = (
             "scripts.test ends in `;`, `&` or a newline, so npm runs the scope "
             "as a command of its own after the script, and no command receives it")
+        # EVERY trailing empty command (`jest\n\n`, `jest ; ;`): dropping one
+        # left a single runner looking compound (PR #217 review).
+        while len(commands) > 1 and not commands[-1]:
+            commands, ops = commands[:-1], ops[:-1]
+        route = _red_compound_route(data, script.rstrip(), commands, ops, False,
+                                    wt, trailing)
+        if route[0] != "direct":
+            return "npm", None, route[2] if route[2].startswith(trailing) else trailing
+        return "direct", route[1], (
+            f"{trailing}; its first command, "
+            f"{_quote_child_stderr(shlex.join(route[1]))}, is the test runner, "
+            f"so it is run directly (no pretest/posttest)")
+    return _red_compound_route(data, script, commands, ops, ends_in_subshell, wt)
+
+
+def _red_compound_route(data: dict, script: str, commands: list[list[str]],
+                        ops: list[str], ends_in_subshell: bool, wt: Path,
+                        trailing: str = "") -> tuple[str, list[str] | None, str]:
+    """`_red_npm_route` for a compound script whose last command is real or
+    a closing subshell; `script` is the text the direct route must re-join.
+    `trailing`: the script's trailing-separator note, which a reason not to
+    run the runner directly is appended to (PR #217 review round 2)."""
+    subshell = ("cannot", None, (
+        "scripts.test ends in a subshell, which receives no forwarded argv "
+        "(measured: exit 2, a shell syntax error)"))
     last_text = (_quote_child_stderr(shlex.join(commands[-1])) if commands[-1]
                  else "a closing `)`, which is a shell syntax error")
     binaries = [_command_binary(c) for c in commands]
@@ -3795,6 +3830,21 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
             why = "sits in text the kit rewrites to parse it"
         elif hooks:
             why = f"would skip scripts.{hooks[0]}, which npm runs"
+        elif not shutil.which("sh"):
+            why = "would need an `sh` on PATH, and there is none"
+        elif sys.platform in ("win32", "cygwin", "msys"):
+            # Unset, `script-shell` reads `null` on Windows too, and npm then
+            # runs the script in cmd.exe — not the `sh` a Git Bash puts on
+            # PATH. An MSYS2 or Cygwin Python drives the same Windows npm
+            # (PR #217 review rounds 1-2).
+            why = "would run in `sh`, where npm runs scripts in cmd.exe on Windows"
+        elif (script_shell := _npm_script_shell(wt)) != "":
+            # npm runs the script in its `script-shell` (`cmd.exe` on
+            # Windows); a direct run in `sh` is only known to match npm's
+            # default shell (ISSUE-174).
+            why = (f"would run in `sh`, not npm's `script-shell` "
+                   f"({_quote_child_stderr(script_shell)})" if script_shell else
+                   "would run without npm's config, which the kit could not read")
         elif (node_options := _npm_node_options(wt)) != "":
             # npm hands its `node-options` config (`.npmrc`, user or global)
             # to the script as NODE_OPTIONS; a direct run would not, and a
@@ -3806,6 +3856,10 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
         if why:
             if ends_in_subshell:
                 return subshell
+            if trailing:
+                return "npm", None, (
+                    f"{trailing}; its runner command, {shown}, is not run "
+                    f"directly, because it {why}")
             return "npm", None, (
                 f"scripts.test is compound and its runner command, {shown}, "
                 f"is not its last, but it {why}, so it is not run directly; "
