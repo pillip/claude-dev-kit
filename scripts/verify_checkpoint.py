@@ -2503,6 +2503,34 @@ def _delta_base_unresolvable(wt_path: str, base: str) -> bool:
     ).returncode != 0
 
 
+def _resolve_delta_base(wt_path: str, base: str) -> str | None:
+    """The base the branch's delta can be computed against: ``base``, else
+    ``origin/<base>`` when only the remote-tracking form resolves, else None.
+
+    The measured shape is a fresh clone of a repo whose default branch is
+    neither `main` nor `master`: `origin/HEAD` names `develop` and nothing
+    ever checks `develop` out locally (see `verify_implement_red`). Shared by
+    the two gates that read the branch's own test files, `implement/red` and
+    `implement/tests-written` (ISSUE-182); `_default_branch` itself is not
+    widened, since its other callers did not ask for the remote form."""
+    if not _delta_base_unresolvable(wt_path, base):
+        return base
+    remote_base = f"origin/{base}"
+    if not _delta_base_unresolvable(wt_path, remote_base):
+        return remote_base
+    return None
+
+
+def _print_unverified_two_dot_scope(base: str) -> None:
+    """The caveat for a delta that has a base but no fork point (SPEC-114)."""
+    print(
+        f"UNVERIFIED scope: HEAD has no merge base with '{base}', so the "
+        f"branch's delta is a two-dot diff that may name files '{base}' "
+        f"changed after the fork point — every scope reported below is "
+        f"UNVERIFIED, not computed (docs/specs/SPEC-114.md)."
+    )
+
+
 def verify_implement_red(issue_id: str, **_) -> bool:
     """TDD Red phase: tests exist with real assertions but FAIL (no implementation yet).
 
@@ -2557,7 +2585,8 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # an unknown base be treated as a known delta — measured as certifying RED
     # on the stray file alone. Restricting the delta to tracked paths is NOT the
     # fix: during a genuine RED the new test file is routinely still untracked.
-    if _delta_base_unresolvable(wt_path, base):
+    resolved = _resolve_delta_base(wt_path, base)
+    if resolved != base:
         # Before declaring it uncomputable, try the remote-tracking form. A
         # fresh clone of a repo whose default branch is neither `main` nor
         # `master` is the measured shape: `origin/HEAD` names `develop`,
@@ -2568,13 +2597,12 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         #   rev-parse --verify --quiet develop -> exit 1
         #   rev-parse --verify --quiet origin/develop -> exit 0
         #   merge-base HEAD origin/develop            -> exit 0
-        # Deliberately LOCAL to this verifier: `_default_branch` has four other
-        # callers, and review lesson 8 scopes a contract change to the new
-        # caller class rather than widening a shared helper. Decided here, at
-        # the hoisted position, so the rescued base is the one the delta below
-        # is computed against.
+        # `_default_branch` itself is not widened (review lesson 8): the
+        # rescue is `_resolve_delta_base`, shared only with tests-written
+        # (ISSUE-182). Decided here, at the hoisted position, so the rescued
+        # base is the one the delta below is computed against.
         remote_base = f"origin/{base}"
-        if _delta_base_unresolvable(wt_path, remote_base):
+        if resolved is None:
             print(
                 f"FAIL: RED phase — cannot compute the branch's test-file delta: "
                 f"neither '{base}' nor '{remote_base}' has a merge-base with HEAD "
@@ -2582,7 +2610,7 @@ def verify_implement_red(issue_id: str, **_) -> bool:
                 f"'no tests were written'"
             )
             return False
-        base = remote_base
+        base = resolved
 
     # ISSUE-114 route (d): where there is no fork point, `_changed_files_vs_base`
     # falls back to a TWO-DOT `git diff <base>`, which names files <base> changed
@@ -2613,12 +2641,7 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # refusal below (ISSUE-177): an UNVERIFIED delta refuses nothing new.
     own_delta = _merge_base(wt_path, base) is not None
     if not own_delta:
-        print(
-            f"UNVERIFIED scope: HEAD has no merge base with '{base}', so the "
-            f"branch's delta is a two-dot diff that may name files '{base}' "
-            f"changed after the fork point — every scope reported below is "
-            f"UNVERIFIED, not computed (docs/specs/SPEC-114.md)."
-        )
+        _print_unverified_two_dot_scope(base)
 
     # Now verify test files exist and have real assertions. Scope to the
     # branch's own delta (merge-base diff) and keep only files that exist in the
@@ -3234,6 +3257,24 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
         print(line)
 
     base = _default_branch()
+    # ISSUE-182: in a clone where the default branch is only `origin/<base>`,
+    # `git diff <base>` failed and committed test files were reported as
+    # never written. The same rescue as `implement/red`; with neither form
+    # resolvable the verdict is unchanged, and the scope is said to be partial.
+    resolved = _resolve_delta_base(wt_path, base)
+    if resolved is None:
+        print(
+            f"UNVERIFIED scope: neither '{base}' nor 'origin/{base}' resolves in "
+            f"the worktree, so only uncommitted and untracked files are seen — "
+            f"committed test files are not, and every scope reported below is "
+            f"UNVERIFIED, not computed."
+        )
+        own_delta = False
+    else:
+        base = resolved
+        own_delta = _merge_base(wt_path, base) is not None
+        if not own_delta:
+            _print_unverified_two_dot_scope(base)
 
     # Scope to the branch's own delta (merge-base diff) and keep only files that
     # actually exist in the worktree, so a stale base can't inject a phantom test
@@ -3320,7 +3361,6 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
         return False
 
     # Verify test files contain real assertions (not hollow tests)
-    own_delta = _merge_base(wt_path, base) is not None
     shallow_files = [f for f in all_test_files
                      if not _has_real_tests(f, wt_path, refuse_empty_js=own_delta)]
     if shallow_files:
