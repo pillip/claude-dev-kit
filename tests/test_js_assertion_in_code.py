@@ -58,6 +58,10 @@ def _verdict(tmp_path: Path, name: str, content: str) -> bool:
     ("a.test.js", "const {\n  expect,\n} = require('chai');\nit('x', () => {});\n"),
     ("a.test.ts", "function assertNever(x) { return x }\ntest('x', () => {})\n"),
     ("a.test.ts", "test('x', () => { const n = expectedCount() })\n"),
+    ("a.test.ts", "import { test } from 'vitest';\ntest('x', () => { const s = shouldShow(1) })\n"),
+    ("a.test.ts", "class P { assertOk(x) { return x } }\ntest('x', () => {})\n"),
+    ("a.test.ts", "import { test } from 'vitest';\nimport { expectToast } from './h';\ntest('x', () => {})\n"),
+    ("a.test.ts", "import { test } from 'vitest';\nimport { expectToast } from './h';\ntest('x', () => {})\nexport { expectToast }\n"),
 ])
 def test_an_assertion_word_outside_the_code_is_not_an_assertion(
         tmp_path, name, content):
@@ -131,6 +135,11 @@ def test_an_assertion_in_the_code_still_counts(tmp_path, content):
     ("a.test.ts", "import { test } from 'vitest';\nimport { assertVisible } from './h';\ntest('x', () => { assertVisible(el) })\n"),
     ("tests/s.ts", "import { test, expect } from '@playwright/test';\ntest.describe('s', () => { test.beforeEach(async () => {}) })\n"),
     ("tests/s.ts", "import { test, expect } from '@playwright/test';\ntest.describe.serial('s', () => { test.beforeEach(async () => {}) })\n"),
+    # PR #219 review round 11
+    ("tests/fixtures.ts", "// usage: test('logs in', async ({ page }) => {})\nimport { test as base, expect } from '@playwright/test'\nexport const test = base.extend({})\n"),
+    ("tests/fixtures.ts", "/**\n * test('logs in', async () => {})\n */\nimport { test as base, expect } from '@playwright/test'\nexport const test = base.extend({})\n"),
+    ("tests/setup.ts", "import { expect } from 'vitest'\nconst s = schema.test('name', 'msg', v => !!v)\ndescribe('x', () => { beforeEach(() => {}) })\n"),
+    ("a.test.js", "const { assertVisible } = require('./h');\nit('x', () => { assertVisible(el) })\n"),
     ("tests/fixtures.ts", "// fixtures shared by every test() in e2e\nimport { test as base, expect } from '@playwright/test'\nexport const test = base.extend({})\n"),
 ])
 def test_a_real_assertion_in_any_shape_still_counts(tmp_path, name, content):

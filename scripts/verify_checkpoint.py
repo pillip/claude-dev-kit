@@ -1737,19 +1737,19 @@ _JS_ASSERTION_WORD_RE = re.compile(
 #: `should.exist(`; PR #219 review rounds 1-2), and a gate that refuses real
 #: tests is worse than the hole. Kept, as before: a trailing `// expect`,
 #: a `/* */` comment, and `chai.should()`.
-#: A project's own assertion helper, called: `expectToast(page)`,
-#: `assertVisible(el)`. Main counted such a file through the `expect` its
-#: import binds, which is now subtracted (PR #219 review round 10). Not a
-#: declaration (`function assertNever(`).
-_JS_ASSERTION_HELPER_CALL_RE = re.compile(
-    r"(?<!function )\b(?:expect|assert|should)[A-Z]\w{0,100}[ \t]*\(")
+#: A project's own assertion helper the file IMPORTS (`import { expectToast }
+#: from './h'`), when the code calls it. Main counted such a file through the
+#: `expect` its import binds, which is now subtracted (PR #219 review rounds
+#: 10-11). Only imported names: a local `shouldShow(` or `assertOk(x) {` is
+#: no assertion, and main did not count it either.
+_JS_ASSERTION_HELPER_NAME_RE = re.compile(r"\b(?:expect|assert|should)[A-Z]\w{0,100}")
 
 _JS_NOT_ASSERTION_RE = re.compile(
     r"^[ \t]*import(?![ \t]*[(.])\b[^;'\"`=]{0,2000}?\bfrom(?=[ \t]*['\"])"
     r"|^[ \t]*(?:const|let|var)[ \t]+(?:\{[^;'\"`={}]{0,500}\}[ \t]*|[^;'\"`=\n{}]{1,500})"
     r"=[ \t]*require[ \t]*\((?=[ \t]*['\"])"
     r"|^[ \t]*//[^\n'\"`;*$]*$"
-    r"|\b(?:it|test|describe)(?:\.\w+){0,3}[ \t]*\(\s{0,200}(['\"`])(?:\\.|(?!\1)[^\\\n]){0,500}\1(?=\s*,)",
+    r"|(?<![.\w$])(?:it|test|describe)(?:\.\w+){0,3}[ \t]*\(\s{0,200}(['\"`])(?:\\.|(?!\1)[^\\\n]){0,500}\1(?=\s*,)",
     re.MULTILINE)
 
 
@@ -1783,15 +1783,20 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
         # (PR #219 review round 4). A title keeps its `test(`, so the
         # remaining text still shows whether a test block is code.
         titled = False
+        helpers: set[str] = set()
 
         def _subtract(m: re.Match) -> str:
             nonlocal titled
             if not m.group(1):
+                helpers.update(_JS_ASSERTION_HELPER_NAME_RE.findall(m.group(0)))
                 return " "
             # `describe(` and `test.describe(` title a group, not a test
-            # (PR #219 review round 10).
+            # (PR #219 review round 10); a title in a `//` line or a JSDoc
+            # `*` line is an example, not a test (round 11).
             chain = re.match(r"[\w.]+", m.group(0)).group(0).split(".")
-            titled = titled or "describe" not in chain
+            line = m.string[m.string.rfind("\n", 0, m.start()) + 1:m.start()].lstrip()
+            titled = titled or ("describe" not in chain
+                                and not line.startswith(("//", "*", "/*")))
             return m.group(0)[:m.start(1) - m.start(0)]
 
         code = _JS_NOT_ASSERTION_RE.sub(_subtract, content.lstrip("\ufeff"))
@@ -1801,8 +1806,9 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
             # a support module, which this check judges as main did (PR #219
             # review rounds 7 and 9). The hole is an empty TITLED test.
             return has_test_block and bool(_JS_ASSERTION_WORD_RE.search(content))
-        return has_test_block and bool(_JS_ASSERTION_WORD_RE.search(code)
-                                       or _JS_ASSERTION_HELPER_CALL_RE.search(code))
+        return has_test_block and bool(
+            _JS_ASSERTION_WORD_RE.search(code)
+            or any(re.search(rf"\b{re.escape(h)}[ \t]*[(<]", code) for h in helpers))
 
     return True  # Unknown language, pass through
 
