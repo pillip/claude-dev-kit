@@ -821,6 +821,14 @@ npm names more failed workspace packages (`npm error workspace …`, npm 8/9
 coverage threshold, neither refusal applies, so a package that fails in a
 format the kit does not read keeps the run RED (ISSUE-180, ISSUE-181,
 `docs/specs/SPEC-180.md`). Tests: `tests/test_red_all_pass.py`.
+
+`implement/red` and `implement/tests-written` both read the branch's own
+test files against the default branch, or against `origin/<base>` when the
+clone has no local copy of it (a fresh clone of a `develop`-default repo).
+Before, tests-written reported a committed test there as never written.
+When neither form resolves, tests-written says that only uncommitted and
+untracked files were seen (ISSUE-182). Tests:
+`tests/test_tests_written_remote_base.py`.
 Tests: `tests/test_red_no_test_ran.py`.
 
 **Gates and installing.** The rule is that a gate observes a project and does
