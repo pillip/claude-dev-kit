@@ -13864,3 +13864,106 @@ WARN, not a wrong FAIL.
 `git revert`.
 
 ---
+
+### ISSUE-185: A Latin word carrying a Korean particle (`Gemini가`) is matched with the particle attached, so a correct test cannot cover the AC
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; field report 2026-12-31)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+In `implement/tests-written`, an AC whose keyword is a Latin word with a
+Korean particle (`Gemini가`) can be covered by a test that names the same
+subject without that particle.
+
+#### Context
+
+ISSUE-178 gave an AC that 0.13.4 could fail a superset of its keywords,
+but only for words that are all Hangul (`scripts/verify_checkpoint.py`,
+the `if old:` branch of `_check_ac_test_coverage`). A mixed word keeps its
+old form. `_ac_old_keywords` (`\b\w{5,}\b`) reads `Gemini가` as the single
+keyword `gemini가`. A test covers the AC only if its text contains that
+exact string. So a test naming the same subject in English, or in Korean
+with another particle, FAILs tests-written. `_ac_keywords` already splits
+such a word and keeps the Latin part under the 5-character rule
+(`gemini`). The blocking branch does not use it. `_check_ac_test_coverage`
+is called only by `verify_implement_tests_written`.
+
+Measured 2026-12-31 on tag v0.13.4 (reported) and on main at 0.13.6
+(reproduced), with one AC and one test file:
+- AC `Given Gemini가 빈 응답을 줄 때, when 답을 받으면, then 다시 요청한다`.
+  `_ac_old_keywords` gives `['gemini가']`. `_ac_keywords` gives
+  `['gemini', '응답', '답을', '받으', '다시', '요청']`.
+  - Test title `retries when Gemini returns an empty reply`: FAIL (`1 AC
+    item(s) have no corresponding test coverage`).
+  - Test title `Gemini에 다시 요청한다`: FAIL.
+  - Test title `Gemini가 빈 응답을 주면 다시 요청한다`: PASS.
+- The same AC written `` `Gemini`가 `` (keyword `gemini`) with the English
+  title: PASS.
+- For comparison, the all-Hangul path works. AC word `스트리밍으로` with
+  title `답을 스트리밍 방식으로 나눈다`: FAIL on 0.13.4, PASS on 0.13.6.
+- `api요청을` with a test containing `요청 결과 저장`: FAIL on 0.13.6.
+  PR #220 review round 6 left the Hangul part of a mixed word out.
+
+#### Change
+
+In the branch for an AC with old keywords, a keyword that mixes Hangul and
+non-Hangul characters also contributes the entries of `_ac_keywords(w)`
+that contain no Hangul. That keeps the 5-character rule and the stop words
+in one place. Adding `_ac_keywords(w)` whole would bring in `요청` from
+`api요청을`, against review round 6. Only keywords are added, so no PASS
+becomes a FAIL.
+
+Accepted boundary: a Latin keyword can match by chance. `React에서` gives
+`react`, which `import React` puts in nearly every React test file, so
+such an AC is effectively always covered. An English AC that says `React`
+has matched the same way since 0.13.4, so this is no worse.
+
+#### Scope (In/Out)
+
+- In: the keyword addition above, and tests for it.
+- Out: a Latin run shorter than 5 characters (`chat을`, `jest를`) stays
+  literal. Lowering the length is a chance-match trade-off and needs its
+  own decision.
+- Out: which ACs block and which only warn.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given an AC whose only 5+-character word is `Gemini가` and a test titled `retries when Gemini returns an empty reply`, when tests-written runs, then the AC is covered.
+- [ ] Given the same AC and a test titled `Gemini에 다시 요청한다`, when tests-written runs, then the AC is covered.
+- [ ] Given the same AC and a test that shares no word with it, when tests-written runs, then it FAILs as in 0.13.6.
+- [ ] Given an AC whose only old keyword is `api요청을` and a test containing `요청` but not `api요청을`, when tests-written runs, then it still FAILs, as in 0.13.6.
+- [ ] Given an AC whose only old keyword is `jest를` and a test containing `jest` but not `jest를`, when tests-written runs, then it still FAILs: a Latin part under 5 characters stays literal.
+- [ ] Given every AC and test pair the existing suite expects to PASS, when it runs, then it still passes, and `tests/` is green with the new cases.
+
+#### Notes
+
+- Kept-surface bucket: C.
+- Against the ISSUE-156 bar: it blocks legitimate work. A test in English,
+  or one that says `Gemini에`, cannot satisfy an AC that says `Gemini가`.
+  A project can avoid it by writing identifiers in backticks, or by
+  repeating the AC's wording in the test. That workaround is why this is
+  P2 rather than P1.
+- ISSUE-184 changes the advisory branch of the same function (common
+  Hangul stems). They do not overlap, but they edit the same block, so
+  work them in sequence or in one branch.
+
+#### Rollback
+
+`git revert`.
+
+---
