@@ -104,6 +104,15 @@ def test_failure_evidence_keeps_the_verdict(base, evidence):
     # after it (PR #226 review).
     "failed to load config from /w/vite.config.js\nerror during build:\nError: x\n",
     VITEST_PASS + "failed to load config from /w/vite.config.js\n\nError: x\n",
+    # A config importing a file not written yet may be RED: vitest 4.1.10's
+    # Startup Error, measured (PR #226 review round 3).
+    VITEST_CONFIG_FAIL.replace(
+        "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'nope-not-installed' imported",
+        "Error: Build failed with 1 error:\n\n[UNRESOLVED_IMPORT] Could not resolve "
+        "'./src/plugin.js' in vitest.config.js\n"),
+    VITEST_CONFIG_FAIL + "Error: Cannot find module '/w/src/plugin.js' imported from x\n",
+    VITEST_CONFIG_FAIL + NPM_WS_FAIL.format("a")
+    + "[UNRESOLVED_IMPORT] Could not resolve '../src/p.js'\n" + NPM_WS_FAIL.format("b"),
     # A coverage line that does not start the line is not vitest's.
     VITEST_PASS + "log: ERROR: Coverage for x (1%) does not meet global threshold (2%)\n",
     # A second workspace package failed in a format the kit does not read.
@@ -147,6 +156,14 @@ def test_real_vitest_config_that_does_not_load_is_refused(tmp_path, capsys):
     wt = _vitest_project(tmp_path, "import x from 'nope-not-installed'\nexport default {}\n")
     ok, out = _red(wt, capsys)
     assert ok is False and "says no test ran ('failed to load config from" in out, out
+
+
+@needs_npm
+@needs_vitest
+def test_real_vitest_config_importing_an_unwritten_file_is_red(tmp_path, capsys):
+    wt = _vitest_project(tmp_path, "import p from './src/plugin.js'\nexport default { plugins: [p()] }\n")
+    ok, out = _red(wt, capsys)
+    assert ok is True, out
 
 
 @needs_npm

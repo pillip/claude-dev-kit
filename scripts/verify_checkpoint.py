@@ -2571,6 +2571,15 @@ def _coverage_message(text: str) -> str:
 #: failed than printed a no-run marker or a missed coverage threshold, one
 #: failed in a format the kit may not read, so no refusal applies
 #: (ISSUE-181, PR #223 review round 2).
+#: A vitest config that failed to load because it imports a file by path
+#: that does not exist — vitest 4.1.10, measured: `[UNRESOLVED_IMPORT] Could
+#: not resolve './src/plugin.js'` in the Startup Error. That file may be the
+#: implementation the branch has not written yet (a vite plugin), which is
+#: RED, so the config-load marker is not read (PR #226 review round 3). A
+#: missing PACKAGE (`Cannot find package 'x'`) still is.
+_CONFIG_UNWRITTEN_IMPORT_RE = re.compile(
+    r"(?:Could not resolve|Cannot find module) '(?:\.{1,2}/|/)")
+_CONFIG_LOAD_MARKER_RE = re.compile(r"^failed to load config from", re.MULTILINE)
 _NPM_FAILED_WORKSPACE_RE = re.compile(
     r"^npm (?:error|ERR!)[ \t]+(?:in workspace:|workspace)[ \t]+(\S+)", re.MULTILINE)
 
@@ -2585,6 +2594,8 @@ def _npm_red_refusal(output: str) -> tuple[str, str] | None:
     text = _SGR_RE.sub("", output)
     if _A_TEST_FAILED_RE.search(text):
         return None
+    if _CONFIG_UNWRITTEN_IMPORT_RE.search(text):
+        text = _CONFIG_LOAD_MARKER_RE.sub("config not loaded from", text)
     refusal = _npm_refusal_kind(text)
     failed_packages = len(set(_NPM_FAILED_WORKSPACE_RE.findall(text)))
     if refusal is not None and failed_packages >= 1:

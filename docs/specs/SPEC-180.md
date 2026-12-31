@@ -210,6 +210,11 @@ restores 0.13.6's verdict.
   coverage line in one script, as a passing one already could. Both are
   this SPEC's accepted class — an unread failure beside a stated coverage
   miss in ONE script — widened to vitest's wording and to skipped/todo.
+- Accepted (PR #226 review round 3): vitest prints its coverage lines on
+  stderr and its summary on stdout. When two workspace packages' coverage
+  lines end up adjacent on stderr, they read as ONE block, so fewer failed
+  packages are explained than failed and RED is kept — 0.13.7's verdict,
+  the direction that refuses less. jest's blocks have the same property.
 - Unchanged: failure evidence anywhere, a failed jest suite, or a vitest
   `Errors  N error` line keeps the verdict. Not measured: the istanbul
   provider, pnpm and yarn.

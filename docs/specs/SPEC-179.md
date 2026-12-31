@@ -197,4 +197,9 @@ loaded (an import of a package that is not installed). It always means a
 failed run, so it also counts in the npm workspace count of SPEC-180. As
 for every marker, any failure evidence keeps the verdict: a test file that
 imports a module not written yet prints `Test Files  1 failed (1)` and is
-RED.
+RED. So is a config that imports a FILE not written yet (a vite plugin
+under development): vitest 4.1.10 prints `Could not resolve './src/…'` in
+the Startup Error (measured), and when the output names a relative or
+absolute path that did not resolve, the marker is not read and 0.13.7's
+verdict stands (PR #226 review round 3). A missing package (`Cannot find
+package 'x'`) is still refused.
