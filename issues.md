@@ -6585,11 +6585,11 @@ The RED checkpoint passes only when the branch's **own** new or modified tests f
 - PRD-Ref: none (kit self-development; found in the ISSUE-088 / PR #145 review, both routes re-measured by team-lead 2026-10-31. Native-memory review lessons: "a control whose legitimate quiet output is identical to its defeated output must emit counter-evidence", "a newly added defence must be tested in the DISARM direction and through its real consumer", "a disclosed residual is a CLAIM")
 - Priority: P1
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
 - GH-Issue:
-- Branch:
-- PR:
+- Branch: issue/ISSUE-104-spec-validation-enforce
+- PR: https://github.com/pillip/claude-dev-kit/pull/216
 - Depends-On: none
 
 #### Goal
@@ -6608,11 +6608,11 @@ An invalid SPEC fails something: CI goes red on a violation, and a SPEC whose De
   - Adding new required sections or changing the measurable-trade-off heuristic.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a directory containing at least one SPEC with a violation, when the **CI invocation as written in `.github/workflows/ci.yml`** runs, then it exits non-zero. Asserted by driving the real consumer's command form, not `validate()` alone — the defect lives in the invocation, so a unit test on the function would not have caught it.
-- [ ] Given a directory where every SPEC is valid, when the same invocation runs, then it exits 0 — the enforcement is not bought by refusing unconditionally.
-- [ ] Given a SPEC whose Decision names no option, when `validate()` runs, then it returns at least one error naming the missing choice. Mutation-tested from a real passing SPEC by emptying `chosen_option`, which today yields 0 errors.
-- [ ] Given every SPEC currently in `docs/specs/`, when the enforcing invocation runs after this change, then it exits 0 — enforcement lands on a clean tree, or the PR says which SPECs were fixed to get there.
-- [ ] Given `tests/test_spec_088_decision_contract.py` after the fold, when the generic validator properties are located, then they live in `tests/test_validate_spec.py` and the mutation coverage recorded in ISSUE-088's review (14 mutants, 13 killed, 1 deliberate negative control) is preserved or improved — a consolidation that loses guards is a regression.
+- [x] Given a directory containing at least one SPEC with a violation, when the **CI invocation as written in `.github/workflows/ci.yml`** runs, then it exits non-zero. Asserted by driving the real consumer's command form, not `validate()` alone — the defect lives in the invocation, so a unit test on the function would not have caught it.
+- [x] Given a directory where every SPEC is valid, when the same invocation runs, then it exits 0 — the enforcement is not bought by refusing unconditionally.
+- [x] Given a SPEC whose Decision names no option, when `validate()` runs, then it returns at least one error naming the missing choice. Mutation-tested from a real passing SPEC by emptying `chosen_option`, which today yields 0 errors.
+- [x] Given every SPEC currently in `docs/specs/`, when the enforcing invocation runs after this change, then it exits 0 — enforcement lands on a clean tree, or the PR says which SPECs were fixed to get there.
+- [x] Given `tests/test_spec_088_decision_contract.py` after the fold, when the generic validator properties are located, then they live in `tests/test_validate_spec.py` and the mutation coverage recorded in ISSUE-088's review (14 mutants, 13 killed, 1 deliberate negative control) is preserved or improved — a consolidation that loses guards is a regression.
 
 #### Implementation Notes
 - Route 1 is one word. Route 2 is one condition. The work here is almost entirely in the disarm tests and the pre-enforcement sweep; budget accordingly and resist expanding the validator.
@@ -6621,13 +6621,15 @@ An invalid SPEC fails something: CI goes red on a violation, and a SPEC whose De
 - `_iter_spec_files` globs `SPEC-*.md`, so a parametrized test over real SPECs is a two-line change — but note the user-level rule that derived facts about records should not be linted. Pin the validator's behaviour, not the documents' prose.
 
 #### Tests
-- [ ] CI command form against a directory with a violation → non-zero; against a clean directory → 0.
-- [ ] Empty `chosen_option` on a real passing SPEC → at least one error (mutation from the honest tree).
-- [ ] Full `docs/specs/` sweep under the enforcing invocation → 0.
-- [ ] Post-fold mutation count at least matches the recorded 13 killed + 1 negative control.
+- [x] CI command form against a directory with a violation → non-zero; against a clean directory → 0.
+- [x] Empty `chosen_option` on a real passing SPEC → at least one error (mutation from the honest tree).
+- [x] Full `docs/specs/` sweep under the enforcing invocation → 0.
+- [x] Post-fold mutation count at least matches the recorded 13 killed + 1 negative control.
 
 #### Rollback
 `git revert`. Reverting restores a validator that prints violations into a green CI job and accepts SPECs that decide nothing — the defect rather than a safe state. Prefer re-landing. If CI reddens on pre-existing content after the fact, fix the content rather than reverting the enforcement.
+
+Delivered (PR #216). Route 1: `validate_spec.py` now exits 1 on any violation, whether it is given one file or a directory. `--strict` is still accepted but changes nothing, and CI needed no change. The default was changed rather than CI's flag, so every directory caller enforces. Route 2: a Decision that names no option is now an error. Sweep: SPEC-158 had 5 violations that CI passed green, plus no `Chosen` line. Only its form was fixed (a paragraph moved to Context, a heading renamed, one measurable line per option, the Decision marked Chosen), and all 36 SPECs pass. The ISSUE-088 disarm tests moved to `tests/test_validate_spec.py` and now run over every real SPEC, one option at a time, with the trade-off mirror pinned and the negative control kept. The CI step's own command line is parsed and run. 16 validator mutants, all killed, against the 13 + 1 recorded.
 
 ---
 
