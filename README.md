@@ -660,11 +660,14 @@ definition of "a Maestro flow":
   fails like a test function with no `expect`. This is a command-NAME check,
   not semantic validation: a flow asserting something always true passes,
   exactly as `expect(true).toBe(true)` does in TypeScript today (ISSUE-149).
-- In a JS/TS test file the assertion has to be a CALL (`expect(`,
-  `assert.equal(`, `expectType<T>(`, `x.should…`). The bare word, which an
-  `import { test, expect }` binding, a `// TODO expect` or a test's name
-  carries, does not count, so an empty `test()` under that import fails. A
-  call written inside a comment still counts (ISSUE-177). Tests:
+- In a JS/TS test file the assertion has to be a CALL: `expect(`,
+  `expectObservable(`, `assert.equal(`, `expectType<Promise<T>>(`,
+  `x.should.equal(`, `should(`, or a `.toBe(`-style matcher on a call's
+  result. A bare word (an `import { test, expect }` binding, `// TODO
+  expect`, a test's name), a setup call (`chai.should()`, `expect.extend(`)
+  and a module path (`'expect.js'`) do not count, so an empty `test()`
+  under that import fails. A call written in a comment, or in a test name
+  after other words, still counts (ISSUE-177). Tests:
   `tests/test_js_assertion_in_code.py`.
 - A flow that only `runFlow:`s into a subflow counts: its assertions live in
   a file that may already be on the base branch, which this checkpoint cannot

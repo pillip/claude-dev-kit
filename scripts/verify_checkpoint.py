@@ -1706,7 +1706,8 @@ def _branch_test_files(all_files: Iterable[str], wt_path: str) -> list[str]:
 
 
 #: An assertion in CALL form (ISSUE-177): `expect(`, `assert(`,
-#: `assert.equal(`, `expectType<T>(`, `x.should…`, `should(`. The bare words
+#: `assert.equal(`, `expectType<T>(`, `x.should.equal(`, `should(`, or a
+#: `.toBe(`-style matcher called on a call's result. The bare words
 #: also appear where nothing is asserted — an `import { expect }` binding,
 #: `// TODO expect`, a test named "should expect a toast" — and the old
 #: whole-text word search passed an empty `test()` under any of them. A
@@ -1714,10 +1715,16 @@ def _branch_test_files(all_files: Iterable[str], wt_path: str) -> list[str]:
 #: string-stripped copy: stripping needs a JS lexer (regex literals, JSX
 #: text, ASI), and every shortcut erased real assertions (PR #219 review).
 _JS_ASSERTION_CALL_RE = re.compile(
-    r"\b(?:expect|assert|expectType|expectNotType|expectAssignable"
-    r"|expectNotAssignable|expectError|expectDeprecated|expectNotDeprecated)"
-    r"\s*(?:<[^<>()]*>)?\s*[.(]"
-    r"|\.should\b|\bshould\s*\(")
+    # `expect(`, `expectObservable(`, `assertEquals(`, `assert.equal(`,
+    # `expectType<Promise<string>>(` — not `expect.extend(`, a setup call,
+    # and not a module path (`'expect.js'`, `./helpers/assert.js`).
+    r"(?<!['\"])\b(?:expect|assert)\w*"
+    r"(?:\s*\(|\s*<[^;\n]*?>\s*\("
+    r"|\.(?!extend\b|addSnapshotSerializer\b|[cm]?[jt]sx?\b)\w)"
+    # should.js / chai: `x.should.equal(`, `should(x)` — not `chai.should()`.
+    r"|\.should\.\w|(?<![.\w])should\("
+    # A matcher called on a call's result: `check(x).not.toBe(`.
+    r"|\)\s*\.(?:(?:not|resolves|rejects)\.)*to[A-Z]\w*\s*\(")
 
 
 def _has_real_tests(filepath: str, wt_path: str) -> bool:

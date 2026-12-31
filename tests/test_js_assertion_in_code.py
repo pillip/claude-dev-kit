@@ -44,6 +44,19 @@ def _verdict(tmp_path: Path, name: str, content: str) -> bool:
     ("a.test.ts", 'test("toBe or not", () => {});\n'),
     ("a.test.ts", "test(`expect ${1}`, () => {});\n"),
     ("a.test.ts", "test('x', () => {}); // expect a toBe and toEqual here\n"),
+    # PR #219 review round 2: setup calls and module paths are not assertions
+    ("a.test.js", "const chai = require('chai'); chai.should();\nit('x', () => {});\n"),
+    ("a.test.js", "require('chai').should();\nit('x', () => {});\n"),
+    ("a.test.ts", "expect.extend(matchers);\nit('x', () => {});\n"),
+    ("a.test.ts", "expect.addSnapshotSerializer(s);\nit('x', () => {});\n"),
+    ("a.test.ts", "import expect from 'expect.js';\nit('x', () => {});\n"),
+    ("a.test.ts", "import { ok } from './helpers/assert.js';\nit('x', () => {});\n"),
+    ("a.test.ts", "// returns what you'd expect.\ntest('x', () => {})\n"),
+    ("a.test.ts", "test('should (eventually) work', () => {})\n"),
+    ("a.test.ts", "test('expect(x) works', () => {})\n"),
+    ("a.test.ts", "// see expectType<string> docs\ntest('x', () => {})\n"),
+    ("a.test.ts", "// works as expected\ntest('x', () => {})\n"),
+    ("a.test.ts", "// TODO a.toBe(1)\ntest('x', () => {})\n"),
     ("a.test.js", "const { expect } = require('chai');\nit('x', () => {});\n"),
     ("a.test.js", "var assert = require(\"assert\");\nit('x', () => {});\n"),
 ])
@@ -85,6 +98,17 @@ def test_an_assertion_in_the_code_still_counts(tmp_path, content):
     ("a.test.ts", "expectType<string>(f())\ntest('t', () => {})\n"),
     ("a.test.ts", "import test from 'node:test';\ntest('t', (t) => { t.assert.equal(1, 1) })\n"),
     ("a.test.js", "it('a', () => { should(x).be.ok() })\n"),
+    # PR #219 review round 2
+    ("a.test.ts", "test('t', () => { expectType<Promise<string>>(load()) })\n"),
+    ("a.test.ts", "test('t', () => { expectType<Record<string, number>>(x) })\n"),
+    ("a.test.ts", "test('t', () => { expectType<() => void>(fn) })\n"),
+    ("a.test.ts", "it('x', () => { run(({expectObservable}) => { expectObservable(s).toBe('a|') }) })\n"),
+    ("a.test.ts", "it('x', () => { return expectSaga(s).put(a).run() })\n"),
+    ("a.test.ts", "it('x', () => { check(v).not.toBe(1) })\n"),
+    ("a.test.ts", "it('x', async () => { await waitFor(p).resolves.toEqual(1) })\n"),
+    ("a.test.ts", "Deno.test('x', () => { assertEquals(1, 2) })\n"),
+    ("a.test.ts", "it('x', () => { expect.assertions(1); f() })\n"),
+    ("a.test.js", "it('x', () => { x.should.equal(1) })\n"),
 ])
 def test_a_real_assertion_in_any_shape_still_counts(tmp_path, name, content):
     assert _verdict(tmp_path, name, content) is True
