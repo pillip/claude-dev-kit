@@ -91,6 +91,10 @@ ORACLE = {
                         "    session.exitstatus = 0\n"}, 0),
     "a KeyboardInterrupt while collecting": (
         {"pytest.ini": INI, "tests/test_api.py": "raise KeyboardInterrupt\n" + API_OK}, 2),
+    "pytest.exit() at session start": (
+        {"pytest.ini": INI, "tests/test_api.py": API_OK,
+         "conftest.py": "import pytest\ndef pytest_sessionstart(session):\n"
+                        "    pytest.exit('no db')\n"}, 2),
     "colour forced by addopts": (
         {"pytest.ini": INI + "addopts = --color=yes\n", "tests/test_api.py": API_OK}, 0),
     "a plugin printing after the summary": (
@@ -144,7 +148,8 @@ def test_the_collect_oracle(tmp_path, name):
     # At the pinned verbosity every row that reaches collection, quiet
     # addopts included, prints pytest's summary line (ISSUE-175); exit 4 (a
     # broken conftest or ini) stops before it.
-    assert bool(vg._pytest_summary(r.stdout)) is (rc != 4), r.stdout
+    # `pytest.exit()` before collection prints its Exit banner instead.
+    assert vg._pytest_spoke(r.stdout) is (rc != 4), r.stdout
 
 
 def test_an_interpreter_without_pytest_exits_1_naming_the_module(tmp_path):
@@ -179,6 +184,7 @@ VERDICTS = {
     "a KeyboardInterrupt while collecting": ("fail", "fail"),
     "a plugin printing after the summary": ("warn", "pass"),
     "colour forced by addopts": ("warn", "pass"),
+    "pytest.exit() at session start": ("fail", "fail"),
 }
 
 
@@ -363,11 +369,12 @@ def test_a_wrapper_exit_2_without_pytest_output_is_not_blamed_on_the_tests(
     pp = _project(tmp_path, ORACLE["no api tests"][0], spec=False)
     result = _gate(pp, argv=[str(fake), "run", "python"])
     assert result.status == "warn", result.output
-    assert "without pytest's collection summary" in result.output
+    assert "without any output from pytest" in result.output
 
 
 @pytest.mark.parametrize("row", ["api module import error",
-                                 "a KeyboardInterrupt while collecting"])
+                                 "a KeyboardInterrupt while collecting",
+                                 "pytest.exit() at session start"])
 def test_a_wrapper_running_a_real_collection_error_still_fails(tmp_path, row):
     """The arm direction: through a wrapper, pytest's own exit 2 prints its
     summary line and stays a blocking FAIL — an error-free exit 2 too, which
@@ -467,9 +474,20 @@ def test_a_server_config_runs_both_under_one_server_lifecycle(
 def test_a_server_that_never_came_up_is_one_failed_run(tmp_path):
     pp = _project(tmp_path, ORACLE["api tests present"][0], spec=True)
     result, _ = _server_gate(pp, lambda cmd: subprocess.CompletedProcess(
-        [], 124, "", "Error: Health check timed out"))
+        [], 124, "", "Error: Health check timed out after 30s (url: http://h)"))
     assert result.status == "fail", result.output
     assert "server (gate_server.sh) (exit 124)" in result.output
+
+
+def test_a_hung_test_is_not_blamed_on_the_server(tmp_path):
+    """PR #215 review: the gate's own timeout loses the commands' output;
+    the failed run is named for the commands, not the server."""
+    pp = _project(tmp_path, ORACLE["api tests present"][0], spec=True)
+    result, _ = _server_gate(pp, lambda cmd: subprocess.CompletedProcess(
+        [], 124, "", "bash: timed out after 300s"))
+    assert result.status == "fail", result.output
+    assert "--- pytest -m api + schemathesis under one server (exit 124)" in result.output
+    assert "server (gate_server.sh)" not in result.output
 
 
 def test_a_server_config_without_a_spec_runs_pytest_alone(tmp_path):

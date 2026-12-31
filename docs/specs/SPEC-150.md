@@ -196,10 +196,15 @@ Decided by ISSUE-175 (each row in `tests/test_api_gate_subject.py`):
 - With a server config, one `gate_server.sh` lifecycle runs both the
   collected `pytest -m api` suite and schemathesis, each with its own exit
   code. If the server never comes up, that is one failed run.
-- Through `uv`/`poetry`, an exit 2 is pytest's when pytest's summary line
-  is present (an import error, a `KeyboardInterrupt` while collecting), so
-  it is a FAIL as with a direct interpreter. Only an exit 2 with no summary
-  is the wrapper's, and that one stays a `warn`.
+- Through `uv`/`poetry`, an exit 2 is pytest's when pytest printed its
+  summary line (an import error, a `KeyboardInterrupt` while collecting) or
+  its `_pytest.outcomes.Exit` banner (`pytest.exit()` in
+  `pytest_sessionstart`, before any summary). It is then a FAIL, as with a
+  direct interpreter. An exit 2 with neither (uv's own failures print
+  nothing on stdout) is the wrapper's, and that one stays a `warn`.
+- With a server config, a test that hangs runs out the gate's one timeout,
+  and its output is lost. That run is named for the commands, not the
+  server; only `gate_server.sh`'s own messages name the server.
 - Kept: a bare `.venv/` is not a Python sign (PR #157), so a broken suite
   outside the root and `tests/` in such a project stays a `warn`.
 

@@ -867,7 +867,7 @@ stated rather than implied:
     lacks pytest, and its schemathesis pass stays a pass. A Python project's
     schemathesis pass is a **warn**, because its api tests were not looked for.
   - A collect timeout is a **warn**, even if schemathesis passes. An exit 2
-    from `uv run`/`poetry run` with no pytest summary line is also a warn,
+    from `uv run`/`poetry run` with no output from pytest at all is also a warn,
     because the wrapper failed, not the tests. A declared but unusable project
     interpreter is still a blocking FAIL when there is a spec (ISSUE-118).
 

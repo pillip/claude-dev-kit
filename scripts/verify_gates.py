@@ -1819,6 +1819,16 @@ def _pytest_summary(stdout: str) -> re.Match | None:
     return found
 
 
+def _pytest_spoke(stdout: str) -> bool:
+    """Whether pytest itself produced this output: its summary line, or the
+    `!!! _pytest.outcomes.Exit: … !!!` banner a `pytest.exit()` in a hook
+    such as `pytest_sessionstart` prints INSTEAD of a summary (measured,
+    PR #215 review). `uv run`'s own failures print neither."""
+    return bool(_pytest_summary(stdout)) or any(
+        re.match(r"!+ _pytest\.outcomes\.Exit: ", line.strip())
+        for line in stdout.splitlines())
+
+
 def _pytest_reported_errors(stdout: str) -> bool:
     """Whether pytest's summary line reports a collection error."""
     m = _pytest_summary(stdout)
@@ -1873,15 +1883,15 @@ def _classify_api_collect(interp: Interpreter,
     if rc == 5:
         return "absent", ""
     wrapper = bool(interp.argv) and Path(interp.argv[0]).name in ("uv", "poetry")
-    if rc == 2 and wrapper and not summary:
+    if rc == 2 and wrapper and not _pytest_spoke(collect.stdout):
         # `uv run` exits 2 on its own failures too (measured: a bad flag, a
         # broken pyproject.toml), with nothing on stdout. pytest's exit 2 —
-        # an import error, a `KeyboardInterrupt` or `pytest.exit()` while
-        # collecting — prints its summary line at the pinned verbosity
-        # (measured, ISSUE-175), so only an exit 2 without one is the
-        # wrapper's own (PR #214 review).
+        # an import error or a `KeyboardInterrupt` while collecting — prints
+        # its summary line at the pinned verbosity, and a `pytest.exit()`
+        # before collection prints its Exit banner (measured, ISSUE-175), so
+        # only an exit 2 with neither is the wrapper's own (PR #214 review).
         return "unknown", (
-            f"{interp.argv[0]} exited 2 without pytest's collection summary")
+            f"{interp.argv[0]} exited 2 without any output from pytest")
     if rc in (2, 3, 4) or (rc == 1 and _pytest_reported_errors(collect.stdout)):
         # Exit 1 with pytest's `N error(s)` summary: `--continue-on-collection-
         # errors` in addopts finishes collecting and reports TESTS_FAILED
@@ -1919,18 +1929,24 @@ def _server_test_cmd(commands: list[tuple[str, str]]) -> str:
 def _split_server_runs(r: subprocess.CompletedProcess,
                        labels: list[str]) -> list[tuple[str, subprocess.CompletedProcess]]:
     """Split one `_server_test_cmd` run back into one result per command.
-    Without the final exits line (the server never came up: 124, 125, or
-    `gate_server.sh` missing) the whole run is one failed "server" run."""
+    Without the final exits line the whole run is one failed run, named for
+    what stopped it: `gate_server.sh` reporting its server (it never came
+    up: 124, 125, or the script is missing), or else the commands
+    themselves, e.g. a hung test running out the gate's timeout, which
+    loses their output (PR #215 review)."""
     lines = r.stdout.splitlines()
     last = next((i for i in range(len(lines) - 1, -1, -1)
                  if re.fullmatch(rf"{_SERVER_EXITS}( \d+)+", lines[i].strip())), None)
     if last is None:
-        return [("server (gate_server.sh)", r)]
+        server = any(m in r.stderr for m in (
+            "Health check timed out", "Server process exited", "gate_server.sh not found"))
+        return [("server (gate_server.sh)" if server else
+                 f"{' + '.join(labels)} under one server", r)]
     codes = lines[last].split()[1:]
     starts = [next((i for i in range(last) if lines[i].strip() == f"{_SERVER_RUN} {n}"), None)
               for n in range(len(labels))]
     if None in starts:
-        return [("server (gate_server.sh)", r)]
+        return [(f"{' + '.join(labels)} under one server", r)]
     runs = []
     for n, label in enumerate(labels):
         stop = starts[n + 1] if n + 1 < len(labels) else last
