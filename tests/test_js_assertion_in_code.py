@@ -58,6 +58,9 @@ def _verdict(tmp_path: Path, name: str, content: str) -> bool:
     ("a.test.js", "const {\n  expect,\n} = require('chai');\nit('x', () => {});\n"),
     ("a.test.ts", "function assertNever(x) { return x }\ntest('x', () => {})\n"),
     ("a.test.ts", "test('x', () => { const n = expectedCount() })\n"),
+    # A helper outside the vocabulary, with nothing else naming one: main
+    # refused this too.
+    ("a.test.ts", "import { test } from 'vitest';\nimport { assertVisible } from './h';\ntest('x', () => { assertVisible(el) })\n"),
     ("a.test.ts", "import { test } from 'vitest';\ntest('x', () => { const s = shouldShow(1) })\n"),
     ("a.test.ts", "class P { assertOk(x) { return x } }\ntest('x', () => {})\n"),
     ("a.test.ts", "import { test } from 'vitest';\nimport { expectToast } from './h';\ntest('x', () => {})\n"),
@@ -98,7 +101,6 @@ def test_an_assertion_in_the_code_still_counts(tmp_path, content):
     ("a.test.ts", "it('a', () => { const r = /\\/\\//; expect(r).toBeTruthy() })\n"),
     ("a.test.tsx", "it('a', () => { render(<p>Don't</p>); expect(screen).toBeTruthy() })\n"),
     ("a.test.ts", "const r = /`/\nit('a', () => { expect(r).toBeTruthy() })\n"),
-    ("a.test.ts", "expectType<string>(f())\ntest('t', () => {})\n"),
     ("a.test.ts", "import test from 'node:test';\ntest('t', (t) => { t.assert.equal(1, 1) })\n"),
     ("a.test.js", "it('a', () => { should(x).be.ok() })\n"),
     # PR #219 review round 2
@@ -132,14 +134,12 @@ def test_an_assertion_in_the_code_still_counts(tmp_path, content):
     ("tests/setup.ts", "import { expect } from 'vitest'\ndescribe('setup', () => { beforeEach(() => {}) })\n"),
     # PR #219 review round 10
     ("a.test.ts", "import { test, expect } from '@playwright/test';\nimport { expectToast } from './h';\ntest('x', async ({page}) => { await expectToast(page) })\n"),
-    ("a.test.ts", "import { test } from 'vitest';\nimport { assertVisible } from './h';\ntest('x', () => { assertVisible(el) })\n"),
     ("tests/s.ts", "import { test, expect } from '@playwright/test';\ntest.describe('s', () => { test.beforeEach(async () => {}) })\n"),
     ("tests/s.ts", "import { test, expect } from '@playwright/test';\ntest.describe.serial('s', () => { test.beforeEach(async () => {}) })\n"),
     # PR #219 review round 11
     ("tests/fixtures.ts", "// usage: test('logs in', async ({ page }) => {})\nimport { test as base, expect } from '@playwright/test'\nexport const test = base.extend({})\n"),
     ("tests/fixtures.ts", "/**\n * test('logs in', async () => {})\n */\nimport { test as base, expect } from '@playwright/test'\nexport const test = base.extend({})\n"),
     ("tests/setup.ts", "import { expect } from 'vitest'\nconst s = schema.test('name', 'msg', v => !!v)\ndescribe('x', () => { beforeEach(() => {}) })\n"),
-    ("a.test.js", "const { assertVisible } = require('./h');\nit('x', () => { assertVisible(el) })\n"),
     ("tests/fixtures.ts", "// fixtures shared by every test() in e2e\nimport { test as base, expect } from '@playwright/test'\nexport const test = base.extend({})\n"),
 ])
 def test_a_real_assertion_in_any_shape_still_counts(tmp_path, name, content):
@@ -151,12 +151,12 @@ def test_a_real_assertion_in_any_shape_still_counts(tmp_path, name, content):
     "import { test, expect } from '@playwright/test';\n"
     "test('x', async ({ page }) => { await page.getByRole('button').click() })\n",
 ])
-def test_an_implicit_assertion_is_not_an_assertion(tmp_path, content):
-    """Declined in PR #219 review round 9: an action that throws when it
-    fails (`cy.contains`, a Playwright click) names no assertion. Telling it
-    from an empty body needs per-framework knowledge; it is the shape this
-    issue closes, so it is refused, as an empty test is."""
-    assert _verdict(tmp_path, "a.test.ts", content) is False
+def test_a_test_that_does_something_keeps_mains_verdict(tmp_path, content):
+    """PR #219 review round 12: only a file whose titled tests are ALL empty
+    is judged on the subtracted text. An action that throws when it fails
+    (`cy.contains`, a Playwright click) is not empty, so main's verdict —
+    here the bare word — stands, as it did before ISSUE-177."""
+    assert _verdict(tmp_path, "a.test.ts", content) is True
 
 
 @pytest.mark.parametrize("content", [
@@ -164,19 +164,20 @@ def test_an_implicit_assertion_is_not_an_assertion(tmp_path, content):
     "const chai = require('chai'); chai.should();\nit('x', () => {});\n",
     "expect.extend(matchers);\nit('x', () => {});\n",
     "/* expect(x).toBe(1) */\ntest('x', () => {});\n",
-    # A comment line holding a quote or `;` is kept: it could close a string.
     "// returns what you'd expect.\ntest('x', () => {})\n",
-    # A module path is kept: `node:assert`'s `ok(` is named only by it.
     "import expect from 'expect';\ntest('x', () => {});\n",
     "import 'should';\nit('x', () => {});\n",
     "import expect from 'expect.js';\nit('x', () => {});\n",
     "import { ok } from './helpers/assert.js';\nit('x', () => {});\n",
     "var assert = require(\"assert\");\nit('x', () => {});\n",
+    # An assertion OUTSIDE every test does not make an empty test real.
+    "expectType<string>(f())\ntest('t', () => {})\n",
 ])
-def test_what_main_passed_and_this_still_passes(tmp_path, content):
-    """Boundary, as before ISSUE-177: a trailing comment, a block comment
-    and a setup call still carry the word."""
-    assert _verdict(tmp_path, "a.test.ts", content) is True
+def test_an_empty_test_is_hollow_whatever_words_surround_it(tmp_path, content):
+    """PR #219 review round 12: these passed on main through a word outside
+    any test, and earlier rounds kept them as a boundary. A file whose every
+    titled test is empty is refused, whatever else it says."""
+    assert _verdict(tmp_path, "a.test.ts", content) is False
 
 
 @pytest.mark.parametrize("content", [
@@ -221,3 +222,34 @@ def test_the_classifier_and_the_quality_check_read_the_same_text(tmp_path):
 def test_python_files_are_unchanged(tmp_path):
     assert _verdict(tmp_path, "test_a.py",
                     "# assert\ndef test_a():\n    assert 1 == 2\n") is True
+
+
+@pytest.mark.parametrize("content", [
+    # PR #219 review round 12
+    "import { test, expect } from '@playwright/test';\nimport { checkA11y } from 'axe-playwright';\n"
+    "test('x', async ({page}) => { await checkA11y(page) })\n",
+    "import { test, expect } from '@playwright/test';\nimport * as h from './h';\n"
+    "test('x', async ({page}) => { await h.expectToast(page) })\n",
+    "import { expect } from 'vitest'\n/*\n  test('x', () => {})\n*/\nexport function setup() { beforeEach(() => {}) }\n",
+    "import { expect } from 'vitest'\nconst s = \"it('a', b)\"\nexport const f = () => {}\n",
+    "import { test, expect } from 'vitest';\ntest('a', () => {});\ntest('b', () => { run() });\n",
+])
+def test_round_twelve_keeps_mains_verdict(tmp_path, content):
+    assert _verdict(tmp_path, "tests/a.test.ts", content) is True
+
+
+@pytest.mark.parametrize("content", [
+    "import { test, expect } from 'vitest';\ntest('a', () => {});\ntest('b', async ({ page }) => {\n  // TODO\n});\n",
+    "import { test, expect } from 'vitest';\ntest('a', function () {});\n",
+    "import { test, expect } from 'vitest';\ntest('a', async function named() {}, 5000);\n",
+    "// expectNothing is a local\ntest('x', () => {})\n",
+    # Not tests, so they do not make the file's one test non-empty:
+    "import { expect } from 'vitest'\nconst s = schema.test('n', v => !!v)\ntest('a', () => {})\n",
+    "import { expect } from 'vitest'\nconst s = \"it('a', b)\"\ntest('a', () => {})\n",
+    "import { expect } from 'vitest'\nconst s = `test('a', b)`\ntest('a', () => {})\n",
+    "import { expect } from 'vitest'\ndescribe('s', () => {\n  it('a', () => {})\n})\n",
+    "import { expect } from 'vitest'\n// test('a', () => { run() })\ntest('b', () => {})\n",
+    "import { expect } from 'vitest'\n/**\n * test('a', () => { run() })\n */\ntest('b', () => {})\n",
+])
+def test_every_titled_test_empty_is_refused(tmp_path, content):
+    assert _verdict(tmp_path, "tests/a.test.ts", content) is False

@@ -12,6 +12,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import os
 import importlib.util
@@ -1711,46 +1712,37 @@ _JS_ASSERTION_WORD_RE = re.compile(
     r"\b(?:expect|assert|should|toEqual|toBe|toThrow|toHaveBeenCalled"
     r"|toContain|toMatch|rejects|resolves"
     r"|expectType|expectNotType|expectAssignable|expectNotAssignable"
-    r"|expectError|expectDeprecated|expectNotDeprecated"
-    # vitest type tests (PR #219 review round 9)
-    r"|expectTypeOf|assertType|toEqualTypeOf|toMatchTypeOf)\b")
+    r"|expectError|expectDeprecated|expectNotDeprecated)\b")
 
-#: Text that can never hold an assertion, removed before the vocabulary
-#: search (ISSUE-177): an import's or a `require`'s BINDINGS (the module
-#: path stays: `import { ok } from 'node:assert'` asserts through `ok(`,
-#: which only the path names — PR #219 review round 6), a line that is a
-#: comment and nothing else, and a test's title. An empty test under
-#: `import { test, expect }`, after `// TODO expect`, or titled
-#: "should render" passed on the bare word.
-#:
-#: Only SUBTRACTED, never rewritten: each span starts where code cannot
-#: (a line start, or a test call's first argument), a comment line holds
-#: no quote, `;`, `*` or `$` that could close a string or a `/* */` it
-#: sits in or interpolate into one (PR #219 review round 8), an import
-#: span holds no `=` (TS `import x = N.y`),
-#: and a title must
-#: be followed by the `,` before the test function — so a `//` inside a
-#: template literal or an `it('` inside a string removes nothing (PR #219
-#: review round 5). Two earlier designs — a
-#: comment/string-stripping scanner, then a call-form pattern — each
-#: refused real tests (regex literals, JSX, `cy.get().should(...)`,
-#: `should.exist(`; PR #219 review rounds 1-2), and a gate that refuses real
-#: tests is worse than the hole. Kept, as before: a trailing `// expect`,
-#: a `/* */` comment, and `chai.should()`.
-#: A project's own assertion helper the file IMPORTS (`import { expectToast }
-#: from './h'`), when the code calls it. Main counted such a file through the
-#: `expect` its import binds, which is now subtracted (PR #219 review rounds
-#: 10-11). Only imported names: a local `shouldShow(` or `assertOk(x) {` is
-#: no assertion, and main did not count it either.
-_JS_ASSERTION_HELPER_NAME_RE = re.compile(r"\b(?:expect|assert|should)[A-Z]\w{0,100}")
+#: What follows a test's title when the test is EMPTY: `, () => {}`,
+#: `, async ({ page }) => {}`, `, function () {}`, with nothing but blanks
+#: and `//` comments in the body (PR #219 review round 12).
+_JS_EMPTY_TEST_FN_RE = re.compile(
+    r"\s{0,200},\s{0,200}(?:async\s{0,20})?"
+    r"(?:(?:\([^()]{0,500}\)|[\w$]{1,100})\s{0,200}=>|function\b[^(){};]{0,100}\([^()]{0,500}\))"
+    r"\s{0,200}\{(?:\s|//[^\n]*){0,500}\}")
 
-_JS_NOT_ASSERTION_RE = re.compile(
-    r"^[ \t]*import(?![ \t]*[(.])\b[^;'\"`=]{0,2000}?\bfrom(?=[ \t]*['\"])"
-    r"|^[ \t]*(?:const|let|var)[ \t]+(?:\{[^;'\"`={}]{0,500}\}[ \t]*|[^;'\"`=\n{}]{1,500})"
-    r"=[ \t]*require[ \t]*\((?=[ \t]*['\"])"
-    r"|^[ \t]*//[^\n'\"`;*$]*$"
-    r"|(?<![.\w$])(?:it|test|describe)(?:\.\w+){0,3}[ \t]*\(\s{0,200}(['\"`])(?:\\.|(?!\1)[^\\\n]){0,500}\1(?=\s*,)",
-    re.MULTILINE)
+
+def _js_block_comment_spans(text: str) -> list[tuple[int, int]]:
+    """`/* … */` spans, found in one linear pass (an unclosed `/*` ends it)."""
+    spans, i = [], text.find("/*")
+    while i != -1:
+        j = text.find("*/", i + 2)
+        if j == -1:
+            break
+        spans.append((i, j + 2))
+        i = text.find("/*", j + 2)
+    return spans
+
+
+#: A test call with a literal title, then its function: `test('x', …`,
+#: `it.only("x", …`, `test(\n  'long title',\n  …` (PR #219 review round 4).
+#: Not after `.`, a word character, `$` or a quote, so `schema.test('…', …)`
+#: and `"it('a', b)"` are not tests (round 11). Bounded, so the scan is
+#: linear (rounds 2 and 6).
+_JS_TITLED_TEST_RE = re.compile(
+    r"(?<![.\w$'\"`])(?:it|test|describe)(?:\.\w+){0,3}[ \t]*\(\s{0,200}"
+    r"(['\"`])(?:\\.|(?!\1)[^\\\n]){0,500}\1(?=\s{0,200},)")
 
 
 def _has_real_tests(filepath: str, wt_path: str) -> bool:
@@ -1779,36 +1771,36 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
     # JS/TS test files
     if filepath.endswith((".ts", ".tsx", ".js", ".jsx")):
         has_test_block = bool(re.search(_JS_TEST_BLOCK_RE, content))
-        # A BOM would keep line 1's `import` from starting its line
-        # (PR #219 review round 4). A title keeps its `test(`, so the
-        # remaining text still shows whether a test block is code.
-        titled = False
-        helpers: set[str] = set()
-
-        def _subtract(m: re.Match) -> str:
-            nonlocal titled
-            if not m.group(1):
-                helpers.update(_JS_ASSERTION_HELPER_NAME_RE.findall(m.group(0)))
-                return " "
+        main_verdict = has_test_block and bool(_JS_ASSERTION_WORD_RE.search(content))
+        if not main_verdict:
+            return False
+        # ISSUE-177: the word search passes an empty `test()` whose only
+        # assertion word is in `import { test, expect }`, a `// TODO expect`
+        # or a title ("should render"). A file is refused when EVERY titled
+        # test in it is empty (`() => {}`, a body of blanks and `//`
+        # comments). A test that does anything keeps the word search's
+        # verdict: what counts as an assertion there is the vocabulary's
+        # guess, and eleven review rounds of narrowing that guess each
+        # refused a real test (PR #219 review round 12).
+        text = content
+        line_starts = [0] + [m.end() for m in re.finditer(r"\n", text)]
+        blocks = _js_block_comment_spans(text)
+        block_starts = [b[0] for b in blocks]
+        tests = 0
+        for m in _JS_TITLED_TEST_RE.finditer(text):
             # `describe(` and `test.describe(` title a group, not a test
-            # (PR #219 review round 10); a title in a `//` line or a JSDoc
-            # `*` line is an example, not a test (round 11).
+            # (round 10). A title in a `//` line or a `/* */` block (JSDoc
+            # included) is an example, not a test (rounds 11-12).
             chain = re.match(r"[\w.]+", m.group(0)).group(0).split(".")
-            line = m.string[m.string.rfind("\n", 0, m.start()) + 1:m.start()].lstrip()
-            titled = titled or ("describe" not in chain
-                                and not line.startswith(("//", "*", "/*")))
-            return m.group(0)[:m.start(1) - m.start(0)]
-
-        code = _JS_NOT_ASSERTION_RE.sub(_subtract, content.lstrip("\ufeff"))
-        if not titled:
-            # No `it('…')` / `test('…')` in the code — only hooks, config
-            # (`test.use`, `test.beforeEach`) or a test block in a comment:
-            # a support module, which this check judges as main did (PR #219
-            # review rounds 7 and 9). The hole is an empty TITLED test.
-            return has_test_block and bool(_JS_ASSERTION_WORD_RE.search(content))
-        return has_test_block and bool(
-            _JS_ASSERTION_WORD_RE.search(code)
-            or any(re.search(rf"\b{re.escape(h)}[ \t]*[(<]", code) for h in helpers))
+            ls = line_starts[bisect.bisect_right(line_starts, m.start()) - 1]
+            k = bisect.bisect_right(block_starts, m.start()) - 1
+            if ("describe" in chain or (k >= 0 and m.start() < blocks[k][1])
+                    or text[ls:m.start()].lstrip().startswith("//")):
+                continue
+            if not _JS_EMPTY_TEST_FN_RE.match(text, m.end()):
+                return True
+            tests += 1
+        return tests == 0
 
     return True  # Unknown language, pass through
 
