@@ -24,7 +24,7 @@ import verify_checkpoint as vc  # noqa: E402
 def _verdict(tmp_path: Path, name: str, content: str) -> bool:
     (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / name).write_text(content)
-    return vc._has_real_tests(name, str(tmp_path))
+    return vc._has_real_tests(name, str(tmp_path), refuse_empty_js=True)
 
 
 @pytest.mark.parametrize("name,content", [
@@ -268,14 +268,14 @@ def test_python_files_are_unchanged(tmp_path):
     "import { expect } from 'vitest'\n// runs the shared behaviour function\nsharedBehaviour()\nit('todo', () => {})\n",
     "import { expect } from 'vitest'\ntest('a', () => {})\n/* unterminated\n",
     # Round 16: the reader's own edges.
-    "import { expect } from 'vitest'\ntest('a', () => { require('x') })\n",
+    "import { expect } from 'vitest'\ntest('a', () => { require('chai') })\n",
     "import { expect } from 'vitest'\ndescribe('s', () => {\n  it('a', () => {})\n",
     "describe('s', () => {})\n// test('x') expect\n",
     "import { expect } from 'vitest'\ntest('a', () => {})\n})\n",
     "import { expect } from 'vitest'\nit(`a ${setup()}`, () => {})\n",
     "import { expect } from 'vitest'\ntest('a', () => run() || {})\n",
     "let res\nres.should.be.ok\nconst app = require('./app')\nit('x', () => {})\n",
-    "const { a = setup() } = require('a')\nit('x', () => {})\n// expect\n",
+    "const { a = setup() } = require('chai')\nit('x', () => {})\n// expect\n",
     # Round 19: a local module can register tests or supply fixtures.
     "import { ok } from './helpers/assert.js';\nit('x', () => {});\n",
     "import { expect } from 'vitest'\nimport './shared-behaviours'\nit('todo', () => {})\n",
@@ -283,6 +283,11 @@ def test_python_files_are_unchanged(tmp_path):
     "import { test, expect } from './fixtures'\ntest('dashboard loads for admin', async ({ adminPage }) => {})\n",
     "import { test, expect } from '@/fixtures'\ntest('a', async ({ adminPage }) => {})\n",
     "import { test, expect } from '~/fixtures'\ntest('a', async ({ adminPage }) => {})\n",
+    # Round 20: only a known test library is inert; a workspace package or an
+    # alias can be fixtures or shared tests.
+    "import { test, expect } from '@acme/e2e-fixtures'\ntest('admin dashboard loads', async ({ adminPage }) => {})\n",
+    "import { expect } from 'vitest'\nimport '@acme/shared-behaviours'\nit('todo', () => {})\n",
+    "import { expect } from 'vitest-extra'\nit('todo', () => {})\n",
     "import { test, expect } from '#fixtures'\ntest('a', async ({ adminPage }) => {})\n",
     "import { test, expect } from '/abs/fixtures'\ntest('a', async ({ adminPage }) => {})\n",
     "import x\nx.should.be.true\nimport z from 'z'\nit('x', () => {})\n",
@@ -317,46 +322,30 @@ def test_round_twelve_keeps_mains_verdict(tmp_path, content):
     "import {\n  test,\n  expect,\n} from 'vitest'\ntest(\n  'a long title',\n  async () => {\n    // TODO\n  },\n)\n",
     "import 'should'\nconst { expect } = require('chai')\nit(`a ${1}`, () => {})\n",
     "require('should')\ntest('t', () => {})\nfit('a', () => {})\nxit('b', () => {})\nspecify('c', () => {})\n",
-    "import React, { useState } from 'react'\nimport * as h from 'h'\nimport type { T } from 't'\nimport d, * as ns from 'd'\nconst { expect } = require('chai')\ntest('a', () => {})\n",
+    "import { test } from 'vitest'\nimport * as h from 'chai'\nimport type { T } from '@playwright/test'\nimport d, * as ns from 'node:assert/strict'\nimport { it } from 'node:test'\nimport 'should'\nconst { expect } = require('chai')\ntest('a', () => {})\n",
 ])
 def test_every_titled_test_empty_is_refused(tmp_path, content):
     assert _verdict(tmp_path, "tests/a.test.ts", content) is False
 
 
-def test_review_gate_refuses_only_the_branchs_own_empty_js_test(tmp_path, monkeypatch):
-    """PR #219 review round 18: `review/test-quality` reads every test file in
-    the worktree, so a placeholder main passed must not fail an unrelated
-    branch — the refusal applies to the files the branch changed."""
-    placeholder = "import { expect } from 'vitest'\nit('todo', () => {})\n"
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "legacy.test.ts").write_text(placeholder)
-    (tmp_path / "src" / "new.test.ts").write_text(placeholder)
-    asked: list[str] = []
+def test_review_gate_keeps_mains_verdict_on_an_empty_js_test(tmp_path, monkeypatch):
+    """PR #219 review rounds 18-20: `review/test-quality` reads every test
+    file in the worktree, so it never applies the refusal — a placeholder
+    main passed must not fail an unrelated branch."""
+    (tmp_path / "legacy.test.ts").write_text("import { expect } from 'vitest'\nit('todo', () => {})\n")
     monkeypatch.setattr(vc, "_find_worktree_path", lambda _i: str(tmp_path))
-    monkeypatch.setattr(vc, "_default_branch", lambda: "main")
-
-    def changed(wt, base):
-        asked.append(base)
-        return branch
-
-    monkeypatch.setattr(vc, "_changed_files_vs_base", changed)
-    monkeypatch.setattr(vc, "_merge_base", lambda wt, base: "abc123")
-    branch = {"src/app.ts"}
     assert vc.verify_review_test_quality("ISSUE-1") is True
-    branch = {"src/new.test.ts"}
-    assert vc.verify_review_test_quality("ISSUE-1") is False
-    assert asked == ["main", "main"]
-    # Every other gate keeps the refusal on by default.
-    assert vc._has_real_tests("src/legacy.test.ts", str(tmp_path)) is False
+    assert vc._has_real_tests("legacy.test.ts", str(tmp_path)) is True
+    assert vc._has_real_tests("legacy.test.ts", str(tmp_path), refuse_empty_js=True) is False
 
 
-def test_review_gate_says_when_the_branchs_files_are_unknown(tmp_path, monkeypatch, capsys):
-    """PR #219 review round 19: with no merge base the refusal is not applied,
-    and the gate says so instead of a bare PASS."""
-    (tmp_path / "new.test.ts").write_text("import { expect } from 'vitest'\nit('todo', () => {})\n")
-    monkeypatch.setattr(vc, "_find_worktree_path", lambda _i: str(tmp_path))
-    monkeypatch.setattr(vc, "_default_branch", lambda: "main")
-    monkeypatch.setattr(vc, "_changed_files_vs_base", lambda wt, base: {"new.test.ts"})
-    monkeypatch.setattr(vc, "_merge_base", lambda wt, base: None)
-    assert vc.verify_review_test_quality("ISSUE-1") is True
-    assert "UNVERIFIED: HEAD has no merge base with 'main'" in capsys.readouterr().out
+@pytest.mark.parametrize("gate", ["verify_implement_red", "verify_implement_tests_written"])
+def test_implement_gates_refuse_only_with_a_merge_base(gate):
+    """The implement gates pass the refusal exactly when the delta has a merge
+    base (PR #219 review round 20): with none, the two-dot diff can name a
+    file main added, and the verdict must be 0.13.5's."""
+    import inspect
+    src = inspect.getsource(getattr(vc, gate))
+    assert src.count("own_delta = _merge_base(wt_path, base) is not None") == 1
+    assert src.index("own_delta = _merge_base") < src.index("refuse_empty_js=own_delta)")
+    assert "refuse_empty_js=own_delta)" in src

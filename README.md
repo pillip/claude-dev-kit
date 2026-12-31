@@ -666,10 +666,12 @@ definition of "a Maestro flow":
   test. That covers an empty test under `import { test, expect }`, after
   `// TODO expect` or titled "should render", which the word search passed.
   Any other statement, such as a test that does something, a hook, a helper
-  call, a `const`, a `test.each` or an import from a local module (which
-  can register tests or supply fixtures), keeps the word search's verdict,
-  as before. `review/test-quality`, which reads every test file in the
-  worktree, applies this only to the files the branch changed (ISSUE-177).
+  call, a `const`, a `test.each` or an import of anything but a known test
+  library (a local module or workspace package can register tests or supply
+  fixtures), keeps the word search's verdict,
+  as before. Only the implement gates apply this, to the branch's own files
+  and only when its delta has a merge base; `review/test-quality`, which
+  reads every test file in the worktree, does not (ISSUE-177).
   Tests: `tests/test_js_assertion_in_code.py`.
 - A flow that only `runFlow:`s into a subflow counts: its assertions live in
   a file that may already be on the base branch, which this checkpoint cannot

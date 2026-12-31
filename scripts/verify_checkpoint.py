@@ -1727,11 +1727,12 @@ _JS_T = (r"""(?:'(?:[^'\\\n]|\\.){0,500}'|"(?:[^"\\\n]|\\.){0,500}"|"""
          r"""`(?:[^`\\$]|\\.|\$(?!\{)|\$\{[\w$. ]{0,100}\}){0,500}`)""")
 _JS_FN = (r"(?:async\s*)?(?:\([^()]{0,300}\)|[\w$]{1,100})\s*=>"
           r"|(?:async\s+)?function\s*[\w$]{0,100}\s*\([^()]{0,300}\)")
-#: A PACKAGE specifier only. A local module (`./x`, `/x`, `@/x`, `~/x`,
-#: `#x`) can register shared tests when loaded or supply fixtures that do
-#: the work of an empty-bodied test, so importing one ends the read and the
-#: word search's verdict stands (PR #219 review round 19).
-_JS_SRC = r"""(['"])(?![./~#]|@/)[^'"\n]{1,300}\1"""
+#: A KNOWN test library only. Any other module (a local path, a workspace
+#: package, an alias) can register shared tests when loaded, or supply the
+#: fixtures that do an empty-bodied test's work, so importing one ends the
+#: read and the word search's verdict stands (PR #219 review rounds 19-20).
+_JS_SRC = (r"""(['"])(?:vitest|@jest/globals|@playwright/test|mocha|chai|should"""
+           r"""|expect(?:\.js)?|(?:node:)?assert(?:/strict)?|node:test)\1""")
 #: One binding: a name, a `{ … }` list (which cannot hold a statement), or
 #: `* as name` — never free text, which ran across lines and swallowed the
 #: code between them (PR #219 review round 16).
@@ -1796,12 +1797,13 @@ def _js_only_empty_tests(content: str) -> bool:
         pos = m.end()
 
 
-def _has_real_tests(filepath: str, wt_path: str, refuse_empty_js: bool = True) -> bool:
+def _has_real_tests(filepath: str, wt_path: str, refuse_empty_js: bool = False) -> bool:
     """Check that a test file contains at least one real test with assertions.
 
-    ``refuse_empty_js=False`` keeps 0.13.5's word-search verdict for a JS/TS
-    file: a gate that reads files the branch did not touch must not fail a
-    branch over a placeholder main already passed (PR #219 review round 18)."""
+    ``refuse_empty_js=True`` also refuses a JS/TS file of only empty tests
+    (ISSUE-177). Only the gates that read the branch's OWN computed delta
+    pass it — never `review/test-quality`, which reads the whole worktree,
+    and not when the delta has no merge base (PR #219 review rounds 18-20)."""
     full_path = Path(wt_path) / filepath
     if not full_path.exists():
         return False
@@ -2543,8 +2545,10 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # class short by one is how it recurred at three successive layers
     # (SPEC-102 Finding 3). Costs one extra `git merge-base` per red-gate run,
     # accepted over threading the fact out of `_changed_files_vs_base`, which
-    # has other callers (review lesson 8).
-    if _merge_base(wt_path, base) is None:
+    # has other callers (review lesson 8). The same fact gates the empty-JS-test
+    # refusal below (ISSUE-177): an UNVERIFIED delta refuses nothing new.
+    own_delta = _merge_base(wt_path, base) is not None
+    if not own_delta:
         print(
             f"UNVERIFIED scope: HEAD has no merge base with '{base}', so the "
             f"branch's delta is a two-dot diff that may name files '{base}' "
@@ -2567,7 +2571,8 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         return False
 
     # Check tests have real assertions
-    shallow = [f for f in all_test_files if not _has_real_tests(f, wt_path)]
+    shallow = [f for f in all_test_files
+               if not _has_real_tests(f, wt_path, refuse_empty_js=own_delta)]
     if shallow:
         print(f"FAIL: test files have no real assertions: {', '.join(shallow)}")
         return False
@@ -3233,7 +3238,9 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
         return False
 
     # Verify test files contain real assertions (not hollow tests)
-    shallow_files = [f for f in all_test_files if not _has_real_tests(f, wt_path)]
+    own_delta = _merge_base(wt_path, base) is not None
+    shallow_files = [f for f in all_test_files
+                     if not _has_real_tests(f, wt_path, refuse_empty_js=own_delta)]
     if shallow_files:
         print(f"FAIL: test files exist but contain no real assertions: {', '.join(shallow_files)}")
         print("  Each test file must contain at least one test function with assertions.")
@@ -5618,17 +5625,11 @@ def verify_review_test_quality(issue_id: str, **_) -> bool:
         print("PASS: test-quality check (no test files to validate)")
         return True
 
-    # Check for hollow tests. The empty-JS-test refusal (ISSUE-177) applies
-    # only to files the branch changed: this gate reads the whole worktree.
-    base = _default_branch()
-    branch_files = _changed_files_vs_base(wt_path, base)
-    if _merge_base(wt_path, base) is None:
-        print(f"UNVERIFIED: HEAD has no merge base with '{base}', so the branch's own "
-              f"test files are not known and the empty JS/TS test refusal (ISSUE-177) "
-              f"was not applied; the verdict below is 0.13.5's.")
-        branch_files = set()
-    hollow = [f for f in test_files
-              if not _has_real_tests(f, wt_path, refuse_empty_js=f in branch_files)]
+    # Check for hollow tests. This gate reads the whole worktree, so it does
+    # not apply the empty-JS-test refusal (ISSUE-177): a placeholder main
+    # passed must not fail an unrelated branch. The implement gates apply it
+    # to the branch's own files.
+    hollow = [f for f in test_files if not _has_real_tests(f, wt_path)]
     if hollow:
         print(f"FAIL: hollow test files found (no real assertions):")
         for f in hollow[:5]:
