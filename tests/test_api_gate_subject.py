@@ -95,8 +95,11 @@ ORACLE = {
         {"pytest.ini": INI, "tests/test_api.py": API_OK,
          "conftest.py": "import pytest\ndef pytest_sessionstart(session):\n"
                         "    pytest.exit('no db')\n"}, 2),
-    "colour forced by addopts": (
-        {"pytest.ini": INI + "addopts = --color=yes\n", "tests/test_api.py": API_OK}, 0),
+    "colour forced by addopts, exit forced to 0, import error": (
+        {"pytest.ini": INI + "addopts = --color=yes\n",
+         "tests/test_api.py": "import nope_x\n" + API_OK,
+         "conftest.py": "def pytest_sessionfinish(session, exitstatus):\n"
+                        "    session.exitstatus = 0\n"}, 0),
     "a plugin printing after the summary": (
         {"pytest.ini": INI, "tests/test_api.py": API_OK,
          "conftest.py": "def pytest_unconfigure(config):\n    print('TOTAL 100%')\n"}, 0),
@@ -183,7 +186,7 @@ VERDICTS = {
     "exit forced to 0, healthy, quieter": ("warn", "pass"),
     "a KeyboardInterrupt while collecting": ("fail", "fail"),
     "a plugin printing after the summary": ("warn", "pass"),
-    "colour forced by addopts": ("warn", "pass"),
+    "colour forced by addopts, exit forced to 0, import error": ("fail", "fail"),
     "pytest.exit() at session start": ("fail", "fail"),
 }
 
@@ -591,13 +594,13 @@ def test_a_stray_python_file_with_a_spec_and_no_tool_still_names_the_remedy(
     ("==== 1 test collected, 2 errors in 0.1s ====\n", True),
     ("1/2 tests collected (1 deselected), 1 error in 0.05s\nTOTAL 100%\n", True),
     ("tests/a.py::t[1 error in 0.1s]\n1 test collected in 0.01s\n", False),
-    ("x\nERROR tests/test_api.py\n", False),
+    ("x\nERROR tests/test_api.py\n", False),  # on exit 0 (see below)
     ("!!!! Interrupted: 1 error during collection !!!!\n1 error in 0.04s\n", True),
     # A test's own print of a summary-shaped line comes BEFORE pytest's.
     ("1 test collected in 0.01s\nno tests collected, 1 error in 0.05s\n", True),
     ("", False)])
-def test_only_pytests_summary_line_reports_an_error(stdout, want):
-    assert vg._pytest_reported_errors(stdout) is want
+def test_on_exit_0_only_pytests_summary_line_reports_an_error(stdout, want):
+    assert vg._pytest_reported_errors(stdout, exit_zero=True) is want
 
 
 def _collect_then_real(collect_stdout):
@@ -682,13 +685,16 @@ def test_a_node_id_is_never_taken_for_the_summary(stdout):
 
 
 @pytest.mark.parametrize("var", ["PY_COLORS", "FORCE_COLOR"])
+@pytest.mark.parametrize("row,want", [
+    ("api tests present", "pass"), ("exit forced to 0, import error", "fail"),
+    ("exit 5 mapped to 0", "skip")])
 def test_a_colour_forcing_environment_does_not_hide_the_summary(
-        tmp_path, monkeypatch, var):
-    """PR #215 review: CI often forces colour; ANSI codes around the summary
-    hid the summary (an error in it, or `no tests collected`)."""
+        tmp_path, monkeypatch, var, row, want):
+    """PR #215 review: CI often forces colour, and ANSI codes around the
+    summary hid an error in it, or `no tests collected`."""
     monkeypatch.setenv(var, "1")
-    pp = _project(tmp_path, ORACLE["api tests present"][0], spec=False)
-    assert _gate(pp).status == "pass"
+    pp = _project(tmp_path, ORACLE[row][0], spec=False)
+    assert _gate(pp).status == want
 
 
 def test_a_marker_without_the_runs_nonce_is_not_read():
@@ -701,3 +707,39 @@ def test_a_marker_without_the_runs_nonce_is_not_read():
     runs = vg._split_server_runs(subprocess.CompletedProcess([], 124, out, ""),
                                  labels, "n0nce")
     assert [label for label, _ in runs] == ["pytest -m api + schemathesis under one server"]
+
+
+#: Collect-only stdout tails measured with pytest 9.0.3 (+ pytest-pretty
+#: 1.x, which is not a dev dependency, so its output is quoted).
+PRETTY_IMPORT_ERROR = ("E   ModuleNotFoundError: No module named 'nope_x'\n"
+                       "!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection "
+                       "!!!!!!!!!!!!!!!!!!!!\n\x1b[1mResults (0.04s):\x1b[0m\n"
+                       "        no tests collected\n         1 error\n")
+PRETTY_CONTINUE = ("E   ModuleNotFoundError: No module named 'nope_x'\n"
+                   "Results (0.01s):\n        no tests collected\n"
+                   "\x1b[31m         \x1b[0m\x1b[1;36m1\x1b[0m\x1b[31m error\x1b[0m\n")
+SESSIONSTART_KI = ("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!! KeyboardInterrupt "
+                   "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\nconftest.py:2: KeyboardInterrupt\n")
+
+
+@pytest.mark.parametrize("argv0", ["uv", "/x/python"])
+@pytest.mark.parametrize("rc,stdout", [
+    (2, PRETTY_IMPORT_ERROR), (1, PRETTY_CONTINUE), (2, SESSIONSTART_KI),
+    (1, "ERROR tests/test_api.py\n")],
+    ids=["pretty import error", "pretty continue-on-errors",
+         "KeyboardInterrupt at sessionstart", "short-summary ERROR line"])
+def test_pytests_other_reports_are_a_collection_error_through_any_launcher(
+        argv0, rc, stdout):
+    """PR #215 review round 4: through a wrapper or not, a non-zero exit
+    with pytest's own error report or banner is `broken`, as on main."""
+    interp = vg.Interpreter([argv0, "run", "python"] if argv0 == "uv" else [argv0], "t")
+    state, _ = vg._classify_api_collect(
+        interp, subprocess.CompletedProcess([], rc, stdout, ""))
+    assert state == "broken"
+
+
+def test_an_error_line_printed_on_exit_0_is_still_not_an_error():
+    interp = vg.Interpreter(["/x/python"], "t")
+    state, _ = vg._classify_api_collect(interp, subprocess.CompletedProcess(
+        [], 0, "ERROR connecting\n!!! KeyboardInterrupt !!!\n1 error\n", ""))
+    assert state == "present"

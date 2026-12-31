@@ -838,10 +838,9 @@ stated rather than implied:
   phase, so the warn costs nothing but the sentence.
 - The **`api`** gate runs **no package-manager install** either (ISSUE-150,
   `docs/specs/SPEC-150.md`). It decides from the exit code of
-  `pytest --collect-only -q --verbosity=-1 --color=no -m api`. Both flags
-  come after your addopts (and override `PY_COLORS`/`FORCE_COLOR`), so pytest
-  always prints the same plain summary line, and that one line is the only
-  text the gate reads (ISSUE-175):
+  `pytest --collect-only -q --verbosity=-1 -m api`. The `--verbosity=-1` comes
+  after your addopts, so pytest always prints its summary line, which the
+  gate reads with colour codes stripped (ISSUE-175):
   - exit 0: the api tests run, and so does schemathesis when there is an
     OpenAPI spec and `schemathesis` is on PATH. Either one failing is a
     blocking FAIL. With a server config, both run under one server start.

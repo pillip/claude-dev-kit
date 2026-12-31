@@ -185,10 +185,14 @@ under 10 minutes.
 
 Decided by ISSUE-175 (each row in `tests/test_api_gate_subject.py`):
 
-- The collect runs with `--verbosity=-1 --color=no` after the project's
-  addopts, so pytest's stock reporter always prints the same plain summary
-  line (colour forced by addopts or `PY_COLORS`/`FORCE_COLOR` wrapped it in
-  ANSI codes). Before, `addopts = -q` together with a hook that forces
+- The collect runs with `--verbosity=-1` after the project's addopts, so
+  pytest's stock reporter always prints its summary line. It is read with
+  ANSI codes stripped, because colour forced by addopts or
+  `PY_COLORS`/`FORCE_COLOR` wraps the summary, and pytest-pretty colours its
+  lines even under `--color=no`. On a non-zero exit, pytest's other reports
+  also count as its own, as on main: `ERROR <path>` lines, pretty's final
+  `N error` line, and its `!!! … !!!` banners (`pytest.exit()` or
+  `KeyboardInterrupt` in `pytest_sessionstart`). Before, `addopts = -q` together with a hook that forces
   exit 0 read as `present`, and the forced-0 api run passed. The summary
   only moves exit 0 out of `present`. An exit 0 without it is still
   `present`, because a reporter plugin can replace it (pytest-pretty, which

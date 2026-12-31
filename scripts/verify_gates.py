@@ -1791,11 +1791,10 @@ def _api_python_signal(pp: Path) -> bool:
 #: AFTER the project's addopts, so it overrides any `-q`/`-qq`/`-v` there:
 #: measured with pytest 9.0.3, every addopts verbosity then ends with the
 #: same summary line, which `-q` alone dropped at verbosity -2 (ISSUE-175).
-#: `--color=no` likewise overrides `--color=yes` in addopts and a
-#: `PY_COLORS`/`FORCE_COLOR` environment, whose ANSI codes hid the summary
-#: (PR #215 review; measured).
-API_COLLECT_ARGS = ("--collect-only", "-q", "--verbosity=-1", "--color=no",
-                    "-m", "api")
+#: Colour (`--color=yes`, `PY_COLORS`, `FORCE_COLOR`) is not pinned off but
+#: stripped when read (`_plain_lines`): pytest-pretty colours its lines even
+#: under `--color=no` (measured, PR #215 review rounds 1 and 4).
+API_COLLECT_ARGS = ("--collect-only", "-q", "--verbosity=-1", "-m", "api")
 
 #: pytest's collect-only summary — `1 test collected in 0.01s`,
 #: `1/2 tests collected (1 deselected), 1 error in 0.05s`, `no tests
@@ -1813,27 +1812,48 @@ def _pytest_summary(stdout: str) -> re.Match | None:
     `pytest_unconfigure` print), and every other line may be a node ID or a
     test's print (PR #214 review rounds 9-10, ISSUE-175)."""
     found = None
-    for line in stdout.splitlines():
-        m = _PYTEST_SUMMARY.match(line.strip())
+    for line in _plain_lines(stdout):
+        m = _PYTEST_SUMMARY.match(line)
         if m:
             found = m
     return found
 
 
-def _pytest_spoke(stdout: str) -> bool:
-    """Whether pytest itself produced this output: its summary line, or the
-    `!!! _pytest.outcomes.Exit: … !!!` banner a `pytest.exit()` in a hook
-    such as `pytest_sessionstart` prints INSTEAD of a summary (measured,
-    PR #215 review). `uv run`'s own failures print neither."""
-    return bool(_pytest_summary(stdout)) or any(
-        re.match(r"!+ _pytest\.outcomes\.Exit: ", line.strip())
-        for line in stdout.splitlines())
+def _plain_lines(stdout: str) -> list[str]:
+    """stdout's non-blank lines, stripped, without ANSI colour codes — a
+    reporter plugin (pytest-pretty) colours its own lines whatever
+    `--color` says."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", stdout)
+    return [line.strip() for line in text.splitlines() if line.strip()]
 
 
-def _pytest_reported_errors(stdout: str) -> bool:
-    """Whether pytest's summary line reports a collection error."""
+def _pytest_reported_errors(stdout: str, exit_zero: bool = False) -> bool:
+    """Whether pytest reported a collection error.
+
+    On exit 0 only the stock summary line counts: a test printing
+    `ERROR …` under `-s` must not fail a clean collection (PR #214 review
+    round 10). On a non-zero exit pytest's other error reports count too,
+    as on main — the short summary's `ERROR <path>` and a bare final
+    `N error(s)` line, which is how pytest-pretty ends its block (measured, PR #215 review round 4)."""
     m = _pytest_summary(stdout)
-    return bool(m and re.search(r"\b\d+ errors?\b", m.group(0)))
+    if m and re.search(r"\b\d+ errors?\b", m.group(0)):
+        return True
+    if exit_zero:
+        return False
+    lines = _plain_lines(stdout)
+    return (any(re.match(r"ERROR \S", line) for line in lines)
+            or bool(lines and re.fullmatch(r"\d+ errors?", lines[-1])))
+
+
+def _pytest_spoke(stdout: str) -> bool:
+    """Whether pytest itself produced this output: its summary line, an
+    error report, or one of its `!!! … !!!` banners — `pytest.exit()` in
+    `pytest_sessionstart` prints `!!! _pytest.outcomes.Exit: … !!!` and a
+    `KeyboardInterrupt` there `!!! KeyboardInterrupt !!!`, with no summary
+    (measured, PR #215 review rounds 2 and 4). `uv run`'s own failures
+    print nothing on stdout."""
+    return (bool(_pytest_summary(stdout)) or _pytest_reported_errors(stdout)
+            or any(re.fullmatch(r"!{3,} .+ !{3,}", line) for line in _plain_lines(stdout)))
 
 
 def _classify_api_collect(interp: Interpreter,
@@ -1862,7 +1882,7 @@ def _classify_api_collect(interp: Interpreter,
     rc = collect.returncode
     if interp.refusal:
         return "unavailable", "the project's declared interpreter is unusable"
-    if rc == 0 and _pytest_reported_errors(collect.stdout):
+    if rc == 0 and _pytest_reported_errors(collect.stdout, exit_zero=True):
         # A hook forcing exit 0 does not hide a reported collection error.
         return "broken", f"pytest reported a collection error (exit {rc})"
     summary = _pytest_summary(collect.stdout)
