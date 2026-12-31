@@ -20,6 +20,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import unicodedata
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -1749,9 +1750,17 @@ _HANGUL_SUFFIXES = tuple(sorted((
     "에서는", "으로는", "에게서", "에서", "에게", "으로", "이면", "하면", "처럼",
     "까지", "부터", "보다", "마다", "이나", "한다", "된다", "하다", "됩니다",
     "합니다", "습니다", "입니다", "되어야", "해야", "되어", "해서", "하고",
-    "되고", "하는", "되는", "은", "는",
+    "되고", "하는", "되는", "된다면", "한다면", "하여", "하게", "되게", "하지",
+    "되지", "해도", "된", "한", "할", "될", "됨", "함", "해", "은", "는",
     "이", "가", "을", "를", "에", "로", "와", "과", "의", "도", "만", "면", "다",
 ), key=len, reverse=True))
+#: Hangul stems that carry no feature: an AC matched on one of them is
+#: matched on grammar (PR #220 review round 2).
+_HANGUL_STOP_STEMS = frozenset({
+    "있으", "없으", "있는", "없는", "있다", "없다", "있을", "없을", "경우",
+    "위해", "때문", "사용", "그리고", "또는", "모든", "각각", "해당", "다음",
+    "이후", "이전", "통해", "대한", "같은", "같이", "이상", "이하", "미만",
+    "초과", "그리", "또한"})
 _AC_STOP_WORDS = frozenset({"given", "which", "should", "their", "there",
                             "these", "those", "about", "after", "before",
                             "between"})
@@ -1766,7 +1775,8 @@ def _ac_keywords(ac: str) -> list[str]:
     trailing particle or ending that leaves 2 or more syllables is dropped,
     and a 1-syllable word is not kept (ISSUE-178)."""
     keywords = []
-    for word in re.findall(r"\w+", ac):
+    # NFC, so jamo pasted in NFD (macOS) are syllables (PR #220 review).
+    for word in re.findall(r"\w+", unicodedata.normalize("NFC", ac)):
         # `UI가`, `API요청을`: the Latin part takes the 5-character rule and
         # the Hangul part the stem rule, so `ui` is never a keyword that
         # `build` contains (PR #220 review).
@@ -1778,7 +1788,8 @@ def _ac_keywords(ac: str) -> list[str]:
                                if part.endswith(x) and len(part) - len(x) >= 2), "")
                 stem = part[:len(part) - len(suffix)]
                 # A bare particle (`OS에서`'s `에서`) is in every Korean text.
-                if len(stem) >= 2 and stem not in _HANGUL_SUFFIXES:
+                if (len(stem) >= 2 and stem not in _HANGUL_SUFFIXES
+                        and stem not in _HANGUL_STOP_STEMS):
                     keywords.append(stem)
             elif len(part) >= 5 and part.lower() not in _AC_STOP_WORDS:
                 keywords.append(part.lower())
@@ -1822,7 +1833,7 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
                 piece = strip_text_of(piece, tf)
             test_content += piece + "\n"
 
-    test_content_lower = test_content.lower()
+    test_content_lower = unicodedata.normalize("NFC", test_content).lower()
 
     # Also extract test function names for matching
     test_func_names = " ".join(
@@ -1846,6 +1857,13 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
         if not found_in_content and not found_in_funcs:
             uncovered.append(ac.strip()[:80])
 
+    if unchecked and len(unchecked) == len(ac_lines):
+        # Not a FAIL: before ISSUE-178 these ACs were skipped and the gate
+        # passed, and blocking them now would block work main lets through.
+        # The PASS that follows has to be read as silent on ACs, so say so.
+        print(f"WARN: none of the {len(ac_lines)} AC item(s) could be checked "
+              f"against the tests — the PASS below says NOTHING about AC "
+              f"coverage.")
     if unchecked:
         print(f"WARN: {len(unchecked)} AC item(s) could not be checked against "
               f"the tests — no word to match, so this check does not vouch "

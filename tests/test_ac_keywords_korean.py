@@ -71,6 +71,9 @@ def test_unchecked_and_uncovered_are_both_reported(tmp_path, capsys):
     # PR #220 review
     ("결과", "결과"), ("추가", "추가"), ("동의", "동의"), ("속도", "속도"),
     ("표시됩니다", "표시"), ("저장해야", "저장"), ("결과를", "결과"),
+    # PR #220 review round 2
+    ("전송됨", "전송"), ("로그인한", "로그인"), ("완료된", "완료"), ("삭제할", "삭제"),
+    ("있으면", None), ("없는", None), ("경우", None), ("위해", None), ("사용", None),
 ])
 def test_a_hangul_word_keeps_at_least_two_syllables(word, stem):
     assert vc._ac_keywords(word) == ([stem] if stem else [])
@@ -108,3 +111,38 @@ def test_every_non_hangul_ac_in_the_registry_keeps_its_keywords():
         old = [w.lower() for w in re.findall(r"\b\w{5,}\b", ac)
                if w.lower() not in STOP_WORDS_BEFORE]
         assert vc._ac_keywords(ac) == old, ac
+
+
+def test_an_ac_in_nfd_matches_a_test_in_nfc(tmp_path, capsys):
+    """PR #220 review: an AC pasted from macOS is NFD."""
+    import unicodedata
+    ac = unicodedata.normalize("NFD", "잘못된 비밀번호면 오류 메시지가 보인다")
+    assert vc._ac_keywords(ac)[:2] == ["잘못", "비밀번호"]
+    failed, _ = _check(tmp_path, [ac], "test('비밀번호', () => {})\n", capsys)
+    assert failed is False
+
+
+def test_a_test_in_nfd_matches_an_ac_in_nfc(tmp_path, capsys):
+    import unicodedata
+    failed, _ = _check(tmp_path, ["잘못된 비밀번호면 오류"],
+                       unicodedata.normalize("NFD", "test('비밀번호', () => {})\n"), capsys)
+    assert failed is False
+
+
+def test_a_grammar_word_does_not_cover_an_ac(tmp_path, capsys):
+    """PR #220 review: `없는` in an unrelated comment covered `에러가 없는 경우 저장된다`."""
+    failed, out = _check(tmp_path, ["에러가 없는 경우 저장된다"],
+                         "// 값이 없는 경우\ntest('x', () => {})\n", capsys)
+    assert failed is True, out
+
+
+def test_when_no_ac_is_checkable_the_pass_is_said_to_cover_none(tmp_path, capsys):
+    failed, out = _check(tmp_path, ["홈 앱 등", "Given 200 OK"], "test('x', () => {})\n", capsys)
+    assert failed is False
+    assert "WARN: none of the 2 AC item(s) could be checked" in out
+    assert "says NOTHING about AC coverage" in out
+
+
+def test_some_checkable_acs_do_not_print_the_none_line(tmp_path, capsys):
+    _, out = _check(tmp_path, ["홈 앱 등", "로그인 화면"], "test('로그인', () => {})\n", capsys)
+    assert "none of the" not in out and "WARN: 1 AC item(s) could not be checked" in out
