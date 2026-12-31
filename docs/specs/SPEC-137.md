@@ -90,10 +90,15 @@ Bounding constraints:
   npm and print which command receives the scope. A runner after a context-setting
   prefix (`cd pkg && jest | x`, `tsc && jest | x`) stays on npm too. A script
   that ends inside a subshell is reported as "cannot scope this scripts.test"
-  instead of a shell syntax error. A trailing `;`, `&` or newline stays on npm
-  with a note: its verdict there is 0.13.3's (exit 127 for jest, which is
-  sent the flag; exit 126 after mocha's full run, which is not), and refusing
-  it refused `mocha ;`, which 0.13.3 certified (PR #213 review round 4).
+  instead of a shell syntax error. A trailing `;`, `&` or newline is dropped
+  before the first-command runner is decided (ISSUE-174), so `jest | tap-spec`
+  followed by a newline is run directly. Otherwise it stays on npm with a
+  note: its verdict there is 0.13.3's (exit 127 for jest, which is sent the
+  flag; exit 126 after mocha's full run, which is not), and refusing it
+  refused `mocha ;`, which 0.13.3 certified (PR #213 review round 4). The
+  direct route also needs an `sh` on PATH and npm's `script-shell` config
+  unset, since npm runs the script in that shell (`cmd.exe` on Windows); with
+  either missing it stays on npm and says why (ISSUE-174).
 - **Pros**:
   - The serious row, a pipeline masking a real failure, becomes a correct RED.
   - Every row that works today keeps its exact argv.
