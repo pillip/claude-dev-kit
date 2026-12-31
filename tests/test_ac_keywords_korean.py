@@ -294,9 +294,16 @@ def test_a_latin_word_with_a_particle_still_fails_when_nothing_matches(tmp_path,
     ("Given api요청을 보내면, then 결과를 저장한다", "test('요청 결과 저장', () => {})\n"),
     # A number is not a word: `10000원` stays literal (PR #224 review).
     ("Given 잔액이 10000원 미만이면, then 결제를 거절한다",
-     "jest.setTimeout(10000)\ntest('renders', () => {})\n"),
+     "jest.setTimeout(10000)\ntest('times out after 10000 ms', () => {})\n"),
     # A Latin part under 5 characters stays literal.
     ("Given jest를 실행하면, then 결과를 저장한다", "test('runs jest and saves', () => {})\n"),
+    # The Latin part is matched in test titles and names only: `false` and
+    # `render` are in the body of nearly every JS test (PR #224 review round 2).
+    ("Given 응답이 false로 오면, then 재시도한다",
+     "test('renders', async () => { expect(render()).toBe(false) })\n"),
+    ("Given render가 실패하면, then 재시도한다",
+     "test('shows the header', () => { render(<App />) })\n"),
+    (GEMINI, "// gemini client\ntest('renders the header', () => {})\n"),
 ])
 def test_a_mixed_word_still_fails_as_in_0_13_6(tmp_path, capsys, ac, test_text):
     failed, out = _check(tmp_path, [ac], test_text, capsys)
@@ -307,4 +314,13 @@ def test_a_letter_and_digit_part_is_kept(tmp_path, capsys):
     """`OAuth2로` gives `oauth2`: a digit beside a letter is still a word."""
     failed, out = _check(tmp_path, ["Given OAuth2로 로그인하면, then 토큰을 받는다"],
                          "test('logs in with oauth2', () => {})\n", capsys)
+    assert failed is False, out
+
+
+@pytest.mark.parametrize("test_text", [
+    "def test_retries_when_gemini_is_empty():\n    pass\n",
+    "describe('Gemini', () => { it('retries', () => {}) })\n",
+])
+def test_a_latin_part_matches_a_test_name_or_a_describe_title(tmp_path, capsys, test_text):
+    failed, out = _check(tmp_path, [GEMINI], test_text, capsys)
     assert failed is False, out

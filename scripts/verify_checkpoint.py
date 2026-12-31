@@ -1972,6 +1972,15 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
         re.findall(r"(?:def |function |it\(|test\()[\s'\"]*([\w_]+)", test_content_lower)
     )
 
+    # The words of test titles and test function names. A Latin part split off
+    # a mixed word (`Gemini가` -> `gemini`) is matched only against these,
+    # whole: in the file body `false`, `render` or `expect` is in nearly every
+    # JS test (PR #224 review round 2).
+    title_words = set(re.findall(r"[^\W_\uac00-\ud7a3]+", " ".join(
+        re.findall(r"""\b(?:it|test|describe)(?:\.\w+)*\(\s*['"`]([^'"`\n]*)""",
+                   test_content_lower)
+        + re.findall(r"\bdef (test\w*)", test_content_lower))))
+
     uncovered = []
     unchecked = []
     unmatched = []
@@ -1992,25 +2001,28 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
             # 7-keyword cap (PR #220 review round 5).
             # Only a word that is all Hangul gives its stem: `api요청을`'s
             # `요청` is a fragment main never searched (PR #220 review round 6).
-            # A word that mixes the two (`Gemini가`) gives its non-Hangul part
-            # under `_ac_keywords`' 5-character rule (`gemini`), never its
-            # Hangul part (ISSUE-185), and only a part with a letter in it:
-            # `10000원`'s `10000` is in every `jest.setTimeout(10000)`
-            # (PR #224 review). Only keywords are added, so no PASS becomes a
-            # FAIL.
             keywords = old[:7] + [k for w in old[:7]
                                   if re.fullmatch(r"[\uac00-\ud7a3]+", w)
                                   for k in _ac_keywords(w) if k != w]
-            keywords += [k for w in old[:7]
-                         if re.search(r"[\uac00-\ud7a3]", w)
-                         and not re.fullmatch(r"[\uac00-\ud7a3]+", w)
-                         for k in _ac_keywords(w)
-                         if not re.search(r"[\uac00-\ud7a3]", k)
-                         and re.search(r"[^\W\d_]", k)]
+            # A word that mixes the two (`Gemini가`) gives its non-Hangul part
+            # under `_ac_keywords`' 5-character rule (`gemini`), never its
+            # Hangul part, and only a part with a letter in it (`10000원`'s
+            # `10000` is in every `jest.setTimeout(10000)`). It is matched
+            # whole against test titles and test names only (ISSUE-185, PR
+            # #224 review). Only keywords are added, so no PASS becomes a FAIL.
+            title_keywords = {k for w in old[:7]
+                              if re.search(r"[\uac00-\ud7a3]", w)
+                              and not re.fullmatch(r"[\uac00-\ud7a3]+", w)
+                              for k in _ac_keywords(w)
+                              if not re.search(r"[\uac00-\ud7a3]", k)
+                              and re.search(r"[^\W\d_]", k)}
+        else:
+            title_keywords = set()
 
         # Check if any keyword appears in test content or test function names
         found = {kw for kw in keywords
                  if kw in test_content_lower or kw in test_func_names}
+        found |= title_keywords & title_words
         # An advisory (stem-matched) AC is not matched by its common stems
         # alone (`확인`, `표시`): one of them is in some comment of nearly
         # every test file. When the AC has nothing but common stems, any of
