@@ -280,6 +280,10 @@ def test_python_files_are_unchanged(tmp_path):
     "import { expect } from 'vitest'\ntest('a', () => {})\n})\n",
     "import { expect } from 'vitest'\nit(`a ${setup()}`, () => {})\n",
     "import { expect } from 'vitest'\ntest('a', () => run() || {})\n",
+    "let res\nres.should.be.ok\nconst app = require('./app')\nit('x', () => {})\n",
+    "const { a = setup() } = require('./a')\nit('x', () => {})\n// expect\n",
+    "import x\nx.should.be.true\nimport z from 'z'\nit('x', () => {})\n",
+    "describe('s', () => {\n let u\n u.should.exist\n const a = require('a')\n it('x', () => {})\n})\n",
     # PR #219 review round 14
     "fit('a', () => { expect(1).toBe(1) })\nit('todo', () => {})\n",
     "specify('a', () => { expect(1).toBe(1) })\nit('todo', () => {})\n",
@@ -310,6 +314,7 @@ def test_round_twelve_keeps_mains_verdict(tmp_path, content):
     "import {\n  test,\n  expect,\n} from 'vitest'\ntest(\n  'a long title',\n  async () => {\n    // TODO\n  },\n)\n",
     "import 'should'\nconst { expect } = require('chai')\nit(`a ${1}`, () => {})\n",
     "require('should')\ntest('t', () => {})\nfit('a', () => {})\nxit('b', () => {})\nspecify('c', () => {})\n",
+    "import React, { useState } from 'react'\nimport * as h from './h'\nimport type { T } from './t'\nimport d, * as ns from 'd'\nconst { expect } = require('chai')\ntest('a', () => {})\n",
 ])
 def test_every_titled_test_empty_is_refused(tmp_path, content):
     assert _verdict(tmp_path, "tests/a.test.ts", content) is False

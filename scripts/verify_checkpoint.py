@@ -1728,10 +1728,17 @@ _JS_T = (r"""(?:'(?:[^'\\\n]|\\.){0,500}'|"(?:[^"\\\n]|\\.){0,500}"|"""
 _JS_FN = (r"(?:async\s*)?(?:\([^()]{0,300}\)|[\w$]{1,100})\s*=>"
           r"|(?:async\s+)?function\s*[\w$]{0,100}\s*\([^()]{0,300}\)")
 _JS_SRC = r"""(['"])[^'"\n]{1,300}\1"""
+#: One binding: a name, a `{ … }` list (which cannot hold a statement), or
+#: `* as name` — never free text, which ran across lines and swallowed the
+#: code between them (PR #219 review round 16).
+_JS_NAME = r"[\w$]{1,100}"
+_JS_BRACES = r"\{[^{}'\"`();=]{0,500}\}"
+_JS_BINDING = (r"(?:type\s+)?(?:" + _JS_NAME + r"|" + _JS_BRACES + r"|\*\s*as\s+" + _JS_NAME
+               + r")(?:\s*,\s*(?:" + _JS_BRACES + r"|\*\s*as\s+" + _JS_NAME + r"))?")
 _JS_STATEMENT_RES = (
-    ("import", re.compile(r"import\s+[^;'\"`()=]{1,500}?\s*from\s*" + _JS_SRC + r"\s*;?")),
+    ("import", re.compile(r"import\s*" + _JS_BINDING + r"\s*from\s*" + _JS_SRC + r"\s*;?")),
     ("import", re.compile(r"import\s*" + _JS_SRC + r"\s*;?")),
-    ("import", re.compile(r"(?:(?:const|let|var)\s+[^;'\"`()=]{1,300}=\s*)?"
+    ("import", re.compile(r"(?:(?:const|let|var)\s+(?:" + _JS_NAME + r"|" + _JS_BRACES + r")\s*=\s*)?"
                           r"require\s*\(\s*" + _JS_SRC + r"\s*\)\s*;?")),
     ("import", re.compile(r"""(['"])use strict\1\s*;?""")),
     ("test", re.compile(r"(?:[fx]?it|test|specify)(?:\s*\.\s*(?:only|skip|concurrent)){0,2}"
