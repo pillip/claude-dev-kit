@@ -1,4 +1,4 @@
-# SPEC-180: Refuse a RED run in which every test passed, and read a workspace run package by package
+# SPEC-180: Refuse a RED run in which every test passed and jest named a coverage threshold, and keep a mixed workspace's RED
 
 > Linked Issue: ISSUE-180 (also closes ISSUE-181)
 > Status: `accepted`
@@ -27,119 +27,123 @@ and RED is refused. 0.13.4 certified that run (ISSUE-181).
 - SPEC-103: reading runner output is a refusal FILTER. It may remove a PASS,
   and must not be the evidence a PASS rests on.
 - Measured on 2026-12-31 at real npm 11, with `npm test`, not `--silent`:
-  - jest, coverage threshold missed: exit 1, `Tests:       1 passed, 1 total`.
+  - jest, coverage threshold missed: exit 1, `Jest: Coverage for branches
+    (50%) does not meet "global" threshold (100%)` and `Tests:       1
+    passed, 1 total`. jest 30.5.2's `@jest/reporters` has three such
+    messages: `Coverage for … does not meet … threshold`, `Uncovered count
+    for … exceeds … threshold`, `Coverage data for … was not found.`
+  - jest writes its summary, `No tests found` and the coverage message to
+    **stderr**. The gate captures stdout and stderr separately.
   - vitest 4.1.10, a test that throws in a `setTimeout`: exit 1, `Tests  1
-    passed (1)` and `Errors  1 error`. vitest itself says the error "might
-    cause false positive tests".
-  - npm workspaces (`"test": "npm test --workspaces"`): every package's run
-    starts with a `> name@version test` header, followed by the command
-    line. A package with no `version` prints `> test`. pnpm adds the
-    package path after `test`.
+    passed (1)` and `Errors  1 error`. A broken vitest config prints the same
+    `Errors  1 error` beside `Tests  no tests`.
+  - npm workspaces (`"test": "npm test --workspaces"`): each package's run
+    starts with a `> name@version test` header on stdout. npm prints `npm
+    error workspace <name>@<version>` on stderr for each package whose script
+    failed.
 
 ## Options
 
-### Option A: Refuse an all-pass summary over the whole output
-- **Approach**: Add a third refusal next to SPEC-179's. A jest or vitest
-  `Tests` summary that reports passed tests and no failed ones, with no
-  failure evidence anywhere in the output, is refused as "every test
-  passed".
+### Option A: Refuse any all-pass summary over the whole output
+- **Approach**: A jest or vitest `Tests` summary that reports passed tests
+  and no failed ones, with no failure evidence anywhere, is refused.
 - **Pros**:
-  - One pattern and one call site.
+  - One pattern; covers every non-test exit cause, measured or not.
 - **Cons**:
-  - In a workspace where package A passes all its tests and package B fails
-    in a format the filter does not read, a genuine RED is refused. That is
-    ISSUE-181's over-refusal, and it is far more common for an all-pass
-    package than for a no-run one.
-- **Trade-off**: closes 1/1 measured all-pass shape; +1 genuine-RED shape refused for every workspace that mixes a jest/vitest package with any other runner.
+  - A script or workspace that also runs a runner the kit does not read
+    (uvu, bun, a silent failure) is refused although that runner failed.
+    0.13.6 certified those runs.
+- **Trade-off**: closes 1/1 measured all-pass shape; +1 genuine-RED shape refused for every output that pairs a passing jest/vitest summary with an unread failing runner.
 
-### Option B: Read the output package by package, and refuse only when every package is explained
-- **Approach**: Split the output at npm's `> [name@version] test` headers.
-  Text before the first header (a `pretest`) is not read. With no header
-  (a single package, or a runner the kit ran directly, SPEC-137) the whole
-  output is one segment. Classify each segment:
-  - **failed**: any failure evidence. That is SPEC-179's list (jest/vitest
-    failed tests or test files, mocha `N failing`, TAP `# fail N`, node:test
-    `ℹ fail N`), plus playwright and ava (`1 failed`, `1 test failed`), and
-    a jest `Test Suites: N failed` count beyond the files that define no
-    test.
-  - **no-run**: a SPEC-179 marker.
-  - **all-pass**: a jest or vitest `Tests` summary with passed tests and no
-    failed ones, and no vitest `Errors  N error` line.
-  - **unknown**: none of the above. Another runner, a prefixed line.
-  - A segment with nothing but npm's command line (a workspace root that
-    only delegates) is not counted.
-
-  Refuse when every counted segment is no-run or all-pass. Any failed or
-  unknown segment keeps 0.13.6's verdict.
+### Option B: Read the output package by package at npm's headers
+- **Approach**: Split the output at `> name@version test` headers, classify
+  each package, and refuse only when every package ran nothing or passed.
 - **Pros**:
-  - It closes the all-pass shape and ISSUE-181 with one rule.
-  - An unread runner in another package is now unknown, so that package
-    keeps the old verdict instead of being refused.
-  - It is still a refusal filter (SPEC-103).
+  - Attributes each summary to a package.
 - **Cons**:
-  - Two runners in ONE package script (`jest; ava`) print no header between
-    them, so they are one segment. The jest no-run or all-pass marker is
-    then read and an ava failure next to it is not (unless it is in the
-    failure list). That run stays refused, as in 0.13.6.
-  - A workspace tool that prints no npm header (turbo, lerna, nx, yarn
-    berry) prefixes its lines, so no marker is read at line start. Those
-    runs keep the old verdict, as before.
-- **Trade-off**: closes 1/1 measured all-pass shape and ISSUE-181's measured shape; +0 genuine-RED shapes refused across npm-workspace packages; +1 retained over-refusal (two runners in one script, unchanged from 0.13.6).
+  - jest writes to stderr, captured apart from stdout, so its summary
+    cannot be placed under a header. Measured by the PR #223 review: every
+    package's jest output lands in the last stdout segment.
+  - Merging the streams changes the gate's `_run` contract, which other
+    checks in the same leg read (`command not found` is read from stderr).
+- **Trade-off**: closes 0/1 measured jest workspace shapes as captured today; +1 change to the run contract to make it work.
 
 ### Option C: Re-run the scoped tests with the non-test checks turned off
-- **Approach**: When the exit is non-zero, re-run with `--coverage=false`
-  (jest and vitest), and certify only if that run also fails.
+- **Approach**: When the exit is non-zero, re-run with `--coverage=false`,
+  and certify only if that run also fails.
 - **Pros**:
   - It asks the runner, so no summary is parsed.
 - **Cons**:
-  - A second test run doubles RED's time.
-  - It is an injected flag again, with ISSUE-173's launcher table and its
-    reach problem behind `dotenv --`, `turbo`.
-  - It covers coverage only. Unhandled errors, obsolete snapshots under
-    `--ci` and a failing step after the runner still pass.
-- **Trade-off**: closes 1/3 non-test exit causes; +1 full test run per RED, +1 injected flag (ISSUE-173 took 6 review rounds).
+  - A second test run doubles RED's time, and it is an injected flag again
+    (ISSUE-173's launcher table).
+- **Trade-off**: closes 1/1 coverage shape; +1 full test run per RED, +1 injected flag (ISSUE-173 took 6 review rounds).
+
+### Option D: Refuse an all-pass summary only beside jest's own coverage message, and excuse two failed workspace packages
+- **Approach**: Refuse as all-pass only when, with no failure evidence
+  anywhere, the output has a jest/vitest all-pass summary **and** one of
+  jest's three coverage-threshold messages (line-anchored), and no vitest
+  `Errors  N error` line. Separately, when npm names two or more failed
+  workspace packages (`npm error workspace …`, or `npm ERR! workspace …`),
+  neither SPEC-179's no-run refusal nor this one applies: a package other
+  than the one that ran nothing also failed, in a format the kit may not
+  read (ISSUE-181). TAP's `not ok N`, playwright's `N failed` and ava's
+  `N test failed` join SPEC-179's failure evidence.
+- **Pros**:
+  - The refusal rests on jest stating the non-test cause, not on the
+    absence of anything else, so an unread runner beside it does not make a
+    passing summary look like the whole story unless jest also missed its
+    coverage.
+  - npm's failed-workspace lines are on stderr with the rest, so stream
+    order does not matter.
+  - It is still a refusal filter (SPEC-103).
+- **Cons**:
+  - Other non-test exit causes (a later step in the script, an obsolete
+    snapshot under `--ci`, vitest's coverage message, which was not measured)
+    are still certified, as in 0.13.6.
+  - pnpm, yarn and turbo print no `npm error workspace` line, so a mixed
+    workspace under them keeps SPEC-179's refusal.
+- **Trade-off**: closes 1/1 measured all-pass shape and ISSUE-181's measured npm shape; +0 genuine-RED shapes refused that 0.13.6 certified, except an unread failure beside a missed jest coverage threshold in ONE package script.
 
 ## Decision
 
-**Chosen: Option B.** Its trade-off line is the only one that closes the
-all-pass shape with 0 new genuine-RED refusals across workspace packages,
-and it also removes ISSUE-181's refusal. Option A's
-"+1 genuine-RED shape refused for every mixed workspace" is the direction
-SPEC-103 forbids. Option C doubles the run time and still certifies 2 of 3
-measured non-test exit causes.
+**Chosen: Option D.** Its trade-off line is the only one that closes the
+measured all-pass shape with no new refusal across npm workspace packages.
+Option A refuses every passing jest summary next to an unread runner.
+Option B cannot attribute jest's stderr. Option C doubles RED's time for
+one cause.
 
 ## Trade-offs Accepted
 
+- Only jest's coverage messages make an all-pass run refusable. Any other
+  non-test exit cause is certified, as in 0.13.6.
 - vitest's `Errors  N error` stops an all-pass refusal: an unhandled error
-  can come from the missing implementation, so it stays RED, and a test
-  that already passes but leaks an async error is still certified. It is
-  NOT read as a failure count, because a broken config prints it beside
-  `Tests  no tests` (measured), and SPEC-179 refuses that run.
-- Two runners in one package script are one segment (see Option B's Cons).
-  This is 0.13.6's behaviour, and the one ISSUE-181 shape left.
-- A failure line that another runner prints in the middle of a jest or
-  vitest segment (a log line quoting `Tests: 1 failed`) still excuses the
-  refusal. SPEC-179 accepted this fail-open, so that a monorepo prefix
-  still counts.
-- A workspace tool that prefixes lines (turbo `pkg:test:`) is not read, as
-  in SPEC-179.
+  can come from the missing implementation. It is NOT a failure count,
+  because a broken config prints it beside `Tests  no tests` (measured),
+  and SPEC-179 refuses that run.
+- One package script that runs jest with a missed coverage threshold and
+  then another runner whose failure the kit does not read (`jest
+  --coverage; uvu`) is refused. 0.13.6 certified it. TAP, playwright and ava
+  failures are read and excuse it.
+- A mixed workspace under pnpm, yarn or turbo keeps SPEC-179's refusal
+  (ISSUE-181 is closed for npm only).
+- A failure line quoted in a log keeps the verdict, as SPEC-179 accepted.
 
 ## Migration
 
 1. Add `_npm_red_refusal(output)`, which returns the refusal kind and the line
-   that triggered it, or None. It reuses SPEC-179's markers per segment.
-2. Replace the `_npm_no_test_ran` call in `verify_implement_red` with it.
-   Keep SPEC-179's no-run message, and add an all-pass message: the
-   runner's output says every test passed, so the exit came from something
-   other than a failing test (a coverage threshold, a later step).
-3. Pin the measured outputs (jest coverage, vitest unhandled error, the npm
-   workspace of ISSUE-181) and run real jest and vitest where available.
+   that triggered it, or None. `_npm_no_test_ran` keeps its contract as the
+   no-run kind of it.
+2. Call it from `verify_implement_red` in place of `_npm_no_test_ran`. Keep
+   SPEC-179's no-run message, and add an all-pass message that names the
+   coverage threshold.
+3. Pin the measured outputs, and run real jest, vitest and an npm workspace
+   where available.
 
 ## Rollback
 
 `git revert` the implementation commit. The signal would be a genuine RED
-refused with "every test passed". The cause would be a passing summary and
-an unread failure in the same segment. Rollback takes one commit and
+refused with "every test passed". The cause would be a missed jest coverage
+threshold beside an unread failing runner. Rollback takes one commit and
 restores 0.13.6's verdict.
 
 ## Open Questions
@@ -147,5 +151,8 @@ restores 0.13.6's verdict.
 - Should a step that fails after the runner in the same script (`jest &&
   tsc`) be named in the message? Owner: kit maintainer, when a field report
   shows one.
-- Should turbo/pnpm line prefixes be stripped so their segments are read?
-  Owner: kit maintainer, with SPEC-179's same open question.
+- Should vitest's coverage-threshold message join jest's? It was not
+  measured: `@vitest/coverage-v8` was not available. Owner: kit maintainer,
+  when it is measured.
+- Should pnpm's and yarn's failed-package lines count like npm's? Owner:
+  kit maintainer, when a field report shows one.

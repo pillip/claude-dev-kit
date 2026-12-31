@@ -45,56 +45,50 @@ def _pkg(name: str, command: str, body: str, path: str = "") -> str:
     return f"> {name}@1.0.0 test{path}\n> {command}\n\n{body}\n"
 
 
+NPM_WS_FAIL = ("npm error Lifecycle script `test` failed with error:\n"
+               "npm error code 1\nnpm error workspace {}@1.0.0\n")
+
+
 @pytest.mark.parametrize("output,kind,line", [
     (JEST_COVERAGE, "all-pass", "Tests:       1 passed, 1 total"),
-    (JEST_COVERAGE_COLOR, "all-pass", "Tests:       1 passed, 1 total"),
-    (VITEST_ALL_PASS, "all-pass", "Tests  1 passed (1)"),
-    ("Tests:       1 skipped, 2 passed, 3 total\n", "all-pass", "Tests:       1 skipped, 2 passed, 3 total"),
-    # A single package's header, and a pretest before it, are not read as packages.
-    ("> p@1.0.0 pretest\n> eslint .\n\nwarning  x\n\n" + _pkg("p", "jest", JEST_NO_TESTS),
-     "no-run", "No tests found, exiting with code"),
-    ("> test\n> jest\n\n" + JEST_COVERAGE, "all-pass", "Tests:       1 passed, 1 total"),
-    # Every package ran nothing or passed: refused, a no-run named first.
-    (ROOT + _pkg("a", "jest", JEST_COVERAGE) + _pkg("b", "jest", JEST_NO_TESTS),
-     "no-run", "No tests found, exiting with code"),
-    (ROOT + _pkg("a", "jest", JEST_COVERAGE) + _pkg("b", "vitest run", VITEST_ALL_PASS),
+    (vc._SGR_RE.sub("", JEST_COVERAGE_COLOR) + JEST_COVERAGE.split("\n")[2] + "\n",
      "all-pass", "Tests:       1 passed, 1 total"),
+    ("Jest: Uncovered count for lines (3) exceeds global threshold (2)\n"
+     "Tests:       1 skipped, 2 passed, 3 total\n",
+     "all-pass", "Tests:       1 skipped, 2 passed, 3 total"),
+    ('Jest: Coverage data for ./src/x.js was not found.\nTests:       1 passed, 1 total\n',
+     "all-pass", "Tests:       1 passed, 1 total"),
+    # One failed workspace package is the one that ran nothing.
+    (JEST_NO_TESTS + NPM_WS_FAIL.format("a"), "no-run", "No tests found, exiting with code"),
+    (JEST_COVERAGE + NPM_WS_FAIL.format("a"), "all-pass", "Tests:       1 passed, 1 total"),
 ])
-def test_a_run_no_package_failed_in_is_refused(output, kind, line):
+def test_a_run_with_no_failure_is_refused(output, kind, line):
     assert vc._npm_red_refusal(output) == (kind, line)
 
 
 @pytest.mark.parametrize("output", [
+    # An all-pass summary with no stated non-test cause: another runner the
+    # kit does not read may have failed (PR #223 review).
+    VITEST_ALL_PASS, "Tests:       1 passed, 1 total\n",
     # A failure anywhere keeps the verdict.
     JEST_FAIL, JEST_COVERAGE + "Tests:       1 failed, 1 total\n",
     # A test file that fails to load beside passing ones is TDD's RED.
-    "Test Suites: 1 failed, 2 passed, 3 total\nTests:       4 passed, 4 total\n",
+    JEST_COVERAGE + "Test Suites: 1 failed, 2 passed, 3 total\n",
     JEST_LOAD_FAIL,
-    " Test Files  1 failed | 1 passed (2)\n      Tests  3 passed (3)\n",
     # vitest's unhandled error may come from the missing implementation.
-    VITEST_UNHANDLED,
-    # playwright and ava failure counts, in the same output as a no-run.
+    VITEST_UNHANDLED, JEST_COVERAGE + "     Errors  1 error\n",
+    # playwright, ava and TAP failures, in the same output as a no-run.
     JEST_NO_TESTS + "  1 failed\n    [chromium] \u203a a.spec.ts:3:1 \u203a x\n",
     JEST_NO_TESTS + "  1 test failed\n",
-    # ISSUE-181: another package failed in a format the filter does not read.
-    ROOT + _pkg("a", "jest", JEST_NO_TESTS) + _pkg("b", "node b.js", "not ok 1 - b"),
-    ROOT + _pkg("a", "jest", JEST_COVERAGE) + _pkg("b", "node b.js", "not ok 1 - b"),
-    _pkg("a", "jest", JEST_NO_TESTS, " /x/a") + _pkg("b", "uvu", "  FAIL  b \"x\"", " /x/b"),
+    JEST_COVERAGE + "not ok 1 - b\n",
+    # ISSUE-181: a second workspace package failed, in a format not read.
+    JEST_NO_TESTS + NPM_WS_FAIL.format("a") + "  FAIL  b\n" + NPM_WS_FAIL.format("b"),
+    JEST_COVERAGE + NPM_WS_FAIL.format("a") + NPM_WS_FAIL.format("b").replace("error", "ERR!"),
     # Output with no reading at all.
     "", "some other runner\n",
 ])
-def test_a_failed_or_unread_package_keeps_the_verdict(output):
+def test_a_failed_or_unread_run_keeps_the_verdict(output):
     assert vc._npm_red_refusal(output) is None
-
-
-def test_a_delegating_root_is_not_a_package():
-    """`> root test` with only npm's command line under it is not counted, so
-    it cannot read as an unknown package and cancel a refusal."""
-    assert vc._npm_segments(ROOT + _pkg("a", "jest", JEST_NO_TESTS))[0].strip() == ""
-    assert vc._npm_red_refusal(ROOT + _pkg("a", "jest", JEST_NO_TESTS)) is not None
-    # npm's command line is dropped even when it is not itself header-shaped.
-    root = "> root@1.0.0 test\n> npm run test -ws\n\n"
-    assert vc._npm_red_refusal(root + _pkg("a", "jest", JEST_NO_TESTS)) is not None
 
 
 def test_the_no_run_helper_reads_only_the_no_run_kind():
@@ -105,8 +99,9 @@ def test_the_no_run_helper_reads_only_the_no_run_kind():
 def test_the_gate_names_an_all_pass_run(tmp_path, capsys):
     ok, out = _red(_project(tmp_path, stdout=JEST_COVERAGE), capsys)
     assert ok is False, out
-    assert "but its output says every test passed ('Tests:       1 passed, 1 total')" in out
-    assert "a coverage threshold" in out
+    assert ("but its output says every test passed ('Tests:       1 passed, 1 total') "
+            "and a coverage threshold was missed") in out
+    assert "jest said a coverage threshold was missed" in out
     assert "PASS: RED phase" not in out
 
 
@@ -143,16 +138,29 @@ def test_real_vitest_unhandled_error_is_still_red(tmp_path, capsys):
 
 @needs_npm
 @needs_jest
-def test_real_npm_workspace_with_an_unread_failure_is_red(tmp_path, capsys):
-    """ISSUE-181, measured: package a's jest finds no test in the scope,
-    package b fails in TAP's `not ok`. 0.13.6 refused this run."""
+@pytest.mark.parametrize("a_jest", [{}, {"collectCoverage": True, "coverageThreshold": {"global": {"branches": 100}}}])
+@pytest.mark.parametrize("b_script", [
+    "node -e \"console.log('not ok 1 - b'); process.exit(1)\"",
+    # A package that fails silently, or on stderr only (PR #223 review).
+    "node -e \"process.exit(1)\"",
+    "node -e \"console.error('boom'); process.exit(1)\"",
+])
+def test_real_npm_workspace_with_an_unread_failure_is_red(tmp_path, capsys, a_jest, b_script):
+    """ISSUE-181, measured: package a's jest finds no test in the scope (or
+    passes and misses a coverage threshold), package b fails in a format the
+    kit does not read. 0.13.6 refused the first shape."""
     wt = _project(tmp_path, node_modules=_JEST_NM, pkg_extra={
         "name": "root", "private": True, "workspaces": ["packages/*"],
         "scripts": {"test": "npm test --workspaces"}})
-    for name, script in (("a", "jest"), ("b", "node -e \"console.log('not ok 1 - b'); process.exit(1)\"")):
+    for name, script in (("a", "jest"), ("b", b_script)):
         (wt / "packages" / name).mkdir(parents=True)
         (wt / "packages" / name / "package.json").write_text(json.dumps(
-            {"name": name, "version": "1.0.0", "scripts": {"test": script}}))
+            {"name": name, "version": "1.0.0", "scripts": {"test": script},
+             **({"jest": a_jest} if name == "a" and a_jest else {})}))
+    if a_jest:
+        (wt / "packages/a/f.js").write_text("module.exports = (a) => { if (a) { return 1 } return 2 }\n")
+        (wt / "packages/a/f.test.js").write_text(
+            "const f = require('./f')\ntest('a', () => { expect(f(true)).toBe(1) })\n")
     os.symlink(_JEST_NM, wt / "packages" / "a" / "node_modules")
     ok, out = _red(wt, capsys)
     assert ok is True, out
