@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -1786,32 +1787,74 @@ def _api_python_signal(pp: Path) -> bool:
             or any(pp.glob("requirements*.txt")) or (pp / "requirements").is_dir())
 
 
-def _pytest_summary_line(stdout: str) -> str:
-    """pytest's final summary line — the only line of collect-only stdout
-    that is pytest's own verdict; every other line may be a node ID or a
-    test's print (PR #214 review rounds 9-10)."""
-    lines = [line for line in stdout.splitlines() if line.strip()]
-    return lines[-1].strip("= ").lower() if lines else ""
+#: The api gate's collect argv after `-m pytest`. `--verbosity=-1` comes
+#: AFTER the project's addopts, so it overrides any `-q`/`-qq`/`-v` there:
+#: measured with pytest 9.0.3, every addopts verbosity then ends with the
+#: same summary line, which `-q` alone dropped at verbosity -2 (ISSUE-175).
+#: Colour (`--color=yes`, `PY_COLORS`, `FORCE_COLOR`) is not pinned off but
+#: stripped when read (`_plain_lines`): pytest-pretty colours its lines even
+#: under `--color=no` (measured, PR #215 review rounds 1 and 4).
+API_COLLECT_ARGS = ("--collect-only", "-q", "--verbosity=-1", "-m", "api")
+
+#: pytest's collect-only summary — `1 test collected in 0.01s`,
+#: `1/2 tests collected (1 deselected), 1 error in 0.05s`, `no tests
+#: collected in 0.00s`, pytest 5's bare `1 error in 0.04s` (measured), and
+#: pytest < 5.3's `in 0.04 seconds` (PR #215 review round 5) —
+#: `match`ed at the START of a line, which a node ID
+#: (`tests/a.py::t[...]`) never matches.
+_PYTEST_SUMMARY = re.compile(
+    r"=*\s*(\d+(?:/\d+)? tests? collected|no tests collected|\d+ errors?)\b(.*?)"
+    r" in \d+(?:\.\d+)? ?s(?:econds)?\b")
 
 
-def _pytest_reported_errors(stdout: str, error_lines: bool = True) -> bool:
-    """Whether pytest's stdout reports a collection error: its `N error(s)`
-    summary, or — at verbosity below -1 (`addopts = -q` plus the gate's own
-    `-q`), where that summary is dropped — the short summary's `ERROR <path>`
-    line (measured, PR #214 review round 7)."""
-    # Only pytest's own lines: the FINAL summary line, and short-summary
-    # lines starting `ERROR `. Collect-only stdout also lists every node ID,
-    # and a parametrize ID such as `[returns 2 errors]` matched a whole-text
-    # search and failed a healthy suite (PR #214 review round 9).
-    # `error_lines=False` on exit 0: a test printing `ERROR …` under `-s`
-    # must not turn a clean collection into a FAIL (round 10). The `ERROR
-    # <path>` lines are needed only where the summary is dropped (exit 1 at
-    # verbosity -2).
-    last = _pytest_summary_line(stdout)
-    if re.search(r"\bcollected\b.*\b\d+ errors?\b|^\d+ errors?\b", last):
+def _pytest_summary(stdout: str) -> re.Match | None:
+    """pytest's own collection summary: the LAST line of that shape. Not
+    simply the last line — a plugin may print after it (measured: a
+    `pytest_unconfigure` print), and every other line may be a node ID or a
+    test's print (PR #214 review rounds 9-10, ISSUE-175)."""
+    found = None
+    for line in _plain_lines(stdout):
+        m = _PYTEST_SUMMARY.match(line)
+        if m:
+            found = m
+    return found
+
+
+def _plain_lines(stdout: str) -> list[str]:
+    """stdout's non-blank lines, stripped, without ANSI colour codes — a
+    reporter plugin (pytest-pretty) colours its own lines whatever
+    `--color` says."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", stdout)
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _pytest_reported_errors(stdout: str, exit_zero: bool = False) -> bool:
+    """Whether pytest reported a collection error.
+
+    On exit 0 only the stock summary line counts: a test printing
+    `ERROR …` under `-s` must not fail a clean collection (PR #214 review
+    round 10). On a non-zero exit pytest's other error reports count too,
+    as on main — the short summary's `ERROR <path>` and a bare final
+    `N error(s)` line, which is how pytest-pretty ends its block (measured, PR #215 review round 4)."""
+    m = _pytest_summary(stdout)
+    if m and re.search(r"\b\d+ errors?\b", m.group(0)):
         return True
-    return error_lines and any(re.match(r"ERROR \S", line)
-                               for line in stdout.splitlines())
+    if exit_zero:
+        return False
+    lines = _plain_lines(stdout)
+    return (any(re.match(r"ERROR \S", line) for line in lines)
+            or bool(lines and re.fullmatch(r"\d+ errors?", lines[-1])))
+
+
+def _pytest_spoke(stdout: str) -> bool:
+    """Whether pytest itself produced this output: its summary line, an
+    error report, or one of its `!!! … !!!` banners — `pytest.exit()` in
+    `pytest_sessionstart` prints `!!! _pytest.outcomes.Exit: … !!!` and a
+    `KeyboardInterrupt` there `!!! KeyboardInterrupt !!!`, with no summary
+    (measured, PR #215 review rounds 2 and 4). `uv run`'s own failures
+    print nothing on stdout."""
+    return (bool(_pytest_summary(stdout)) or _pytest_reported_errors(stdout)
+            or any(re.fullmatch(r"!{3,} .+ !{3,}", line) for line in _plain_lines(stdout)))
 
 
 def _classify_api_collect(interp: Interpreter,
@@ -1821,7 +1864,8 @@ def _classify_api_collect(interp: Interpreter,
     Decided from the exit code alone, against the real-pytest oracle pinned in
     `tests/test_api_gate_subject.py`:
 
-    - `present`: exit 0 — at least one `-m api` test collected.
+    - `present`: exit 0 — at least one `-m api` test collected — unless
+      pytest's summary line reports an error or no tests.
     - `absent`: exit 5 — the suite collected and the marker matched nothing.
     - `broken`: exit 2, 3 or 4 — pytest could not collect the suite (an import
       or syntax error in a test module, a broken conftest or ini), so it
@@ -1831,34 +1875,41 @@ def _classify_api_collect(interp: Interpreter,
       pytest`, the only exit-1 cause of a collect-only run.
     - `unknown`: anything else, a timeout (124) included.
 
-    The text is never consulted to decide a state: an earlier attempt read
+    The text never moves a state toward `present`: an earlier attempt read
     `no tests collected` first and turned exit 2 into "absent" (ISSUE-147).
+    Only pytest's own summary line (`_pytest_summary`) is read, and only to
+    move exit 0 out of `present` or to confirm a wrapper's exit 2 is pytest's.
     """
     rc = collect.returncode
     if interp.refusal:
         return "unavailable", "the project's declared interpreter is unusable"
-    if rc == 0 and _pytest_reported_errors(collect.stdout, error_lines=False):
+    if rc == 0 and _pytest_reported_errors(collect.stdout, exit_zero=True):
         # A hook forcing exit 0 does not hide a reported collection error.
         return "broken", f"pytest reported a collection error (exit {rc})"
-    if rc == 0 and _pytest_summary_line(collect.stdout).startswith("no tests collected"):
+    summary = _pytest_summary(collect.stdout)
+    if rc == 0 and summary and summary.group(1) == "no tests collected":
         # A plugin or conftest mapping exit 5 to 0 (`pytest-custom_exit_code`)
-        # — the text may only move exit 0 OUT of `present`, never in
         # (PR #214 review round 7).
         return "absent", ""
     if rc == 0:
+        # With no summary line too: a reporter plugin may replace it
+        # (measured: pytest-pretty splits it over ANSI-coloured lines and
+        # ignores `--color=no`), and pytest 5 ends a clean collect with
+        # `no tests ran`. Calling that unconfirmed warned on healthy suites
+        # (PR #215 review round 3).
         return "present", ""
     if rc == 5:
         return "absent", ""
     wrapper = bool(interp.argv) and Path(interp.argv[0]).name in ("uv", "poetry")
-    if (rc == 2 and wrapper
-            and not _pytest_reported_errors(collect.stdout)):
+    if rc == 2 and wrapper and not _pytest_spoke(collect.stdout):
         # `uv run` exits 2 on its own failures too (measured: a bad flag, a
-        # broken pyproject.toml), with nothing on stdout; pytest's exit 2
-        # always ends stdout with its `N error(s)` summary. Unconfirmed, it is
-        # not blamed on the project's tests (PR #214 review).
+        # broken pyproject.toml), with nothing on stdout. pytest's exit 2 —
+        # an import error or a `KeyboardInterrupt` while collecting — prints
+        # its summary line at the pinned verbosity, and a `pytest.exit()`
+        # before collection prints its Exit banner (measured, ISSUE-175), so
+        # only an exit 2 with neither is the wrapper's own (PR #214 review).
         return "unknown", (
-            f"{interp.argv[0]} exited 2 without pytest reporting a collection "
-            f"error")
+            f"{interp.argv[0]} exited 2 without any output from pytest")
     if rc in (2, 3, 4) or (rc == 1 and _pytest_reported_errors(collect.stdout)):
         # Exit 1 with pytest's `N error(s)` summary: `--continue-on-collection-
         # errors` in addopts finishes collecting and reports TESTS_FAILED
@@ -1870,6 +1921,64 @@ def _classify_api_collect(interp: Interpreter,
     if rc == 124:
         return "unknown", "the api test collection timed out"
     return "unknown", f"the api test collection ended with exit {rc}"
+
+
+#: The marker `_server_test_cmd` ends its output with, one exit per command.
+_SERVER_EXITS = "kit-api-gate-exits"
+_SERVER_RUN = "kit-api-gate-run"
+
+
+def _server_test_cmd(commands: list[tuple[str, str]], nonce: str) -> str:
+    """One shell string running every command in turn under one server,
+    each command's output after a `_SERVER_RUN` line and every exit code on
+    a final `_SERVER_EXITS` line; it exits non-zero when any command did.
+    Each command runs in a subshell, so one that exits the shell cannot skip
+    the next command or the exits line."""
+    parts, codes = [], []
+    for i, (label, cmd) in enumerate(commands):
+        parts.append(f"printf '\\n{_SERVER_RUN} {nonce} {i}\\n'; ( {cmd} ) 2>&1; "
+                     f"kit_api_rc{i}=$?")
+        codes.append(f"$kit_api_rc{i}")
+    checks = " && ".join(f'[ "{c}" -eq 0 ]' for c in codes)
+    return ("; ".join(parts)
+            + f"; printf '\\n{_SERVER_EXITS} {nonce} %s\\n' \"{' '.join(codes)}\"; {checks}")
+
+
+def _split_server_runs(r: subprocess.CompletedProcess, labels: list[str],
+                       nonce: str) -> list[tuple[str, subprocess.CompletedProcess]]:
+    """Split one `_server_test_cmd` run back into one result per command.
+    Without the final exits line the whole run is one failed run, named for
+    what stopped it: `gate_server.sh` reporting its server (it never came
+    up: 124, 125, or the script is missing), or else the commands
+    themselves, e.g. a hung test running out the gate's timeout, which
+    loses their output (PR #215 review)."""
+    lines = r.stdout.splitlines()
+    last = next((i for i in range(len(lines) - 1, -1, -1)
+                 if re.fullmatch(rf"{_SERVER_EXITS} {nonce}( \d+)+", lines[i].strip())), None)
+    if last is None:
+        server = any(m in r.stderr for m in (
+            "Health check timed out", "Server process exited", "gate_server.sh not found"))
+        return [("server (gate_server.sh)" if server else
+                 f"{' + '.join(labels)} under one server", r)]
+    codes = lines[last].split()[2:]
+    if len(codes) != len(labels) or (r.returncode == 0) != all(c == "0" for c in codes):
+        # The exits line must agree with the run's own exit, so no printed
+        # line can turn a failed run into a pass. The per-run nonce only
+        # guards against ACCIDENTAL marker lines: it is on gate_server.sh's
+        # command line, so a test that reads `ps` can still forge which
+        # command failed (PR #215 review rounds 3 and 6).
+        return [(f"{' + '.join(labels)} under one server", r)]
+    starts = [next((i for i in range(last) if lines[i].strip() == f"{_SERVER_RUN} {nonce} {n}"), None)
+              for n in range(len(labels))]
+    if None in starts:
+        return [(f"{' + '.join(labels)} under one server", r)]
+    runs = []
+    for n, label in enumerate(labels):
+        stop = starts[n + 1] if n + 1 < len(labels) else last
+        out = "\n".join(lines[starts[n] + 1:stop])
+        runs.append((label, subprocess.CompletedProcess(
+            r.args, int(codes[n]), out, r.stderr if n == 0 else "")))
+    return runs
 
 
 def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> GateResult:
@@ -1893,7 +2002,7 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
     interp = resolve_interpreter(pp)
 
     collect = _run(
-        [*(interp.argv or ["python3"]), "-m", "pytest", "--collect-only", "-q", "-m", "api"],
+        [*(interp.argv or ["python3"]), "-m", "pytest", *API_COLLECT_ARGS],
         timeout=30,
         cwd=str(pp),
     )
@@ -1959,38 +2068,45 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
     runs: list[tuple[str, subprocess.CompletedProcess]] = []
     provenances: list[str] = []
     with_server = bool(config.get("server_start_cmd") and config.get("server_health_url"))
-    # One server lifecycle per gate run: with a server config, schemathesis
-    # (when present) decides alone, as on 0.13.3. Starting `gate_server.sh`
-    # twice let a timed-out first run leave its server holding the port for
-    # the second (PR #214 review round 3).
-    run_pytest = state == "present" and not (with_server and schemathesis)
+    run_pytest = state == "present"
     if run_pytest:
         # This branch really does run through the resolved interpreter, so it
         # is the one that may claim it.
         provenances.append(interp.provenance)
-        if config.get("server_start_cmd") and config.get("server_health_url"):
-            # gate_server.sh takes a shell STRING, so the resolved argv is
-            # quoted rather than joined with spaces — a venv path can contain
-            # one, and a split there would silently run a different program.
-            test_cmd = shlex.join([*interp.argv, "-m", "pytest", "-q", "--tb=short", "-m", "api"])
-            runs.append(("pytest -m api",
-                         _run_with_server(pp, config, test_cmd, timeout=120)))
-        else:
-            runs.append(("pytest -m api", _run(
-                [*interp.argv, "-m", "pytest", "-q", "--tb=short", "-m", "api"],
-                timeout=120,
-                cwd=str(pp),
-            )))
     if schemathesis:
         # `schemathesis` is resolved from PATH, so the project's interpreter
         # did NOT produce this verdict and must not be reported as if it had.
         provenances.append(f"PATH schemathesis ({schemathesis})")
-        spec_file = "openapi.yaml" if (pp / "openapi.yaml").exists() else "openapi.json"
-        if config.get("server_start_cmd") and config.get("server_health_url"):
-            test_cmd = f"schemathesis run {spec_file} --base-url {config['server_health_url']}"
-            runs.append(("schemathesis",
-                         _run_with_server(pp, config, test_cmd, timeout=180)))
-        else:
+    spec_file = "openapi.yaml" if (pp / "openapi.yaml").exists() else "openapi.json"
+    pytest_argv = [*interp.argv, "-m", "pytest", "-q", "--tb=short", "-m", "api"]
+    if with_server:
+        # ONE server lifecycle runs every command: starting `gate_server.sh`
+        # twice let a timed-out first run leave its server holding the port
+        # for the second (PR #214 review round 3), and running schemathesis
+        # alone left a collected `pytest -m api` suite unrun (ISSUE-175).
+        # gate_server.sh takes a shell STRING, so the resolved argv is quoted
+        # rather than joined with spaces.
+        commands = []
+        if run_pytest:
+            commands.append(("pytest -m api", shlex.join(pytest_argv)))
+        if schemathesis:
+            commands.append(("schemathesis", (
+                f"schemathesis run {shlex.quote(spec_file)} "
+                f"--base-url {shlex.quote(config['server_health_url'])}")))
+        nonce = secrets.token_hex(8)
+        runs = _split_server_runs(_run_with_server(
+            pp, config, _server_test_cmd(commands, nonce),
+            # Each command's former budget, plus the server's worst-case boot
+            # wait, which 0.13.3's 180s did not count at all: gate_server.sh
+            # counts one second per poll, but a poll can also spend 2s in
+            # `curl --max-time 2`, after a 0.5s start sleep (PR #215 review).
+            timeout=sum(120 if label == "pytest -m api" else 180
+                        for label, _ in commands)
+            + 3 * int(config.get("server_timeout", 30)) + 1), [l for l, _ in commands], nonce)
+    else:
+        if run_pytest:
+            runs.append(("pytest -m api", _run(pytest_argv, timeout=120, cwd=str(pp))))
+        if schemathesis:
             runs.append(("schemathesis", _run(
                 ["schemathesis", "run", str(pp / spec_file)],
                 timeout=120,
@@ -2015,6 +2131,14 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
         parts.append("pytest -m api passed, but the OpenAPI spec was not "
                      "tested: schemathesis is not on PATH. Put it on PATH (e.g. "
                      "`uv tool install schemathesis`).")
+    elif state == "unavailable" and _api_python_signal(pp):
+        # A Python project whose pytest cannot run: schemathesis passing the
+        # spec says nothing about its `pytest -m api` suite. A JS project
+        # (no Python sign) keeps schemathesis's verdict, as on 0.13.3
+        # (ISSUE-175).
+        status = "warn"
+        parts.append(f"{why}, so this Python project's pytest -m api tests "
+                     f"were not looked for; schemathesis alone passed.")
     elif state == "unknown":
         # schemathesis passing says nothing about a pytest suite whose
         # collection could not be established (PR #214 review).

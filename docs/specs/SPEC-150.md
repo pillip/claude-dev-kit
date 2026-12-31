@@ -59,9 +59,9 @@ reopened here.
 - **Approach**: Map the collect run to four states.
   - `present`: exit 0. Run `pytest -m api` and report its pass or fail
     (blocking). When a spec exists and `schemathesis` is on PATH, also run
-    schemathesis; either failing fails the gate. With a server config, the
-    two do not both run: schemathesis decides alone, as on 0.13.3, so that
-    one gate run starts one server. With a spec and no schemathesis, a
+    schemathesis; either failing fails the gate. With a server config, both
+    run under one server start (ISSUE-175; this PR first let schemathesis
+    decide alone, as on 0.13.3). With a spec and no schemathesis, a
     passing api suite is a `warn` saying the spec was not tested.
   - `absent`: exit 5. With a spec, schemathesis runs if it is on PATH.
     Otherwise the gate reports `warn`: a spec exists and nothing here
@@ -183,15 +183,43 @@ under 10 minutes.
 
 ## Open Questions
 
-- `unavailable` (pytest cannot run) with a spec and a passing schemathesis is
-  a PASS, the same as 0.13.3. For a Python project, that leaves an api suite
-  that was never collected. Lifting it to `warn` would also warn every JS
-  project with a spec. Owner: kit maintainer, by ISSUE-175.
-- Same as 0.13.3, also carried by ISSUE-175: with a server config and
-  schemathesis on PATH, a collected `pytest -m api` suite is not run.
-  Through a `uv`/`poetry` wrapper, a pytest exit 2 without an error summary
-  (`pytest.exit()` in a conftest) is a `warn`, where a direct interpreter
-  gives a FAIL.
+Decided by ISSUE-175 (each row in `tests/test_api_gate_subject.py`):
+
+- The collect runs with `--verbosity=-1` after the project's addopts, so
+  pytest's stock reporter always prints its summary line. It is read with
+  ANSI codes stripped, because colour forced by addopts or
+  `PY_COLORS`/`FORCE_COLOR` wraps the summary, and pytest-pretty colours its
+  lines even under `--color=no`. On a non-zero exit, pytest's other reports
+  also count as its own, as on main: `ERROR <path>` lines, pretty's final
+  `N error` line, and its `!!! … !!!` banners (`pytest.exit()` or
+  `KeyboardInterrupt` in `pytest_sessionstart`). Before, `addopts = -q` together with a hook that forces
+  exit 0 read as `present`, and the forced-0 api run passed. The summary
+  only moves exit 0 out of `present`. An exit 0 without it is still
+  `present`, because a reporter plugin can replace it (pytest-pretty, which
+  ignores `--color=no`) and pytest 5 prints `no tests ran`. So a hook
+  forcing exit 0 under such a reporter still passes, as on 0.13.3.
+- `unavailable` with a spec and a passing schemathesis is a `warn` for a
+  project with a Python sign, and stays a PASS for one without (JS).
+- With a server config, one `gate_server.sh` lifecycle runs both the
+  collected `pytest -m api` suite and schemathesis, each with its own exit
+  code. If the server never comes up, that is one failed run.
+- Through `uv`/`poetry`, an exit 2 is pytest's when pytest printed its
+  summary line (an import error, a `KeyboardInterrupt` while collecting) or
+  its `_pytest.outcomes.Exit` banner (`pytest.exit()` in
+  `pytest_sessionstart`, before any summary). It is then a FAIL, as with a
+  direct interpreter. An exit 2 with neither (uv's own failures print
+  nothing on stdout) is the wrapper's, and that one stays a `warn`.
+- With a server config, the commands share one timeout: their former
+  budgets plus the server's worst-case boot wait (3 × `server_timeout` + 1s,
+  since each health poll can also spend 2s in `curl`). The markers' per-run
+  nonce guards against accidental marker lines, not a test that reads `ps`;
+  the agreement with the run's exit is what keeps a failure from passing. A test that hangs runs it out, and
+  every command's output is lost, schemathesis's included (no per-command
+  `timeout`: macOS ships none). The result is a FAIL, where 0.13.3 never
+  ran that test. That run is named for the commands, not the
+  server; only `gate_server.sh`'s own messages name the server.
+- Kept: a bare `.venv/` is not a Python sign (PR #157), so a broken suite
+  outside the root and `tests/` in such a project stays a `warn`.
 
 - Should a spec with no tool be a blocking FAIL once the kit ships its own
   schemathesis runner? Owner: kit maintainer, by the next release that adds
