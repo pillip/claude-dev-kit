@@ -1706,8 +1706,104 @@ def _branch_test_files(all_files: Iterable[str], wt_path: str) -> list[str]:
     return sorted(set(named + in_test_dir))
 
 
-def _has_real_tests(filepath: str, wt_path: str) -> bool:
-    """Check that a test file contains at least one real test with assertions."""
+#: The JS/TS assertion vocabulary, unchanged from before ISSUE-177.
+_JS_ASSERTION_WORD_RE = re.compile(
+    r"\b(?:expect|assert|should|toEqual|toBe|toThrow|toHaveBeenCalled"
+    r"|toContain|toMatch|rejects|resolves"
+    r"|expectType|expectNotType|expectAssignable|expectNotAssignable"
+    r"|expectError|expectDeprecated|expectNotDeprecated)\b")
+
+#: ISSUE-177: the statements a refusable JS/TS test file may consist of,
+#: and nothing else. The word search passes an empty `test()` whose only
+#: assertion word is in `import { test, expect }`, a `// TODO expect` or a
+#: title ("should render"). Fifteen review rounds of guessing which parts of
+#: free-form JS to discount each refused a real test (PR #219), so the
+#: refusal is a whitelist: the file, read statement by statement past
+#: whitespace and comments, must be only imports, `require` bindings,
+#: `describe` wrappers and EMPTY tests, or the verdict is the word search's.
+#: Every quantifier is bounded or followed by a fixed token, and a statement
+#: that is not on the list ends the read, so it is linear.
+_JS_T = (r"""(?:'(?:[^'\\\n]|\\.){0,500}'|"(?:[^"\\\n]|\\.){0,500}"|"""
+         r"""`(?:[^`\\$]|\\.|\$(?!\{)|\$\{[\w$. ]{0,100}\}){0,500}`)""")
+_JS_FN = (r"(?:async\s*)?(?:\([^()]{0,300}\)|[\w$]{1,100})\s*=>"
+          r"|(?:async\s+)?function\s*[\w$]{0,100}\s*\([^()]{0,300}\)")
+#: A KNOWN test library only. Any other module (a local path, a workspace
+#: package, an alias) can register shared tests when loaded, or supply the
+#: fixtures that do an empty-bodied test's work, so importing one ends the
+#: read and the word search's verdict stands (PR #219 review rounds 19-20).
+_JS_SRC = (r"""(['"])(?:vitest|@jest/globals|@playwright/test|mocha|chai|should"""
+           r"""|expect(?:\.js)?|(?:node:)?assert(?:/strict)?|node:test)\1""")
+#: One binding: a name, a `{ … }` list (which cannot hold a statement), or
+#: `* as name` — never free text, which ran across lines and swallowed the
+#: code between them (PR #219 review round 16).
+_JS_NAME = r"[\w$]{1,100}"
+_JS_BRACES = r"\{[^{}'\"`();=]{0,500}\}"
+_JS_BINDING = (r"(?:type\s+)?(?:" + _JS_NAME + r"|" + _JS_BRACES + r"|\*\s*as\s+" + _JS_NAME
+               + r")(?:\s*,\s*(?:" + _JS_BRACES + r"|\*\s*as\s+" + _JS_NAME + r"))?")
+_JS_STATEMENT_RES = (
+    ("import", re.compile(r"import\s*" + _JS_BINDING + r"\s*from\s*" + _JS_SRC + r"\s*;?")),
+    ("import", re.compile(r"import\s*" + _JS_SRC + r"\s*;?")),
+    ("import", re.compile(r"(?:(?:const|let|var)\s+(?:" + _JS_NAME + r"|" + _JS_BRACES + r")\s*=\s*)?"
+                          r"require\s*\(\s*" + _JS_SRC + r"\s*\)\s*;?")),
+    ("import", re.compile(r"""(['"])use strict\1\s*;?""")),
+    ("test", re.compile(r"(?:[fx]?it|test|specify)(?:\s*\.\s*(?:only|skip|concurrent)){0,2}"
+                        r"\s*\(\s*" + _JS_T + r"\s*,\s*(?:" + _JS_FN + r")\s*\{")),
+    ("describe", re.compile(r"(?:[fx]?describe|context|suite|test\s*\.\s*describe)"
+                            r"(?:\s*\.\s*(?:only|skip|parallel|serial)){0,2}"
+                            r"\s*\(\s*" + _JS_T + r"\s*,\s*(?:" + _JS_FN + r")\s*\{")),
+)
+_JS_CLOSE_RE = re.compile(r"\}\s*(?:,\s*(?:\d{1,9}\s*,?\s*)?)?\)\s*;?")
+_JS_BLANK_RE = re.compile(r"\s+")
+
+
+def _js_only_empty_tests(content: str) -> bool:
+    """True when the file is nothing but imports, `require` bindings,
+    comments, `describe` wrappers and EMPTY tests — at least one."""
+    text = content.lstrip("\ufeff")
+    pos, tests = 0, 0
+    stack: list[str] = []  # "test" (an open, still empty body) or "describe"
+    while True:
+        while True:  # whitespace and comments
+            m = _JS_BLANK_RE.match(text, pos)
+            if m:
+                pos = m.end()
+            if text.startswith("//", pos):
+                nl = text.find("\n", pos)
+                pos = len(text) if nl == -1 else nl + 1
+            elif text.startswith("/*", pos):
+                end = text.find("*/", pos + 2)
+                if end == -1:
+                    return False
+                pos = end + 2
+            elif not m:
+                break
+        if pos >= len(text):
+            return tests > 0 and not stack
+        m = _JS_CLOSE_RE.match(text, pos)
+        if stack and m:
+            tests += stack.pop() == "test"
+            pos = m.end()
+            continue
+        if stack and stack[-1] == "test":
+            return False  # the test's body holds something
+        for kind, rx in _JS_STATEMENT_RES:
+            m = rx.match(text, pos)
+            if m:
+                break
+        else:
+            return False
+        if kind != "import":
+            stack.append(kind)
+        pos = m.end()
+
+
+def _has_real_tests(filepath: str, wt_path: str, refuse_empty_js: bool = False) -> bool:
+    """Check that a test file contains at least one real test with assertions.
+
+    ``refuse_empty_js=True`` also refuses a JS/TS file of only empty tests
+    (ISSUE-177). Only the gates that read the branch's OWN computed delta
+    pass it — never `review/test-quality`, which reads the whole worktree,
+    and not when the delta has no merge base (PR #219 review rounds 18-20)."""
     full_path = Path(wt_path) / filepath
     if not full_path.exists():
         return False
@@ -1732,14 +1828,8 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
     # JS/TS test files
     if filepath.endswith((".ts", ".tsx", ".js", ".jsx")):
         has_test_block = bool(re.search(_JS_TEST_BLOCK_RE, content))
-        has_expect = bool(re.search(
-            r"\b(?:expect|assert|should|toEqual|toBe|toThrow|toHaveBeenCalled"
-            r"|toContain|toMatch|rejects|resolves"
-            r"|expectType|expectNotType|expectAssignable|expectNotAssignable"
-            r"|expectError|expectDeprecated|expectNotDeprecated)\b",
-            content,
-        ))
-        return has_test_block and has_expect
+        main_verdict = has_test_block and bool(_JS_ASSERTION_WORD_RE.search(content))
+        return main_verdict and not (refuse_empty_js and _js_only_empty_tests(content))
 
     return True  # Unknown language, pass through
 
@@ -2519,8 +2609,10 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # class short by one is how it recurred at three successive layers
     # (SPEC-102 Finding 3). Costs one extra `git merge-base` per red-gate run,
     # accepted over threading the fact out of `_changed_files_vs_base`, which
-    # has other callers (review lesson 8).
-    if _merge_base(wt_path, base) is None:
+    # has other callers (review lesson 8). The same fact gates the empty-JS-test
+    # refusal below (ISSUE-177): an UNVERIFIED delta refuses nothing new.
+    own_delta = _merge_base(wt_path, base) is not None
+    if not own_delta:
         print(
             f"UNVERIFIED scope: HEAD has no merge base with '{base}', so the "
             f"branch's delta is a two-dot diff that may name files '{base}' "
@@ -2543,7 +2635,8 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         return False
 
     # Check tests have real assertions
-    shallow = [f for f in all_test_files if not _has_real_tests(f, wt_path)]
+    shallow = [f for f in all_test_files
+               if not _has_real_tests(f, wt_path, refuse_empty_js=own_delta)]
     if shallow:
         print(f"FAIL: test files have no real assertions: {', '.join(shallow)}")
         return False
@@ -3227,7 +3320,9 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
         return False
 
     # Verify test files contain real assertions (not hollow tests)
-    shallow_files = [f for f in all_test_files if not _has_real_tests(f, wt_path)]
+    own_delta = _merge_base(wt_path, base) is not None
+    shallow_files = [f for f in all_test_files
+                     if not _has_real_tests(f, wt_path, refuse_empty_js=own_delta)]
     if shallow_files:
         print(f"FAIL: test files exist but contain no real assertions: {', '.join(shallow_files)}")
         print("  Each test file must contain at least one test function with assertions.")
@@ -5615,7 +5710,10 @@ def verify_review_test_quality(issue_id: str, **_) -> bool:
         print("PASS: test-quality check (no test files to validate)")
         return True
 
-    # Check for hollow tests
+    # Check for hollow tests. This gate reads the whole worktree, so it does
+    # not apply the empty-JS-test refusal (ISSUE-177): a placeholder main
+    # passed must not fail an unrelated branch. The implement gates apply it
+    # to the branch's own files.
     hollow = [f for f in test_files if not _has_real_tests(f, wt_path)]
     if hollow:
         print(f"FAIL: hollow test files found (no real assertions):")
