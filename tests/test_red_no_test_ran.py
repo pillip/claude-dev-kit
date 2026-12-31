@@ -97,6 +97,13 @@ def test_a_no_run_output_is_named(output, marker):
     "Test Suites: 1 failed, 1 total\nTests:       0 total\n",
     JEST_EMPTY_SUITE + VITEST_LOAD_FAIL,
     JEST_NO_TESTS + "\n  1 failing\n", "Tests:       0 total\n# fail 1\n",
+    JEST_NO_TESTS + "\u2139 tests 1\n\u2139 fail 1\n",
+    # Past 20 suites jest repeats the empty file in its closing summary.
+    "  \u25cf Test suite failed to run\n    Cannot find module 'x'\n"
+    "  \u25cf Test suite failed to run\n    Your test suite must contain at least one test.\n"
+    "Summary of all failing tests\n"
+    "  \u25cf Test suite failed to run\n    Your test suite must contain at least one test.\n"
+    "Test Suites: 2 failed, 20 passed, 22 total\nTests:       40 passed, 40 total\n",
     "  \u25cf Test suite failed to run\n    Your test suite must contain at least one test.\n", "Tests:       0 total\n" + JEST_LOAD_FAIL,
     # Output the markers do not cover keeps 0.13.4's verdict.
     "", "1 failing\n", "pkg:test: Tests:       0 total\n",
@@ -267,15 +274,16 @@ def test_real_jest_file_without_a_test_is_refused(tmp_path, capsys):
     (wt / TEST).write_text("describe('s', () => { if (false) test('x', () => expect(1).toBe(2)) })\n")
     ok, out = _red(wt, capsys)
     assert ok is False and "but its output says no test ran" in out, out
+    assert "defines no test" in out
 
 
 @needs_npm
 @needs_vitest
-def test_real_vitest_file_without_a_test_is_refused(tmp_path, capsys):
+def test_real_vitest_file_without_a_test_is_refused_as_passing(tmp_path, capsys):
     wt = _vitest_project(tmp_path, None)
     (wt / TEST).write_text("import { describe, test, expect } from 'vitest'\n"
                            "describe('s', () => { if (false) test('x', () => expect(1).toBe(2)) })\n")
     ok, out = _red(wt, capsys)
     # The gate sends `--passWithNoTests`, so vitest exits 0 here and the
-    # refusal is "tests passed"; the marker covers a run without the flag.
-    assert ok is False, out
+    # refusal is "tests passed" (0.13.4's), not the SPEC-179 filter.
+    assert ok is False and "tests passed but should fail" in out, out

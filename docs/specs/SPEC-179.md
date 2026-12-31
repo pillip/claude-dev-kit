@@ -137,6 +137,13 @@ cost again and still fails open behind a wrapper.
   TAP) is refused. 0.13.4 certified it. This is the one refusal the change
   adds outside a no-run.
 - A no-run that prints no listed marker is still certified, as in 0.13.4.
+- The failure lines are not line-anchored, so that a monorepo prefix still
+  counts. A log line that quotes `Tests: 1 failed` therefore keeps 0.13.4's
+  verdict (fail-open).
+- A run that exits non-zero with every test passing (a coverage threshold,
+  vitest's unhandled errors) is still certified, as in 0.13.4. The marker
+  list does not cover it, and the pytest leg's handling of it is a separate
+  rule.
   This covers a prefixed monorepo line, a custom reporter, another runner,
   and a future message change.
 - The markers are tied to the measured versions (jest 30.5.2, vitest

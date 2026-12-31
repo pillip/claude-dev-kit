@@ -2156,7 +2156,9 @@ _NO_TEST_RAN_RE = re.compile(
 #: 0.13.4's verdict — the direction that refuses less.
 _A_TEST_FAILED_RE = re.compile(
     r"\b(?:Tests:?|Test Files)[ \t]+[1-9][0-9]* failed\b"
-    r"|^[ \t]*[1-9][0-9]* failing\b|^#[ \t]*fail[ \t]+[1-9]", re.MULTILINE)
+    r"|^[ \t]*[1-9][0-9]* failing\b|^#[ \t]*fail[ \t]+[1-9]"
+    # node:test's default `spec` reporter (PR #221 review round 5)
+    r"|^[ \t]*\u2139[ \t]+fail[ \t]+[1-9]", re.MULTILINE)
 #: A jest test file that loaded and DEFINES no test prints this once and
 #: counts as a failed suite. When every failed suite in every summary is
 #: such a file, and nothing failed, no test ran (PR #221 review rounds 2-4);
@@ -2180,7 +2182,10 @@ def _npm_no_test_ran(output: str) -> str | None:
     text = _SGR_RE.sub("", output)
     if _A_TEST_FAILED_RE.search(text):
         return None
-    empty = _EMPTY_SUITE_RE.findall(text)
+    # Past 20 suites jest repeats each failure in a closing "Summary of all
+    # failing tests"; count the empty-suite lines before it (round 5).
+    cut = text.find("Summary of all failing tests")
+    empty = _EMPTY_SUITE_RE.findall(text if cut == -1 else text[:cut])
     suites = [int(n) for n in _JEST_FAILED_SUITES_RE.findall(text)]
     if empty and suites and sum(suites) <= len(empty):
         return empty[0].strip()
@@ -2976,10 +2981,14 @@ def verify_implement_red(issue_id: str, **_) -> bool:
             f"says no test ran ({no_run!r}) — inconclusive, cannot verify genuine RED"
         )
         print(f"  Scope requested: {', '.join(scoped)}")
-        print(f"  Re-run `{' '.join(cmd)}` in the worktree: the runner stopped before "
-              f"loading any test file (a configuration error, or no file matched the "
-              f"scope). A test file that fails to load — a module not written yet — "
-              f"is RED and is not refused here.")
+        if no_run.startswith("Your test suite must contain"):
+            print("  A scoped test file loaded but defines no test: add the failing "
+                  "test it is meant to hold.")
+        else:
+            print(f"  Re-run `{' '.join(cmd)}` in the worktree: the runner stopped "
+                  f"before loading any test file (a configuration error, or no file "
+                  f"matched the scope). A test file that fails to load — a module not "
+                  f"written yet — is RED and is not refused here.")
         return False
     print(
         f"PASS: RED phase — the branch's own tests fail as expected "

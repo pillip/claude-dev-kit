@@ -785,17 +785,18 @@ script is compound, the output names the command that received the scope
 `tests/test_compound_test_script.py`.
 
 On the npm route the RED phase certifies a non-zero exit as RED, except
-when the runner's own output says no test file loaded: jest's
-`● Validation Error`, `Tests: 0 total` or `No tests found`, and vitest's
-`Test Files  no tests` or `No test files found`. Colour codes are
-stripped first. A run that also reports a failed test or test file
-anywhere (`Tests: 1 failed`, `Test Suites: 1 failed`) keeps the old
-verdict. So a test file that fails to load because it imports a module
-not written yet stays RED. A jest run whose only failed files define no test
-(`Your test suite must contain at least one test`) is refused too. Output that shows none of these lines keeps
-the old verdict too
-(another runner, a monorepo prefix, a custom reporter). So a broken jest
-config is no longer certified as RED (ISSUE-179, `docs/specs/SPEC-179.md`).
+when the runner's own output says no test ran: jest's `● Validation
+Error`, `Tests: 0 total` or `No tests found`, and vitest's `Test Files  no
+tests` or `No test files found`. Colour codes are stripped first. Any
+failure anywhere in the output keeps the old verdict: a jest or vitest
+failed-test count, vitest's `Test Files  N failed`, mocha's `N failing`,
+TAP's `# fail N` or node:test's `ℹ fail N`. So does a jest `Test Suites: N
+failed` count, unless every failed suite is a file that defines no test
+(`Your test suite must contain at least one test`). A test file that fails
+to load because it imports a module not written yet therefore stays RED.
+Output with none of these lines keeps the old verdict too (another runner,
+a monorepo prefix, a custom reporter). So a broken jest config is no
+longer certified as RED (ISSUE-179, `docs/specs/SPEC-179.md`).
 Tests: `tests/test_red_no_test_ran.py`.
 
 **Gates and installing.** The rule is that a gate observes a project and does
