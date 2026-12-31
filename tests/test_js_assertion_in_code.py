@@ -247,12 +247,22 @@ def test_python_files_are_unchanged(tmp_path):
     "test('x', () => {\n  // returns {}\n  expect(f()).toEqual({})\n})\n",
     "const g = 'src/*.ts'\ntest('a', () => { expect(1).toBe(1) })\n/* end */\ntest('b', () => {})\n",
     "import {expect} from 'vitest'\nfoo() // e.g. test('a', () => {})\n",
-    "import {expect} from 'vitest'\n// e.g. setup(); test('a', () => {})\n",
+    "import {expect} from 'vitest'\n// e.g. run(); test('a', () => {})\n",
+    "import {expect} from 'vitest'\n/*\n  test('x', () => {})\n*/\n",
+    "describe('s', () => { expect(1).toBe(1) })\n",
     "import {expect} from 'vitest'\nconst s = \"see it('a', () => {})\"\n",
     "test.each([1])('a %i', (n) => { expect(n).toBe(1) })\ntest('b', () => {})\n",
     "const t='a'\ntest(t, () => { expect(1).toBe(1) })\ntest('b', () => {})\n",
     "test(`a\nb`, () => { expect(1).toBe(1) })\ntest('b', () => {})\n",
     "import { test, expect } from '@playwright/test'\ntest.beforeEach(async ({ page }) => { await page.goto('/') })\ntest('x', async () => {})\n",
+    # PR #219 review round 14
+    "fit('a', () => { expect(1).toBe(1) })\nit('todo', () => {})\n",
+    "specify('a', () => { expect(1).toBe(1) })\nit('todo', () => {})\n",
+    "test.concurrent.only('a', async () => { expect(1).toBe(1) })\nit('todo', () => {})\n",
+    "it.only.each([1])('a %i', (n) => { expect(n).toBe(1) })\nit('todo', () => {})\n",
+    "beforeEach(() => { expect(globalThis.x).toBe(1) })\nit('a', () => {})\n",
+    "afterEach(() => expect(console.error).not.toHaveBeenCalled())\nit('a', () => {})\n",
+    "import { expect } from 'vitest'\nconst src = `\ntest('a', () => {})\n`\n",
 ])
 def test_round_twelve_keeps_mains_verdict(tmp_path, content):
     assert _verdict(tmp_path, "tests/a.test.ts", content) is True
@@ -265,6 +275,8 @@ def test_round_twelve_keeps_mains_verdict(tmp_path, content):
     "// expectNothing is a local\ntest('x', () => {})\n",
     "import { expect } from 'vitest'\ndescribe('s', () => {\n  it('a', () => {})\n})\n",
     "import { expect } from 'vitest'\ndescribe('s', () => { it('a', () => {}); it('b', () => {}) })\n",
+    "import { expect } from 'vitest'\ncontext('s', () => {\n  it.only('a', () => {})\n})\n",
+    "import { expect } from 'vitest'\ntest.describe.parallel('s', () => {\n  test('a', async ({ page }) => {})\n})\n",
 ])
 def test_every_titled_test_empty_is_refused(tmp_path, content):
     assert _verdict(tmp_path, "tests/a.test.ts", content) is False

@@ -1746,6 +1746,15 @@ _JS_TITLED_TEST_RE = re.compile(
 #: nothing, or code ending in `;`, `{` or `}`. `foo() // e.g. test(…`,
 #: `"see it('a', …"` and `x = test(…` are not (PR #219 review round 13).
 _JS_STATEMENT_PREFIX_RE = re.compile(r"(?:^|[;{}])[ \t]*$")
+#: Every call a test file uses to define or wrap tests: jest/vitest/mocha
+#: names, focused/excluded forms, any member chain, and bare hooks — each
+#: must be a classified empty test, or a group, for the file to be refused
+#: (PR #219 review round 14).
+_JS_ANY_TEST_CALL_RE = re.compile(
+    r"\b(?:[fx]?(?:it|test|specify|describe|context|suite)"
+    r"|(?:before|after)(?:Each|All)?|setup|teardown)"
+    r"(?:[ \t]*\.[ \t]*\w+){0,10}[ \t]*[(`]")
+_JS_GROUP_CALLS = frozenset({"describe", "fdescribe", "xdescribe", "context", "suite"})
 
 
 def _has_real_tests(filepath: str, wt_path: str) -> bool:
@@ -1794,12 +1803,15 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
         line_starts = [0] + [m.end() for m in re.finditer(r"\n", text)]
         blocks = _js_block_comment_spans(text)
         block_starts = [b[0] for b in blocks]
+        ticks = [i for i, c in enumerate(text) if c == "`"]
         tests = 0
-        for b in re.finditer(_JS_TEST_BLOCK_RE, text):
+        for b in _JS_ANY_TEST_CALL_RE.finditer(text):
             p = b.start()
             chain = re.findall(r"\w+", b.group(0))
-            if "describe" in chain:
+            if _JS_GROUP_CALLS & set(chain):
                 continue  # `describe(` / `test.describe(` title a group
+            if bisect.bisect_left(ticks, p) % 2:
+                return main_verdict  # inside a template literal (round 14)
             ls = line_starts[bisect.bisect_right(line_starts, p) - 1]
             k = bisect.bisect_right(block_starts, p) - 1
             prefix = text[max(ls, p - 2000):p]

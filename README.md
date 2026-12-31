@@ -666,8 +666,9 @@ definition of "a Maestro flow":
   `// TODO expect`, a title like "should render". A test that does
   anything keeps the word search's verdict, as before, and so does a file
   holding any test call the check cannot read as an empty literal-titled
-  test at the start of a statement: `test.each(…)(…)`, `test(name, …)`, a
-  hook, a call in a comment, a string or after `.`. `describe` titles a
+  test at the start of a statement: `test.each(…)(…)`, `test(name, …)`,
+  `fit`/`specify`, a hook (`beforeEach`), a call in a comment, a string,
+  a template literal or after `.`. `describe` titles a
   group (ISSUE-177). Tests:
   `tests/test_js_assertion_in_code.py`.
 - A flow that only `runFlow:`s into a subflow counts: its assertions live in
