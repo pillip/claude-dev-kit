@@ -1,19 +1,14 @@
-"""ISSUE-177: `_has_real_tests` looks for the JS/TS assertion vocabulary
-outside the text that can never hold an assertion — an import or `require`
-binding, a line that is only a comment, and a test's title.
+"""ISSUE-177: a JS/TS test file that is nothing but imports, comments,
+`describe` wrappers and EMPTY tests is hollow, whatever assertion words its
+imports, comments or titles carry.
 
-Before: the search ran over the whole file text, so an empty
+Before: the word search ran over the whole file text, so an empty
 `test('x', async () => {})` under `import { test, expect } from
 '@playwright/test'` passed `implement/tests-written`, and so did a file whose
 only `expect` sat in `// TODO expect`.
 
-Measured over this repository's own suite: the 134 JS/TS reads it makes
-return the same verdict before and after.
-
-The vocabulary is the one main used, and the text is only SUBTRACTED from:
-a stripping scanner and then a call-form pattern each refused real tests
-(PR #219 review rounds 1-2). What main passed and this still passes is
-pinned below as a boundary, not a fix.
+Any other file keeps main's verdict: the refusal is a whitelist of
+statements (PR #219 review round 16), and the rows below pin both sides.
 """
 from __future__ import annotations
 
@@ -318,3 +313,29 @@ def test_round_twelve_keeps_mains_verdict(tmp_path, content):
 ])
 def test_every_titled_test_empty_is_refused(tmp_path, content):
     assert _verdict(tmp_path, "tests/a.test.ts", content) is False
+
+
+def test_review_gate_refuses_only_the_branchs_own_empty_js_test(tmp_path, monkeypatch):
+    """PR #219 review round 18: `review/test-quality` reads every test file in
+    the worktree, so a placeholder main passed must not fail an unrelated
+    branch — the refusal applies to the files the branch changed."""
+    placeholder = "import { expect } from 'vitest'\nit('todo', () => {})\n"
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "legacy.test.ts").write_text(placeholder)
+    (tmp_path / "src" / "new.test.ts").write_text(placeholder)
+    asked: list[str] = []
+    monkeypatch.setattr(vc, "_find_worktree_path", lambda _i: str(tmp_path))
+    monkeypatch.setattr(vc, "_default_branch", lambda: "main")
+
+    def changed(wt, base):
+        asked.append(base)
+        return branch
+
+    monkeypatch.setattr(vc, "_changed_files_vs_base", changed)
+    branch = {"src/app.ts"}
+    assert vc.verify_review_test_quality("ISSUE-1") is True
+    branch = {"src/new.test.ts"}
+    assert vc.verify_review_test_quality("ISSUE-1") is False
+    assert asked == ["main", "main"]
+    # Every other gate keeps the refusal on by default.
+    assert vc._has_real_tests("src/legacy.test.ts", str(tmp_path)) is False

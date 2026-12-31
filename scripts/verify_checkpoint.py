@@ -1792,8 +1792,12 @@ def _js_only_empty_tests(content: str) -> bool:
         pos = m.end()
 
 
-def _has_real_tests(filepath: str, wt_path: str) -> bool:
-    """Check that a test file contains at least one real test with assertions."""
+def _has_real_tests(filepath: str, wt_path: str, refuse_empty_js: bool = True) -> bool:
+    """Check that a test file contains at least one real test with assertions.
+
+    ``refuse_empty_js=False`` keeps 0.13.5's word-search verdict for a JS/TS
+    file: a gate that reads files the branch did not touch must not fail a
+    branch over a placeholder main already passed (PR #219 review round 18)."""
     full_path = Path(wt_path) / filepath
     if not full_path.exists():
         return False
@@ -1819,7 +1823,7 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
     if filepath.endswith((".ts", ".tsx", ".js", ".jsx")):
         has_test_block = bool(re.search(_JS_TEST_BLOCK_RE, content))
         main_verdict = has_test_block and bool(_JS_ASSERTION_WORD_RE.search(content))
-        return main_verdict and not _js_only_empty_tests(content)
+        return main_verdict and not (refuse_empty_js and _js_only_empty_tests(content))
 
     return True  # Unknown language, pass through
 
@@ -5610,8 +5614,11 @@ def verify_review_test_quality(issue_id: str, **_) -> bool:
         print("PASS: test-quality check (no test files to validate)")
         return True
 
-    # Check for hollow tests
-    hollow = [f for f in test_files if not _has_real_tests(f, wt_path)]
+    # Check for hollow tests. The empty-JS-test refusal (ISSUE-177) applies
+    # only to files the branch changed: this gate reads the whole worktree.
+    branch_files = _changed_files_vs_base(wt_path, _default_branch())
+    hollow = [f for f in test_files
+              if not _has_real_tests(f, wt_path, refuse_empty_js=f in branch_files)]
     if hollow:
         print(f"FAIL: hollow test files found (no real assertions):")
         for f in hollow[:5]:

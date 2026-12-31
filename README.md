@@ -667,7 +667,9 @@ definition of "a Maestro flow":
   `// TODO expect` or titled "should render", which the word search passed.
   Any other statement, such as a test that does something, a hook, a helper
   call, a `const` or a `test.each`, keeps the word search's verdict, as
-  before (ISSUE-177). Tests: `tests/test_js_assertion_in_code.py`.
+  before. `review/test-quality`, which reads every test file in the
+  worktree, applies this only to the files the branch changed (ISSUE-177).
+  Tests: `tests/test_js_assertion_in_code.py`.
 - A flow that only `runFlow:`s into a subflow counts: its assertions live in
   a file that may already be on the base branch, which this checkpoint cannot
   see. An assertion nested under `repeat:`, `retry:` or `when:` counts too — any
