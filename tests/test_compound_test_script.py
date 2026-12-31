@@ -413,13 +413,29 @@ def test_a_trailing_separator_not_run_directly_says_no_command_receives_it(
     assert route == "npm" and "no command receives it" in note, note
 
 
-def test_windows_keeps_npm_whatever_sh_is_on_path(tmp_path):
+@pytest.mark.parametrize("platform", ["win32", "cygwin", "msys"])
+@pytest.mark.parametrize("script", ["jest | tap-spec", "jest | tap-spec ;"])
+def test_windows_keeps_npm_whatever_sh_is_on_path(tmp_path, platform, script):
     """PR #217 review: npm runs scripts in cmd.exe on Windows with
-    `script-shell` unset, so a Git Bash `sh` on PATH is not npm's shell."""
-    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": "jest | tap-spec"}}))
-    with patch.object(vc.sys, "platform", "win32"), \
+    `script-shell` unset, so a Git Bash `sh` on PATH is not npm's shell —
+    from an MSYS2 or Cygwin Python too. With a trailing separator, the
+    reason is still printed."""
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": script}}))
+    with patch.object(vc.sys, "platform", platform), \
          patch.object(vc.shutil, "which", return_value="C:/Git/usr/bin/sh.exe"), \
          patch.object(vc, "_npm_script_shell", return_value=""), \
          patch.object(vc, "_npm_node_options", return_value=""):
         route, _, note = vc._red_npm_route(tmp_path)
     assert route == "npm" and "cmd.exe" in note, note
+
+
+@pytest.mark.parametrize("script", ["jest | tap-spec ;", "jest | tap-spec\n"])
+def test_a_trailing_separator_still_names_why_the_runner_is_not_run_directly(
+        tmp_path, script):
+    """PR #217 review round 2: the trailing note replaced the reason."""
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": script}}))
+    with patch.object(vc, "_npm_script_shell", return_value="/bin/bash"), \
+         patch.object(vc, "_npm_node_options", return_value=""):
+        route, _, note = vc._red_npm_route(tmp_path)
+    assert route == "npm", note
+    assert "no command receives it" in note and "script-shell" in note, note

@@ -3763,9 +3763,10 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
         # left a single runner looking compound (PR #217 review).
         while len(commands) > 1 and not commands[-1]:
             commands, ops = commands[:-1], ops[:-1]
-        route = _red_compound_route(data, script.rstrip(), commands, ops, False, wt)
+        route = _red_compound_route(data, script.rstrip(), commands, ops, False,
+                                    wt, trailing)
         if route[0] != "direct":
-            return "npm", None, trailing
+            return "npm", None, route[2] if route[2].startswith(trailing) else trailing
         return "direct", route[1], (
             f"{trailing}; its first command, "
             f"{_quote_child_stderr(shlex.join(route[1]))}, is the test runner, "
@@ -3774,10 +3775,12 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
 
 
 def _red_compound_route(data: dict, script: str, commands: list[list[str]],
-                        ops: list[str], ends_in_subshell: bool,
-                        wt: Path) -> tuple[str, list[str] | None, str]:
+                        ops: list[str], ends_in_subshell: bool, wt: Path,
+                        trailing: str = "") -> tuple[str, list[str] | None, str]:
     """`_red_npm_route` for a compound script whose last command is real or
-    a closing subshell; `script` is the text the direct route must re-join."""
+    a closing subshell; `script` is the text the direct route must re-join.
+    `trailing`: the script's trailing-separator note, which a reason not to
+    run the runner directly is appended to (PR #217 review round 2)."""
     subshell = ("cannot", None, (
         "scripts.test ends in a subshell, which receives no forwarded argv "
         "(measured: exit 2, a shell syntax error)"))
@@ -3829,10 +3832,11 @@ def _red_compound_route(data: dict, script: str, commands: list[list[str]],
             why = f"would skip scripts.{hooks[0]}, which npm runs"
         elif not shutil.which("sh"):
             why = "would need an `sh` on PATH, and there is none"
-        elif sys.platform == "win32":
+        elif sys.platform in ("win32", "cygwin", "msys"):
             # Unset, `script-shell` reads `null` on Windows too, and npm then
             # runs the script in cmd.exe — not the `sh` a Git Bash puts on
-            # PATH (PR #217 review).
+            # PATH. An MSYS2 or Cygwin Python drives the same Windows npm
+            # (PR #217 review rounds 1-2).
             why = "would run in `sh`, where npm runs scripts in cmd.exe on Windows"
         elif (script_shell := _npm_script_shell(wt)) != "":
             # npm runs the script in its `script-shell` (`cmd.exe` on
@@ -3852,6 +3856,10 @@ def _red_compound_route(data: dict, script: str, commands: list[list[str]],
         if why:
             if ends_in_subshell:
                 return subshell
+            if trailing:
+                return "npm", None, (
+                    f"{trailing}; its runner command, {shown}, is not run "
+                    f"directly, because it {why}")
             return "npm", None, (
                 f"scripts.test is compound and its runner command, {shown}, "
                 f"is not its last, but it {why}, so it is not run directly; "
