@@ -1747,7 +1747,9 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
 #: first, so `비밀번호면` is matched as `비밀번호` (ISSUE-178).
 _HANGUL_SUFFIXES = tuple(sorted((
     "에서는", "으로는", "에게서", "에서", "에게", "으로", "이면", "하면", "처럼",
-    "까지", "부터", "보다", "마다", "이나", "한다", "된다", "하다", "은", "는",
+    "까지", "부터", "보다", "마다", "이나", "한다", "된다", "하다", "됩니다",
+    "합니다", "습니다", "입니다", "되어야", "해야", "되어", "해서", "하고",
+    "되고", "하는", "되는", "은", "는",
     "이", "가", "을", "를", "에", "로", "와", "과", "의", "도", "만", "면", "다",
 ), key=len, reverse=True))
 _AC_STOP_WORDS = frozenset({"given", "which", "should", "their", "there",
@@ -1761,18 +1763,25 @@ def _ac_keywords(ac: str) -> list[str]:
     A word with no Hangul is kept when it has 5 or more characters, as
     before. A Hangul word — Korean words are mostly shorter than that, and
     a 4-letter one carries a particle — is kept as its stem: its longest
-    trailing particle or ending dropped, and only when 2 or more syllables
-    are left (ISSUE-178)."""
+    trailing particle or ending that leaves 2 or more syllables is dropped,
+    and a 1-syllable word is not kept (ISSUE-178)."""
     keywords = []
     for word in re.findall(r"\w+", ac):
-        if re.search(r"[\uac00-\ud7a3]", word):
-            suffix = next((x for x in _HANGUL_SUFFIXES if word.endswith(x)), "")
-            stem = word[:len(word) - len(suffix)]
-            # `앱은`, `가다`: one syllable left is too short to search for.
-            if len(stem) >= 2:
-                keywords.append(stem.lower())
-        elif len(word) >= 5 and word.lower() not in _AC_STOP_WORDS:
-            keywords.append(word.lower())
+        # `UI가`, `API요청을`: the Latin part takes the 5-character rule and
+        # the Hangul part the stem rule, so `ui` is never a keyword that
+        # `build` contains (PR #220 review).
+        for part in re.findall(r"[\uac00-\ud7a3]+|[^\uac00-\ud7a3]+", word):
+            if re.match(r"[\uac00-\ud7a3]", part):
+                # A suffix is dropped only when 2 syllables remain, so
+                # `결과` and `추가` stay whole (PR #220 review).
+                suffix = next((x for x in _HANGUL_SUFFIXES
+                               if part.endswith(x) and len(part) - len(x) >= 2), "")
+                stem = part[:len(part) - len(suffix)]
+                # A bare particle (`OS에서`'s `에서`) is in every Korean text.
+                if len(stem) >= 2 and stem not in _HANGUL_SUFFIXES:
+                    keywords.append(stem)
+            elif len(part) >= 5 and part.lower() not in _AC_STOP_WORDS:
+                keywords.append(part.lower())
     return keywords
 
 
@@ -1781,9 +1790,11 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
                             strip_text_of=None) -> bool:
     """Check if AC items have corresponding tests. Returns True if coverage is insufficient.
 
-    Matching strategy: extract meaningful keywords (5+ chars) from each AC line,
-    then search test content for those keywords. Also searches for test function
-    names that reference key verbs/nouns from the AC.
+    Matching strategy: `_ac_keywords` extracts each AC line's keywords (a
+    non-Hangul word of 5+ characters, a Hangul word's stem), then the test
+    content and test function names are searched for them. An AC with no
+    keyword is not compared at all: it is named in a WARN, and this check
+    neither passes nor fails on it (ISSUE-178).
     """
     block = _find_issue_block(issue_id)
     if not block:
@@ -1837,10 +1848,12 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
 
     if unchecked:
         print(f"WARN: {len(unchecked)} AC item(s) could not be checked against "
-              f"the tests — no word to match, so they are NOT counted as covered:")
+              f"the tests — no word to match, so this check does not vouch "
+              f"for them:")
         for ac in unchecked[:5]:
             print(f"  - {ac}")
-        print("  Confirm by hand that a test covers each one.")
+        print("  Its verdict ignores them. Confirm by hand that a test "
+              "covers each one.")
 
     if uncovered:
         print(f"FAIL: {len(uncovered)} AC item(s) have no corresponding test coverage:")

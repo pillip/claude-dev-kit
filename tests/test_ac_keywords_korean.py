@@ -51,7 +51,8 @@ def test_an_ac_with_no_word_to_match_is_named_and_not_covered(tmp_path, capsys):
                          "test('x', () => {})\n", capsys)
     assert failed is False
     assert "WARN: 2 AC item(s) could not be checked" in out
-    assert "NOT counted as covered" in out
+    assert "this check does not vouch for them" in out
+    assert "Its verdict ignores them" in out
     assert "  - 홈 앱 등" in out and "  - Given 200 OK" in out
 
 
@@ -66,10 +67,33 @@ def test_unchecked_and_uncovered_are_both_reported(tmp_path, capsys):
 @pytest.mark.parametrize("word,stem", [
     ("비밀번호면", "비밀번호"), ("화면으로", "화면"), ("설정에서", "설정"),
     ("이동한다", "이동"), ("버튼을", "버튼"), ("로그인", "로그인"),
-    ("홈", None), ("앱은", None), ("가다", None), ("에서는", None),
+    ("홈", None), ("앱은", "앱은"), ("가다", "가다"), ("에서는", None), ("에서", None),
+    # PR #220 review
+    ("결과", "결과"), ("추가", "추가"), ("동의", "동의"), ("속도", "속도"),
+    ("표시됩니다", "표시"), ("저장해야", "저장"), ("결과를", "결과"),
 ])
 def test_a_hangul_word_keeps_at_least_two_syllables(word, stem):
     assert vc._ac_keywords(word) == ([stem] if stem else [])
+
+
+#: The pre-ISSUE-178 stop words, verbatim — not the module's constant, so a
+#: change to that list is a change this test sees (PR #220 review).
+STOP_WORDS_BEFORE = {"given", "which", "should", "their", "there", "these",
+                     "those", "about", "after", "before", "between"}
+
+
+@pytest.mark.parametrize("word,keywords", [
+    ("UI가", []), ("OS에서", []), ("API요청을", ["요청"]),
+    ("Dashboard화면", ["dashboard", "화면"]),
+])
+def test_a_mixed_word_splits_into_its_latin_and_hangul_parts(word, keywords):
+    assert vc._ac_keywords(word) == keywords
+
+
+def test_a_latin_fragment_is_not_matched_inside_another_word(tmp_path, capsys):
+    """PR #220 review: `UI가` yielded `ui`, which `build` contains."""
+    failed, out = _check(tmp_path, ["UI가 보인다"], "test('build output', () => {})\n", capsys)
+    assert failed is True, out
 
 
 def test_every_non_hangul_ac_in_the_registry_keeps_its_keywords():
@@ -82,5 +106,5 @@ def test_every_non_hangul_ac_in_the_registry_keeps_its_keywords():
     assert len(lines) > 500
     for ac in lines:
         old = [w.lower() for w in re.findall(r"\b\w{5,}\b", ac)
-               if w.lower() not in vc._AC_STOP_WORDS]
+               if w.lower() not in STOP_WORDS_BEFORE]
         assert vc._ac_keywords(ac) == old, ac
