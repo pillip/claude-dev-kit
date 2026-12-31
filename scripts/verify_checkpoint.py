@@ -2131,6 +2131,40 @@ _PYTEST_SUMMARY_PAYLOAD_RE = re.compile(r"^(?:FAILED|ERROR)\s+(.*)$", re.MULTILI
 _SUMMARY_DELIMITERS = ("::", " - ")
 
 
+#: SGR colour codes (`ESC[1m`, `ESC[22m`): jest wraps every summary token in
+#: them when colour is forced, which the RED leg's own FORCE_COLOR may do.
+_SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
+#: Lines jest (30.5.2) and vitest (4.1.10) print when they ran no test
+#: (SPEC-179). Line-anchored, after SGR codes are stripped.
+_NO_TEST_RAN_RE = re.compile(
+    r"^[ \t]*(?:Tests:[ \t]+0 total"
+    r"|\u25cf[ \t]+Validation Error"
+    r"|No tests found, exiting with code"
+    r"|Tests[ \t]+no tests"
+    r"|No test files found, exiting with code)",
+    re.MULTILINE)
+#: A summary that reports at least one failed test: jest `Tests:  2 failed,
+#: 3 total`, vitest `Tests  2 failed (3)` — both print the failed count
+#: first. Not line-anchored: one anywhere, a monorepo-prefixed line included,
+#: keeps the verdict 0.13.4's, the direction that refuses less.
+_SOME_TEST_FAILED_RE = re.compile(r"\bTests:?[ \t]+[1-9][0-9]* failed\b")
+
+
+def _npm_no_test_ran(output: str) -> str | None:
+    """The line by which jest or vitest said it ran no test, or None.
+
+    A refusal FILTER (SPEC-103, SPEC-179): it can only remove a PASS. A run
+    that also reports a failed-test count — a workspace run where one
+    package ran nothing and another failed — returns None, as does any
+    output these markers do not cover (a prefixed monorepo line, another
+    runner), which keeps 0.13.4's verdict."""
+    text = _SGR_RE.sub("", output)
+    if _SOME_TEST_FAILED_RE.search(text):
+        return None
+    m = _NO_TEST_RAN_RE.search(text)
+    return m.group(0).strip() if m else None
+
+
 def _failed_test_files(output: str, scope) -> list[str]:
     r"""Which of ``scope``'s paths the test runner's summary blamed, in order.
 
@@ -2907,7 +2941,19 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         return False
 
     # Runners with no per-file parser keep the legacy "non-zero is RED"
-    # contract — see the hazard note's residual on this.
+    # contract — see the hazard note's residual on this — except when the
+    # runner itself said it ran no test (SPEC-179): a broken jest config
+    # exits 1 like a failing test.
+    no_run = _npm_no_test_ran((result.stdout or "") + "\n" + (result.stderr or ""))
+    if no_run is not None:
+        print(
+            f"FAIL: RED phase — {runner} exited {result.returncode} but its output "
+            f"says no test ran ({no_run!r}) — inconclusive, cannot verify genuine RED"
+        )
+        print(f"  Scope requested: {', '.join(scoped)}")
+        print(f"  Re-run `{' '.join(cmd)}` in the worktree and fix the configuration "
+              f"or load error it reports, so the branch's tests run and fail.")
+        return False
     print(
         f"PASS: RED phase — the branch's own tests fail as expected "
         f"(exit {result.returncode}) — scope requested: {', '.join(scoped)} "
@@ -3327,7 +3373,10 @@ def _run_js_tests_in_worktree(cwd: str | None) -> bool:
 #     RED off an unrelated standing failure). Withholding from mocha is therefore
 #     an improvement, not a cure, and the residual is tracked separately rather
 #     than claimed closed here: the npm leg cannot distinguish "no test ran" from
-#     "a test ran and failed" for ANY runner.
+#     "a test ran and failed" for ANY runner. (Narrowed by ISSUE-179 for jest
+#     and vitest: a run whose output says no test ran and reports no failed
+#     test is refused — `_npm_no_test_ran`, SPEC-179. Mocha and other runners
+#     remain as stated.)
 #
 # ─── Second rework, after the re-review of PR #176, which found the first
 # rework's dependency matching to be a REGRESSION of its own.

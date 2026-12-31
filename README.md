@@ -784,6 +784,16 @@ script is compound, the output names the command that received the scope
 (ISSUE-137, `docs/specs/SPEC-137.md`). Tests:
 `tests/test_compound_test_script.py`.
 
+On the npm route the RED phase certifies a non-zero exit as RED, except
+when the runner's own output says no test ran: jest's `● Validation
+Error`, `Tests: 0 total` or `No tests found`, and vitest's `Tests  no
+tests` or `No test files found`. Colour codes are stripped first. A run
+that also reports a failed-test count anywhere (`Tests: 1 failed`) keeps
+the old verdict, and so does output that shows none of these lines
+(another runner, a monorepo prefix, a custom reporter). So a broken jest
+config is no longer certified as RED (ISSUE-179, `docs/specs/SPEC-179.md`).
+Tests: `tests/test_red_no_test_ran.py`.
+
 **Gates and installing.** The rule is that a gate observes a project and does
 not change it to get a tool. Where the kit holds to that, and where it does not,
 stated rather than implied:

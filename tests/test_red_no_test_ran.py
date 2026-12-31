@@ -1,0 +1,211 @@
+"""ISSUE-179 / SPEC-179: the RED leg's npm route refuses a jest/vitest run
+whose output says no test ran — a broken config exits 1 like a failing test.
+
+The outputs below are lines captured from real runs (jest 30.5.2, vitest
+4.1.10, npm 11, `FORCE_COLOR=0` and `=1`) — see SPEC-179's table. The gate
+tests run REAL npm against a `node_modules/.bin` runner that replays them;
+`test_real_jest_*` run the real jest when `KIT_JEST_NODE_MODULES` names a
+`node_modules` holding it, and skip otherwise.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import verify_checkpoint as vc  # noqa: E402
+
+needs_npm = pytest.mark.skipif(
+    not (shutil.which("npm") and shutil.which("node")),
+    reason="needs real npm and node")
+
+E = "\x1b"
+JEST_VALIDATION = (
+    f"{E}[33m{E}[1m{E}[1m\u25cf{E}[22m{E}[1m Validation Warning{E}[22m:{E}[39m\n"
+    "  Unknown option \"bogusOption\" with value 1 was found.\n"
+    f"{E}[31m{E}[31m{E}[1m{E}[1m\u25cf {E}[22m{E}[1mValidation Error{E}[22m:{E}[39m{E}[31m{E}[39m\n"
+    "  Test environment nonexistent-env-xyz cannot be found.\n")
+JEST_VALIDATION_PLAIN = vc._SGR_RE.sub("", JEST_VALIDATION)
+JEST_LOAD_FAIL = (
+    f"  {E}[1m\u25cf {E}[22mTest suite failed to run\n\n"
+    f"{E}[1mTest Suites: {E}[22m{E}[1m{E}[31m1 failed{E}[39m{E}[22m, 1 total\n"
+    f"{E}[1mTests:       {E}[22m0 total\n")
+JEST_FAIL = (
+    f"{E}[1mTest Suites: {E}[22m{E}[1m{E}[31m1 failed{E}[39m{E}[22m, 1 total\n"
+    f"{E}[1mTests:       {E}[22m{E}[1m{E}[31m1 failed{E}[39m{E}[22m, 1 total\n")
+JEST_FAIL_PLAIN = vc._SGR_RE.sub("", JEST_FAIL)
+JEST_NO_TESTS = "No tests found, exiting with code 1\nRun with `--passWithNoTests` to exit with code 0\n"
+VITEST_FAIL = " Test Files  1 failed (1)\n      Tests  1 failed (1)\n"
+VITEST_NO_TESTS = " Test Files  no tests\n      Tests  no tests\n"
+VITEST_LOAD_FAIL = " Test Files  1 failed (1)\n      Tests  no tests\n"
+VITEST_NO_FILES = "No test files found, exiting with code 1\n"
+
+
+@pytest.mark.parametrize("output,marker", [
+    (JEST_VALIDATION, "\u25cf Validation Error"),
+    (JEST_VALIDATION_PLAIN, "\u25cf Validation Error"),
+    (JEST_LOAD_FAIL, "Tests:       0 total"),
+    (vc._SGR_RE.sub("", JEST_LOAD_FAIL), "Tests:       0 total"),
+    (JEST_NO_TESTS, "No tests found, exiting with code"),
+    (VITEST_NO_TESTS, "Tests  no tests"),
+    (VITEST_LOAD_FAIL, "Tests  no tests"),
+    (VITEST_NO_FILES, "No test files found, exiting with code"),
+    # A count of 0 failed is not a failure.
+    (JEST_NO_TESTS + "Tests  0 failed (0)\n", "No tests found, exiting with code"),
+])
+def test_a_no_run_output_is_named(output, marker):
+    assert vc._npm_no_test_ran(output) == marker
+
+
+@pytest.mark.parametrize("output", [
+    JEST_FAIL, JEST_FAIL_PLAIN, VITEST_FAIL,
+    # A workspace run: one package ran nothing, another failed for real.
+    JEST_LOAD_FAIL + JEST_FAIL, VITEST_NO_TESTS + VITEST_FAIL,
+    "Tests:       1 failed, 2 passed, 3 total\n", "Tests:       12 failed, 12 total\n",
+    # A prefixed failure line alongside an unprefixed marker: not refused.
+    JEST_LOAD_FAIL + "pkg-b:test: Tests:       1 failed, 1 total\n",
+    # Output the markers do not cover keeps 0.13.4's verdict.
+    "", "1 failing\n", "pkg:test: Tests:       0 total\n",
+    "  expect(received).toBe(expected) // Tests: 0 total inside a message\n",
+])
+def test_a_run_that_reports_a_failure_or_no_marker_is_not_refused(output):
+    assert vc._npm_no_test_ran(output) is None
+
+
+TEST = "tests/feature.test.js"
+
+
+def _project(tmp_path: Path, *, stdout: str = "", stderr: str = "",
+             code: int = 1, node_modules: str | None = None,
+             pkg_extra: dict | None = None) -> Path:
+    wt = tmp_path / "wt" / "issue" / "issue-001-slug"
+    (wt / "tests").mkdir(parents=True)
+    (wt / TEST).write_text("test('x', () => { expect(1).toBe(2) })\n")
+    pkg = {"name": "p", "version": "1.0.0", "scripts": {"test": "jest"}}
+    pkg.update(pkg_extra or {})
+    (wt / "package.json").write_text(json.dumps(pkg))
+    if node_modules:
+        os.symlink(node_modules, wt / "node_modules")
+        return wt
+    b = wt / "node_modules" / ".bin" / "jest"
+    b.parent.mkdir(parents=True)
+    (wt / "out.txt").write_text(stdout)
+    (wt / "err.txt").write_text(stderr)
+    b.write_text(f'#!/bin/sh\ncat "{wt}/out.txt"\ncat "{wt}/err.txt" >&2\nexit {code}\n')
+    b.chmod(0o755)
+    return wt
+
+
+def _red(wt: Path, capsys) -> tuple[bool, str]:
+    real_run = vc._run
+
+    def run(cmd, **kw):
+        if cmd[:2] == ["git", "worktree"]:
+            return subprocess.CompletedProcess(cmd, 0, f"worktree {wt}\n", "")
+        if cmd[:2] == ["git", "diff"]:
+            return subprocess.CompletedProcess(cmd, 0, f"{TEST}\n", "")
+        if cmd[:1] == ["git"]:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return real_run(cmd, **kw)
+
+    with patch.object(vc, "_run", side_effect=run), \
+         patch.object(vc, "_default_branch", lambda: "main"):
+        ok = vc.verify_implement_red("ISSUE-001")
+    return ok, capsys.readouterr().out
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_npm(tmp_path_factory, monkeypatch):
+    d = tmp_path_factory.mktemp("npmrc")
+    (d / "user").write_text("")
+    (d / "global").write_text("")
+    monkeypatch.setenv("NPM_CONFIG_USERCONFIG", str(d / "user"))
+    monkeypatch.setenv("NPM_CONFIG_GLOBALCONFIG", str(d / "global"))
+    monkeypatch.delenv("NODE_OPTIONS", raising=False)
+
+
+@needs_npm
+@pytest.mark.parametrize("stdout,stderr", [
+    ("", JEST_VALIDATION), ("", JEST_VALIDATION_PLAIN), ("", JEST_LOAD_FAIL),
+    (VITEST_NO_TESTS, ""), (VITEST_NO_FILES, ""),
+])
+def test_red_refuses_a_run_that_says_no_test_ran(tmp_path, capsys, stdout, stderr):
+    ok, out = _red(_project(tmp_path, stdout=stdout, stderr=stderr), capsys)
+    assert ok is False, out
+    assert "but its output says no test ran" in out
+    assert "PASS: RED" not in out
+
+
+@needs_npm
+@pytest.mark.parametrize("stdout,stderr", [
+    ("", JEST_FAIL), ("", JEST_FAIL_PLAIN), (VITEST_FAIL, ""),
+    ("", JEST_LOAD_FAIL + JEST_FAIL),
+    # A runner the decision cannot read: 0.13.4's verdict.
+    ("", ""), ("1 failing\n", ""),
+])
+def test_red_certifies_a_failing_run_as_before(tmp_path, capsys, stdout, stderr):
+    ok, out = _red(_project(tmp_path, stdout=stdout, stderr=stderr), capsys)
+    assert ok is True, out
+    assert "PASS: RED phase" in out
+
+
+_JEST_NM = os.environ.get("KIT_JEST_NODE_MODULES", "")
+needs_jest = pytest.mark.skipif(
+    not (shutil.which("npm") and _JEST_NM and Path(_JEST_NM, ".bin", "jest").exists()),
+    reason="set KIT_JEST_NODE_MODULES to a node_modules holding jest")
+
+
+@needs_npm
+@needs_jest
+@pytest.mark.parametrize("color", ["0", "1"])
+def test_real_jest_invalid_config_is_refused(tmp_path, capsys, monkeypatch, color):
+    monkeypatch.setenv("FORCE_COLOR", color)
+    wt = _project(tmp_path, node_modules=_JEST_NM,
+                  pkg_extra={"jest": {"testEnvironment": "nonexistent-env-xyz"}})
+    ok, out = _red(wt, capsys)
+    assert ok is False, out
+    assert "but its output says no test ran" in out
+
+
+@needs_npm
+@needs_jest
+@pytest.mark.parametrize("color", ["0", "1"])
+def test_real_jest_failing_test_is_certified(tmp_path, capsys, monkeypatch, color):
+    monkeypatch.setenv("FORCE_COLOR", color)
+    ok, out = _red(_project(tmp_path, node_modules=_JEST_NM), capsys)
+    assert ok is True, out
+
+
+_VITEST_NM = os.environ.get("KIT_VITEST_NODE_MODULES", "")
+needs_vitest = pytest.mark.skipif(
+    not (shutil.which("npm") and _VITEST_NM and Path(_VITEST_NM, ".bin", "vitest").exists()),
+    reason="set KIT_VITEST_NODE_MODULES to a node_modules holding vitest")
+
+
+def _vitest_project(tmp_path: Path, config: str | None) -> Path:
+    wt = _project(tmp_path, node_modules=_VITEST_NM,
+                  pkg_extra={"scripts": {"test": "vitest run"}})
+    (wt / TEST).write_text(
+        "import { test, expect } from 'vitest'\ntest('x', () => { expect(1).toBe(2) })\n")
+    if config:
+        (wt / "vitest.config.mjs").write_text(config)
+    return wt
+
+
+@needs_npm
+@needs_vitest
+@pytest.mark.parametrize("color", ["0", "1"])
+def test_real_vitest(tmp_path, capsys, monkeypatch, color):
+    monkeypatch.setenv("FORCE_COLOR", color)
+    ok, out = _red(_vitest_project(tmp_path / "a", None), capsys)
+    assert ok is True, out
+    bad = "export default { test: { environment: 'nonexistent-env-xyz' } }\n"
+    ok, out = _red(_vitest_project(tmp_path / "b", bad), capsys)
+    assert ok is False and "but its output says no test ran" in out, out
