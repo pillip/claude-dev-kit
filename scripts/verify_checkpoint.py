@@ -1713,14 +1713,17 @@ _JS_ASSERTION_WORD_RE = re.compile(
     r"|expectError|expectDeprecated|expectNotDeprecated)\b")
 
 #: Text that can never hold an assertion, removed before the vocabulary
-#: search (ISSUE-177): an import or a `require` binding, a line that is a
+#: search (ISSUE-177): an import's or a `require`'s BINDINGS (the module
+#: path stays: `import { ok } from 'node:assert'` asserts through `ok(`,
+#: which only the path names — PR #219 review round 6), a line that is a
 #: comment and nothing else, and a test's title. An empty test under
 #: `import { test, expect }`, after `// TODO expect`, or titled
 #: "should render" passed on the bare word.
 #:
 #: Only SUBTRACTED, never rewritten: each span starts where code cannot
 #: (a line start, or a test call's first argument), a comment line holds
-#: no quote or `;` that could close a string it sits in, and a title must
+#: no quote, `;` or `*` that could close a string or a `/* */` it sits in,
+#: and a title must
 #: be followed by the `,` before the test function — so a `//` inside a
 #: template literal or an `it('` inside a string removes nothing (PR #219
 #: review round 5). Two earlier designs — a
@@ -1730,11 +1733,10 @@ _JS_ASSERTION_WORD_RE = re.compile(
 #: tests is worse than the hole. Kept, as before: a trailing `// expect`,
 #: a `/* */` comment, and `chai.should()`.
 _JS_NOT_ASSERTION_RE = re.compile(
-    r"^[ \t]*import\b[^;'\"`]{0,2000}?\bfrom[ \t]*(['\"])[^'\"\n]*\1"
-    r"|^[ \t]*import[ \t]*(['\"])[^'\"\n]*\2"
-    r"|^[ \t]*(?:const|let|var)[ \t]+[^;'\"`=\n]{1,500}=[ \t]*require[ \t]*\([ \t]*(['\"])[^'\"\n]*\3[ \t]*\)"
-    r"|^[ \t]*//[^\n'\"`;]*$"
-    r"|\b(?:it|test|describe)(?:\.\w+)*[ \t]*\(\s{0,200}(['\"`])(?:\\.|(?!\4)[^\\\n]){0,500}\4(?=\s*,)",
+    r"^[ \t]*import\b[^;'\"`]{0,2000}?\bfrom(?=[ \t]*['\"])"
+    r"|^[ \t]*(?:const|let|var)[ \t]+[^;'\"`=\n]{1,500}=[ \t]*require[ \t]*\((?=[ \t]*['\"])"
+    r"|^[ \t]*//[^\n'\"`;*]*$"
+    r"|\b(?:it|test|describe)(?:\.\w+){0,3}[ \t]*\(\s{0,200}(['\"`])(?:\\.|(?!\1)[^\\\n]){0,500}\1(?=\s*,)",
     re.MULTILINE)
 
 

@@ -37,15 +37,11 @@ def _verdict(tmp_path: Path, name: str, content: str) -> bool:
      "test('x', async ({ page }) => {});\n"),
     ("e2e/multi.test.ts",
      "import {\n  test,\n  expect,\n} from '@playwright/test';\ntest('x', async () => {});\n"),
-    ("a.test.ts", "import expect from 'expect';\ntest('x', () => {});\n"),
-    ("a.test.ts", "import 'should';\nit('x', () => {});\n"),
     ("a.test.ts", "// TODO expect\ntest('x', () => {});\n"),
     ("a.test.ts", "test('should expect a toast', () => {});\n"),
     ("a.test.ts", 'test("toBe or not", () => {});\n'),
     ("a.test.ts", "test(`expect ${1}`, () => {});\n"),
     # PR #219 review round 2: setup calls and module paths are not assertions
-    ("a.test.ts", "import expect from 'expect.js';\nit('x', () => {});\n"),
-    ("a.test.ts", "import { ok } from './helpers/assert.js';\nit('x', () => {});\n"),
     ("a.test.ts", "test('should (eventually) work', () => {})\n"),
     ("a.test.ts", "test('expect(x) works', () => {})\n"),
     ("a.test.ts", "// see expectType<string> docs\ntest('x', () => {})\n"),
@@ -58,7 +54,6 @@ def _verdict(tmp_path: Path, name: str, content: str) -> bool:
     ("a.test.ts", "\ufeff// TODO expect\ntest('x', () => {});\n"),
     ("a.test.ts", "// TODO a.toBe(1)\ntest('x', () => {})\n"),
     ("a.test.js", "const { expect } = require('chai');\nit('x', () => {});\n"),
-    ("a.test.js", "var assert = require(\"assert\");\nit('x', () => {});\n"),
 ])
 def test_an_assertion_word_outside_the_code_is_not_an_assertion(
         tmp_path, name, content):
@@ -110,6 +105,10 @@ def test_an_assertion_in_the_code_still_counts(tmp_path, content):
     # PR #219 review round 5
     ("a.test.ts", "it('a', () => {\n  const html = `<script src=\"\n//cdn.x/a.js\"></script>`; expect(html).toBeTruthy() })\n"),
     ("a.test.ts", "it('a', () => { const src = \"it('\"; expect(parse(src)).toBe('x') })\n"),
+    # PR #219 review round 6
+    ("a.test.mjs", "import { ok, equal } from 'node:assert/strict';\nimport test from 'node:test';\ntest('x', () => { ok(1); equal(1, 1) })\n"),
+    ("a.test.js", "const { strictEqual } = require('assert');\nit('x', () => { strictEqual(1, 1) })\n"),
+    ("a.test.ts", "it('a', () => {\n  /* old:\n  // x */ expect(1).toBe(1)\n})\n"),
 ])
 def test_a_real_assertion_in_any_shape_still_counts(tmp_path, name, content):
     assert _verdict(tmp_path, name, content) is True
@@ -122,6 +121,12 @@ def test_a_real_assertion_in_any_shape_still_counts(tmp_path, name, content):
     "/* expect(x).toBe(1) */\ntest('x', () => {});\n",
     # A comment line holding a quote or `;` is kept: it could close a string.
     "// returns what you'd expect.\ntest('x', () => {})\n",
+    # A module path is kept: `node:assert`'s `ok(` is named only by it.
+    "import expect from 'expect';\ntest('x', () => {});\n",
+    "import 'should';\nit('x', () => {});\n",
+    "import expect from 'expect.js';\nit('x', () => {});\n",
+    "import { ok } from './helpers/assert.js';\nit('x', () => {});\n",
+    "var assert = require(\"assert\");\nit('x', () => {});\n",
 ])
 def test_what_main_passed_and_this_still_passes(tmp_path, content):
     """Boundary, as before ISSUE-177: a trailing comment, a block comment
@@ -153,6 +158,7 @@ def test_a_long_line_is_linear(tmp_path):
     """PR #219 review round 2: `"assert<" * 20000` took 16.7 s."""
     import time
     t0 = time.monotonic()
+    _verdict(tmp_path, "a.test.ts", "it." * 40000 + "\n")
     _verdict(tmp_path, "a.test.ts", "assert<" * 20000 + "\n" + "import a\n" * 20000
              + "test('" * 20000 + "\n")
     assert time.monotonic() - t0 < 2
