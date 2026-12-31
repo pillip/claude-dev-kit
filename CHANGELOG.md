@@ -5,6 +5,36 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.13.8 — 2027-01-01
+
+### Fixed
+
+- **RED no longer certifies a vitest run that missed a coverage threshold**
+  (ISSUE-186, SPEC-180 amendment). Before, only jest's coverage message
+  counted, so a vitest run whose tests all passed but which exited 1 on a
+  threshold was certified as RED.
+  - vitest's `ERROR: Coverage for … does not meet <global|"glob">
+    threshold` and `ERROR: Uncovered … exceed …` lines (with or without
+    ` for <file>`) are read beside jest's, and count in the npm workspace
+    count.
+  - nyc and c8 print the same wording. A passing vitest followed by an
+    unread failing runner under `nyc --check-coverage`, in one script, is
+    refused where 0.13.7 certified it.
+- **RED no longer certifies a run whose tests were all skipped or todo
+  beside a missed threshold** (ISSUE-186). A jest or vitest `Tests`
+  summary that counts no failed test is refused whether its tests passed,
+  were skipped or are todo. The message now says no test failed instead of
+  "every test passed", and quotes the coverage line it read instead of
+  naming jest.
+- vitest `--typecheck`'s `Type Errors  N failed` counts as failure
+  evidence, so a test naming a type not written yet stays RED.
+
+### Not changed
+
+- A vitest config that does not load (`failed to load config from …`) is
+  still certified as RED, as in 0.13.7. The same line can mean the config
+  imports the implementation not written yet. Tracked as ISSUE-187.
+
 ## 0.13.7 — 2026-12-31
 
 ### Fixed
