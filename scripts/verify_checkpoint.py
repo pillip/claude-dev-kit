@@ -2262,6 +2262,70 @@ _PYTEST_SUMMARY_PAYLOAD_RE = re.compile(r"^(?:FAILED|ERROR)\s+(.*)$", re.MULTILI
 _SUMMARY_DELIMITERS = ("::", " - ")
 
 
+#: SGR colour codes (`ESC[1m`, `ESC[22m`): jest wraps every summary token in
+#: them when colour is forced, which the RED leg's own FORCE_COLOR may do.
+_SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
+#: Lines jest (30.5.2) and vitest (4.1.10) print when they ran no test
+#: (SPEC-179). Line-anchored, after SGR codes are stripped. A suite that
+#: failed to LOAD is not one of them: a test importing a module not yet
+#: written is a genuine RED, as a collection error is on the pytest leg
+#: (PR #221 review) — jest's `Tests: 0 total` beside `Test Suites: 1
+#: failed`, and vitest's `Tests  no tests` beside `Test Files  1 failed`,
+#: are excused by the failed-suite count below.
+_NO_TEST_RAN_RE = re.compile(
+    r"^[ \t]*(?:Tests:[ \t]+0 total"
+    r"|\u25cf[ \t]+Validation Error"
+    r"|No tests found, exiting with code"
+    r"|Test Files[ \t]+no tests"
+    r"|No test files found, exiting with code)",
+    re.MULTILINE)
+#: Evidence that a test or a vitest test FILE failed, from any runner a
+#: workspace may mix in: jest/vitest `Tests … N failed`, vitest `Test Files
+#: N failed`, mocha `N failing`, TAP / node:test `# fail N` (PR #221 review
+#: round 4). Each prints the count first. Not line-anchored for the
+#: summaries: one anywhere, a monorepo-prefixed line included, keeps
+#: 0.13.4's verdict — the direction that refuses less.
+_A_TEST_FAILED_RE = re.compile(
+    r"\b(?:Tests:?|Test Files)[ \t]+[1-9][0-9]* failed\b"
+    r"|^[ \t]*[1-9][0-9]* failing\b|^#[ \t]*fail[ \t]+[1-9]"
+    # node:test's default `spec` reporter (PR #221 review round 5)
+    r"|^[ \t]*\u2139[ \t]+fail[ \t]+[1-9]", re.MULTILINE)
+#: A jest test file that loaded and DEFINES no test prints this once and
+#: counts as a failed suite. When every failed suite in every summary is
+#: such a file, and nothing failed, no test ran (PR #221 review rounds 2-4);
+#: a failed suite beyond them — a file importing a module not written yet —
+#: is RED, and with no suite count to compare the verdict is 0.13.4's.
+#: vitest's `No test found in suite` repeats per describe block, so it
+#: cannot be counted against files and is not read.
+_EMPTY_SUITE_RE = re.compile(
+    r"^[ \t]*Your test suite must contain at least one test", re.MULTILINE)
+_JEST_FAILED_SUITES_RE = re.compile(r"\bTest Suites:[ \t]+([1-9][0-9]*) failed\b")
+
+
+def _npm_no_test_ran(output: str) -> str | None:
+    """The line by which jest or vitest said it ran no test, or None.
+
+    A refusal FILTER (SPEC-103, SPEC-179): it can only remove a PASS. A run
+    that also reports a failure — a workspace run where one package ran
+    nothing and another failed — returns None, as does any output these
+    markers do not cover (a prefixed monorepo line, another runner), which
+    keeps 0.13.4's verdict."""
+    text = _SGR_RE.sub("", output)
+    if _A_TEST_FAILED_RE.search(text):
+        return None
+    # Past 20 suites jest repeats each failure in a closing "Summary of all
+    # failing tests"; count the empty-suite lines before it (round 5).
+    cut = text.find("Summary of all failing tests")
+    empty = _EMPTY_SUITE_RE.findall(text if cut == -1 else text[:cut])
+    suites = [int(n) for n in _JEST_FAILED_SUITES_RE.findall(text)]
+    if empty and suites and sum(suites) <= len(empty):
+        return empty[0].strip()
+    if suites:
+        return None
+    m = _NO_TEST_RAN_RE.search(text)
+    return m.group(0).strip() if m else None
+
+
 def _failed_test_files(output: str, scope) -> list[str]:
     r"""Which of ``scope``'s paths the test runner's summary blamed, in order.
 
@@ -3038,7 +3102,25 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         return False
 
     # Runners with no per-file parser keep the legacy "non-zero is RED"
-    # contract — see the hazard note's residual on this.
+    # contract — see the hazard note's residual on this — except when the
+    # runner itself said it ran no test (SPEC-179): a broken jest config
+    # exits 1 like a failing test.
+    no_run = _npm_no_test_ran((result.stdout or "") + "\n" + (result.stderr or ""))
+    if no_run is not None:
+        print(
+            f"FAIL: RED phase — {runner} exited {result.returncode} but its output "
+            f"says no test ran ({no_run!r}) — inconclusive, cannot verify genuine RED"
+        )
+        print(f"  Scope requested: {', '.join(scoped)}")
+        if no_run.startswith("Your test suite must contain"):
+            print("  A scoped test file loaded but defines no test: add the failing "
+                  "test it is meant to hold.")
+        else:
+            print(f"  Re-run `{' '.join(cmd)}` in the worktree: the runner stopped "
+                  f"before loading any test file (a configuration error, or no file "
+                  f"matched the scope). A test file that fails to load — a module not "
+                  f"written yet — is RED and is not refused here.")
+        return False
     print(
         f"PASS: RED phase — the branch's own tests fail as expected "
         f"(exit {result.returncode}) — scope requested: {', '.join(scoped)} "
@@ -3458,7 +3540,10 @@ def _run_js_tests_in_worktree(cwd: str | None) -> bool:
 #     RED off an unrelated standing failure). Withholding from mocha is therefore
 #     an improvement, not a cure, and the residual is tracked separately rather
 #     than claimed closed here: the npm leg cannot distinguish "no test ran" from
-#     "a test ran and failed" for ANY runner.
+#     "a test ran and failed" for ANY runner. (Narrowed by ISSUE-179 for jest
+#     and vitest: a run whose output says no test ran and reports no failed
+#     test is refused — `_npm_no_test_ran`, SPEC-179. Mocha and other runners
+#     remain as stated.)
 #
 # ─── Second rework, after the re-review of PR #176, which found the first
 # rework's dependency matching to be a REGRESSION of its own.
