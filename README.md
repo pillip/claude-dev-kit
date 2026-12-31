@@ -739,26 +739,28 @@ suite still runs and decides (ISSUE-170). Tests:
 `tests/test_js_tests_dir.py`, `tests/test_shared_runner_signals.py`.
 
 `/implement`'s `test` phase and `/ship`'s post-merge smoke hand `npm test`
-the jest and vitest flag `--passWithNoTests`, except where `scripts.test`'s
-last command, the one npm appends it to, rejects or ignores it. Those are
-`node` in `--test`, `-e`/`--eval` or `-p`/`--print` mode (measured: exit 9,
-`node: bad option`), read only among node's own options before a script
-path, and mocha. The runner is the first of jest, vitest, mocha and node
-the last command names that is not an option's value (`npx -p mocha jest`
-runs jest), so any launcher in front of it (`npx -p mocha@10`,
-`c8 -r lcov`, `time`, `nice`, `xvfb-run`, `npm exec`, `pnpm dlx`, `yarn`)
-need not be parsed. A version suffix (`mocha@10`) is still that runner;
-a `NAME=value` word, or a path that is neither the first word nor the
-command's binary, is not one. Node's options are read past the separate value of the options
-`node --help` lists as taking one (`--env-file .env --test`); after any
-other option the next bare word is node's script. A script the parser
-cannot read, such as one with command substitution
-(`node --test $(find test …)`), is decided from its last command with the
-substitutions dropped (ISSUE-173). A script ending in `;`,
-`&` or a newline is withheld the flag too, since npm would run the flag as
-a command of its own. Every other shape gets the flag, as before. It is
-one run, decided from the script alone (ISSUE-136). Tests:
-`tests/test_pass_with_no_tests_green.py`.
+the jest and vitest flag `--passWithNoTests`, except where
+`scripts.test`'s last command, the one npm appends it to, rejects or
+ignores it. Those are `node` in `--test`, `-e`/`--eval` or `-p`/`--print`
+mode (measured: exit 9, `node: bad option`), read only among node's own
+options before a script path, and mocha. The runner is found by following
+the last command's launchers (`npx -p mocha@10 mocha`, `c8 -r lcov`,
+`time`, `nice -n 5`, `timeout 60`, `xvfb-run`, `env`, `cross-env`,
+`dotenv`, `npm exec`, `pnpm dlx`, `yarn`), each with its own options that
+take a value, so `npx -p mocha jest` runs jest. A command led by anything
+else (`lerna run`, `yarn workspace mocha test`) names no runner and gets
+the flag, as before. A version suffix (`mocha@10`) and a path
+(`node_modules/mocha/bin/_mocha`) still name the runner. Node's options
+are read past the separate value of the options `node --help` lists as
+taking one (`--env-file .env --test`); after any other option the next
+bare word is node's script. A script the parser cannot read, such as one
+with command substitution (`node --test $(find test …)`), is decided from
+its last command with the substitutions replaced by a placeholder word,
+and one that ends in a separator or a subshell is withheld the flag
+(ISSUE-173). A script ending in `;`, `&` or a newline is withheld the flag
+too, since npm would run the flag as a command of its own. Every other
+shape gets the flag, as before. It is one run, decided from the script
+alone (ISSUE-136). Tests: `tests/test_pass_with_no_tests_green.py`.
 
 `/implement`'s RED phase hands its scope to npm as `npm test -- ./<paths>`.
 npm appends that to the END of `scripts.test`, so in a compound script only

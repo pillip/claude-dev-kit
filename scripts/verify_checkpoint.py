@@ -3620,7 +3620,11 @@ _NODE_VALUE_OPTIONS = frozenset({
     "--test-coverage-functions", "--disable-proto", "--max-http-header-size",
     "--snapshot-blob", "--experimental-sea-config", "--secure-heap-min",
     "--network-family-autoselection-attempt-timeout", "--allow-fs-read",
-    "--allow-fs-write"})
+    "--allow-fs-write", "--experimental-test-isolation",
+    "--experimental-default-type", "--heapsnapshot-near-heap-limit",
+    "--cpu-prof-interval", "--heap-prof-interval", "--v8-pool-size",
+    "--inspect-publish-uid", "--build-snapshot-config",
+    "--trace-require-module", "--run"})
 #: Launchers that run the command after them with the same argv tail.
 _PASS_THROUGH_LAUNCHERS = frozenset({"npx", "exec", "env", "cross-env",
                                      "dotenv", "c8", "nyc"})
@@ -3926,71 +3930,100 @@ def _node_options_reject_the_flag(words: list[str]) -> bool:
     return False
 
 
-#: Runners whose name decides the flag. The FIRST of them in the last
-#: command is the runner; whatever launches it — `time`, `nice`, `xvfb-run`,
-#: `npm exec`, `pnpm dlx`, `yarn`, `c8 -r lcov`, `npx -p mocha@10` — need
-#: not be parsed (ISSUE-173: every extension of a launcher list was found
-#: incomplete by the next review).
-_GREEN_RUNNERS = ("jest", "vitest", "mocha", "_mocha", "node")
+#: Launchers the GREEN decision follows to the command they run: each one's
+#: options that take a separate value, the subcommand it may take before
+#: the command (`npm exec`; any other word is read as the command, and
+#: `npm test` names no runner), and how many bare words it takes before it
+#: (`timeout 60 mocha`). A command led by anything else names no runner,
+#: so the flag is sent — 0.13.3's behaviour, and the safe side of a gap
+#: here (PR #218 review round 4: scanning every word for a runner name took
+#: `yarn workspace mocha test` and `pnpm -F mocha test` for mocha).
+_GREEN_LAUNCHERS: dict[str, tuple[frozenset, frozenset | None, int]] = {
+    "npx": (frozenset({"-p", "--package", "-c", "--call", "--cache",
+                       "--userconfig", "-w", "--workspace"}), None, 0),
+    "exec": (frozenset({"-a"}), None, 0),
+    "env": (frozenset({"-u", "--unset", "-C", "--chdir"}), None, 0),
+    "cross-env": (frozenset(), None, 0),
+    "dotenv": (frozenset({"-e", "-c", "-v", "-p"}), None, 0),
+    "c8": (frozenset({"-r", "--reporter", "-o", "--reports-dir", "--report-dir",
+                      "-n", "--include", "-x", "--exclude", "--temp-directory",
+                      "--src", "--extension", "-e", "--lines", "--branches",
+                      "--functions", "--statements"}), None, 0),
+    "nyc": (frozenset({"-r", "--reporter", "--report-dir", "-n", "--include",
+                       "-x", "--exclude", "-i", "--require", "-e", "--extension",
+                       "--temp-dir", "-t", "--cwd", "--lines", "--branches",
+                       "--functions", "--statements", "--nycrc-path"}), None, 0),
+    "time": (frozenset({"-o", "--output", "-f", "--format"}), None, 0),
+    "nice": (frozenset({"-n", "--adjustment"}), None, 0),
+    "timeout": (frozenset({"-s", "--signal", "-k", "--kill-after"}), None, 1),
+    "xvfb-run": (frozenset({"-n", "--server-num", "-s", "--server-args", "-f",
+                            "--auth-file", "-e", "--error-file", "-p",
+                            "--xauth-protocol", "-w", "--wait"}), None, 0),
+    "npm": (frozenset({"-w", "--workspace", "--prefix", "-p", "--package",
+                       "-c", "--call"}), frozenset({"exec", "x"}), 0),
+    "pnpm": (frozenset({"-F", "--filter", "-C", "--dir", "--package"}),
+             frozenset({"exec", "dlx"}), 0),
+    "yarn": (frozenset({"--cwd"}), frozenset({"exec", "run", "dlx"}), 0),
+}
+
+
+def _green_runner_name(word: str) -> str:
+    """`./node_modules/.bin/mocha`, `mocha@10` -> `mocha`."""
+    return re.sub(r"@[^@]*$", "", word.rsplit("/", 1)[-1].lower())
 
 
 def _green_withholding_runner(words: list[str]) -> str | None:
     """Why `words` (one command) must not be handed `--passWithNoTests`:
-    its runner is mocha, or node in a mode that rejects it. None when the
-    runner accepts it, or none is named.
-
-    The runner is the first word naming one that does not directly follow
-    a dash option, else the first word naming one at all: in
-    `npx -p mocha jest` and `yarn --cwd packages/node mocha` the earlier
-    name is an option's value, while in `npx --yes mocha` and
-    `xvfb-run -a mocha` it is the only one (PR #218 review round 2). A
-    `NAME=value` word is never a runner, and a path is one only as the
-    first word or as the binary `_command_binary` resolves."""
-    resolved = _command_binary(words)
-    # The binary `_command_binary` resolves past launchers and `VAR=` words
-    # is a candidate even as a path (`env /usr/bin/node --test`, PR #218
-    # review round 3).
-    binary_at = len(words) - len(resolved[1]) if resolved else -1
-    found = []
-    for i, word in enumerate(words):
-        if "=" in word or ("/" in word and i and i != binary_at):
+    the runner it runs, followed through `_GREEN_LAUNCHERS` and `NAME=value`
+    words, is mocha, or node in a mode that rejects the flag. None when it
+    runs another runner, or no runner this can name."""
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", word):
+            i += 1
             continue
-        # `npx mocha@10`: a version suffix is still that runner (PR #218 review).
-        name = re.sub(r"@[^@]*$", "", word.rsplit("/", 1)[-1].lower())
-        if name in _GREEN_RUNNERS:
-            found.append((i, name))
-    if not found:
-        return None
-    # The fallback is for a launcher's own flags (`npx --yes mocha`,
-    # `time -p mocha`): only dash words between the first word and it. In
-    # `lerna run test --scope mocha` it is a value (round 3).
-    preferred = [(i, n) for i, n in found
-                 if not (i and words[i - 1].startswith("-") and words[i - 1] != "--")]
-    if preferred:
-        i, name = preferred[0]
-    elif all(w.startswith("-") for w in words[1:found[0][0]]):
-        i, name = found[0]
-    else:
-        return None
-    if name in _PASS_WITH_NO_TESTS_BAD:
-        return f"runs {name}"
-    if name == "node" and _node_options_reject_the_flag(words[i:]):
-        return "runs node in a mode that rejects it"
+        name = _green_runner_name(word)
+        if name in _PASS_WITH_NO_TESTS_BAD:
+            return f"runs {name}"
+        if name == "node":
+            if _node_options_reject_the_flag(words[i:]):
+                return "runs node in a mode that rejects it"
+            return None
+        if name not in _GREEN_LAUNCHERS:
+            return None
+        values, subcommands, positional = _GREEN_LAUNCHERS[name]
+        i += 1
+        while i < len(words):
+            w = words[i]
+            if w.startswith("-"):
+                i += 2 if w in values else 1
+            elif subcommands and w in subcommands:
+                subcommands = None
+                i += 1
+            elif positional:
+                positional -= 1
+                i += 1
+            else:
+                break
     return None
 
 
-def _unreadable_last_command_words(script: str) -> list[str]:
+def _unreadable_last_command_words(script: str) -> list[str] | None:
     """A best-effort last command of a script `_split_test_script` cannot
     read — command substitution, mainly (`node --test $(find test …)`):
-    substitutions dropped, the text after the last separator, split on
-    whitespace. Used only to WITHHOLD the flag (ISSUE-173)."""
+    each substitution a placeholder word, the words after the last
+    separator. None when the script ENDS in a separator or a subshell, so
+    npm's appended argv would not reach a command (PR #218 review round 4).
+    Used only to WITHHOLD the flag (ISSUE-173)."""
     # Line continuations join, and `2>&1` / `&>log` are redirections, not
     # separators, exactly as `_split_test_script` reads them (PR #218 review).
-    text = re.sub(r"\$\([^()]*\)|`[^`]*`", " ", script.replace("\\\n", " "))
+    # A placeholder, not a space, so `node -r $(x) --test` keeps `-r`'s value.
+    text = re.sub(r"\$\([^()]*\)|`[^`]*`", " __subst__ ", script.replace("\\\n", " "))
     text = re.sub(r"\d*[<>]&\d*-?|&>>?", " ", text).replace("\n", " ; ")
     # Quotes are honoured, so `--test-name-pattern "a|b"` is one word
     # (PR #218 review round 2); a text shlex cannot read splits raw.
-    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|")
+    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()")
     lex.whitespace_split = True
     lex.commenters = ""
     try:
@@ -4000,11 +4033,11 @@ def _unreadable_last_command_words(script: str) -> list[str]:
     last: list[str] = []
     ended = False
     for token in tokens:
-        if set(token) <= set(";&|"):
+        if set(token) <= set(";&|()"):
             ended = True
         else:
             last, ended = ([token] if ended else last + [token]), False
-    return last
+    return None if ended and last else last
 
 
 def _green_sends_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
@@ -4033,8 +4066,12 @@ def _green_sends_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
         return True, "scripts.test unreadable — flag sent (the default)"
     parsed = _last_command_binary(script) if isinstance(script, str) else None
     if parsed is None:
-        if isinstance(script, str) and (
-                why := _green_withholding_runner(_unreadable_last_command_words(script))):
+        last = _unreadable_last_command_words(script) if isinstance(script, str) else []
+        if last is None:
+            return False, ("scripts.test could not be fully read, and it ends in "
+                           "a separator or a subshell, so a forwarded flag "
+                           "would not reach a command")
+        if why := _green_withholding_runner(last):
             return False, (f"scripts.test could not be fully read, and its last "
                            f"command {why}")
         return True, "scripts.test not read — flag sent (the default)"

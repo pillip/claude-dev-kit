@@ -205,6 +205,20 @@ def test_the_smoke_passes_a_strict_argv_runner(tmp_path, capsys):
     ("NODE_ENV=test node_modules/mocha/bin/mocha", False), ("env /usr/bin/node --test", False),
     ("npx --yes node_modules/mocha/bin/mocha", False),
     ("lerna run test --scope mocha", True), ("time -p mocha", False),
+    # PR #218 review round 4
+    ("jest $(ls) ;", False), ("jest $(ls)\n", False), ("jest `ls` &", False),
+    ("(node --test $(ls))", False), ("node -r $(x) --test", False),
+    ("node --test-reporter $(echo spec) --test", False),
+    ("node --experimental-test-isolation none --test", False),
+    ("node --heapsnapshot-near-heap-limit 3 --test", False),
+    ("yarn workspace mocha test", True), ("pnpm -F mocha test", True),
+    ("nx test mocha", True), ("timeout 60 mocha", False), ("timeout 60 jest", True),
+    ("npx --yes mocha test/", False), ("yarn run mocha", False),
+    ("npm exec -- mocha", False), ("npm -w pkg exec mocha", False),
+    ("pnpm --filter mocha exec jest", True), ("npm test mocha", True),
+    ("env -u HOME node --test", False), ("nice -n 5 jest", True),
+    ("npx -c mocha jest", True), ("pnpm -F mocha exec jest", True),
+    ("yarn run run mocha", True),
 ])
 def test_which_last_commands_get_the_flag(tmp_path, script, sent):
     root = _project(tmp_path, script)
