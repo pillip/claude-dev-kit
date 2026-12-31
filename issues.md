@@ -13242,16 +13242,16 @@ regression.
 - Platform: web
 - Manual: false
 - Spec-Required: false
-- Spec: none
+- Spec: docs/specs/SPEC-150.md
 - PRD-Ref: none (kit self-development; PR #214 review rounds 3-11, SPEC-150 Open Questions)
 - References: none
 - Priority: P2
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-175-api-gate-blind-spots
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/215
 - Depends-On: ISSUE-150
 
 #### Goal
@@ -13284,10 +13284,12 @@ should not.
   not a Python sign (PR #157's rule), so a broken suite there is a `warn`.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a project whose hook forces exit 0, with `-q` in addopts and an api module that fails to import, when the api gate runs, then it does not PASS, measured with real pytest.
-- [ ] Given a server config, schemathesis on PATH and a failing `pytest -m api` suite, when the gate runs, then the failure is not hidden.
-- [ ] Given each remaining row above, when it is decided, then the decision is recorded in SPEC-150 together with its oracle row.
+- [x] Given a project whose hook forces exit 0, with `-q` in addopts and an api module that fails to import, when the api gate runs, then it does not PASS, measured with real pytest.
+- [x] Given a server config, schemathesis on PATH and a failing `pytest -m api` suite, when the gate runs, then the failure is not hidden.
+- [x] Given each remaining row above, when it is decided, then the decision is recorded in SPEC-150 together with its oracle row.
 
 #### Rollback
 
 `git revert`.
+
+Delivered (PR #215, recorded in SPEC-150 Open Questions). The collect pins `--verbosity=-1` after addopts, so pytest's stock reporter always prints its summary line (measured with `-q`, `-qq`, `-v` and none). That line is read with ANSI codes stripped, and only ever moves exit 0 OUT of `present`. On a non-zero exit, pytest's other reports and `!!! … !!!` banners also count as its own. A Python project whose pytest cannot run is a warn on a schemathesis pass. A server config runs both commands under one gate_server.sh lifecycle, with nonce'd exit markers that must agree with the run's own exit. A wrapper's exit 2 that shows pytest output is a FAIL. Kept: a bare `.venv/` is not a Python sign. Remaining, the same as 0.13.3: a hook forcing exit 0 under a reporter that replaces the summary (pytest-pretty) still passes, and one hung command under a server loses every command's output. Six review rounds. Rounds 3 and 4 fixed regressions the PR itself had introduced (an `unconfirmed` state, then a narrowed error check).
