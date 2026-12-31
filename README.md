@@ -821,6 +821,17 @@ Output with none of these lines keeps the old verdict too (another runner,
 a monorepo prefix, a custom reporter). So a broken jest config is no
 longer certified as RED (ISSUE-179, `docs/specs/SPEC-179.md`).
 
+A run whose jest or vitest summary says every test passed is refused too,
+when jest also says a coverage threshold was missed: that, not a failing
+test, exited non-zero. A vitest `Errors  N error` line keeps the old
+verdict, since the error may come from the missing implementation. TAP's
+`not ok` (not `# TODO`) and ava's `N test failed` count as failures. When
+npm names more failed workspace packages (`npm error workspace …`, npm 8/9
+`npm ERR!   in workspace: …`) than printed a no-run marker or a missed
+coverage threshold, neither refusal applies, so a package that fails in a
+format the kit does not read keeps the run RED (ISSUE-180, ISSUE-181,
+`docs/specs/SPEC-180.md`). Tests: `tests/test_red_all_pass.py`.
+
 `implement/red` and `implement/tests-written` both read the branch's own
 test files against the default branch, or against `origin/<base>` when the
 clone has no local copy of it (a fresh clone of a `develop`-default repo).

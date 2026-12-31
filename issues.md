@@ -13575,16 +13575,16 @@ certified, as in 0.13.4.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-180.md
 - PRD-Ref: none (kit self-development; blind spots disclosed by ISSUE-177/178/179)
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-180-red-all-pass
 - GH-Issue:
-- PR:
+- PR: #223
 - Depends-On: none
 #### Goal
 
@@ -13621,11 +13621,23 @@ SPEC-179 lists two related under-refusals of the same filter:
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes.
-- [ ] Given a jest project whose only test passes and whose coverage threshold is missed, when RED runs at real npm, then it is not certified, and the output says every test passed.
-- [ ] Given a branch test that fails for real (jest and vitest), when RED runs, then it is certified as in 0.13.6, with colour on and off.
-- [ ] Given a workspace run in which one package fails a test and another passes all of its own, when RED runs, then it is certified.
-- [ ] Given the change, when the test suite runs, then it is green.
+- [x] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes.
+- [x] Given a jest project whose only test passes and whose coverage threshold is missed, when RED runs at real npm, then it is not certified, and the output says every test passed.
+- [x] Given a branch test that fails for real (jest and vitest), when RED runs, then it is certified as in 0.13.6, with colour on and off.
+- [x] Given a workspace run in which one package fails a test and another passes all of its own, when RED runs, then it is certified.
+- [x] Given the change, when the test suite runs, then it is green.
+
+#### Delivered
+
+PR #223 (8 review rounds; SPEC-180 Option D). RED refuses a run whose
+jest/vitest summary says every test passed only beside jest's own
+coverage-threshold message (jest 29.7.0 and 30.5.2 wordings); a vitest
+`Errors  N error` keeps the verdict. TAP `not ok` (not `# todo`/`# skip`)
+and ava `N test(s) failed` are failure evidence. Disclosed in SPEC-180:
+other non-test exit causes are still certified; an unread failure beside
+a missed coverage threshold in one package script, or in a workspace
+whose failed-package lines are not read (pnpm, yarn, turbo, npm
+`--silent`), is refused.
 
 #### Rollback
 
@@ -13645,11 +13657,11 @@ SPEC-179 lists two related under-refusals of the same filter:
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-180-red-all-pass
 - GH-Issue:
-- PR:
+- PR: #223
 - Depends-On: none
 #### Goal
 
@@ -13681,9 +13693,20 @@ have to be pinned in the same commit.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given workspace output with a jest `No tests found` and a playwright `1 failed` summary, when RED reads it, then RED is certified.
-- [ ] Given each single-package no-run output that ISSUE-179 pins as refused, when RED reads it, then it is still refused.
-- [ ] Given the change, when the test suite runs, then it is green.
+- [x] Given workspace output with a jest `No tests found` and a playwright `1 failed` summary, when RED reads it, then RED is certified.
+- [x] Given each single-package no-run output that ISSUE-179 pins as refused, when RED reads it, then it is still refused.
+- [x] Given the change, when the test suite runs, then it is green.
+
+#### Delivered
+
+PR #223, with ISSUE-180 (SPEC-180). When npm names a failed workspace
+package (`npm error workspace …`, npm 8/9 `npm ERR!   in workspace: …`)
+that no marker explains — one line per failed run: a jest `Test Suites: N
+failed`, a non-zero `No tests found`, a Validation Error, a bare `Tests: 0
+total`, an npm `Missing script:`, a block of coverage messages — neither
+RED refusal applies, so a package failing in an unread format keeps the
+run RED. Closed for npm only; a run printing two counted lines for one
+package is refused as in 0.13.6.
 
 #### Rollback
 
@@ -13836,11 +13859,11 @@ another pattern.
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-184-ac-stem-match
 - GH-Issue:
-- PR:
+- PR: #224
 - Depends-On: none
 #### Goal
 
@@ -13865,9 +13888,20 @@ WARN, not a wrong FAIL.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given a Korean AC whose only stem in the tests is `확인`, inside a comment, when the check runs, then it WARNs that the AC shares no word with the tests.
-- [ ] Given each Korean AC fixture that ISSUE-178 pins as matched, when the check runs, then it is still matched.
-- [ ] Given the change, when the test suite runs, then it is green.
+- [x] Given a Korean AC whose only stem in the tests is `확인`, inside a comment, when the check runs, then it WARNs that the AC shares no word with the tests.
+- [x] Given each Korean AC fixture that ISSUE-178 pins as matched, when the check runs, then it is still matched.
+- [x] Given the change, when the test suite runs, then it is green.
+
+#### Delivered
+
+PR #224 (8 review rounds), with ISSUE-185. An advisory (stem-matched)
+Korean AC whose match rests on common stems alone (`_HANGUL_COMMON_STEMS`,
+derived by `_ac_keywords` from `_HANGUL_COMMON_WORDS`) is reported in the
+"share no word with the tests" WARN, unless two distinct common stems are
+two words of one `it`/`test`/`def test_` title, or the AC has nothing but
+common stems. WARN only; a blocking AC is decided as in 0.13.6. Disclosed:
+a generic title such as `test('결과 확인')` still counts, as everything
+did in 0.13.6.
 
 #### Rollback
 
@@ -13887,11 +13921,11 @@ WARN, not a wrong FAIL.
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-184-ac-stem-match
 - GH-Issue:
-- PR:
+- PR: #224
 - Depends-On: none
 
 #### Goal
@@ -13953,12 +13987,12 @@ has matched the same way since 0.13.4, so this is no worse.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given an AC whose only 5+-character word is `Gemini가` and a test titled `retries when Gemini returns an empty reply`, when tests-written runs, then the AC is covered.
-- [ ] Given the same AC and a test titled `Gemini에 다시 요청한다`, when tests-written runs, then the AC is covered.
-- [ ] Given the same AC and a test that shares no word with it, when tests-written runs, then it FAILs as in 0.13.6.
-- [ ] Given an AC whose only old keyword is `api요청을` and a test containing `요청` but not `api요청을`, when tests-written runs, then it still FAILs, as in 0.13.6.
-- [ ] Given an AC whose only old keyword is `jest를` and a test containing `jest` but not `jest를`, when tests-written runs, then it still FAILs: a Latin part under 5 characters stays literal.
-- [ ] Given every AC and test pair the existing suite expects to PASS, when it runs, then it still passes, and `tests/` is green with the new cases.
+- [x] Given an AC whose only 5+-character word is `Gemini가` and a test titled `retries when Gemini returns an empty reply`, when tests-written runs, then the AC is covered.
+- [x] Given the same AC and a test titled `Gemini에 다시 요청한다`, when tests-written runs, then the AC is covered.
+- [x] Given the same AC and a test that shares no word with it, when tests-written runs, then it FAILs as in 0.13.6.
+- [x] Given an AC whose only old keyword is `api요청을` and a test containing `요청` but not `api요청을`, when tests-written runs, then it still FAILs, as in 0.13.6.
+- [x] Given an AC whose only old keyword is `jest를` and a test containing `jest` but not `jest를`, when tests-written runs, then it still FAILs: a Latin part under 5 characters stays literal.
+- [x] Given every AC and test pair the existing suite expects to PASS, when it runs, then it still passes, and `tests/` is green with the new cases.
 
 #### Notes
 
@@ -13971,6 +14005,18 @@ has matched the same way since 0.13.4, so this is no worse.
 - ISSUE-184 changes the advisory branch of the same function (common
   Hangul stems). They do not overlap, but they edit the same block, so
   work them in sequence or in one branch.
+
+#### Delivered
+
+PR #224, with ISSUE-184. In the blocking branch a mixed Hangul/Latin word
+(`Gemini가`) adds its Latin part under the 5-character rule (`gemini`),
+only with a letter in it, matched whole against test titles and test
+names read from code (comments removed, a statement-starting call, no
+`.skip`/`.todo`/`.fixme`, no Python names in a file with a skip/xfail
+marker). Only keywords are added. Disclosed: a test nested in
+`describe.skip(...)` still gives its title (a parser would be needed), and
+a ` # `/` /* ` inside a string, an `it.each(...)('…')` title, or a skip
+marker elsewhere falls back to 0.13.6's FAIL.
 
 #### Rollback
 

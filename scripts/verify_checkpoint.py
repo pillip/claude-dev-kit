@@ -1858,6 +1858,20 @@ _HANGUL_STOP_STEMS = frozenset({
     "이후", "이전", "통해", "대한", "같은", "같이", "이상", "이하", "미만",
     "초과", "그리", "또한", "그러나", "그래서", "하지만", "따라서", "되면",
     "하도록", "되었", "하였"})
+#: Words so common in test text (comments, messages, titles) that matching
+#: one says nothing about which behaviour a test covers. Not dropped from an
+#: AC's keywords: an advisory AC whose match rests on one of them alone is
+#: reported as sharing no word with the tests (ISSUE-184). Written as
+#: inflected forms; `_HANGUL_COMMON_STEMS`, below `_ac_keywords`, is what
+#: the stemmer makes of them (`보인다` -> `보인`, PR #224 review round 3).
+#: A form not listed here (`표시해요`) is a specific keyword, as every
+#: keyword was in 0.13.6.
+_HANGUL_COMMON_WORDS = (
+    "확인", "표시", "처리", "실행", "동작", "수행", "결과", "출력", "정상",
+    "성공", "실패", "오류", "에러", "테스트", "데이터", "기능", "반환", "호출",
+    "검증", "보인다", "보이는", "보이지", "보여준다", "보여주면", "보여야",
+    "보여줘야", "보여진다", "보입니다", "보였다", "보여요", "보여집니다",
+    "보이게", "보여지는", "보여줌", "정상적으로", "성공적으로", "실행시키면")
 #: Stems that begin with a negation or existence auxiliary (`않습니`,
 #: `못하`, `없습니`) are grammar too (PR #220 review round 3).
 _HANGUL_STOP_PREFIXES = ("않", "못하", "없", "있")
@@ -1920,6 +1934,10 @@ def _ac_keywords(ac: str) -> list[str]:
     return keywords
 
 
+#: See `_HANGUL_COMMON_WORDS`.
+_HANGUL_COMMON_STEMS = frozenset(k for w in _HANGUL_COMMON_WORDS for k in _ac_keywords(w))
+
+
 def _check_ac_test_coverage(issue_id: str, wt_path: str,
                             test_files: list[str],
                             strip_text_of=None) -> bool:
@@ -1964,6 +1982,40 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
         re.findall(r"(?:def |function |it\(|test\()[\s'\"]*([\w_]+)", test_content_lower)
     )
 
+    # The words of test titles and test function names. A Latin part split off
+    # a mixed word (`Gemini가` -> `gemini`) is matched only against these,
+    # whole: in the file body `false`, `render` or `expect` is in nearly every
+    # JS test (PR #224 review round 2).
+    # Titles are read from code, not comments (`/* … */`, `// …`, `# …`),
+    # and only from a test call that starts a statement — not one quoted in
+    # a string (`"test('…')"`) nor a method of another object (`/x/.test(`)
+    # — and not a `.skip`/`.todo`/`.fixme` one, which never runs. A file
+    # with a Python skip or xfail marker gives no `def test*` names (PR #224
+    # review rounds 3-6). A test nested in `describe.skip(...)` is still
+    # read: telling that needs a parser, and an English AC word has matched
+    # such a test, or a comment, since 0.13.4.
+    # A comment opens at a line start or after whitespace, and `#` before a
+    # space: `'src/*.ts'` and `'issue #12'` are not comments (round 7).
+    title_source = re.sub(r"(?m)(?:^|(?<=[ \t]))/\*.*?\*/", " ", test_content_lower,
+                          flags=re.S)
+    title_source = re.sub(r"(?m)(?:^|[ \t])(?://|#(?=[ \t]|$))[^\n]*", "", title_source)
+    py_names = ([] if re.search(r"@(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.skip)",
+                                title_source)
+                else re.findall(r"\bdef (test\w*)", title_source))
+
+    def _titles(names: str, chain_stop: str) -> list[str]:
+        return re.findall(
+            r"""(?m)(?:^|[;{}(),>])[ \t]*(?:""" + names + r""")(?:\.(?!"""
+            + chain_stop + r""")\w+)*\(\s*(['"`])((?:(?!\1)[^\n])*)""", title_source)
+
+    titles = [t for _, t in _titles("it|test|describe", r"skip\b|todo\b|fixme\b")] + py_names
+    title_words = set(re.findall(r"[^\W_\uac00-\ud7a3]+", " ".join(titles)))
+    # The titles of tests only, for the common-stem rule below: a grouping
+    # title (`describe('결과 확인')`, `test.describe(…)`) names no behaviour
+    # (round 4).
+    test_titles = ([t for _, t in _titles("it|test", r"skip\b|todo\b|fixme\b|describe\b|step\b")]
+                   + py_names)
+
     uncovered = []
     unchecked = []
     unmatched = []
@@ -1987,12 +2039,43 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
             keywords = old[:7] + [k for w in old[:7]
                                   if re.fullmatch(r"[\uac00-\ud7a3]+", w)
                                   for k in _ac_keywords(w) if k != w]
+            # A word that mixes the two (`Gemini가`) gives its non-Hangul part
+            # under `_ac_keywords`' 5-character rule (`gemini`), never its
+            # Hangul part, and only a part with a letter in it (`10000원`'s
+            # `10000` is in every `jest.setTimeout(10000)`). It is matched
+            # whole against test titles and test names only (ISSUE-185, PR
+            # #224 review). Only keywords are added, so no PASS becomes a FAIL.
+            title_keywords = {k for w in old[:7]
+                              if re.search(r"[\uac00-\ud7a3]", w)
+                              and not re.fullmatch(r"[\uac00-\ud7a3]+", w)
+                              for k in _ac_keywords(w)
+                              if not re.search(r"[\uac00-\ud7a3]", k)
+                              and re.search(r"[^\W\d_]", k)}
+        else:
+            title_keywords = set()
 
         # Check if any keyword appears in test content or test function names
-        found_in_content = any(kw in test_content_lower for kw in keywords)
-        found_in_funcs = any(kw in test_func_names for kw in keywords)
+        found = {kw for kw in keywords
+                 if kw in test_content_lower or kw in test_func_names}
+        found |= title_keywords & title_words
+        # An advisory (stem-matched) AC is not matched by its common stems
+        # alone (`확인`, `표시`): they are in some comment of nearly every
+        # test file. Two of them in ONE test title count (`확인 창 표시` for
+        # `확인 창을 표시한다`), and so does any match when the AC has
+        # nothing but common stems (ISSUE-184, PR #224 review round 3). This
+        # only decides a WARN.
+        if (not old and not (found - _HANGUL_COMMON_STEMS)
+                and set(keywords) - _HANGUL_COMMON_STEMS
+                # Two distinct stems on two WORDS of one title: `성공적` holds
+                # `성공` and `성공적`, one word (round 6); `확인 후 확인됨` is
+                # one stem (round 7).
+                and not any(len({min((k for k in found if w.startswith(k)), key=len)
+                                 for w in re.findall(r"[^\W_]+", t)
+                                 if any(w.startswith(k) for k in found)}) >= 2
+                            for t in test_titles)):
+            found = set()
 
-        if not found_in_content and not found_in_funcs:
+        if not found:
             if old:
                 uncovered.append(ac.strip()[:80])
             else:
@@ -2379,7 +2462,16 @@ _A_TEST_FAILED_RE = re.compile(
     r"\b(?:Tests:?|Test Files)[ \t]+[1-9][0-9]* failed\b"
     r"|^[ \t]*[1-9][0-9]* failing\b|^#[ \t]*fail[ \t]+[1-9]"
     # node:test's default `spec` reporter (PR #221 review round 5)
-    r"|^[ \t]*\u2139[ \t]+fail[ \t]+[1-9]", re.MULTILINE)
+    r"|^[ \t]*\u2139[ \t]+fail[ \t]+[1-9]"
+    # ava `1 test failed`, TAP `not ok 1` but not a `# TODO`/`# SKIP` one,
+    # which TAP does not count (SPEC-180, PR #223 review round 2)
+    r"|^[ \t]*[1-9][0-9]* tests? failed\b"
+    r"|^not ok [0-9]+(?![^\n]*#[ \t]*(?i:todo|skip)\b)", re.MULTILINE)
+#: vitest's unhandled errors. Not a failure count: a broken config prints it
+#: beside `Tests  no tests` (measured), so it must not excuse a no-run. It
+#: only stops an all-pass refusal, since the error may come from the
+#: missing implementation (SPEC-180).
+_VITEST_ERRORS_RE = re.compile(r"^[ \t]*Errors[ \t]+[1-9][0-9]* errors?\b", re.MULTILINE)
 #: A jest test file that loaded and DEFINES no test prints this once and
 #: counts as a failed suite. When every failed suite in every summary is
 #: such a file, and nothing failed, no test ran (PR #221 review rounds 2-4);
@@ -2390,30 +2482,115 @@ _A_TEST_FAILED_RE = re.compile(
 _EMPTY_SUITE_RE = re.compile(
     r"^[ \t]*Your test suite must contain at least one test", re.MULTILINE)
 _JEST_FAILED_SUITES_RE = re.compile(r"\bTest Suites:[ \t]+([1-9][0-9]*) failed\b")
+#: One line per run that FAILED without a failing test, for the workspace
+#: count in `_npm_red_refusal`: a jest run with a summary prints one `Test
+#: Suites: N failed` line (counted there, which covers its `Tests: 0 total`
+#: and its empty files), one without prints `No tests found` or a
+#: Validation Error. `… exiting with code 0` is a `--passWithNoTests` run
+#: that succeeded, so it explains no failed package (PR #223 review rounds
+#: 3 and 4).
+_FAILED_NO_RUN_RE = re.compile(
+    # A `Tests: 0 total` that is not the second line of a `Test Suites:`
+    # summary (that one is counted by its suites line) (round 6).
+    r"(?<!total\n)^[ \t]*Tests:[ \t]+0 total"
+    # npm 11.5.2 `run.js` (and 8/9 `run-script.js`) prints a package with
+    # no such script as a failed workspace: it ran no test (round 6).
+    r"|^npm (?:error|ERR!)[ \t]+Missing script:"
+    r"|^[ \t]*(?:\u25cf[ \t]+Validation Error"
+    r"|No tests found, exiting with code [1-9]"
+    # vitest 4.1.10 prints it on a run that failed to load its environment
+    # (exit 1, `--passWithNoTests` or not); a `--passWithNoTests` run with no
+    # test prints `Test Files  1 passed` or `… exiting with code 0`
+    # (measured, PR #223 review round 5).
+    r"|Test Files[ \t]+no tests"
+    r"|No test files found, exiting with code [1-9])", re.MULTILINE)
 
 
-def _npm_no_test_ran(output: str) -> str | None:
-    """The line by which jest or vitest said it ran no test, or None.
+#: A jest (`Tests:       1 passed, 1 total`) or vitest (`Tests  1 passed
+#: (1)`) summary with passed tests and none failed (SPEC-180).
+_ALL_PASSED_RE = re.compile(
+    r"^[ \t]*Tests:?[ \t]+(?![^\n]*\bfailed\b)[^\n]*?\b[1-9][0-9]* passed\b[^\n]*",
+    re.MULTILINE)
+#: jest's own statement that a coverage threshold failed the run, as
+#: `@jest/reporters` prints it: 30.5.2 `Coverage for K (N%) does not meet
+#: "G" threshold (T%)`, 29.7.0 `"G" coverage threshold for K (T%) not met:
+#: N%`, and in both `Uncovered count for K (N) exceeds G threshold (T)` and
+#: `Coverage data for G was not found.` (read from the 29.7.0 and 30.5.2
+#: sources). An all-pass summary is refused only beside one of these —
+#: positive evidence of a non-test exit cause, since an all-pass summary
+#: alone may sit beside another runner's failure the kit does not read
+#: (PR #223 review). jest prints a run's messages together, so a block of
+#: consecutive lines is one run.
+_JEST_COVERAGE_LINE = (
+    r"Jest: (?:Coverage for [^\n]* does not meet \"[^\"\n]*\" threshold"
+    r"|\"[^\"\n]*\" coverage threshold for [^\n]* not met"
+    r"|Uncovered count for [^\n]* exceeds [^\n]* threshold"
+    r"|Coverage data for [^\n]* was not found)[^\n]*")
+_JEST_COVERAGE_MISSED_RE = re.compile(
+    r"^" + _JEST_COVERAGE_LINE + r"(?:\n" + _JEST_COVERAGE_LINE + r")*", re.MULTILINE)
+#: npm names each workspace package whose script failed: npm 10/11 `npm
+#: error workspace a@1.0.0` (measured), npm 8/9 `npm ERR!   in workspace:
+#: a@1.0.0` (read from the 8.19.4 and 9.9.4 sources). When more packages
+#: failed than printed a no-run marker or a missed coverage threshold, one
+#: failed in a format the kit may not read, so no refusal applies
+#: (ISSUE-181, PR #223 review round 2).
+_NPM_FAILED_WORKSPACE_RE = re.compile(
+    r"^npm (?:error|ERR!)[ \t]+(?:in workspace:|workspace)[ \t]+(\S+)", re.MULTILINE)
 
-    A refusal FILTER (SPEC-103, SPEC-179): it can only remove a PASS. A run
-    that also reports a failure — a workspace run where one package ran
-    nothing and another failed — returns None, as does any output these
-    markers do not cover (a prefixed monorepo line, another runner), which
-    keeps 0.13.4's verdict."""
+
+def _npm_red_refusal(output: str) -> tuple[str, str] | None:
+    """Why a non-zero npm run is not RED, or None: (`no-run` | `all-pass`,
+    the line that said so).
+
+    A refusal FILTER (SPEC-103, SPEC-179, SPEC-180): it can only remove a
+    PASS. Any failure evidence, or two failed npm workspace packages, keeps
+    0.13.6's verdict, as does any output these patterns do not read."""
     text = _SGR_RE.sub("", output)
     if _A_TEST_FAILED_RE.search(text):
         return None
+    refusal = _npm_refusal_kind(text)
+    failed_packages = len(set(_NPM_FAILED_WORKSPACE_RE.findall(text)))
+    if refusal is not None and failed_packages >= 1:
+        # One per failed run a marker explains. A run that prints two
+        # markers (two Validation Error blocks; an empty file beside a
+        # missed coverage threshold) counts twice and can explain another
+        # package's failure: the run is then refused, as 0.13.6 refused
+        # every mixed workspace (SPEC-180 Trade-offs).
+        explained = (len(_FAILED_NO_RUN_RE.findall(text))
+                     + len(_JEST_FAILED_SUITES_RE.findall(text))
+                     + len(_JEST_COVERAGE_MISSED_RE.findall(text)))
+        if failed_packages > explained:
+            return None
+    return refusal
+
+
+def _npm_refusal_kind(text: str) -> tuple[str, str] | None:
+    """`_npm_red_refusal` before the workspace count: the no-run or all-pass
+    reading of SGR-free output that carries no failure evidence."""
     # Past 20 suites jest repeats each failure in a closing "Summary of all
     # failing tests"; count the empty-suite lines before it (round 5).
     cut = text.find("Summary of all failing tests")
     empty = _EMPTY_SUITE_RE.findall(text if cut == -1 else text[:cut])
     suites = [int(n) for n in _JEST_FAILED_SUITES_RE.findall(text)]
     if empty and suites and sum(suites) <= len(empty):
-        return empty[0].strip()
+        return "no-run", empty[0].strip()
     if suites:
         return None
     m = _NO_TEST_RAN_RE.search(text)
-    return m.group(0).strip() if m else None
+    if m:
+        return "no-run", m.group(0).strip()
+    cause = _JEST_COVERAGE_MISSED_RE.search(text)
+    m = _ALL_PASSED_RE.search(text)
+    if cause and m and not _VITEST_ERRORS_RE.search(text):
+        return "all-pass", m.group(0).strip()
+    return None
+
+
+def _npm_no_test_ran(output: str) -> str | None:
+    """The line by which jest or vitest said it ran no test, or None
+    (SPEC-179): `_npm_red_refusal` restricted to the no-run kind."""
+    refusal = _npm_red_refusal(output)
+    return refusal[1] if refusal is not None and refusal[0] == "no-run" else None
 
 
 def _failed_test_files(output: str, scope) -> list[str]:
@@ -3221,7 +3398,19 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # contract — see the hazard note's residual on this — except when the
     # runner itself said it ran no test (SPEC-179): a broken jest config
     # exits 1 like a failing test.
-    no_run = _npm_no_test_ran((result.stdout or "") + "\n" + (result.stderr or ""))
+    refusal = _npm_red_refusal((result.stdout or "") + "\n" + (result.stderr or ""))
+    if refusal is not None and refusal[0] == "all-pass":
+        print(
+            f"FAIL: RED phase — {runner} exited {result.returncode} but its output "
+            f"says every test passed ({refusal[1]!r}) and a coverage threshold was "
+            f"missed — the branch's tests do not fail, so this is not RED"
+        )
+        print(f"  Scope requested: {', '.join(scoped)}")
+        print("  jest said a coverage threshold was missed: that, not a failing "
+              "test, is what exited non-zero. Write a test that fails without the "
+              "implementation.")
+        return False
+    no_run = refusal[1] if refusal is not None else None
     if no_run is not None:
         print(
             f"FAIL: RED phase — {runner} exited {result.returncode} but its output "
@@ -3677,7 +3866,7 @@ def _run_js_tests_in_worktree(cwd: str | None) -> bool:
 #     than claimed closed here: the npm leg cannot distinguish "no test ran" from
 #     "a test ran and failed" for ANY runner. (Narrowed by ISSUE-179 for jest
 #     and vitest: a run whose output says no test ran and reports no failed
-#     test is refused — `_npm_no_test_ran`, SPEC-179. Mocha and other runners
+#     test is refused — `_npm_red_refusal`, SPEC-179/180. Mocha and other runners
 #     remain as stated.)
 #
 # ─── Second rework, after the re-review of PR #176, which found the first
