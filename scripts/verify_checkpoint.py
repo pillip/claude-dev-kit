@@ -1870,7 +1870,8 @@ _HANGUL_COMMON_WORDS = (
     "확인", "표시", "처리", "실행", "동작", "수행", "결과", "출력", "정상",
     "성공", "실패", "오류", "에러", "테스트", "데이터", "기능", "반환", "호출",
     "검증", "보인다", "보이는", "보이지", "보여준다", "보여주면", "보여야",
-    "보여줘야", "보여진다", "보입니다", "보였다", "보여요", "보여집니다")
+    "보여줘야", "보여진다", "보입니다", "보였다", "보여요", "보여집니다",
+    "보이게", "보여지는", "보여줌", "정상적으로", "성공적으로", "실행시키면")
 #: Stems that begin with a negation or existence auxiliary (`않습니`,
 #: `못하`, `없습니`) are grammar too (PR #220 review round 3).
 _HANGUL_STOP_PREFIXES = ("않", "못하", "없", "있")
@@ -1985,20 +1986,29 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
     # a mixed word (`Gemini가` -> `gemini`) is matched only against these,
     # whole: in the file body `false`, `render` or `expect` is in nearly every
     # JS test (PR #224 review round 2).
+    # Titles are read from code lines only: not a whole-line comment
+    # (`// test('…')`), not a Python test under a skip or xfail decorator
+    # (PR #224 review round 5). A test nested in `describe.skip(...)` is
+    # still read — telling that needs a parser; an English AC word has
+    # matched such a test, or a comment, since 0.13.4.
+    title_source = re.sub(r"(?m)^[ \t]*(?://|#|/?\*)[^\n]*", "", test_content_lower)
+    title_source = re.sub(
+        r"(?m)^[ \t]*@(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.skip\w*)\b[^\n]*\n"
+        r"(?:[ \t]*@[^\n]*\n)*[ \t]*(?:async[ \t]+)?def[ \t]+test\w*", "", title_source)
     titles = (
         # Not a `.skip`/`.todo`/`.fixme` test, which never runs, nor a
         # method of another object (`/x/.test('…')`) (PR #224 review round 3).
         re.findall(r"""(?<![.\w$])(?:it|test|describe)(?:\.(?!skip\b|todo\b|fixme\b)\w+)*"""
                    r"""\(\s*['"`]([^'"`\n]*)""",
-                   test_content_lower)
-        + re.findall(r"\bdef (test\w*)", test_content_lower))
+                   title_source)
+        + re.findall(r"\bdef (test\w*)", title_source))
     title_words = set(re.findall(r"[^\W_\uac00-\ud7a3]+", " ".join(titles)))
     # The titles of tests only, for the common-stem rule below: a grouping
     # title (`describe('결과 확인')`) names no behaviour (round 4).
     test_titles = (
         re.findall(r"""(?<![.\w$])(?:it|test)(?:\.(?!skip\b|todo\b|fixme\b)\w+)*"""
-                   r"""\(\s*['"`]([^'"`\n]*)""", test_content_lower)
-        + re.findall(r"\bdef (test\w*)", test_content_lower))
+                   r"""\(\s*['"`]([^'"`\n]*)""", title_source)
+        + re.findall(r"\bdef (test\w*)", title_source))
 
     uncovered = []
     unchecked = []
