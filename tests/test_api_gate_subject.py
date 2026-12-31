@@ -608,17 +608,44 @@ def _collect_then_real(collect_stdout):
     return run
 
 
-@pytest.mark.parametrize("row,want", [("api tests present", "warn"),
+@pytest.mark.parametrize("stdout", [
+    "",
+    "tests/test_api.py::test_a\nno tests ran in 0.00s\n",  # pytest 5.4, measured
+    "\x1b[1mResults (0.00s):\x1b[0m\n\x1b[32m  1 test collected\x1b[0m\n"])  # pytest-pretty
+@pytest.mark.parametrize("row,want", [("api tests present", "pass"),
                                       ("api tests failing", "fail")])
-def test_an_exit_0_without_a_summary_runs_the_tests_but_does_not_pass(
-        tmp_path, row, want):
-    """ISSUE-175: exit 0 with no summary at the pinned verbosity is not
-    pytest's ordinary exit 0 — a FAIL is still real, a pass is a warn."""
+def test_an_exit_0_without_a_stock_summary_is_still_present(
+        tmp_path, stdout, row, want):
+    """PR #215 review round 3: an `unconfirmed` state warned on healthy
+    suites whose reporter is not pytest's stock one; the summary only moves
+    exit 0 OUT of `present`."""
     pp = _project(tmp_path, ORACLE[row][0], spec=False)
-    with patch.object(vg, "_run", side_effect=_collect_then_real("")):
+    with patch.object(vg, "_run", side_effect=_collect_then_real(stdout)):
         result = _gate(pp)
     assert result.status == want, result.output
-    assert "--- pytest -m api" in result.output
+
+
+@pytest.mark.parametrize("rc", [124, 1])
+def test_a_printed_exits_line_cannot_turn_a_failed_run_into_a_pass(tmp_path, rc):
+    """PR #215 review round 3: without the run's nonce, a test's own print
+    of the marker is not read as the commands' exit codes, so the run's own
+    non-zero exit stands."""
+    pp = _project(tmp_path, ORACLE["api tests present"][0], spec=True)
+    printed = "kit-api-gate-run 0\nkit-api-gate-run 1\nkit-api-gate-exits 0 0\n"
+    result, _ = _server_gate(pp, lambda cmd: subprocess.CompletedProcess(
+        [], rc, printed, ""))
+    assert result.status == "fail", result.output
+    assert "under one server" in result.output
+
+
+def test_an_exits_line_disagreeing_with_the_run_is_not_trusted():
+    labels = ["pytest -m api", "schemathesis"]
+    out = "kit-api-gate-run n 0\nok\nkit-api-gate-run n 1\nok\nkit-api-gate-exits n 0 0\n"
+    runs = vg._split_server_runs(subprocess.CompletedProcess([], 124, out, ""), labels, "n")
+    assert [label for label, _ in runs] == ["pytest -m api + schemathesis under one server"]
+    runs = vg._split_server_runs(subprocess.CompletedProcess([], 0, out, ""), labels, "n")
+    assert [(label, r.returncode) for label, r in runs] == [
+        ("pytest -m api", 0), ("schemathesis", 0)]
 
 
 @pytest.mark.parametrize("files,want", [
@@ -649,8 +676,8 @@ def test_a_bare_venv_is_still_not_a_python_sign(tmp_path):
     "tests/a.py::t[1 test collected in 0.01s]\n",
     "tests/a.py::t[no tests collected in 0.01s]\nTOTAL 100%\n"])
 def test_a_node_id_is_never_taken_for_the_summary(stdout):
-    """Without pytest's own summary line (an `unconfirmed` exit 0), a
-    parametrize ID shaped like one must not confirm the collection."""
+    """A parametrize ID shaped like pytest's summary is not read as one, so
+    it cannot move exit 0 to `absent` or `broken`."""
     assert vg._pytest_summary(stdout) is None
 
 
@@ -658,7 +685,19 @@ def test_a_node_id_is_never_taken_for_the_summary(stdout):
 def test_a_colour_forcing_environment_does_not_hide_the_summary(
         tmp_path, monkeypatch, var):
     """PR #215 review: CI often forces colour; ANSI codes around the summary
-    turned a healthy suite into `unconfirmed`."""
+    hid the summary (an error in it, or `no tests collected`)."""
     monkeypatch.setenv(var, "1")
     pp = _project(tmp_path, ORACLE["api tests present"][0], spec=False)
     assert _gate(pp).status == "pass"
+
+
+def test_a_marker_without_the_runs_nonce_is_not_read():
+    """A timed-out run (124) whose test printed a `1 0` exits line must not
+    be split as if pytest failed and schemathesis passed: the agreement
+    check alone allows that misattribution, the nonce does not."""
+    labels = ["pytest -m api", "schemathesis"]
+    out = ("kit-api-gate-run other 0\nkit-api-gate-run other 1\n"
+           "kit-api-gate-exits other 1 0\n")
+    runs = vg._split_server_runs(subprocess.CompletedProcess([], 124, out, ""),
+                                 labels, "n0nce")
+    assert [label for label, _ in runs] == ["pytest -m api + schemathesis under one server"]

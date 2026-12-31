@@ -186,11 +186,14 @@ under 10 minutes.
 Decided by ISSUE-175 (each row in `tests/test_api_gate_subject.py`):
 
 - The collect runs with `--verbosity=-1 --color=no` after the project's
-  addopts, so the same plain summary line is always printed (colour forced
-  by addopts or `PY_COLORS`/`FORCE_COLOR` wrapped it in ANSI codes). Without it, `addopts = -q` together with
-  a hook that forces exit 0 read as `present`, and the forced-0 api run
-  passed. An exit 0 with no summary line is `unconfirmed`: the api tests
-  still run, a FAIL there is real, and a pass is a `warn`.
+  addopts, so pytest's stock reporter always prints the same plain summary
+  line (colour forced by addopts or `PY_COLORS`/`FORCE_COLOR` wrapped it in
+  ANSI codes). Before, `addopts = -q` together with a hook that forces
+  exit 0 read as `present`, and the forced-0 api run passed. The summary
+  only moves exit 0 out of `present`. An exit 0 without it is still
+  `present`, because a reporter plugin can replace it (pytest-pretty, which
+  ignores `--color=no`) and pytest 5 prints `no tests ran`. So a hook
+  forcing exit 0 under such a reporter still passes, as on 0.13.3.
 - `unavailable` with a spec and a passing schemathesis is a `warn` for a
   project with a Python sign, and stays a PASS for one without (JS).
 - With a server config, one `gate_server.sh` lifecycle runs both the

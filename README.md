@@ -848,8 +848,7 @@ stated rather than implied:
     With a spec and no schemathesis, a pass is a **warn**,
     because the spec itself was not tested. An exit 0 whose summary reports
     an error, or says `no tests collected` (a hook rewriting the exit code),
-    is treated as exit 2 or exit 5. An exit 0 with no summary line at all
-    still runs the api tests, but a pass is only a **warn**.
+    is treated as exit 2 or exit 5.
   - exit 2, 3 or 4: pytest could not collect the suite (an import or syntax
     error, a broken conftest or ini). That is a blocking FAIL quoting the
     collector, not a skip, because the broken module may hold the api tests.

@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -1842,10 +1843,8 @@ def _classify_api_collect(interp: Interpreter,
     Decided from the exit code alone, against the real-pytest oracle pinned in
     `tests/test_api_gate_subject.py`:
 
-    - `present`: exit 0 with pytest's summary line — at least one `-m api`
-      test collected.
-    - `unconfirmed`: exit 0 WITHOUT that summary line. The tests still run;
-      only a pass is not taken as established (ISSUE-175).
+    - `present`: exit 0 — at least one `-m api` test collected — unless
+      pytest's summary line reports an error or no tests.
     - `absent`: exit 5 — the suite collected and the marker matched nothing.
     - `broken`: exit 2, 3 or 4 — pytest could not collect the suite (an import
       or syntax error in a test module, a broken conftest or ini), so it
@@ -1863,23 +1862,21 @@ def _classify_api_collect(interp: Interpreter,
     rc = collect.returncode
     if interp.refusal:
         return "unavailable", "the project's declared interpreter is unusable"
-    summary = _pytest_summary(collect.stdout)
     if rc == 0 and _pytest_reported_errors(collect.stdout):
         # A hook forcing exit 0 does not hide a reported collection error.
         return "broken", f"pytest reported a collection error (exit {rc})"
+    summary = _pytest_summary(collect.stdout)
     if rc == 0 and summary and summary.group(1) == "no tests collected":
         # A plugin or conftest mapping exit 5 to 0 (`pytest-custom_exit_code`)
         # (PR #214 review round 7).
         return "absent", ""
-    if rc == 0 and summary:
-        return "present", ""
     if rc == 0:
-        # Exit 0 with no summary line at the gate's pinned verbosity: not
-        # pytest's ordinary exit 0. The api tests still run — a FAIL there
-        # is real — but a pass is not taken as established (ISSUE-175).
-        return "unconfirmed", (
-            "pytest exited 0 without its collection summary, so the "
-            "collection is not confirmed")
+        # With no summary line too: a reporter plugin may replace it
+        # (measured: pytest-pretty splits it over ANSI-coloured lines and
+        # ignores `--color=no`), and pytest 5 ends a clean collect with
+        # `no tests ran`. Calling that unconfirmed warned on healthy suites
+        # (PR #215 review round 3).
+        return "present", ""
     if rc == 5:
         return "absent", ""
     wrapper = bool(interp.argv) and Path(interp.argv[0]).name in ("uv", "poetry")
@@ -1910,7 +1907,7 @@ _SERVER_EXITS = "kit-api-gate-exits"
 _SERVER_RUN = "kit-api-gate-run"
 
 
-def _server_test_cmd(commands: list[tuple[str, str]]) -> str:
+def _server_test_cmd(commands: list[tuple[str, str]], nonce: str) -> str:
     """One shell string running every command in turn under one server,
     each command's output after a `_SERVER_RUN` line and every exit code on
     a final `_SERVER_EXITS` line; it exits non-zero when any command did.
@@ -1918,16 +1915,16 @@ def _server_test_cmd(commands: list[tuple[str, str]]) -> str:
     the next command or the exits line."""
     parts, codes = [], []
     for i, (label, cmd) in enumerate(commands):
-        parts.append(f"printf '\\n{_SERVER_RUN} {i}\\n'; ( {cmd} ) 2>&1; "
+        parts.append(f"printf '\\n{_SERVER_RUN} {nonce} {i}\\n'; ( {cmd} ) 2>&1; "
                      f"kit_api_rc{i}=$?")
         codes.append(f"$kit_api_rc{i}")
     checks = " && ".join(f'[ "{c}" -eq 0 ]' for c in codes)
     return ("; ".join(parts)
-            + f"; printf '\\n{_SERVER_EXITS} %s\\n' \"{' '.join(codes)}\"; {checks}")
+            + f"; printf '\\n{_SERVER_EXITS} {nonce} %s\\n' \"{' '.join(codes)}\"; {checks}")
 
 
-def _split_server_runs(r: subprocess.CompletedProcess,
-                       labels: list[str]) -> list[tuple[str, subprocess.CompletedProcess]]:
+def _split_server_runs(r: subprocess.CompletedProcess, labels: list[str],
+                       nonce: str) -> list[tuple[str, subprocess.CompletedProcess]]:
     """Split one `_server_test_cmd` run back into one result per command.
     Without the final exits line the whole run is one failed run, named for
     what stopped it: `gate_server.sh` reporting its server (it never came
@@ -1936,14 +1933,19 @@ def _split_server_runs(r: subprocess.CompletedProcess,
     loses their output (PR #215 review)."""
     lines = r.stdout.splitlines()
     last = next((i for i in range(len(lines) - 1, -1, -1)
-                 if re.fullmatch(rf"{_SERVER_EXITS}( \d+)+", lines[i].strip())), None)
+                 if re.fullmatch(rf"{_SERVER_EXITS} {nonce}( \d+)+", lines[i].strip())), None)
     if last is None:
         server = any(m in r.stderr for m in (
             "Health check timed out", "Server process exited", "gate_server.sh not found"))
         return [("server (gate_server.sh)" if server else
                  f"{' + '.join(labels)} under one server", r)]
-    codes = lines[last].split()[1:]
-    starts = [next((i for i in range(last) if lines[i].strip() == f"{_SERVER_RUN} {n}"), None)
+    codes = lines[last].split()[2:]
+    if len(codes) != len(labels) or (r.returncode == 0) != all(c == "0" for c in codes):
+        # The exits line must agree with the run's own exit: a per-run nonce
+        # keeps a test from printing it, and the agreement keeps any line
+        # from turning a failed run into a pass (PR #215 review round 3).
+        return [(f"{' + '.join(labels)} under one server", r)]
+    starts = [next((i for i in range(last) if lines[i].strip() == f"{_SERVER_RUN} {nonce} {n}"), None)
               for n in range(len(labels))]
     if None in starts:
         return [(f"{' + '.join(labels)} under one server", r)]
@@ -2023,7 +2025,7 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
             f"{why}, so whether `pytest -m api` tests exist — and whether "
             f"they pass — is not established."), interp.provenance)
 
-    if state not in ("present", "unconfirmed") and not schemathesis:
+    if state != "present" and not schemathesis:
         if not has_openapi:
             if state == "absent":
                 return result("skip", "No OpenAPI spec and no pytest -m api tests collected")
@@ -2043,7 +2045,7 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
     runs: list[tuple[str, subprocess.CompletedProcess]] = []
     provenances: list[str] = []
     with_server = bool(config.get("server_start_cmd") and config.get("server_health_url"))
-    run_pytest = state in ("present", "unconfirmed")
+    run_pytest = state == "present"
     if run_pytest:
         # This branch really does run through the resolved interpreter, so it
         # is the one that may claim it.
@@ -2068,10 +2070,11 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
             commands.append(("schemathesis", (
                 f"schemathesis run {shlex.quote(spec_file)} "
                 f"--base-url {shlex.quote(config['server_health_url'])}")))
+        nonce = secrets.token_hex(8)
         runs = _split_server_runs(_run_with_server(
-            pp, config, _server_test_cmd(commands),
+            pp, config, _server_test_cmd(commands, nonce),
             timeout=sum(120 if label == "pytest -m api" else 180
-                        for label, _ in commands)), [l for l, _ in commands])
+                        for label, _ in commands)), [l for l, _ in commands], nonce)
     else:
         if run_pytest:
             runs.append(("pytest -m api", _run(pytest_argv, timeout=120, cwd=str(pp))))
@@ -2100,10 +2103,6 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
         parts.append("pytest -m api passed, but the OpenAPI spec was not "
                      "tested: schemathesis is not on PATH. Put it on PATH (e.g. "
                      "`uv tool install schemathesis`).")
-    elif state == "unconfirmed":
-        status = "warn"
-        parts.append(f"{why}; pytest -m api passed, but that does not "
-                     f"establish the api suite ran.")
     elif state == "unavailable" and _api_python_signal(pp):
         # A Python project whose pytest cannot run: schemathesis passing the
         # spec says nothing about its `pytest -m api` suite. A JS project
