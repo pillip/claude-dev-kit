@@ -200,6 +200,11 @@ def test_the_smoke_passes_a_strict_argv_runner(tmp_path, capsys):
     ("c8 ./node_modules/.bin/mocha", False), ("npx --yes jest --selectProjects mocha", True),
     ("node --test $(ls)\njest", True),
     ('node --test --test-name-pattern "a ; b" $(ls)', False),
+    # PR #218 review round 3
+    ("nyc node_modules/mocha/bin/_mocha", False), ("npx node_modules/mocha/bin/mocha", False),
+    ("NODE_ENV=test node_modules/mocha/bin/mocha", False), ("env /usr/bin/node --test", False),
+    ("npx --yes node_modules/mocha/bin/mocha", False),
+    ("lerna run test --scope mocha", True), ("time -p mocha", False),
 ])
 def test_which_last_commands_get_the_flag(tmp_path, script, sent):
     root = _project(tmp_path, script)

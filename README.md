@@ -748,8 +748,8 @@ the last command names that is not an option's value (`npx -p mocha jest`
 runs jest), so any launcher in front of it (`npx -p mocha@10`,
 `c8 -r lcov`, `time`, `nice`, `xvfb-run`, `npm exec`, `pnpm dlx`, `yarn`)
 need not be parsed. A version suffix (`mocha@10`) is still that runner;
-a `NAME=value` word, or a path after the first word outside a `/.bin/`,
-is not one. Node's options are read past the separate value of the options
+a `NAME=value` word, or a path that is neither the first word nor the
+command's binary, is not one. Node's options are read past the separate value of the options
 `node --help` lists as taking one (`--env-file .env --test`); after any
 other option the next bare word is node's script. A script the parser
 cannot read, such as one with command substitution

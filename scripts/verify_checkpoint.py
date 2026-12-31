@@ -3945,12 +3945,15 @@ def _green_withholding_runner(words: list[str]) -> str | None:
     name is an option's value, while in `npx --yes mocha` and
     `xvfb-run -a mocha` it is the only one (PR #218 review round 2). A
     `NAME=value` word is never a runner, and a path is one only as the
-    first word or under a `/.bin/`."""
+    first word or as the binary `_command_binary` resolves."""
+    resolved = _command_binary(words)
+    # The binary `_command_binary` resolves past launchers and `VAR=` words
+    # is a candidate even as a path (`env /usr/bin/node --test`, PR #218
+    # review round 3).
+    binary_at = len(words) - len(resolved[1]) if resolved else -1
     found = []
     for i, word in enumerate(words):
-        if "=" in word:
-            continue
-        if "/" in word and i and "/.bin/" not in word:
+        if "=" in word or ("/" in word and i and i != binary_at):
             continue
         # `npx mocha@10`: a version suffix is still that runner (PR #218 review).
         name = re.sub(r"@[^@]*$", "", word.rsplit("/", 1)[-1].lower())
@@ -3958,9 +3961,17 @@ def _green_withholding_runner(words: list[str]) -> str | None:
             found.append((i, name))
     if not found:
         return None
-    i, name = next(((i, n) for i, n in found
-                    if not (i and words[i - 1].startswith("-")
-                            and words[i - 1] != "--")), found[0])
+    # The fallback is for a launcher's own flags (`npx --yes mocha`,
+    # `time -p mocha`): only dash words between the first word and it. In
+    # `lerna run test --scope mocha` it is a value (round 3).
+    preferred = [(i, n) for i, n in found
+                 if not (i and words[i - 1].startswith("-") and words[i - 1] != "--")]
+    if preferred:
+        i, name = preferred[0]
+    elif all(w.startswith("-") for w in words[1:found[0][0]]):
+        i, name = found[0]
+    else:
+        return None
     if name in _PASS_WITH_NO_TESTS_BAD:
         return f"runs {name}"
     if name == "node" and _node_options_reject_the_flag(words[i:]):
