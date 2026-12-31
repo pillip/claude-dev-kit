@@ -183,25 +183,19 @@ Rollback takes one commit and restores 0.13.4's verdict.
   It needs a prefix grammar per tool. Owner: kit maintainer, when a field
   report shows one.
 
-## Amendment — 2026-12-31 (a vitest config that does not load)
+## Amendment — 2026-12-31 (a vitest config that does not load: deferred)
 
-> Recorded as a dated amendment rather than a rewrite of the Decision above.
-> Option B stands; its marker list grows by one (ISSUE-186).
+> Recorded so the next attempt starts from what was learned. Option B and
+> its marker list are unchanged.
 
-vite's `failed to load config from <path>`, at line start, is a no-run
-marker when vitest's `⎯⎯⎯ Startup Error ⎯⎯⎯` rule follows it (blank lines
-between allowed); `vite build` prints the same line for its own config
-without that rule, and is not read (PR #226 review). vitest 4.1.10 and 5.1.2 (both measured) print it with a `Startup
-Error` block and no summary, exit 1, when `vitest.config.js` cannot be
-loaded (an import of a package that is not installed). It always means a
-failed run, so it also counts in the npm workspace count of SPEC-180. As
-for every marker, any failure evidence keeps the verdict: a test file that
-imports a module not written yet prints `Test Files  1 failed (1)` and is
-RED. So may be a config that imports a FILE not written yet (a vite plugin
-under development): vitest 4.1.10 prints `Could not resolve './src/…'` in
-the Startup Error (measured), and other bundlers word it differently. The
-marker is therefore read only for the measured cause, a package that is
-not installed (`Cannot find package 'x'`), and not when an unresolved
-relative or absolute path appears beside it. Any other config-load
-failure (a syntax error, an unwritten file) keeps 0.13.7's verdict (PR
-#226 review rounds 3 and 4).
+ISSUE-186 proposed vite's `failed to load config from` as a no-run marker
+(vitest 4.1.10 and 5.1.2 print it, with a `Startup Error` block and no
+summary, exit 1). PR #226's review rounds 1 and 3-5 found that a config can fail to load
+because it imports the implementation the branch has not written yet — a
+file (`Could not resolve './src/plugin.js'`, measured on 4.1.10; other
+bundlers word it differently) or a workspace package (`Cannot find package
+'my-plugin'`) — which is RED. `vite build` prints the same line for its own
+config. No reading of the output separated those causes from an
+environment problem without consulting the project's dependencies, so the
+marker was taken out and the run keeps 0.13.7's verdict. Carried by
+ISSUE-187.

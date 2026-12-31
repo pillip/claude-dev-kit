@@ -215,6 +215,12 @@ restores 0.13.6's verdict.
   lines end up adjacent on stderr, they read as ONE block, so fewer failed
   packages are explained than failed and RED is kept — 0.13.7's verdict,
   the direction that refuses less. jest's blocks have the same property.
+- Accepted (PR #226 review round 5): the opposite split. One run whose
+  coverage lines come in two blocks — `nyc --check-coverage vitest run`,
+  where nyc prints its own `ERROR: Coverage for …` after vitest's, or a line
+  between two of vitest's — counts as two explained packages, so beside an
+  unread failure in another package the run is refused. It needs istanbul's
+  wording or interleaved output in the same script, the class above.
 - Unchanged: failure evidence anywhere, a failed jest suite, or a vitest
   `Errors  N error` line keeps the verdict. Not measured: the istanbul
   provider, pnpm and yarn.

@@ -1,11 +1,11 @@
 """ISSUE-186: the RED leg's npm route refuses a vitest run that missed a
 coverage threshold, a jest or vitest run whose tests were all skipped or todo
-beside a missed threshold, and a vitest run whose config did not load.
+beside a missed threshold. A vitest config that does not load keeps 0.13.7's
+verdict: it was taken out of this issue in review (ISSUE-187).
 
 The vitest coverage lines are vitest 5.1.2's, measured 2026-12-31, and match
 the format strings of vitest 4.1.10's coverage base provider
-(`vitest/dist/chunks/coverage.*.js`). The config-load output is vitest
-4.1.10's, measured. `test_real_*` run the real runners when
+(`vitest/dist/chunks/coverage.*.js`). `test_real_*` run the real runners when
 `KIT_JEST_NODE_MODULES` / `KIT_VITEST_NODE_MODULES` name them.
 """
 from __future__ import annotations
@@ -33,6 +33,8 @@ JEST_SKIP_COVERAGE = (
     'Jest: Coverage for branches (0%) does not meet "global" threshold (100%)\n'
     "Test Suites: 1 skipped, 0 of 1 total\n"
     "Tests:       1 skipped, 1 total\n")
+#: vitest 4.1.10's output for a config importing a package not installed,
+#: measured; kept to pin that it is NOT refused (ISSUE-187).
 VITEST_CONFIG_FAIL = (
     "\n> x@1.0.0 test\n> vitest run\n\n"
     "failed to load config from /w/vitest.config.js\n\n"
@@ -66,15 +68,11 @@ VITEST_CONFIG_FAIL = (
     # A test passed beside a skipped one is still all-pass.
     ("      Tests  1 passed | 1 skipped (2)\n" + VITEST_COVERAGE,
      "all-pass", "Tests  1 passed | 1 skipped (2)"),
-    # C: a vitest config that does not load.
-    (VITEST_CONFIG_FAIL, "no-run", "failed to load config from"),
-    # Workspaces: every failed package missed vitest's threshold, or did
-    # not load its config — explained, so refused (ISSUE-181's count).
+    # Workspaces: every failed package missed vitest's threshold —
+    # explained, so refused (ISSUE-181's count).
     (VITEST_PASS + VITEST_COVERAGE + NPM_WS_FAIL.format("a"), "all-pass", "Tests  1 passed (1)"),
     (VITEST_PASS + VITEST_COVERAGE + NPM_WS_FAIL.format("a")
      + VITEST_PASS + VITEST_COVERAGE + NPM_WS_FAIL.format("b"), "all-pass", "Tests  1 passed (1)"),
-    (VITEST_CONFIG_FAIL + NPM_WS_FAIL.format("a"),
-     "no-run", "failed to load config from"),
 ])
 def test_a_run_with_no_failed_test_is_refused(output, kind, line):
     assert vc._npm_red_refusal(output) == (kind, line)
@@ -82,7 +80,6 @@ def test_a_run_with_no_failed_test_is_refused(output, kind, line):
 
 @pytest.mark.parametrize("base", [
     VITEST_PASS + VITEST_COVERAGE, JEST_SKIP_COVERAGE, VITEST_SKIP + VITEST_COVERAGE,
-    VITEST_CONFIG_FAIL,
 ])
 @pytest.mark.parametrize("evidence", [
     "      Tests  1 failed (1)\n", " Test Files  1 failed (1)\n",
@@ -100,34 +97,13 @@ def test_failure_evidence_keeps_the_verdict(base, evidence):
     VITEST_SKIP + "     Errors  1 error\n" + VITEST_COVERAGE,
     # A skipped or passed summary with no coverage message: not read.
     VITEST_SKIP, "Tests:       1 skipped, 1 total\n",
-    # vite build's own config failure has no vitest `Startup Error` rule
-    # after it (PR #226 review).
-    "failed to load config from /w/vite.config.js\nerror during build:\nError: x\n",
-    VITEST_PASS + "failed to load config from /w/vite.config.js\n\nError: x\n",
-    # A config importing a file not written yet may be RED: vitest 4.1.10's
-    # Startup Error, measured (PR #226 review round 3).
-    VITEST_CONFIG_FAIL.replace(
-        "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'nope-not-installed' imported",
-        "Error: Build failed with 1 error:\n\n[UNRESOLVED_IMPORT] Could not resolve "
-        "'./src/plugin.js' in vitest.config.js\n"),
-    VITEST_CONFIG_FAIL + "Error: Cannot find module '/w/src/plugin.js' imported from x\n",
-    # Other bundlers' wordings, an indented marker, and a cause that is not
-    # a missing package (PR #226 review round 4).
-    VITEST_CONFIG_FAIL + '\u2718 [ERROR] Could not resolve "./src/plugin"\n',
-    VITEST_CONFIG_FAIL + "Error: Cannot find module 'C:\\w\\src\\p.js'\n",
-    VITEST_CONFIG_FAIL + "Failed to load url ./src/plugin.ts. Does the file exist?\n",
-    VITEST_CONFIG_FAIL.replace("failed to load", "  failed to load")
-    + "Could not resolve './src/p.js'\n",
-    VITEST_CONFIG_FAIL.replace(
-        "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'nope-not-installed' imported",
-        "SyntaxError: Unexpected token"),
-    VITEST_CONFIG_FAIL + NPM_WS_FAIL.format("a")
-    + "[UNRESOLVED_IMPORT] Could not resolve '../src/p.js'\n" + NPM_WS_FAIL.format("b"),
+    # A vitest config that does not load is not read (ISSUE-187), alone or
+    # in a workspace.
+    VITEST_CONFIG_FAIL, VITEST_CONFIG_FAIL + NPM_WS_FAIL.format("a"),
     # A coverage line that does not start the line is not vitest's.
     VITEST_PASS + "log: ERROR: Coverage for x (1%) does not meet global threshold (2%)\n",
     # A second workspace package failed in a format the kit does not read.
     VITEST_PASS + VITEST_COVERAGE + NPM_WS_FAIL.format("a") + "boom\n" + NPM_WS_FAIL.format("b"),
-    VITEST_CONFIG_FAIL + NPM_WS_FAIL.format("a") + "boom\n" + NPM_WS_FAIL.format("b"),
     # One run's two missed metrics are one block, not two runs.
     VITEST_PASS + VITEST_COVERAGE + NPM_WS_FAIL.format("a") + NPM_WS_FAIL.format("c"),
 ])
@@ -154,25 +130,16 @@ def test_the_gate_does_not_say_skipped_tests_passed(tmp_path, capsys):
             "branches (0%) does not meet \"global\" threshold (100%)')") in out
 
 
-def test_the_gate_refuses_a_config_that_did_not_load(tmp_path, capsys):
-    ok, out = _red(_project(tmp_path, stderr=VITEST_CONFIG_FAIL), capsys)
-    assert ok is False, out
-    assert "but its output says no test ran ('failed to load config from" in out
-
-
 @needs_npm
 @needs_vitest
-def test_real_vitest_config_that_does_not_load_is_refused(tmp_path, capsys):
-    wt = _vitest_project(tmp_path, "import x from 'nope-not-installed'\nexport default {}\n")
-    ok, out = _red(wt, capsys)
-    assert ok is False and "says no test ran ('failed to load config from" in out, out
-
-
-@needs_npm
-@needs_vitest
-def test_real_vitest_config_importing_an_unwritten_file_is_red(tmp_path, capsys):
-    wt = _vitest_project(tmp_path, "import p from './src/plugin.js'\nexport default { plugins: [p()] }\n")
-    ok, out = _red(wt, capsys)
+@pytest.mark.parametrize("config", [
+    "import x from 'nope-not-installed'\nexport default {}\n",
+    "import p from './src/plugin.js'\nexport default { plugins: [p()] }\n",
+])
+def test_real_vitest_config_that_does_not_load_keeps_0_13_7s_verdict(tmp_path, capsys, config):
+    """ISSUE-187: not refused here — a config may import the implementation
+    the branch has not written yet."""
+    ok, out = _red(_vitest_project(tmp_path, config), capsys)
     assert ok is True, out
 
 
