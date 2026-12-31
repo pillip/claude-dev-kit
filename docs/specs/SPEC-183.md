@@ -26,10 +26,10 @@ find that each discount regresses some real test.
   `verify_implement_red` (`tests/test_js_no_assert_boundary.py`):
   - the no-assert test against a stub `export function render() {}`:
     vitest exits 0, and RED is refused ("tests passed but should fail");
-  - the same test with `src/render.js` missing: the import fails, vitest
-    exits 1, and RED is certified — a genuine RED, as a collection error is
-    on the pytest leg. After the implementation the test passes asserting
-    nothing.
+  - the same test with `src/render.js` missing, or with a stub that
+    throws, or beside another test of the branch that fails: vitest exits
+    1, and RED is certified. RED reads the run, not each test. After the
+    implementation the test passes asserting nothing.
 - PR #224 (ISSUE-185) re-measured the cost of reading test structure with
   patterns: seven review rounds over test titles, comments, skip markers
   and quoting, each fix exposing the next case.
@@ -67,9 +67,10 @@ find that each discount regresses some real test.
 - **Approach**: Keep 0.13.6's file-level verdict. Document in README that
   a test which runs code and asserts nothing passes the file check, and
   that RED refuses it whenever the code it calls exists before the
-  implementation (a stub), but not when the import itself fails. Pin both
-  RED outcomes and the file verdict with real-vitest tests, so a change to
-  either is seen.
+  implementation and every other test in scope passes (a stub that
+  returns), and not otherwise. Pin the RED outcomes on real vitest (run
+  when `KIT_VITEST_NODE_MODULES` is set; CI does not set it) and the file
+  verdict (always run).
 - **Pros**:
   - 0 newly refused files (AC 2 holds trivially).
   - The protection that exists (RED on a stub) is stated and tested, not
@@ -77,7 +78,7 @@ find that each discount regresses some real test.
 - **Cons**:
   - A no-assert test whose import fails before the implementation passes
     every gate.
-- **Trade-off**: closes 0/1 measured shape; +0 dependencies, +0 newly refused files, +3 pin tests.
+- **Trade-off**: closes 0/1 measured shape; +0 dependencies, +0 newly refused files, +5 pin tests (4 need a local vitest).
 
 ## Decision
 
@@ -90,14 +91,18 @@ the scanner class whose two recent analogues took 21 and 7 review rounds.
 
 - `test('x', () => { render(1) })` with any assertion word in the file
   passes `_has_real_tests`, as in 0.13.6.
-- RED certifies such a test when its import fails before the
-  implementation; nothing later reads it again. Writing the stub first
-  (an `export` that does nothing) makes RED refuse it.
+- RED certifies such a test whenever the run fails for another reason: its
+  import fails, its stub throws, or another test in scope fails. Nothing
+  later reads it again. RED refuses it only when every test in scope
+  passes against a stub that returns.
+- The RED pins skip in CI, which installs no vitest; they are run where a
+  vitest is provided (`KIT_VITEST_NODE_MODULES`).
 
 ## Migration
 
-1. Add `tests/test_js_no_assert_boundary.py`: the two RED outcomes on real
-   vitest and the file-level verdict.
+1. Add `tests/test_js_no_assert_boundary.py`: the RED outcomes on real
+   vitest (a stub that returns; a missing module, a throwing stub, another
+   failing test) and the file-level verdict.
 2. Add the boundary to the README paragraph on JS/TS test files.
 
 ## Rollback

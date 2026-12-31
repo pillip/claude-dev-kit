@@ -2,12 +2,14 @@
 
 The kit does not read assertions per test (SPEC-183 Option C). These tests
 pin what DOES stand between such a test and a PASS — the RED gate, run on
-real vitest — and the verdict the file-level check keeps, so a later change
-to either is seen.
+real vitest when KIT_VITEST_NODE_MODULES is set (CI does not set it) — and
+the verdict the file-level check keeps.
 """
 from __future__ import annotations
 
 import sys
+
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -41,6 +43,26 @@ def test_red_certifies_a_no_assert_test_whose_module_is_missing(tmp_path, capsys
     which is a genuine RED; after it, the test passes asserting nothing."""
     wt = _vitest_project(tmp_path, None)
     (wt / TEST).write_text(NO_ASSERT)
+    ok, out = _red(wt, capsys)
+    assert ok is True, out
+
+
+@needs_npm
+@needs_vitest
+@pytest.mark.parametrize("stub,extra", [
+    # A stub that throws fails the test before the implementation.
+    ("export function render() { throw new Error('todo') }\n", ""),
+    # Another test of the branch that fails makes the run exit 1.
+    ("export function render() {}\n",
+     "test('adds', () => { expect(1 + 1).toBe(3) })\n"),
+])
+def test_red_certifies_a_no_assert_test_beside_any_failure(tmp_path, capsys, stub, extra):
+    """RED reads the run, not each test: a throwing stub, or any other
+    failing test in scope, certifies the no-assert test with it."""
+    wt = _vitest_project(tmp_path, None)
+    (wt / "src").mkdir()
+    (wt / "src" / "render.js").write_text(stub)
+    (wt / TEST).write_text(NO_ASSERT + extra)
     ok, out = _red(wt, capsys)
     assert ok is True, out
 

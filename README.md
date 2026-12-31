@@ -675,12 +675,14 @@ definition of "a Maestro flow":
   Tests: `tests/test_js_assertion_in_code.py`.
 - A JS/TS test that runs code and asserts nothing
   (`test('x', () => { render(1) })`) passes this check when the file has any
-  assertion word. The RED gate refuses it when the code it calls already
-  exists as a stub (the test passes before the implementation). It does not
-  when the import itself fails before the implementation: that is a genuine
-  RED, and after the implementation the test passes asserting nothing
-  (ISSUE-183, `docs/specs/SPEC-183.md`). Tests:
-  `tests/test_js_no_assert_boundary.py`.
+  assertion word. RED reads the run, not each test: it refuses such a test
+  only when every test in the branch's scope passes before the
+  implementation (the code it calls exists as a stub that returns). A
+  missing import, a stub that throws, or any other failing test in scope
+  makes the run fail, and RED certifies it; after the implementation it
+  passes asserting nothing (ISSUE-183, `docs/specs/SPEC-183.md`). Tests:
+  `tests/test_js_no_assert_boundary.py`, whose RED cases run on real vitest
+  only when `KIT_VITEST_NODE_MODULES` is set.
 - A flow that only `runFlow:`s into a subflow counts: its assertions live in
   a file that may already be on the base branch, which this checkpoint cannot
   see. An assertion nested under `repeat:`, `retry:` or `when:` counts too — any
