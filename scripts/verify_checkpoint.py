@@ -20,6 +20,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import unicodedata
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -1794,14 +1795,102 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
     return True  # Unknown language, pass through
 
 
+#: Korean particles and verb endings dropped from a Hangul AC word, longest
+#: first, so `비밀번호면` is matched as `비밀번호` (ISSUE-178).
+_HANGUL_SUFFIXES = tuple(sorted((
+    "에서는", "으로는", "에게서", "에서", "에게", "으로", "이면", "하면", "처럼",
+    "까지", "부터", "보다", "마다", "이나", "한다", "된다", "하다", "됩니다",
+    "합니다", "습니다", "입니다", "되어야", "해야", "되어", "해서", "하고",
+    "되고", "하는", "되는", "된다면", "한다면", "하여", "하게", "되게", "하지",
+    "되지", "해도", "니다", "어야", "아야", "여야", "하도록", "되도록", "도록",
+    "되면", "지만", "으며", "려고", "어서", "아서",
+    "했다", "됐다", "했", "됐", "인다", "에는", "이다", "이고", "이며",
+    "되었는지", "하였는지", "었는지", "았는지", "였는지", "했는지", "됐는지",
+    "하는지", "되는지", "는지", "되었다", "하였다", "었다", "았다", "였다",
+    "하기", "되기",
+    "된", "한", "할", "될", "됨", "함", "해", "은", "는",
+    "이", "가", "을", "를", "에", "로", "와", "과", "의", "도", "만", "면", "다",
+), key=len, reverse=True))
+#: Hangul stems that carry no feature: an AC matched on one of them is
+#: matched on grammar (PR #220 review round 2).
+_HANGUL_STOP_STEMS = frozenset({
+    "있으", "없으", "있는", "없는", "있다", "없다", "있을", "없을", "경우",
+    "위해", "때문", "사용", "그리고", "또는", "모든", "각각", "해당", "다음",
+    "이후", "이전", "통해", "대한", "같은", "같이", "이상", "이하", "미만",
+    "초과", "그리", "또한", "그러나", "그래서", "하지만", "따라서", "되면",
+    "하도록", "되었", "하였"})
+#: Stems that begin with a negation or existence auxiliary (`않습니`,
+#: `못하`, `없습니`) are grammar too (PR #220 review round 3).
+_HANGUL_STOP_PREFIXES = ("않", "못하", "없", "있")
+#: One-syllable dependent nouns: `후에`, `것을`, `수가`, `값이` is that noun
+#: plus a particle, and too short to search for once the particle is off.
+_HANGUL_DEPENDENT_NOUNS = frozenset("것수때후전중등값곳뒤앞안밖위데줄적")
+_AC_STOP_WORDS = frozenset({"given", "which", "should", "their", "there",
+                            "these", "those", "about", "after", "before",
+                            "between"})
+
+
+def _ac_old_keywords(ac: str) -> list[str]:
+    """The pre-ISSUE-178 keywords of `ac`: its words of 5+ characters. An
+    AC with any could FAIL before, and only such an AC may still block."""
+    # Counted on the AC as written, as main did: NFD `로그인` is 6
+    # characters there and was a keyword (PR #220 review round 7). Returned
+    # in NFC, to match the NFC test text.
+    return [unicodedata.normalize("NFC", w).lower() for w in re.findall(r"\b\w{5,}\b", ac)
+            if w.lower() not in _AC_STOP_WORDS]
+
+
+def _ac_keywords(ac: str) -> list[str]:
+    """The words of one AC line the coverage check searches the tests for.
+
+    A word with no Hangul is kept when it has 5 or more characters, as
+    before. A Hangul word — Korean words are mostly shorter than that, and
+    a 4-letter one carries a particle — is kept as its stem: its longest
+    trailing particle or ending that leaves 2 or more syllables is dropped,
+    and a 1-syllable word is not kept (ISSUE-178)."""
+    keywords = []
+    # NFC, so jamo pasted in NFD (macOS) are syllables (PR #220 review).
+    for word in re.findall(r"\w+", unicodedata.normalize("NFC", ac)):
+        # `UI가`, `API요청을`: the Latin part takes the 5-character rule and
+        # the Hangul part the stem rule, so `ui` is never a keyword that
+        # `build` contains (PR #220 review).
+        for part in re.findall(r"[\uac00-\ud7a3]+|[^\uac00-\ud7a3]+", word):
+            if re.match(r"[\uac00-\ud7a3]", part):
+                # A suffix is dropped only when 2 syllables remain, so
+                # `결과` and `추가` stay whole (PR #220 review).
+                # `값이`, `후에`: a dependent noun AND a particle. `수정`,
+                # `등록`, `전송` start with one of those syllables and are
+                # nouns (PR #220 review round 4).
+                # `것으로`, `후에는`, `수있다`: the noun plus a particle or
+                # an auxiliary, however long (PR #220 review round 7).
+                rest = part[1:]
+                if (part[0] in _HANGUL_DEPENDENT_NOUNS and rest
+                        and (rest in _HANGUL_SUFFIXES or rest in _HANGUL_STOP_STEMS
+                             or rest.startswith(_HANGUL_STOP_PREFIXES))):
+                    continue
+                suffix = next((x for x in _HANGUL_SUFFIXES
+                               if part.endswith(x) and len(part) - len(x) >= 2), "")
+                stem = part[:len(part) - len(suffix)]
+                # A bare particle (`OS에서`'s `에서`) is in every Korean text.
+                if (len(stem) >= 2 and stem not in _HANGUL_SUFFIXES
+                        and stem not in _HANGUL_STOP_STEMS
+                        and not stem.startswith(_HANGUL_STOP_PREFIXES)):
+                    keywords.append(stem)
+            elif len(part) >= 5 and part.lower() not in _AC_STOP_WORDS:
+                keywords.append(part.lower())
+    return keywords
+
+
 def _check_ac_test_coverage(issue_id: str, wt_path: str,
                             test_files: list[str],
                             strip_text_of=None) -> bool:
     """Check if AC items have corresponding tests. Returns True if coverage is insufficient.
 
-    Matching strategy: extract meaningful keywords (5+ chars) from each AC line,
-    then search test content for those keywords. Also searches for test function
-    names that reference key verbs/nouns from the AC.
+    Matching strategy: `_ac_keywords` extracts each AC line's keywords (a
+    non-Hangul word of 5+ characters, a Hangul word's stem), then the test
+    content and test function names are searched for them. An AC with no
+    keyword is not compared at all: it is named in a WARN, and this check
+    neither passes nor fails on it (ISSUE-178).
     """
     block = _find_issue_block(issue_id)
     if not block:
@@ -1829,7 +1918,7 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
                 piece = strip_text_of(piece, tf)
             test_content += piece + "\n"
 
-    test_content_lower = test_content.lower()
+    test_content_lower = unicodedata.normalize("NFC", test_content).lower()
 
     # Also extract test function names for matching
     test_func_names = " ".join(
@@ -1837,22 +1926,64 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
     )
 
     uncovered = []
+    unchecked = []
+    unmatched = []
     for ac in ac_lines:
-        # Extract keywords (5+ chars, skip common stop words)
-        stop_words = {"given", "which", "should", "their", "there", "these", "those", "about", "after", "before", "between"}
-        keywords = [
-            w.lower() for w in re.findall(r"\b\w{5,}\b", ac)
-            if w.lower() not in stop_words
-        ]
-        if not keywords:
+        keywords = _ac_keywords(ac)
+        old = _ac_old_keywords(ac)
+        if not keywords and not old:
+            # Not "covered": nothing was compared. Said so, because a skip
+            # that prints nothing reads as coverage (ISSUE-178).
+            unchecked.append(ac.strip()[:80])
             continue
 
+        if old:
+            # An AC main could FAIL is decided by main's keywords, plus the
+            # stems of those words (`비밀번호면` -> `비밀번호`) — never by the
+            # short stems of its other words, which would cover it by chance
+            # (`오류` in a comment), nor with main's keywords pushed past the
+            # 7-keyword cap (PR #220 review round 5).
+            # Only a word that is all Hangul gives its stem: `api요청을`'s
+            # `요청` is a fragment main never searched (PR #220 review round 6).
+            keywords = old[:7] + [k for w in old[:7]
+                                  if re.fullmatch(r"[\uac00-\ud7a3]+", w)
+                                  for k in _ac_keywords(w) if k != w]
+
         # Check if any keyword appears in test content or test function names
-        found_in_content = any(kw in test_content_lower for kw in keywords[:7])
-        found_in_funcs = any(kw in test_func_names for kw in keywords[:7])
+        found_in_content = any(kw in test_content_lower for kw in keywords)
+        found_in_funcs = any(kw in test_func_names for kw in keywords)
 
         if not found_in_content and not found_in_funcs:
-            uncovered.append(ac.strip()[:80])
+            if old:
+                uncovered.append(ac.strip()[:80])
+            else:
+                # Advisory only. Before ISSUE-178 this AC had no keyword and
+                # passed; a FAIL now would block a Korean AC whose tests are
+                # in English — work main let through (PR #220 review).
+                unmatched.append(ac.strip()[:80])
+
+    if unmatched:
+        print(f"WARN: {len(unmatched)} AC item(s) share no word with the tests:")
+        for ac in unmatched[:5]:
+            print(f"  - {ac}")
+        print("  Advisory: this AC was matched by its Korean stems, which the "
+              "check does not block on. Confirm a test covers it.")
+
+    if unchecked and len(unchecked) == len(ac_lines):
+        # Not a FAIL: before ISSUE-178 these ACs were skipped and the gate
+        # passed, and blocking them now would block work main lets through.
+        # The PASS that follows has to be read as silent on ACs, so say so.
+        print(f"WARN: none of the {len(ac_lines)} AC item(s) could be checked "
+              f"against the tests — the PASS below says NOTHING about AC "
+              f"coverage.")
+    if unchecked:
+        print(f"WARN: {len(unchecked)} AC item(s) could not be checked against "
+              f"the tests — no word to match, so this check does not vouch "
+              f"for them:")
+        for ac in unchecked[:5]:
+            print(f"  - {ac}")
+        print("  Its verdict ignores them. Confirm by hand that a test "
+              "covers each one.")
 
     if uncovered:
         print(f"FAIL: {len(uncovered)} AC item(s) have no corresponding test coverage:")

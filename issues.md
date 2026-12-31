@@ -13427,11 +13427,11 @@ assertion. This issue only fixes where the word is looked for.
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-178-ac-keyword-warn
 - GH-Issue:
-- PR:
+- PR: #220
 - Depends-On: none
 
 #### Goal
@@ -13462,15 +13462,24 @@ read as coverage.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given an AC with no extractable keyword, when the check runs, then it prints a WARN naming that AC and the count, and does not report it as covered.
-- [ ] Given `로그인 버튼을 누르면 홈 화면으로 이동한다` and a test containing `로그인`, when the check runs, then the AC is covered.
-- [ ] Given `잘못된 비밀번호면 오류 메시지가 보인다` and a test containing `비밀번호`, when the check runs, then the AC is covered.
-- [ ] Given an English AC, when the check runs, then its verdict is unchanged.
-- [ ] Given the change, when the test suite runs, then it is green.
+- [x] Given an AC with no extractable keyword, when the check runs, then it prints a WARN naming that AC and the count, and does not report it as covered.
+- [x] Given `로그인 버튼을 누르면 홈 화면으로 이동한다` and a test containing `로그인`, when the check runs, then the AC is covered.
+- [x] Given `잘못된 비밀번호면 오류 메시지가 보인다` and a test containing `비밀번호`, when the check runs, then the AC is covered.
+- [x] Given an English AC, when the check runs, then its verdict is unchanged.
+- [x] Given the change, when the test suite runs, then it is green.
 
 #### Rollback
 
 `git revert`.
+
+#### Delivered
+
+PR #220 (8 review rounds). A Korean AC is checked by its stems; an AC main
+could FAIL is searched with a superset of main's keywords, and one main
+could not FAIL is never FAILed (a WARN names it when nothing matches), so
+no PASS on main becomes a FAIL. An AC with no keyword is listed by name.
+Accepted: a stem (`확인`) can match an unrelated comment — main matched
+anywhere in the test text too.
 
 ---
 
