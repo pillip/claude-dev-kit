@@ -1731,7 +1731,7 @@ _JS_NOT_ASSERTION_RE = re.compile(
     r"|^[ \t]*import[ \t]*(['\"])[^'\"\n]*\2"
     r"|^[ \t]*(?:const|let|var)[ \t]+[^;'\"`=\n]{1,500}=[ \t]*require[ \t]*\([ \t]*(['\"])[^'\"\n]*\3[ \t]*\)"
     r"|^[ \t]*//[^\n]*"
-    r"|\b(?:it|test|describe)(?:\.\w+)*[ \t]*\([ \t]*(['\"`])(?:\\.|(?!\4)[^\\\n]){0,500}\4",
+    r"|\b(?:it|test|describe)(?:\.\w+)*[ \t]*\(\s{0,200}(['\"`])(?:\\.|(?!\4)[^\\\n]){0,500}\4",
     re.MULTILINE)
 
 
@@ -1761,8 +1761,10 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
     # JS/TS test files
     if filepath.endswith((".ts", ".tsx", ".js", ".jsx")):
         has_test_block = bool(re.search(_JS_TEST_BLOCK_RE, content))
+        # A BOM would keep line 1's `import` from starting its line
+        # (PR #219 review round 4).
         has_expect = bool(_JS_ASSERTION_WORD_RE.search(
-            _JS_NOT_ASSERTION_RE.sub(" ", content)))
+            _JS_NOT_ASSERTION_RE.sub(" ", content.lstrip("\ufeff"))))
         return has_test_block and has_expect
 
     return True  # Unknown language, pass through

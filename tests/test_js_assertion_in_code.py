@@ -53,6 +53,10 @@ def _verdict(tmp_path: Path, name: str, content: str) -> bool:
     ("a.test.ts", "// works as expected\ntest('x', () => {})\n"),
     ("a.test.ts", "'use strict';\nimport { test, expect } from 'vitest';\ntest('x', () => {})\n"),
     ("a.test.ts", "test('x', () => {})\n  // TODO expect\n"),
+    # PR #219 review round 4
+    ("a.test.ts", "test(\n  'should render the long title here',\n  () => {},\n)\n"),
+    ("a.test.ts", "\ufeffimport { test, expect } from '@playwright/test';\ntest('x', async () => {});\n"),
+    ("a.test.ts", "\ufeff// TODO expect\ntest('x', () => {});\n"),
     ("a.test.ts", "// TODO a.toBe(1)\ntest('x', () => {})\n"),
     ("a.test.js", "const { expect } = require('chai');\nit('x', () => {});\n"),
     ("a.test.js", "var assert = require(\"assert\");\nit('x', () => {});\n"),
