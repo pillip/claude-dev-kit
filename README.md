@@ -810,6 +810,16 @@ to load because it imports a module not written yet therefore stays RED.
 Output with none of these lines keeps the old verdict too (another runner,
 a monorepo prefix, a custom reporter). So a broken jest config is no
 longer certified as RED (ISSUE-179, `docs/specs/SPEC-179.md`).
+
+A run whose jest or vitest summary says every test passed is refused too:
+the non-zero exit came from something else, such as a missed coverage
+threshold. A vitest `Errors  N error` line keeps the old verdict, since the
+error may come from the missing implementation. An npm workspace run is
+read package by package, at npm's `> name@version test` headers. It is
+refused only when every package printed a no-run or all-pass summary, so a
+package that fails in a format the kit does not read keeps the run RED
+(ISSUE-180, ISSUE-181, `docs/specs/SPEC-180.md`). Tests:
+`tests/test_red_all_pass.py`.
 Tests: `tests/test_red_no_test_ran.py`.
 
 **Gates and installing.** The rule is that a gate observes a project and does

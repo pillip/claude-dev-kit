@@ -2379,7 +2379,14 @@ _A_TEST_FAILED_RE = re.compile(
     r"\b(?:Tests:?|Test Files)[ \t]+[1-9][0-9]* failed\b"
     r"|^[ \t]*[1-9][0-9]* failing\b|^#[ \t]*fail[ \t]+[1-9]"
     # node:test's default `spec` reporter (PR #221 review round 5)
-    r"|^[ \t]*\u2139[ \t]+fail[ \t]+[1-9]", re.MULTILINE)
+    r"|^[ \t]*\u2139[ \t]+fail[ \t]+[1-9]"
+    # playwright `1 failed`, ava `1 test failed` (SPEC-180)
+    r"|^[ \t]*[1-9][0-9]* (?:tests? )?failed\b", re.MULTILINE)
+#: vitest's unhandled errors. Not a failure count: a broken config prints it
+#: beside `Tests  no tests` (measured), so it must not excuse a no-run. It
+#: only stops an all-pass refusal, since the error may come from the
+#: missing implementation (SPEC-180).
+_VITEST_ERRORS_RE = re.compile(r"^[ \t]*Errors[ \t]+[1-9][0-9]* errors?\b", re.MULTILINE)
 #: A jest test file that loaded and DEFINES no test prints this once and
 #: counts as a failed suite. When every failed suite in every summary is
 #: such a file, and nothing failed, no test ran (PR #221 review rounds 2-4);
@@ -2392,28 +2399,83 @@ _EMPTY_SUITE_RE = re.compile(
 _JEST_FAILED_SUITES_RE = re.compile(r"\bTest Suites:[ \t]+([1-9][0-9]*) failed\b")
 
 
-def _npm_no_test_ran(output: str) -> str | None:
-    """The line by which jest or vitest said it ran no test, or None.
+#: A jest (`Tests:       1 passed, 1 total`) or vitest (`Tests  1 passed
+#: (1)`) summary with passed tests and none failed (SPEC-180).
+_ALL_PASSED_RE = re.compile(
+    r"^[ \t]*Tests:?[ \t]+(?![^\n]*\bfailed\b)[^\n]*?\b[1-9][0-9]* passed\b[^\n]*",
+    re.MULTILINE)
+#: npm's header for each package's `test` script: `> a@1.0.0 test`, `> test`
+#: for a package with no version, pnpm's `> a@1.0.0 test /path` (SPEC-180).
+_NPM_TEST_HEADER_RE = re.compile(r"^> (?:\S+ )?test(?: [^\n]*)?$", re.MULTILINE)
 
-    A refusal FILTER (SPEC-103, SPEC-179): it can only remove a PASS. A run
-    that also reports a failure — a workspace run where one package ran
-    nothing and another failed — returns None, as does any output these
-    markers do not cover (a prefixed monorepo line, another runner), which
-    keeps 0.13.4's verdict."""
-    text = _SGR_RE.sub("", output)
-    if _A_TEST_FAILED_RE.search(text):
-        return None
+
+def _npm_segments(text: str) -> list[str]:
+    """The output of each package's `test` run, split at npm's headers.
+
+    With no header the whole output is one segment. Text before the first
+    header (a `pretest`) is not a test run. npm's command line after a header
+    is dropped, so a workspace root that only delegates is an empty segment
+    (SPEC-180)."""
+    heads = list(_NPM_TEST_HEADER_RE.finditer(text))
+    if not heads:
+        return [text]
+    segments = []
+    for i, h in enumerate(heads):
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
+        body = text[h.end():end]
+        body = re.sub(r"\A\n?> [^\n]*", "", body)
+        segments.append(body)
+    return segments
+
+
+def _npm_segment_verdict(seg: str) -> tuple[str, str | None]:
+    """One package's run: `failed`, `no-run`, `all-pass` or `unknown`, and
+    the line that showed a no-run or an all-pass (SPEC-179, SPEC-180)."""
+    if _A_TEST_FAILED_RE.search(seg):
+        return "failed", None
     # Past 20 suites jest repeats each failure in a closing "Summary of all
     # failing tests"; count the empty-suite lines before it (round 5).
-    cut = text.find("Summary of all failing tests")
-    empty = _EMPTY_SUITE_RE.findall(text if cut == -1 else text[:cut])
-    suites = [int(n) for n in _JEST_FAILED_SUITES_RE.findall(text)]
+    cut = seg.find("Summary of all failing tests")
+    empty = _EMPTY_SUITE_RE.findall(seg if cut == -1 else seg[:cut])
+    suites = [int(n) for n in _JEST_FAILED_SUITES_RE.findall(seg)]
     if empty and suites and sum(suites) <= len(empty):
-        return empty[0].strip()
+        return "no-run", empty[0].strip()
     if suites:
+        return "failed", None
+    m = _NO_TEST_RAN_RE.search(seg)
+    if m:
+        return "no-run", m.group(0).strip()
+    m = _ALL_PASSED_RE.search(seg)
+    if m and not _VITEST_ERRORS_RE.search(seg):
+        return "all-pass", m.group(0).strip()
+    return "unknown", None
+
+
+def _npm_red_refusal(output: str) -> tuple[str, str] | None:
+    """Why a non-zero npm run is not RED, or None: (`no-run` | `all-pass`,
+    the line that said so).
+
+    A refusal FILTER (SPEC-103): it can only remove a PASS. The output is
+    read package by package (SPEC-180). The run is refused only when every
+    package that ran printed a no-run marker or an all-pass summary; a
+    package with any failure, or one whose output these patterns do not
+    read (another runner, a prefixed line), keeps 0.13.6's verdict."""
+    text = _SGR_RE.sub("", output)
+    verdicts = [_npm_segment_verdict(seg) for seg in _npm_segments(text) if seg.strip()]
+    if not verdicts or any(kind in ("failed", "unknown") for kind, _ in verdicts):
         return None
-    m = _NO_TEST_RAN_RE.search(text)
-    return m.group(0).strip() if m else None
+    for wanted in ("no-run", "all-pass"):
+        for kind, line in verdicts:
+            if kind == wanted:
+                return kind, line
+    return None
+
+
+def _npm_no_test_ran(output: str) -> str | None:
+    """The line by which jest or vitest said it ran no test, or None
+    (SPEC-179): `_npm_red_refusal` restricted to the no-run kind."""
+    refusal = _npm_red_refusal(output)
+    return refusal[1] if refusal is not None and refusal[0] == "no-run" else None
 
 
 def _failed_test_files(output: str, scope) -> list[str]:
@@ -3198,7 +3260,19 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # contract — see the hazard note's residual on this — except when the
     # runner itself said it ran no test (SPEC-179): a broken jest config
     # exits 1 like a failing test.
-    no_run = _npm_no_test_ran((result.stdout or "") + "\n" + (result.stderr or ""))
+    refusal = _npm_red_refusal((result.stdout or "") + "\n" + (result.stderr or ""))
+    if refusal is not None and refusal[0] == "all-pass":
+        print(
+            f"FAIL: RED phase — {runner} exited {result.returncode} but its output "
+            f"says every test passed ({refusal[1]!r}) — the branch's tests do not "
+            f"fail, so this is not RED"
+        )
+        print(f"  Scope requested: {', '.join(scoped)}")
+        print("  The non-zero exit came from something other than a failing test: "
+              "a coverage threshold, an obsolete snapshot under --ci, or a step "
+              "after the runner. Write a test that fails without the implementation.")
+        return False
+    no_run = refusal[1] if refusal is not None else None
     if no_run is not None:
         print(
             f"FAIL: RED phase — {runner} exited {result.returncode} but its output "
@@ -3637,7 +3711,7 @@ def _run_js_tests_in_worktree(cwd: str | None) -> bool:
 #     than claimed closed here: the npm leg cannot distinguish "no test ran" from
 #     "a test ran and failed" for ANY runner. (Narrowed by ISSUE-179 for jest
 #     and vitest: a run whose output says no test ran and reports no failed
-#     test is refused — `_npm_no_test_ran`, SPEC-179. Mocha and other runners
+#     test is refused — `_npm_red_refusal`, SPEC-179/180. Mocha and other runners
 #     remain as stated.)
 #
 # ─── Second rework, after the re-review of PR #176, which found the first
