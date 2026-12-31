@@ -13575,16 +13575,16 @@ certified, as in 0.13.4.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-180.md
 - PRD-Ref: none (kit self-development; blind spots disclosed by ISSUE-177/178/179)
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-180-red-all-pass
 - GH-Issue:
-- PR:
+- PR: #223
 - Depends-On: none
 #### Goal
 
@@ -13621,11 +13621,23 @@ SPEC-179 lists two related under-refusals of the same filter:
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes.
-- [ ] Given a jest project whose only test passes and whose coverage threshold is missed, when RED runs at real npm, then it is not certified, and the output says every test passed.
-- [ ] Given a branch test that fails for real (jest and vitest), when RED runs, then it is certified as in 0.13.6, with colour on and off.
-- [ ] Given a workspace run in which one package fails a test and another passes all of its own, when RED runs, then it is certified.
-- [ ] Given the change, when the test suite runs, then it is green.
+- [x] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes.
+- [x] Given a jest project whose only test passes and whose coverage threshold is missed, when RED runs at real npm, then it is not certified, and the output says every test passed.
+- [x] Given a branch test that fails for real (jest and vitest), when RED runs, then it is certified as in 0.13.6, with colour on and off.
+- [x] Given a workspace run in which one package fails a test and another passes all of its own, when RED runs, then it is certified.
+- [x] Given the change, when the test suite runs, then it is green.
+
+#### Delivered
+
+PR #223 (8 review rounds; SPEC-180 Option D). RED refuses a run whose
+jest/vitest summary says every test passed only beside jest's own
+coverage-threshold message (jest 29.7.0 and 30.5.2 wordings); a vitest
+`Errors  N error` keeps the verdict. TAP `not ok` (not `# todo`/`# skip`)
+and ava `N test(s) failed` are failure evidence. Disclosed in SPEC-180:
+other non-test exit causes are still certified; an unread failure beside
+a missed coverage threshold in one package script, or in a workspace
+whose failed-package lines are not read (pnpm, yarn, turbo, npm
+`--silent`), is refused.
 
 #### Rollback
 
@@ -13645,11 +13657,11 @@ SPEC-179 lists two related under-refusals of the same filter:
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-180-red-all-pass
 - GH-Issue:
-- PR:
+- PR: #223
 - Depends-On: none
 #### Goal
 
@@ -13681,9 +13693,20 @@ have to be pinned in the same commit.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given workspace output with a jest `No tests found` and a playwright `1 failed` summary, when RED reads it, then RED is certified.
-- [ ] Given each single-package no-run output that ISSUE-179 pins as refused, when RED reads it, then it is still refused.
-- [ ] Given the change, when the test suite runs, then it is green.
+- [x] Given workspace output with a jest `No tests found` and a playwright `1 failed` summary, when RED reads it, then RED is certified.
+- [x] Given each single-package no-run output that ISSUE-179 pins as refused, when RED reads it, then it is still refused.
+- [x] Given the change, when the test suite runs, then it is green.
+
+#### Delivered
+
+PR #223, with ISSUE-180 (SPEC-180). When npm names a failed workspace
+package (`npm error workspace …`, npm 8/9 `npm ERR!   in workspace: …`)
+that no marker explains — one line per failed run: a jest `Test Suites: N
+failed`, a non-zero `No tests found`, a Validation Error, a bare `Tests: 0
+total`, an npm `Missing script:`, a block of coverage messages — neither
+RED refusal applies, so a package failing in an unread format keeps the
+run RED. Closed for npm only; a run printing two counted lines for one
+package is refused as in 0.13.6.
 
 #### Rollback
 
