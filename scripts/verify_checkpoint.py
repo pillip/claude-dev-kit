@@ -1858,6 +1858,20 @@ _HANGUL_STOP_STEMS = frozenset({
     "이후", "이전", "통해", "대한", "같은", "같이", "이상", "이하", "미만",
     "초과", "그리", "또한", "그러나", "그래서", "하지만", "따라서", "되면",
     "하도록", "되었", "하였"})
+#: Words so common in test text (comments, messages, titles) that matching
+#: one says nothing about which behaviour a test covers. Not dropped from an
+#: AC's keywords: an advisory AC whose match rests on one of them alone is
+#: reported as sharing no word with the tests (ISSUE-184). Written as
+#: inflected forms; `_HANGUL_COMMON_STEMS`, below `_ac_keywords`, is what
+#: the stemmer makes of them (`보인다` -> `보인`, PR #224 review round 3).
+#: A form not listed here (`표시해요`) is a specific keyword, as every
+#: keyword was in 0.13.6.
+_HANGUL_COMMON_WORDS = (
+    "확인", "표시", "처리", "실행", "동작", "수행", "결과", "출력", "정상",
+    "성공", "실패", "오류", "에러", "테스트", "데이터", "기능", "반환", "호출",
+    "검증", "보인다", "보이는", "보이지", "보여준다", "보여주면", "보여야",
+    "보여줘야", "보여진다", "보입니다", "보였다", "보여요", "보여집니다",
+    "보이게", "보여지는", "보여줌", "정상적으로", "성공적으로", "실행시키면")
 #: Stems that begin with a negation or existence auxiliary (`않습니`,
 #: `못하`, `없습니`) are grammar too (PR #220 review round 3).
 _HANGUL_STOP_PREFIXES = ("않", "못하", "없", "있")
@@ -1920,6 +1934,10 @@ def _ac_keywords(ac: str) -> list[str]:
     return keywords
 
 
+#: See `_HANGUL_COMMON_WORDS`.
+_HANGUL_COMMON_STEMS = frozenset(k for w in _HANGUL_COMMON_WORDS for k in _ac_keywords(w))
+
+
 def _check_ac_test_coverage(issue_id: str, wt_path: str,
                             test_files: list[str],
                             strip_text_of=None) -> bool:
@@ -1964,6 +1982,40 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
         re.findall(r"(?:def |function |it\(|test\()[\s'\"]*([\w_]+)", test_content_lower)
     )
 
+    # The words of test titles and test function names. A Latin part split off
+    # a mixed word (`Gemini가` -> `gemini`) is matched only against these,
+    # whole: in the file body `false`, `render` or `expect` is in nearly every
+    # JS test (PR #224 review round 2).
+    # Titles are read from code, not comments (`/* … */`, `// …`, `# …`),
+    # and only from a test call that starts a statement — not one quoted in
+    # a string (`"test('…')"`) nor a method of another object (`/x/.test(`)
+    # — and not a `.skip`/`.todo`/`.fixme` one, which never runs. A file
+    # with a Python skip or xfail marker gives no `def test*` names (PR #224
+    # review rounds 3-6). A test nested in `describe.skip(...)` is still
+    # read: telling that needs a parser, and an English AC word has matched
+    # such a test, or a comment, since 0.13.4.
+    # A comment opens at a line start or after whitespace, and `#` before a
+    # space: `'src/*.ts'` and `'issue #12'` are not comments (round 7).
+    title_source = re.sub(r"(?m)(?:^|(?<=[ \t]))/\*.*?\*/", " ", test_content_lower,
+                          flags=re.S)
+    title_source = re.sub(r"(?m)(?:^|[ \t])(?://|#(?=[ \t]|$))[^\n]*", "", title_source)
+    py_names = ([] if re.search(r"@(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.skip)",
+                                title_source)
+                else re.findall(r"\bdef (test\w*)", title_source))
+
+    def _titles(names: str, chain_stop: str) -> list[str]:
+        return re.findall(
+            r"""(?m)(?:^|[;{}(),>])[ \t]*(?:""" + names + r""")(?:\.(?!"""
+            + chain_stop + r""")\w+)*\(\s*(['"`])((?:(?!\1)[^\n])*)""", title_source)
+
+    titles = [t for _, t in _titles("it|test|describe", r"skip\b|todo\b|fixme\b")] + py_names
+    title_words = set(re.findall(r"[^\W_\uac00-\ud7a3]+", " ".join(titles)))
+    # The titles of tests only, for the common-stem rule below: a grouping
+    # title (`describe('결과 확인')`, `test.describe(…)`) names no behaviour
+    # (round 4).
+    test_titles = ([t for _, t in _titles("it|test", r"skip\b|todo\b|fixme\b|describe\b|step\b")]
+                   + py_names)
+
     uncovered = []
     unchecked = []
     unmatched = []
@@ -1987,12 +2039,43 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
             keywords = old[:7] + [k for w in old[:7]
                                   if re.fullmatch(r"[\uac00-\ud7a3]+", w)
                                   for k in _ac_keywords(w) if k != w]
+            # A word that mixes the two (`Gemini가`) gives its non-Hangul part
+            # under `_ac_keywords`' 5-character rule (`gemini`), never its
+            # Hangul part, and only a part with a letter in it (`10000원`'s
+            # `10000` is in every `jest.setTimeout(10000)`). It is matched
+            # whole against test titles and test names only (ISSUE-185, PR
+            # #224 review). Only keywords are added, so no PASS becomes a FAIL.
+            title_keywords = {k for w in old[:7]
+                              if re.search(r"[\uac00-\ud7a3]", w)
+                              and not re.fullmatch(r"[\uac00-\ud7a3]+", w)
+                              for k in _ac_keywords(w)
+                              if not re.search(r"[\uac00-\ud7a3]", k)
+                              and re.search(r"[^\W\d_]", k)}
+        else:
+            title_keywords = set()
 
         # Check if any keyword appears in test content or test function names
-        found_in_content = any(kw in test_content_lower for kw in keywords)
-        found_in_funcs = any(kw in test_func_names for kw in keywords)
+        found = {kw for kw in keywords
+                 if kw in test_content_lower or kw in test_func_names}
+        found |= title_keywords & title_words
+        # An advisory (stem-matched) AC is not matched by its common stems
+        # alone (`확인`, `표시`): they are in some comment of nearly every
+        # test file. Two of them in ONE test title count (`확인 창 표시` for
+        # `확인 창을 표시한다`), and so does any match when the AC has
+        # nothing but common stems (ISSUE-184, PR #224 review round 3). This
+        # only decides a WARN.
+        if (not old and not (found - _HANGUL_COMMON_STEMS)
+                and set(keywords) - _HANGUL_COMMON_STEMS
+                # Two distinct stems on two WORDS of one title: `성공적` holds
+                # `성공` and `성공적`, one word (round 6); `확인 후 확인됨` is
+                # one stem (round 7).
+                and not any(len({min((k for k in found if w.startswith(k)), key=len)
+                                 for w in re.findall(r"[^\W_]+", t)
+                                 if any(w.startswith(k) for k in found)}) >= 2
+                            for t in test_titles)):
+            found = set()
 
-        if not found_in_content and not found_in_funcs:
+        if not found:
             if old:
                 uncovered.append(ac.strip()[:80])
             else:

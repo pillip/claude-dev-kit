@@ -235,3 +235,184 @@ def test_an_nfd_ac_main_could_fail_still_fails(tmp_path, capsys):
     assert failed is True, out
     failed, out = _check(tmp_path, [ac], "it('로그인', () => {})\n", capsys)
     assert failed is False, out
+
+
+# ── ISSUE-184: a common stem alone does not match an advisory AC ─────
+
+
+@pytest.mark.parametrize("test_text", [
+    "// 결과를 확인한다\ntest('renders', () => {})\n",
+    "test('x', () => { /* 표시 확인 */ })\n",
+])
+def test_a_common_stem_alone_does_not_match_an_advisory_ac(tmp_path, capsys, test_text):
+    failed, out = _check(tmp_path, ["로그인 버튼을 누르면 확인 창을 표시한다"], test_text, capsys)
+    assert failed is False
+    assert "WARN: 1 AC item(s) share no word with the tests" in out, out
+
+
+def test_a_common_stem_beside_a_specific_one_matches(tmp_path, capsys):
+    failed, out = _check(tmp_path, ["로그인 버튼을 누르면 확인 창을 표시한다"],
+                         "// 로그인 확인\ntest('x', () => {})\n", capsys)
+    assert failed is False and "WARN" not in out, out
+
+
+def test_an_ac_of_only_common_stems_matches_any_of_them(tmp_path, capsys):
+    """Otherwise such an AC would WARN however well it is tested."""
+    failed, out = _check(tmp_path, ["결과를 확인한다"], "test('결과 확인', () => {})\n", capsys)
+    assert failed is False and "WARN" not in out, out
+
+
+def test_a_common_stem_still_counts_for_an_ac_main_could_fail(tmp_path, capsys):
+    """The rule decides a WARN only: an AC with 5+-character words is decided
+    by main's keywords and their stems, as in 0.13.6 — `표시되어야` gives
+    `표시`, and a test naming `표시` covers it."""
+    failed, out = _check(tmp_path, ["배너가 표시되어야 한다"], "// 표시\ntest('x', () => {})\n", capsys)
+    assert failed is False, out
+
+
+# ── ISSUE-185: a Latin word with a Korean particle ───────────────────
+
+GEMINI = "Given Gemini가 빈 응답을 줄 때, when 답을 받으면, then 다시 요청한다"
+
+
+@pytest.mark.parametrize("title", [
+    "retries when Gemini returns an empty reply",
+    "Gemini에 다시 요청한다",
+])
+def test_a_latin_word_with_a_particle_is_covered_without_the_particle(tmp_path, capsys, title):
+    failed, out = _check(tmp_path, [GEMINI], f"test('{title}', () => {{}})\n", capsys)
+    assert failed is False, out
+
+
+def test_a_latin_word_with_a_particle_still_fails_when_nothing_matches(tmp_path, capsys):
+    failed, out = _check(tmp_path, [GEMINI], "test('renders the header', () => {})\n", capsys)
+    assert failed is True, out
+
+
+@pytest.mark.parametrize("ac,test_text", [
+    # PR #220 review round 6: the Hangul part of a mixed word stays out.
+    ("Given api요청을 보내면, then 결과를 저장한다", "test('요청 결과 저장', () => {})\n"),
+    # A number is not a word: `10000원` stays literal (PR #224 review).
+    ("Given 잔액이 10000원 미만이면, then 결제를 거절한다",
+     "jest.setTimeout(10000)\ntest('times out after 10000 ms', () => {})\n"),
+    # A Latin part under 5 characters stays literal.
+    ("Given jest를 실행하면, then 결과를 저장한다", "test('runs jest and saves', () => {})\n"),
+    # The Latin part is matched in test titles and names only: `false` and
+    # `render` are in the body of nearly every JS test (PR #224 review round 2).
+    ("Given 응답이 false로 오면, then 재시도한다",
+     "test('renders', async () => { expect(render()).toBe(false) })\n"),
+    ("Given render가 실패하면, then 재시도한다",
+     "test('shows the header', () => { render(<App />) })\n"),
+    (GEMINI, "// gemini client\ntest('renders the header', () => {})\n"),
+])
+def test_a_mixed_word_still_fails_as_in_0_13_6(tmp_path, capsys, ac, test_text):
+    failed, out = _check(tmp_path, [ac], test_text, capsys)
+    assert failed is True, out
+
+
+@pytest.mark.parametrize("test_text", [
+    # Round 7: what looks like a comment opener inside a string, an
+    # apostrophe in a double-quoted title, a skip marker elsewhere in a
+    # comment.
+    "const g = 'src/*.ts'\ntest('retries gemini', () => {})\n/** doc */\n",
+    "test('issue #12 gemini retries', () => {})\n",
+    "test(\"doesn't drop gemini\", () => {})\n",
+    # An arrow body (round 8).
+    "describe('a', () => test('retries gemini', () => {}))\n",
+    "# @pytest.mark.skip\ndef test_retries_gemini(): pass\n",
+])
+def test_a_title_survives_what_only_looks_like_a_comment(tmp_path, capsys, test_text):
+    failed, out = _check(tmp_path, [GEMINI], test_text, capsys)
+    assert failed is False, out
+
+
+def test_a_letter_and_digit_part_is_kept(tmp_path, capsys):
+    """`OAuth2로` gives `oauth2`: a digit beside a letter is still a word."""
+    failed, out = _check(tmp_path, ["Given OAuth2로 로그인하면, then 토큰을 받는다"],
+                         "test('logs in with oauth2', () => {})\n", capsys)
+    assert failed is False, out
+
+
+@pytest.mark.parametrize("test_text", [
+    "def test_retries_when_gemini_is_empty():\n    pass\n",
+    "describe('Gemini', () => { it('retries', () => {}) })\n",
+])
+def test_a_latin_part_matches_a_test_name_or_a_describe_title(tmp_path, capsys, test_text):
+    failed, out = _check(tmp_path, [GEMINI], test_text, capsys)
+    assert failed is False, out
+
+
+# ── PR #224 review round 3 ───────────────────────────────────────────
+
+@pytest.mark.parametrize("test_text", [
+    "it.skip('retries gemini', () => {})\n",
+    "test.todo('retries gemini')\n",
+    "describe.skip('gemini', () => { it('x', () => {}) })\n",
+    "test('renders', () => { expect(/x/.test('gemini')).toBe(true) })\n",
+    # A commented-out test, and a skipped Python test (round 5).
+    "// test('retries gemini', () => {})\ntest('renders', () => {})\n",
+    "  # def test_retries_gemini(): pass\ndef test_renders(): pass\n",
+    "@pytest.mark.skip(reason='later')\ndef test_retries_gemini():\n    pass\n",
+    "@pytest.mark.xfail\n@pytest.mark.slow\nasync def test_retries_gemini():\n    pass\n",
+    # Round 6: a multi-line decorator, a skipped class, a block comment, a
+    # trailing comment, a quoted call.
+    "@pytest.mark.skip(\n    reason='x')\ndef test_retries_gemini(): pass\n",
+    "@pytest.mark.skip\nclass TestG:\n    def test_retries_gemini(self): pass\n",
+    "/*\ntest('retries gemini', () => {})\n*/\ntest('x', () => {})\n",
+    "foo() // test('retries gemini')\ntest('x', () => {})\n",
+    "const s = \"test('retries gemini')\";\ntest('x', () => {})\n",
+])
+def test_a_test_that_never_runs_or_a_method_call_gives_no_title(tmp_path, capsys, test_text):
+    failed, out = _check(tmp_path, [GEMINI], test_text, capsys)
+    assert failed is True, out
+
+
+@pytest.mark.parametrize("ac,title", [
+    ("확인 창을 표시한다", "확인 창 표시"),
+    ("결과를 빨리 출력한다", "결과 출력"),
+    ("오류 시 다시 실행한다", "오류 시 실행"),
+])
+def test_two_common_stems_beside_an_unmatched_word_count(tmp_path, capsys, ac, title):
+    failed, out = _check(tmp_path, [ac], f"test('{title}', () => {{}})\n", capsys)
+    assert failed is False and "share no word" not in out, out
+
+
+def test_the_common_set_holds_what_the_stemmer_makes_of_its_words():
+    assert {"보인", "보여준", "보여야", "보여줘야", "보이", "정상적", "보이게"} <= vc._HANGUL_COMMON_STEMS
+    assert vc._HANGUL_COMMON_STEMS == frozenset(
+        k for w in vc._HANGUL_COMMON_WORDS for k in vc._ac_keywords(w))
+
+
+def test_an_inflected_common_verb_alone_still_warns(tmp_path, capsys):
+    failed, out = _check(tmp_path, ["로그인 버튼이 보인다"],
+                         "// 화면에 보인다\ntest('x', () => {})\n", capsys)
+    assert failed is False and "share no word" in out, out
+
+
+@pytest.mark.parametrize("ac,test_text,warns", [
+    # One common stem in a title is still one stem.
+    ("로그인 버튼을 누르면 확인 창을 표시한다", "test('확인', () => {})\n", True),
+    # `테스트` is common: in every test file's comments.
+    ("결제 모듈이 테스트를 통과한다", "// 테스트\ntest('x', () => {})\n", True),
+    # A grouping title names no behaviour (PR #224 review round 4).
+    ("로그인 결과를 확인한다", "describe('결과 확인', () => {})\n", True),
+    # A commented-out title does not count its two common stems.
+    ("로그인 버튼을 누르면 확인 창을 표시한다", "// test('확인 표시', () => {})\ntest('x', () => {})\n", True),
+    # One word holding two common stems is one word; a Playwright group
+    # title names no behaviour (round 6).
+    ("결제 성공 시 성공적 저장", "test('성공적', () => {})\n", True),
+    ("로그인 결과를 확인한다", "test.describe('결과 확인', () => {})\n", True),
+    # One stem written twice is one stem (round 7).
+    ("로그인 버튼을 누르면 확인 창을 표시한다", "test('확인 후 확인됨', () => {})\n", True),
+    # Two common stems as two words of one Python test name count.
+    ("확인 창을 표시한다", "def test_확인_창_표시():\n    pass\n", False),
+    # Polite and past forms of 보이다 are common too.
+    ("로그인 화면이 보입니다", "// 잘 보입니다\ntest('x', () => {})\n", True),
+    ("로그인 버튼이 보였다", "// 보였다\ntest('x', () => {})\n", True),
+    # An AC of nothing but common stems is matched by any of them, even in
+    # a comment.
+    ("결과를 확인한다", "// 확인\ntest('x', () => {})\n", False),
+])
+def test_the_common_stem_rule_rows(tmp_path, capsys, ac, test_text, warns):
+    failed, out = _check(tmp_path, [ac], test_text, capsys)
+    assert failed is False and ("share no word" in out) is warns, out
