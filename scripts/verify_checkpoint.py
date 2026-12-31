@@ -1776,11 +1776,11 @@ _AC_STOP_WORDS = frozenset({"given", "which", "should", "their", "there",
                             "between"})
 
 
-def _ac_blocked_before(ac: str) -> bool:
-    """Whether the pre-ISSUE-178 rule had a keyword for `ac` — a word of 5+
-    characters — and so could FAIL it. Only such an AC may still block."""
-    return any(w.lower() not in _AC_STOP_WORDS
-               for w in re.findall(r"\b\w{5,}\b", unicodedata.normalize("NFC", ac)))
+def _ac_old_keywords(ac: str) -> list[str]:
+    """The pre-ISSUE-178 keywords of `ac`: its words of 5+ characters. An
+    AC with any could FAIL before, and only such an AC may still block."""
+    return [w.lower() for w in re.findall(r"\b\w{5,}\b", unicodedata.normalize("NFC", ac))
+            if w.lower() not in _AC_STOP_WORDS]
 
 
 def _ac_keywords(ac: str) -> list[str]:
@@ -1875,12 +1875,21 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
             unchecked.append(ac.strip()[:80])
             continue
 
+        old = _ac_old_keywords(ac)
+        if old:
+            # An AC main could FAIL is decided by main's keywords, plus the
+            # stems of those words (`비밀번호면` -> `비밀번호`) — never by the
+            # short stems of its other words, which would cover it by chance
+            # (`오류` in a comment), nor with main's keywords pushed past the
+            # 7-keyword cap (PR #220 review round 5).
+            keywords = old[:7] + [k for w in old[:7] for k in _ac_keywords(w) if k != w]
+
         # Check if any keyword appears in test content or test function names
-        found_in_content = any(kw in test_content_lower for kw in keywords[:7])
-        found_in_funcs = any(kw in test_func_names for kw in keywords[:7])
+        found_in_content = any(kw in test_content_lower for kw in keywords)
+        found_in_funcs = any(kw in test_func_names for kw in keywords)
 
         if not found_in_content and not found_in_funcs:
-            if _ac_blocked_before(ac):
+            if old:
                 uncovered.append(ac.strip()[:80])
             else:
                 # Advisory only. Before ISSUE-178 this AC had no keyword and

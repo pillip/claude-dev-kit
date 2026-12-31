@@ -184,3 +184,24 @@ def test_a_stop_word_alone_did_not_make_an_ac_blockable(tmp_path, capsys):
     """`Given` is a 5-character stop word: main had no keyword for this AC."""
     failed, out = _check(tmp_path, ["Given 로그인 화면"], "it('renders', () => {})\n", capsys)
     assert failed is False and "share no word with the tests" in out
+
+
+def test_an_ac_main_could_fail_keeps_mains_keywords_first(tmp_path, capsys):
+    """PR #220 review round 5: nine Hangul stems pushed `verify_session` past
+    the 7-keyword cap, so an AC main passed FAILed."""
+    ac = "사용자가 로그인 버튼을 누르면 홈 화면으로 이동하고 세션 쿠키가 저장된다 (verify_session)"
+    failed, out = _check(tmp_path, [ac], "def test_verify_session():\n    assert x\n", capsys)
+    assert failed is False, out
+
+
+def test_an_ac_main_could_fail_is_not_covered_by_a_short_stem(tmp_path, capsys):
+    """PR #220 review round 5: `오류` in a comment covered an AC main FAILed."""
+    failed, out = _check(tmp_path, ["잘못된 비밀번호면 오류 메시지가 보인다"],
+                         "// 오류 처리\ntest('메시지', () => {})\n", capsys)
+    assert failed is True, out
+
+
+def test_an_ac_main_could_fail_is_covered_by_its_keywords_stem(tmp_path, capsys):
+    failed, out = _check(tmp_path, ["잘못된 비밀번호면 오류 메시지가 보인다"],
+                         "test('비밀번호 검증', () => {})\n", capsys)
+    assert failed is False, out
