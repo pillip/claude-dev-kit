@@ -13372,11 +13372,11 @@ tool's `--help`.
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-177-js-assert-in-code
 - GH-Issue:
-- PR:
+- PR: #219
 - Depends-On: none
 
 #### Goal
@@ -13404,10 +13404,23 @@ assertion. This issue only fixes where the word is looked for.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given a JS/TS test file whose only assertion word is in an `import` line or a comment, when `_has_real_tests` reads it, then it returns False.
-- [ ] Given a file with `expect(...)` in a test body, or `assert` from `node:assert` called in a test, when it is read, then it returns True as before.
-- [ ] Given every JS/TS test fixture in this repository's own suite, when the new rule runs over it, then none is newly rejected.
-- [ ] Given the change, when the test suite runs, then it is green.
+- [x] Given a JS/TS test file whose only assertion word is in an `import` line or a comment, when `_has_real_tests` reads it, then it returns False.
+- [x] Given a file with `expect(...)` in a test body, or `assert` from `node:assert` called in a test, when it is read, then it returns True as before.
+- [x] Given every JS/TS test fixture in this repository's own suite, when the new rule runs over it, then none is newly rejected.
+- [x] Given the change, when the test suite runs, then it is green.
+
+#### Delivered
+
+PR #219 (21 review rounds). A JS/TS test file is hollow when it is only
+imports of known test libraries, `require` bindings, comments, `describe`
+wrappers and empty tests (at least one), read statement by statement past
+whitespace and comments. Any other statement, or an import of a local
+module, workspace package or alias, keeps the word search's verdict, so
+none of this repository's JS/TS reads changed verdict (0 DIFF). Applied by
+RED and tests-written to the branch's own files when the delta has a merge
+base; `review/test-quality` reads the whole worktree and does not apply it.
+Accepted: a non-empty test with no assertion, and an empty test beside a
+local helper import, keep main's verdict.
 
 #### Rollback
 
