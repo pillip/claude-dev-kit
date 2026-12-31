@@ -1722,7 +1722,9 @@ _JS_ASSERTION_WORD_RE = re.compile(
 #:
 #: Only SUBTRACTED, never rewritten: each span starts where code cannot
 #: (a line start, or a test call's first argument), a comment line holds
-#: no quote, `;` or `*` that could close a string or a `/* */` it sits in,
+#: no quote, `;`, `*` or `$` that could close a string or a `/* */` it
+#: sits in or interpolate into one (PR #219 review round 8), an import
+#: span holds no `=` (TS `import x = N.y`),
 #: and a title must
 #: be followed by the `,` before the test function — so a `//` inside a
 #: template literal or an `it('` inside a string removes nothing (PR #219
@@ -1733,9 +1735,9 @@ _JS_ASSERTION_WORD_RE = re.compile(
 #: tests is worse than the hole. Kept, as before: a trailing `// expect`,
 #: a `/* */` comment, and `chai.should()`.
 _JS_NOT_ASSERTION_RE = re.compile(
-    r"^[ \t]*import(?![ \t]*[(.])\b[^;'\"`()]{0,2000}?\bfrom(?=[ \t]*['\"])"
+    r"^[ \t]*import(?![ \t]*[(.])\b[^;'\"`=]{0,2000}?\bfrom(?=[ \t]*['\"])"
     r"|^[ \t]*(?:const|let|var)[ \t]+[^;'\"`=\n]{1,500}=[ \t]*require[ \t]*\((?=[ \t]*['\"])"
-    r"|^[ \t]*//[^\n'\"`;*]*$"
+    r"|^[ \t]*//[^\n'\"`;*$]*$"
     r"|\b(?:it|test|describe)(?:\.\w+){0,3}[ \t]*\(\s{0,200}(['\"`])(?:\\.|(?!\1)[^\\\n]){0,500}\1(?=\s*,)",
     re.MULTILINE)
 

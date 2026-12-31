@@ -114,6 +114,9 @@ def test_an_assertion_in_the_code_still_counts(tmp_path, content):
     ("a.test.ts", "it('x', () => {\nimport(p).then(m => expect(m).toBeTruthy())\n})\nimport z from 'z'\n"),
     ("a.test.js", "test('a', fn)\nimport.meta.x\nx.should.be.true\nimport z from 'z'\n"),
     ("a.test.ts", "test('a', fn)\nimport x = N.y\nit(name, () => { expect(1) })\nimport z from 'z'\n"),
+    # PR #219 review round 8
+    ("a.test.js", "test('a', fn)\nimport x = N.y\nx.should.be.true\nimport z from 'z'\n"),
+    ("a.test.ts", "it('a', () => {\n  const t = `\n// ${expect(1).toBe(1)}\n`\n})\n"),
     ("tests/fixtures.ts", "// fixtures shared by every test() in e2e\nimport { test as base, expect } from '@playwright/test'\nexport const test = base.extend({})\n"),
 ])
 def test_a_real_assertion_in_any_shape_still_counts(tmp_path, name, content):
