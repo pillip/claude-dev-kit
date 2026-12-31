@@ -47,6 +47,9 @@ def _pkg(name: str, command: str, body: str, path: str = "") -> str:
 
 NPM_WS_FAIL = ("npm error Lifecycle script `test` failed with error:\n"
                "npm error code 1\nnpm error workspace {}@1.0.0\n")
+#: npm 8.19.4 / 9.9.4 `run-script.js`: `log.error(`  in workspace: ${pkg._id}`)`.
+NPM8_WS_FAIL = ("npm ERR! Lifecycle script `test` failed with error:\n"
+                "npm ERR! Error: command failed\nnpm ERR!   in workspace: {}@1.0.0\n")
 
 
 @pytest.mark.parametrize("output,kind,line", [
@@ -58,9 +61,29 @@ NPM_WS_FAIL = ("npm error Lifecycle script `test` failed with error:\n"
      "all-pass", "Tests:       1 skipped, 2 passed, 3 total"),
     ('Jest: Coverage data for ./src/x.js was not found.\nTests:       1 passed, 1 total\n',
      "all-pass", "Tests:       1 passed, 1 total"),
+    # jest 29.7.0's wording, read from its source.
+    ('Jest: "global" coverage threshold for branches (100%) not met: 50%\n'
+     "Tests:       1 passed, 1 total\n", "all-pass", "Tests:       1 passed, 1 total"),
     # One failed workspace package is the one that ran nothing.
     (JEST_NO_TESTS + NPM_WS_FAIL.format("a"), "no-run", "No tests found, exiting with code"),
     (JEST_COVERAGE + NPM_WS_FAIL.format("a"), "all-pass", "Tests:       1 passed, 1 total"),
+    # Every failed package ran nothing, or missed its coverage: still
+    # refused (PR #223 review round 2). npm 8/9's wording too.
+    (JEST_NO_TESTS + NPM_WS_FAIL.format("a") + JEST_NO_TESTS + NPM_WS_FAIL.format("b"),
+     "no-run", "No tests found, exiting with code"),
+    (JEST_NO_TESTS + NPM8_WS_FAIL.format("a") + VITEST_NO_TESTS + NPM8_WS_FAIL.format("b"),
+     "no-run", "No tests found, exiting with code"),
+    (JEST_COVERAGE + NPM_WS_FAIL.format("a") + JEST_COVERAGE + NPM_WS_FAIL.format("b"),
+     "all-pass", "Tests:       1 passed, 1 total"),
+    # A TAP `# TODO` line and a log line that starts with a count are not
+    # failures (PR #223 review round 2).
+    ("not ok 1 - pending # TODO\n" + vc._SGR_RE.sub("", "\u25cf Validation Error:\n"),
+     "no-run", "\u25cf Validation Error"),
+    ("  2 failed to download\n" + JEST_NO_TESTS, "no-run", "No tests found, exiting with code"),
+    # Two runners in ONE package script print no npm workspace line: a
+    # playwright failure beside a jest no-run stays refused, as in 0.13.6.
+    (JEST_NO_TESTS + "  1 failed\n    [chromium] \u203a a.spec.ts:3:1 \u203a x\n",
+     "no-run", "No tests found, exiting with code"),
 ])
 def test_a_run_with_no_failure_is_refused(output, kind, line):
     assert vc._npm_red_refusal(output) == (kind, line)
@@ -77,13 +100,18 @@ def test_a_run_with_no_failure_is_refused(output, kind, line):
     JEST_LOAD_FAIL,
     # vitest's unhandled error may come from the missing implementation.
     VITEST_UNHANDLED, JEST_COVERAGE + "     Errors  1 error\n",
-    # playwright, ava and TAP failures, in the same output as a no-run.
-    JEST_NO_TESTS + "  1 failed\n    [chromium] \u203a a.spec.ts:3:1 \u203a x\n",
-    JEST_NO_TESTS + "  1 test failed\n",
+    # ava and TAP failures, in the same output as a no-run.
+    JEST_NO_TESTS + "  1 test failed\n", JEST_NO_TESTS + "not ok 2 - b\n",
     JEST_COVERAGE + "not ok 1 - b\n",
     # ISSUE-181: a second workspace package failed, in a format not read.
     JEST_NO_TESTS + NPM_WS_FAIL.format("a") + "  FAIL  b\n" + NPM_WS_FAIL.format("b"),
-    JEST_COVERAGE + NPM_WS_FAIL.format("a") + NPM_WS_FAIL.format("b").replace("error", "ERR!"),
+    JEST_NO_TESTS + NPM_WS_FAIL.format("a")
+    + "  1 failed\n    [chromium] \u203a a.spec.ts:3:1 \u203a x\n" + NPM_WS_FAIL.format("b"),
+    JEST_COVERAGE + NPM8_WS_FAIL.format("a") + NPM8_WS_FAIL.format("b"),
+    # One run's two missed metrics are one block, not two runs.
+    'Jest: "global" coverage threshold for branches (100%) not met: 50%\n'
+    'Jest: "global" coverage threshold for lines (100%) not met: 75%\n'
+    "Tests:       1 passed, 1 total\n" + NPM_WS_FAIL.format("a") + NPM_WS_FAIL.format("c"),
     # Output with no reading at all.
     "", "some other runner\n",
 ])

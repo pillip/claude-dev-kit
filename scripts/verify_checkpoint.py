@@ -2380,8 +2380,10 @@ _A_TEST_FAILED_RE = re.compile(
     r"|^[ \t]*[1-9][0-9]* failing\b|^#[ \t]*fail[ \t]+[1-9]"
     # node:test's default `spec` reporter (PR #221 review round 5)
     r"|^[ \t]*\u2139[ \t]+fail[ \t]+[1-9]"
-    # playwright `1 failed`, ava `1 test failed`, TAP `not ok 1` (SPEC-180)
-    r"|^[ \t]*[1-9][0-9]* (?:tests? )?failed\b|^not ok [0-9]", re.MULTILINE)
+    # ava `1 test failed`, TAP `not ok 1` but not a `# TODO`/`# SKIP` one,
+    # which TAP does not count (SPEC-180, PR #223 review round 2)
+    r"|^[ \t]*[1-9][0-9]* tests? failed\b"
+    r"|^not ok [0-9]+(?![^\n]*#[ \t]*(?:TODO|SKIP)\b)", re.MULTILINE)
 #: vitest's unhandled errors. Not a failure count: a broken config prints it
 #: beside `Tests  no tests` (measured), so it must not excuse a no-run. It
 #: only stops an all-pass refusal, since the error may come from the
@@ -2404,19 +2406,31 @@ _JEST_FAILED_SUITES_RE = re.compile(r"\bTest Suites:[ \t]+([1-9][0-9]*) failed\b
 _ALL_PASSED_RE = re.compile(
     r"^[ \t]*Tests:?[ \t]+(?![^\n]*\bfailed\b)[^\n]*?\b[1-9][0-9]* passed\b[^\n]*",
     re.MULTILINE)
-#: jest's own statement that a coverage threshold failed the run: the three
-#: forms jest 30.5.2's `@jest/reporters` prints. An all-pass summary is
-#: refused only beside one of these — positive evidence of a non-test exit
-#: cause, since an all-pass summary alone may sit beside another runner's
-#: failure the kit does not read (PR #223 review).
+#: jest's own statement that a coverage threshold failed the run, as
+#: `@jest/reporters` prints it: 30.5.2 `Coverage for K (N%) does not meet
+#: "G" threshold (T%)`, 29.7.0 `"G" coverage threshold for K (T%) not met:
+#: N%`, and in both `Uncovered count for K (N) exceeds G threshold (T)` and
+#: `Coverage data for G was not found.` (read from the 29.7.0 and 30.5.2
+#: sources). An all-pass summary is refused only beside one of these —
+#: positive evidence of a non-test exit cause, since an all-pass summary
+#: alone may sit beside another runner's failure the kit does not read
+#: (PR #223 review). jest prints a run's messages together, so a block of
+#: consecutive lines is one run.
+_JEST_COVERAGE_LINE = (
+    r"Jest: (?:Coverage for [^\n]* does not meet \"[^\"\n]*\" threshold"
+    r"|\"[^\"\n]*\" coverage threshold for [^\n]* not met"
+    r"|Uncovered count for [^\n]* exceeds [^\n]* threshold"
+    r"|Coverage data for [^\n]* was not found)[^\n]*")
 _JEST_COVERAGE_MISSED_RE = re.compile(
-    r"^Jest: (?:Coverage for \S+ \([^)\n]*\) does not meet \"[^\"\n]*\" threshold"
-    r"|Uncovered count for \S+ \([0-9]+\) exceeds \S+ threshold"
-    r"|Coverage data for \S+ was not found)", re.MULTILINE)
-#: npm 7+ names each workspace package whose script failed. Two or more
-#: means a package other than the one that ran nothing also failed, in a
-#: format the kit may not read, so no refusal applies (ISSUE-181).
-_NPM_FAILED_WORKSPACE_RE = re.compile(r"^npm (?:error|ERR!) workspace (\S+)", re.MULTILINE)
+    r"^" + _JEST_COVERAGE_LINE + r"(?:\n" + _JEST_COVERAGE_LINE + r")*", re.MULTILINE)
+#: npm names each workspace package whose script failed: npm 10/11 `npm
+#: error workspace a@1.0.0` (measured), npm 8/9 `npm ERR!   in workspace:
+#: a@1.0.0` (read from the 8.19.4 and 9.9.4 sources). When more packages
+#: failed than printed a no-run marker or a missed coverage threshold, one
+#: failed in a format the kit may not read, so no refusal applies
+#: (ISSUE-181, PR #223 review round 2).
+_NPM_FAILED_WORKSPACE_RE = re.compile(
+    r"^npm (?:error|ERR!)[ \t]+(?:in workspace:|workspace)[ \t]+(\S+)", re.MULTILINE)
 
 
 def _npm_red_refusal(output: str) -> tuple[str, str] | None:
@@ -2429,8 +2443,19 @@ def _npm_red_refusal(output: str) -> tuple[str, str] | None:
     text = _SGR_RE.sub("", output)
     if _A_TEST_FAILED_RE.search(text):
         return None
-    if len(set(_NPM_FAILED_WORKSPACE_RE.findall(text))) >= 2:
-        return None
+    refusal = _npm_refusal_kind(text)
+    failed_packages = len(set(_NPM_FAILED_WORKSPACE_RE.findall(text)))
+    if refusal is not None and failed_packages >= 2:
+        explained = (len(_NO_TEST_RAN_RE.findall(text))
+                     + len(_JEST_COVERAGE_MISSED_RE.findall(text)))
+        if failed_packages > explained:
+            return None
+    return refusal
+
+
+def _npm_refusal_kind(text: str) -> tuple[str, str] | None:
+    """`_npm_red_refusal` before the workspace count: the no-run or all-pass
+    reading of SGR-free output that carries no failure evidence."""
     # Past 20 suites jest repeats each failure in a closing "Summary of all
     # failing tests"; count the empty-suite lines before it (round 5).
     cut = text.find("Summary of all failing tests")

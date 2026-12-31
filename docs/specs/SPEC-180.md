@@ -29,18 +29,21 @@ and RED is refused. 0.13.4 certified that run (ISSUE-181).
 - Measured on 2026-12-31 at real npm 11, with `npm test`, not `--silent`:
   - jest, coverage threshold missed: exit 1, `Jest: Coverage for branches
     (50%) does not meet "global" threshold (100%)` and `Tests:       1
-    passed, 1 total`. jest 30.5.2's `@jest/reporters` has three such
-    messages: `Coverage for … does not meet … threshold`, `Uncovered count
-    for … exceeds … threshold`, `Coverage data for … was not found.`
+    passed, 1 total`. Read from the `@jest/reporters` sources: 30.5.2 prints
+    `Coverage for … does not meet "global" threshold`, 29.7.0 prints
+    `"global" coverage threshold for … not met`, and both print `Uncovered
+    count for … exceeds … threshold` and `Coverage data for … was not
+    found.` One run prints its messages as consecutive lines.
   - jest writes its summary, `No tests found` and the coverage message to
     **stderr**. The gate captures stdout and stderr separately.
   - vitest 4.1.10, a test that throws in a `setTimeout`: exit 1, `Tests  1
     passed (1)` and `Errors  1 error`. A broken vitest config prints the same
     `Errors  1 error` beside `Tests  no tests`.
   - npm workspaces (`"test": "npm test --workspaces"`): each package's run
-    starts with a `> name@version test` header on stdout. npm prints `npm
-    error workspace <name>@<version>` on stderr for each package whose script
-    failed.
+    starts with a `> name@version test` header on stdout. npm 11 prints
+    `npm error workspace <name>@<version>` on stderr for each package whose
+    script failed; npm 8.19.4 and 9.9.4 print `npm ERR!   in workspace:
+    <name>@<version>` (read from their `run-script.js`).
 
 ## Options
 
@@ -78,16 +81,18 @@ and RED is refused. 0.13.4 certified that run (ISSUE-181).
     (ISSUE-173's launcher table).
 - **Trade-off**: closes 1/1 coverage shape; +1 full test run per RED, +1 injected flag (ISSUE-173 took 6 review rounds).
 
-### Option D: Refuse an all-pass summary only beside jest's own coverage message, and excuse two failed workspace packages
+### Option D: Refuse an all-pass summary only beside jest's own coverage message, and excuse a workspace failure no marker explains
 - **Approach**: Refuse as all-pass only when, with no failure evidence
   anywhere, the output has a jest/vitest all-pass summary **and** one of
-  jest's three coverage-threshold messages (line-anchored), and no vitest
+  jest's coverage-threshold messages (line-anchored), and no vitest
   `Errors  N error` line. Separately, when npm names two or more failed
-  workspace packages (`npm error workspace …`, or `npm ERR! workspace …`),
-  neither SPEC-179's no-run refusal nor this one applies: a package other
-  than the one that ran nothing also failed, in a format the kit may not
-  read (ISSUE-181). TAP's `not ok N`, playwright's `N failed` and ava's
-  `N test failed` join SPEC-179's failure evidence.
+  workspace packages, count the runs a marker explains: each no-run marker,
+  and each block of consecutive coverage messages. When more packages
+  failed than that, one failed in a format the kit may not read, and
+  neither SPEC-179's refusal nor this one applies (ISSUE-181). When every
+  failed package is explained (all ran nothing, or all missed coverage),
+  the refusal stands. TAP's `not ok N` (not a `# TODO`/`# SKIP` one) and
+  ava's `N test(s) failed` join SPEC-179's failure evidence.
 - **Pros**:
   - The refusal rests on jest stating the non-test cause, not on the
     absence of anything else, so an unread runner beside it does not make a
@@ -122,8 +127,14 @@ one cause.
   and SPEC-179 refuses that run.
 - One package script that runs jest with a missed coverage threshold and
   then another runner whose failure the kit does not read (`jest
-  --coverage; uvu`) is refused. 0.13.6 certified it. TAP, playwright and ava
-  failures are read and excuse it.
+  --coverage; uvu`) is refused. 0.13.6 certified it. TAP and ava failures
+  are read and excuse it. playwright's bare `N failed` is not read (a log
+  line can start the same way), so `jest; playwright test` in one script
+  keeps SPEC-179's refusal, as in 0.13.6; in an npm workspace the failed-
+  package count covers it.
+- A runner that prints more than one no-run marker in one run (two
+  `● Validation Error` blocks) counts twice, which can leave a mixed
+  workspace refused as in 0.13.6.
 - A mixed workspace under pnpm, yarn or turbo keeps SPEC-179's refusal
   (ISSUE-181 is closed for npm only).
 - A failure line quoted in a log keeps the verdict, as SPEC-179 accepted.

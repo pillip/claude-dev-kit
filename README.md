@@ -815,10 +815,11 @@ A run whose jest or vitest summary says every test passed is refused too,
 when jest also says a coverage threshold was missed: that, not a failing
 test, exited non-zero. A vitest `Errors  N error` line keeps the old
 verdict, since the error may come from the missing implementation. TAP's
-`not ok`, playwright's `N failed` and ava's `N test failed` count as
-failures. When npm names two or more failed workspace packages (`npm error
-workspace …`), neither refusal applies, so a package that fails in a format
-the kit does not read keeps the run RED (ISSUE-180, ISSUE-181,
+`not ok` (not `# TODO`) and ava's `N test failed` count as failures. When
+npm names more failed workspace packages (`npm error workspace …`, npm 8/9
+`npm ERR!   in workspace: …`) than printed a no-run marker or a missed
+coverage threshold, neither refusal applies, so a package that fails in a
+format the kit does not read keeps the run RED (ISSUE-180, ISSUE-181,
 `docs/specs/SPEC-180.md`). Tests: `tests/test_red_all_pass.py`.
 Tests: `tests/test_red_no_test_ran.py`.
 
