@@ -3594,8 +3594,37 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
 #: to a script node runs.
 _NODE_STRICT_OPTIONS = frozenset({"--test", "-e", "--eval", "-p", "--print"})
 #: `node` options that take the next word as their value.
-_NODE_VALUE_OPTIONS = frozenset({"-r", "--require", "--import", "--loader",
-                                 "--experimental-loader", "-C", "--conditions"})
+#: node's options that take their value as the NEXT word (`node --help`,
+#: v22-v24). An option not listed is read as taking none, so the word after
+#: it is node's script and the flag is sent — 0.13.3's behaviour, never a
+#: withhold it did not make (ISSUE-173; PR #218 review: a lenient read that
+#: took any bare word as a value withheld from `node --inspect run-tests`).
+_NODE_VALUE_OPTIONS = frozenset({
+    "-r", "--require", "--import", "--loader", "--experimental-loader",
+    "-C", "--conditions", "--env-file", "--env-file-if-exists",
+    "--input-type", "--test-reporter", "--test-reporter-destination",
+    "--test-concurrency", "--test-name-pattern", "--test-skip-pattern",
+    "--test-shard", "--test-timeout", "--test-isolation",
+    "--test-coverage-include", "--test-coverage-exclude",
+    "--test-global-setup", "--watch-path", "--watch-kill-signal",
+    "--disable-warning", "--inspect-port", "--debug-port", "--title",
+    "--redirect-warnings", "--report-dir", "--report-directory",
+    "--report-filename", "--report-signal", "--cpu-prof-dir",
+    "--cpu-prof-name", "--heap-prof-dir", "--heap-prof-name",
+    "--diagnostic-dir", "--icu-data-dir", "--openssl-config",
+    "--unhandled-rejections", "--trace-event-categories",
+    "--trace-event-file-pattern", "--tls-keylog", "--tls-cipher-list",
+    "--localstorage-file", "--experimental-config-file", "--secure-heap",
+    "--heapsnapshot-signal", "--use-largepages", "--stack-trace-limit",
+    "--dns-result-order", "--test-coverage-lines", "--test-coverage-branches",
+    "--test-coverage-functions", "--disable-proto", "--max-http-header-size",
+    "--snapshot-blob", "--experimental-sea-config", "--secure-heap-min",
+    "--network-family-autoselection-attempt-timeout", "--allow-fs-read",
+    "--allow-fs-write", "--experimental-test-isolation",
+    "--experimental-default-type", "--heapsnapshot-near-heap-limit",
+    "--cpu-prof-interval", "--heap-prof-interval", "--v8-pool-size",
+    "--inspect-publish-uid", "--build-snapshot-config",
+    "--trace-require-module", "--run"})
 #: Launchers that run the command after them with the same argv tail.
 _PASS_THROUGH_LAUNCHERS = frozenset({"npx", "exec", "env", "cross-env",
                                      "dotenv", "c8", "nyc"})
@@ -3901,14 +3930,152 @@ def _node_options_reject_the_flag(words: list[str]) -> bool:
     return False
 
 
+#: Launchers the GREEN decision follows to the command they run: each one's
+#: options that take a separate value, the subcommand it may take before
+#: the command (`npm exec`; any other word is read as the command, and
+#: `npm test` names no runner), and how many bare words it takes before it
+#: (`timeout 60 mocha`). A command led by anything else names no runner,
+#: so the flag is sent — 0.13.3's behaviour, and the safe side of a gap
+#: here (PR #218 review round 4: scanning every word for a runner name took
+#: `yarn workspace mocha test` and `pnpm -F mocha test` for mocha).
+_GREEN_LAUNCHERS: dict[str, tuple[frozenset, frozenset | None, int]] = {
+    "npx": (frozenset({"-p", "--package", "-c", "--call", "--cache",
+                       "--userconfig", "-w", "--workspace"}), None, 0),
+    "exec": (frozenset({"-a"}), None, 0),
+    "env": (frozenset({"-u", "--unset", "-C", "--chdir"}), None, 0),
+    "cross-env": (frozenset(), None, 0),
+    "dotenv": (frozenset({"-e", "-c", "-v", "-p"}), None, 0),
+    "c8": (frozenset({"-c", "--config", "--exclude-after-remap-ignore",
+                      "-r", "--reporter", "-o", "--reports-dir", "--report-dir",
+                      "-n", "--include", "-x", "--exclude", "--temp-directory",
+                      "--src", "--extension", "-e", "--lines", "--branches",
+                      "--functions", "--statements"}), None, 0),
+    "nyc": (frozenset({"-r", "--reporter", "--report-dir", "-n", "--include",
+                       "-x", "--exclude", "-i", "--require", "-e", "--extension",
+                       "--temp-dir", "-t", "--cwd", "--lines", "--branches",
+                       "--functions", "--statements", "--nycrc-path",
+                       "--cache-dir", "--instrumenter", "--source-map",
+                       "--require-extension"}), None, 0),
+    "time": (frozenset({"-o", "--output", "-f", "--format"}), None, 0),
+    "nice": (frozenset({"-n", "--adjustment"}), None, 0),
+    "timeout": (frozenset({"-s", "--signal", "-k", "--kill-after"}), None, 1),
+    "xvfb-run": (frozenset({"-n", "--server-num", "-s", "--server-args", "-f",
+                            "--auth-file", "-e", "--error-file", "-p",
+                            "--xauth-protocol", "-w", "--wait"}), None, 0),
+    "npm": (frozenset({"-w", "--workspace", "--prefix", "-p", "--package",
+                       "-c", "--call"}), frozenset({"exec", "x"}), 0),
+    "pnpm": (frozenset({"-F", "--filter", "-C", "--dir", "--package"}),
+             frozenset({"exec", "dlx"}), 0),
+    "yarn": (frozenset({"--cwd"}), frozenset({"exec", "run", "dlx"}), 0),
+}
+
+
+def _green_runner_name(word: str) -> str:
+    """`./node_modules/.bin/mocha`, `mocha@10` -> `mocha`."""
+    return re.sub(r"@[^@]*$", "", word.rsplit("/", 1)[-1].lower())
+
+
+def _green_withholding_runner(words: list[str]) -> str | None:
+    """Why `words` (one command) must not be handed `--passWithNoTests`:
+    the runner it runs, followed through `_GREEN_LAUNCHERS` and `NAME=value`
+    words, is mocha, or node in a mode that rejects the flag. None when it
+    runs another runner, or no runner this can name."""
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", word):
+            i += 1
+            continue
+        name = _green_runner_name(word)
+        if name in _PASS_WITH_NO_TESTS_BAD:
+            return f"runs {name}"
+        if name == "node":
+            if _node_options_reject_the_flag(words[i:]):
+                return "runs node in a mode that rejects it"
+            return None
+        if name not in _GREEN_LAUNCHERS:
+            return None
+        values, subcommands, positional = _GREEN_LAUNCHERS[name]
+        i += 1
+        while i < len(words):
+            w = words[i]
+            if w.startswith("-"):
+                i += 2 if w in values else 1
+            elif subcommands and w in subcommands:
+                subcommands = None
+                i += 1
+            elif positional:
+                positional -= 1
+                i += 1
+            else:
+                break
+    return None
+
+
+def _drop_substitutions(text: str) -> str | None:
+    """`text` with each `$(…)` — nested, or arithmetic `$((…))` — and each
+    backtick span replaced by a placeholder word; None when a `$(` is not
+    closed (PR #218 review round 5: a flat pattern left `$((1+2))`'s
+    parentheses behind, read as a subshell)."""
+    out, i = [], 0
+    while i < len(text):
+        if text.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < len(text) and depth:
+                depth += {"(": 1, ")": -1}.get(text[j], 0)
+                j += 1
+            if depth:
+                return None
+            out.append(" __subst__ ")
+            i = j
+        else:
+            out.append(text[i])
+            i += 1
+    return re.sub(r"`[^`]*`", " __subst__ ", "".join(out))
+
+
+def _unreadable_last_command_words(script: str) -> list[str] | None:
+    """A best-effort last command of a script `_split_test_script` cannot
+    read — command substitution, mainly (`node --test $(find test …)`):
+    each substitution a placeholder word, the words after the last
+    separator. None when the script ENDS in a separator or a subshell, so
+    npm's appended argv would not reach a command (PR #218 review round 4).
+    Used only to WITHHOLD the flag (ISSUE-173)."""
+    # Line continuations join, and `2>&1` / `&>log` are redirections, not
+    # separators, exactly as `_split_test_script` reads them (PR #218 review).
+    # A placeholder, not a space, so `node -r $(x) --test` keeps `-r`'s value.
+    text = _drop_substitutions(script.replace("\\\n", " "))
+    if text is None:
+        return []
+    text = re.sub(r"\d*[<>]&\d*-?|&>>?", " ", text).replace("\n", " ; ")
+    # Quotes are honoured, so `--test-name-pattern "a|b"` is one word
+    # (PR #218 review round 2); a text shlex cannot read splits raw.
+    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()")
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        tokens = list(lex)
+    except ValueError:
+        tokens = text.split()
+    last: list[str] = []
+    ended = False
+    for token in tokens:
+        if set(token) <= set(";&|()"):
+            ended = True
+        else:
+            last, ended = ([token] if ended else last + [token]), False
+    return None if ended and last else last
+
+
 def _green_sends_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
     """ISSUE-136: whether the GREEN leg and the post-merge smoke hand `npm
     test` `--passWithNoTests` — one run, never a retry.
 
     Withheld only where the LAST command (the one npm appends the flag to)
-    is a runner that rejects it or ignores it: `node` in `--test`, `-e`,
+    runs a runner that rejects it or ignores it: `node` in `--test`, `-e`,
     `--eval`, `-p` or `--print` mode (measured: exit 9, `node: bad option`),
-    or mocha. Everywhere else it is sent, exactly as before: jest and vitest
+    or mocha — the first runner the command names, behind any launcher, and
+    in a script the parser cannot read too (ISSUE-173). Everywhere else it is sent, exactly as before: jest and vitest
     need it to pass a run with no matching tests, and a wrapper or an
     unreadable script is most often jest behind it. Decided from the script
     alone, so output decoration (colour, a monorepo prefix, an older jest's
@@ -3926,15 +4093,23 @@ def _green_sends_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
         return True, "scripts.test unreadable — flag sent (the default)"
     parsed = _last_command_binary(script) if isinstance(script, str) else None
     if parsed is None:
+        last = _unreadable_last_command_words(script) if isinstance(script, str) else []
+        if last is None:
+            return False, ("scripts.test could not be fully read, and it ends in "
+                           "a separator or a subshell, so a forwarded flag "
+                           "would not reach a command")
+        if why := _green_withholding_runner(last):
+            return False, (f"scripts.test could not be fully read, and its last "
+                           f"command {why}")
         return True, "scripts.test not read — flag sent (the default)"
-    binary, words = parsed
+    binary, _words = parsed
     if not binary:
         return False, ("scripts.test ends in a separator, so a forwarded "
                        "flag would run as a command of its own")
-    if binary in _PASS_WITH_NO_TESTS_BAD:
-        return False, f"scripts.test runs {binary} last"
-    if binary == "node" and _node_options_reject_the_flag(words):
-        return False, "scripts.test runs node in a mode that rejects it"
+    # The WHOLE last command, launchers included: `npx -p mocha jest` needs
+    # the `-p` to see that mocha is its value (PR #218 review round 2).
+    if why := _green_withholding_runner(_split_test_script(script)[0][-1]):
+        return False, f"scripts.test's last command {why}"
     return True, f"scripts.test runs {_quote_child_stderr(binary)} last"
 
 
