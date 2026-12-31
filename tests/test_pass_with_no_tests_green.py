@@ -187,6 +187,19 @@ def test_the_smoke_passes_a_strict_argv_runner(tmp_path, capsys):
     ("npx jest@29", True), ("npx @scope/runner", True),
     ("node --inspect scripts/run-tests --test", True),
     ("node --expose-gc node_modules/.bin/jest -e", True),
+    # PR #218 review round 2
+    ("yarn --cwd packages/node mocha", False),
+    ("pnpm --filter=./packages/node exec mocha", False),
+    ("CFG=a/mocha jest $(ls)", True), ("npx -p mocha jest", True),
+    ("npx -p mocha@10 -p jest jest", True), ("npx --yes jest tests/mocha", True),
+    ("node --dns-result-order ipv4first --test", False),
+    ("node --test-coverage-lines 80 --test", False),
+    ('node --test --test-name-pattern "a|b" $(ls)', False),
+    ("node --test $(ls) ;", False), ('jest "a|b" $(ls) | tap-spec', True),
+    ("./node_modules/.bin/mocha $(ls)", False), ("npx -p mocha -- jest", True),
+    ("c8 ./node_modules/.bin/mocha", False), ("npx --yes jest --selectProjects mocha", True),
+    ("node --test $(ls)\njest", True),
+    ('node --test --test-name-pattern "a ; b" $(ls)', False),
 ])
 def test_which_last_commands_get_the_flag(tmp_path, script, sent):
     root = _project(tmp_path, script)

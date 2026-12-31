@@ -744,10 +744,12 @@ last command, the one npm appends it to, rejects or ignores it. Those are
 `node` in `--test`, `-e`/`--eval` or `-p`/`--print` mode (measured: exit 9,
 `node: bad option`), read only among node's own options before a script
 path, and mocha. The runner is the first of jest, vitest, mocha and node
-the last command names, so any launcher in front of it (`npx -p mocha@10`,
+the last command names that is not an option's value (`npx -p mocha jest`
+runs jest), so any launcher in front of it (`npx -p mocha@10`,
 `c8 -r lcov`, `time`, `nice`, `xvfb-run`, `npm exec`, `pnpm dlx`, `yarn`)
-need not be parsed, and a version suffix (`mocha@10`) is still that
-runner. Node's options are read past the separate value of the options
+need not be parsed. A version suffix (`mocha@10`) is still that runner;
+a `NAME=value` word, or a path after the first word outside a `/.bin/`,
+is not one. Node's options are read past the separate value of the options
 `node --help` lists as taking one (`--env-file .env --test`); after any
 other option the next bare word is node's script. A script the parser
 cannot read, such as one with command substitution

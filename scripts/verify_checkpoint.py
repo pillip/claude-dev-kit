@@ -3615,7 +3615,12 @@ _NODE_VALUE_OPTIONS = frozenset({
     "--unhandled-rejections", "--trace-event-categories",
     "--trace-event-file-pattern", "--tls-keylog", "--tls-cipher-list",
     "--localstorage-file", "--experimental-config-file", "--secure-heap",
-    "--heapsnapshot-signal", "--use-largepages", "--stack-trace-limit"})
+    "--heapsnapshot-signal", "--use-largepages", "--stack-trace-limit",
+    "--dns-result-order", "--test-coverage-lines", "--test-coverage-branches",
+    "--test-coverage-functions", "--disable-proto", "--max-http-header-size",
+    "--snapshot-blob", "--experimental-sea-config", "--secure-heap-min",
+    "--network-family-autoselection-attempt-timeout", "--allow-fs-read",
+    "--allow-fs-write"})
 #: Launchers that run the command after them with the same argv tail.
 _PASS_THROUGH_LAUNCHERS = frozenset({"npx", "exec", "env", "cross-env",
                                      "dotenv", "c8", "nyc"})
@@ -3931,18 +3936,35 @@ _GREEN_RUNNERS = ("jest", "vitest", "mocha", "_mocha", "node")
 
 def _green_withholding_runner(words: list[str]) -> str | None:
     """Why `words` (one command) must not be handed `--passWithNoTests`:
-    its first named runner is mocha, or node in a mode that rejects it.
-    None when the first named runner accepts it, or none is named."""
+    its runner is mocha, or node in a mode that rejects it. None when the
+    runner accepts it, or none is named.
+
+    The runner is the first word naming one that does not directly follow
+    a dash option, else the first word naming one at all: in
+    `npx -p mocha jest` and `yarn --cwd packages/node mocha` the earlier
+    name is an option's value, while in `npx --yes mocha` and
+    `xvfb-run -a mocha` it is the only one (PR #218 review round 2). A
+    `NAME=value` word is never a runner, and a path is one only as the
+    first word or under a `/.bin/`."""
+    found = []
     for i, word in enumerate(words):
+        if "=" in word:
+            continue
+        if "/" in word and i and "/.bin/" not in word:
+            continue
         # `npx mocha@10`: a version suffix is still that runner (PR #218 review).
         name = re.sub(r"@[^@]*$", "", word.rsplit("/", 1)[-1].lower())
-        if name not in _GREEN_RUNNERS:
-            continue
-        if name in _PASS_WITH_NO_TESTS_BAD:
-            return f"runs {name}"
-        if name == "node" and _node_options_reject_the_flag(words[i:]):
-            return "runs node in a mode that rejects it"
+        if name in _GREEN_RUNNERS:
+            found.append((i, name))
+    if not found:
         return None
+    i, name = next(((i, n) for i, n in found
+                    if not (i and words[i - 1].startswith("-")
+                            and words[i - 1] != "--")), found[0])
+    if name in _PASS_WITH_NO_TESTS_BAD:
+        return f"runs {name}"
+    if name == "node" and _node_options_reject_the_flag(words[i:]):
+        return "runs node in a mode that rejects it"
     return None
 
 
@@ -3954,9 +3976,24 @@ def _unreadable_last_command_words(script: str) -> list[str]:
     # Line continuations join, and `2>&1` / `&>log` are redirections, not
     # separators, exactly as `_split_test_script` reads them (PR #218 review).
     text = re.sub(r"\$\([^()]*\)|`[^`]*`", " ", script.replace("\\\n", " "))
-    text = re.sub(r"\d*[<>]&\d*-?|&>>?", " ", text)
-    segments = [seg for seg in re.split(r"\|\||&&|[;|&\n]", text) if seg.strip()]
-    return segments[-1].split() if segments else []
+    text = re.sub(r"\d*[<>]&\d*-?|&>>?", " ", text).replace("\n", " ; ")
+    # Quotes are honoured, so `--test-name-pattern "a|b"` is one word
+    # (PR #218 review round 2); a text shlex cannot read splits raw.
+    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|")
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        tokens = list(lex)
+    except ValueError:
+        tokens = text.split()
+    last: list[str] = []
+    ended = False
+    for token in tokens:
+        if set(token) <= set(";&|"):
+            ended = True
+        else:
+            last, ended = ([token] if ended else last + [token]), False
+    return last
 
 
 def _green_sends_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
@@ -3990,11 +4027,13 @@ def _green_sends_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
             return False, (f"scripts.test could not be fully read, and its last "
                            f"command {why}")
         return True, "scripts.test not read — flag sent (the default)"
-    binary, words = parsed
+    binary, _words = parsed
     if not binary:
         return False, ("scripts.test ends in a separator, so a forwarded "
                        "flag would run as a command of its own")
-    if why := _green_withholding_runner(words):
+    # The WHOLE last command, launchers included: `npx -p mocha jest` needs
+    # the `-p` to see that mocha is its value (PR #218 review round 2).
+    if why := _green_withholding_runner(_split_test_script(script)[0][-1]):
         return False, f"scripts.test's last command {why}"
     return True, f"scripts.test runs {_quote_child_stderr(binary)} last"
 
