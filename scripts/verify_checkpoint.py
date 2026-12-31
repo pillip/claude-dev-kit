@@ -3901,14 +3901,73 @@ def _node_options_reject_the_flag(words: list[str]) -> bool:
     return False
 
 
+def _node_mode_rejects_leniently(words: list[str]) -> bool:
+    """`_node_options_reject_the_flag` without its list of value-taking
+    options, which never closes (`--env-file .env`, `--test-reporter spec`,
+    `--input-type module`: ISSUE-173): a bare word after an option without
+    `=` is taken as that option's value, so scanning goes on past it. A
+    `.js`/`.ts` word, or a bare word after a non-option, is node's script,
+    and what follows it is the script's own."""
+    after_option = False
+    for word in words[1:]:
+        if word == "--":
+            return False
+        if word.startswith("-"):
+            if word.split("=", 1)[0] in _NODE_STRICT_OPTIONS or (
+                    re.fullmatch(r"-[A-Za-z]+", word) and set(word[1:]) & {"e", "p"}):
+                return True
+            after_option = "=" not in word
+            continue
+        if not after_option or re.search(r"\.[cm]?[jt]sx?$", word):
+            return False
+        after_option = False
+    return False
+
+
+#: Runners whose name decides the flag. The FIRST of them in the last
+#: command is the runner; whatever launches it — `time`, `nice`, `xvfb-run`,
+#: `npm exec`, `pnpm dlx`, `yarn`, `c8 -r lcov`, `npx -p mocha@10` — need
+#: not be parsed (ISSUE-173: every extension of a launcher list was found
+#: incomplete by the next review).
+_GREEN_RUNNERS = ("jest", "vitest", "mocha", "_mocha", "node")
+
+
+def _green_withholding_runner(words: list[str]) -> str | None:
+    """Why `words` (one command) must not be handed `--passWithNoTests`:
+    its first named runner is mocha, or node in a mode that rejects it.
+    None when the first named runner accepts it, or none is named."""
+    for i, word in enumerate(words):
+        name = word.rsplit("/", 1)[-1].lower()
+        if name not in _GREEN_RUNNERS:
+            continue
+        if name in _PASS_WITH_NO_TESTS_BAD:
+            return f"runs {name}"
+        if name == "node" and (_node_options_reject_the_flag(words[i:])
+                               or _node_mode_rejects_leniently(words[i:])):
+            return "runs node in a mode that rejects it"
+        return None
+    return None
+
+
+def _unreadable_last_command_words(script: str) -> list[str]:
+    """A best-effort last command of a script `_split_test_script` cannot
+    read — command substitution, mainly (`node --test $(find test …)`):
+    substitutions dropped, the text after the last separator, split on
+    whitespace. Used only to WITHHOLD the flag (ISSUE-173)."""
+    text = re.sub(r"\$\([^()]*\)|`[^`]*`", " ", script)
+    segments = [seg for seg in re.split(r"\|\||&&|[;|&\n]", text) if seg.strip()]
+    return segments[-1].split() if segments else []
+
+
 def _green_sends_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
     """ISSUE-136: whether the GREEN leg and the post-merge smoke hand `npm
     test` `--passWithNoTests` — one run, never a retry.
 
     Withheld only where the LAST command (the one npm appends the flag to)
-    is a runner that rejects it or ignores it: `node` in `--test`, `-e`,
+    runs a runner that rejects it or ignores it: `node` in `--test`, `-e`,
     `--eval`, `-p` or `--print` mode (measured: exit 9, `node: bad option`),
-    or mocha. Everywhere else it is sent, exactly as before: jest and vitest
+    or mocha — the first runner the command names, behind any launcher, and
+    in a script the parser cannot read too (ISSUE-173). Everywhere else it is sent, exactly as before: jest and vitest
     need it to pass a run with no matching tests, and a wrapper or an
     unreadable script is most often jest behind it. Decided from the script
     alone, so output decoration (colour, a monorepo prefix, an older jest's
@@ -3926,15 +3985,17 @@ def _green_sends_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
         return True, "scripts.test unreadable — flag sent (the default)"
     parsed = _last_command_binary(script) if isinstance(script, str) else None
     if parsed is None:
+        if isinstance(script, str) and (
+                why := _green_withholding_runner(_unreadable_last_command_words(script))):
+            return False, (f"scripts.test could not be fully read, and its last "
+                           f"command {why}")
         return True, "scripts.test not read — flag sent (the default)"
     binary, words = parsed
     if not binary:
         return False, ("scripts.test ends in a separator, so a forwarded "
                        "flag would run as a command of its own")
-    if binary in _PASS_WITH_NO_TESTS_BAD:
-        return False, f"scripts.test runs {binary} last"
-    if binary == "node" and _node_options_reject_the_flag(words):
-        return False, "scripts.test runs node in a mode that rejects it"
+    if why := _green_withholding_runner(words):
+        return False, f"scripts.test's last command {why}"
     return True, f"scripts.test runs {_quote_child_stderr(binary)} last"
 
 

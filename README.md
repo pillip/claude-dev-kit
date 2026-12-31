@@ -743,14 +743,17 @@ the jest and vitest flag `--passWithNoTests`, except where `scripts.test`'s
 last command, the one npm appends it to, rejects or ignores it. Those are
 `node` in `--test`, `-e`/`--eval` or `-p`/`--print` mode (measured: exit 9,
 `node: bad option`), read only among node's own options before a script
-path, and mocha. Both are also found behind `npx`, `env`, `cross-env`,
-`dotenv`, `c8` and `nyc` when those launchers' options take no separate
-value. A script ending in `;`, `&` or a newline is withheld the flag too,
-since npm would run the flag as a command of its own. Any other shape
-keeps the earlier behaviour and gets the flag, for example a separate-value
-node option (`--env-file .env`), command substitution, or `time` /
-`pnpm exec` / `yarn`. That is ISSUE-173. It is one run, decided from the
-script alone (ISSUE-136). Tests:
+path, and mocha. The runner is the first of jest, vitest, mocha and node
+the last command names, so any launcher in front of it (`npx -p mocha@10`,
+`c8 -r lcov`, `time`, `nice`, `xvfb-run`, `npm exec`, `pnpm dlx`, `yarn`)
+need not be parsed. Node's options are read past a separate value
+(`--env-file .env --test`), up to a `.js`/`.ts` word or the second bare
+word. A script the parser cannot read, such as one with command
+substitution (`node --test $(find test …)`), is decided from its last
+command with the substitutions dropped (ISSUE-173). A script ending in `;`,
+`&` or a newline is withheld the flag too, since npm would run the flag as
+a command of its own. Every other shape gets the flag, as before. It is
+one run, decided from the script alone (ISSUE-136). Tests:
 `tests/test_pass_with_no_tests_green.py`.
 
 `/implement`'s RED phase hands its scope to npm as `npm test -- ./<paths>`.

@@ -159,6 +159,25 @@ def test_the_smoke_passes_a_strict_argv_runner(tmp_path, capsys):
     ("jest --testNamePattern=a#b && node --test", False),
     ("mocha --grep a#b", False),
     ("jest ;", False), ("jest\n", False),
+    # ISSUE-173: separate-value options, substitution, more launchers
+    ("node --env-file .env --test", False), ("node --test-reporter spec --test", False),
+    ("node --test-concurrency 1 --test", False), ("node --input-type module -e 1", False),
+    ("c8 -r lcov node --test", False), ("nyc --reporter lcov mocha", False),
+    ("npx -p mocha@10 mocha", False), ('node --test $(find test -name "*.test.js")', False),
+    ("node --test `ls test`", False), ("time mocha", False), ("nice -n 5 mocha", False),
+    ("xvfb-run -a mocha", False), ("npm exec mocha", False), ("pnpm exec mocha", False),
+    ("pnpm dlx mocha", False), ("yarn mocha", False),
+    ("time jest", True), ("yarn jest", True), ("npm exec jest", True),
+    ("xvfb-run -a jest", True), ("jest $(cat args)", True),
+    ("node --inspect scripts/run-jest", True), ("node --env-file .env app.js --test", True),
+    # how far the lenient read of node's options goes
+    ("node --env-file=.env run --test", True), ("node run --test", True),
+    ("node --inspect scripts/t.js --test", True), ("node --x a b --test", True),
+    ("node --env-file .env -pe 1", False),
+    # an unreadable script: only its last command, with substitutions dropped
+    ("node --test $(find . -name '*.js' | sort)", False),
+    ("tsc && node --test `ls`", False), ("node --test `ls` && jest", True),
+    ("node --test $(ls) | tap-spec", True),
 ])
 def test_which_last_commands_get_the_flag(tmp_path, script, sent):
     root = _project(tmp_path, script)
@@ -213,3 +232,53 @@ def test_each_call_site_builds_the_decided_argv(tmp_path, site, script, argv):
 ])
 def test_the_last_command_is_read_word_by_word(script, parsed):
     assert vc._last_command_binary(script) == parsed
+
+
+
+# --- ISSUE-173 at real npm -------------------------------------------------
+
+#: Launchers not on every machine, faked to drop their own arguments and run
+#: the rest, as the real ones do.
+LAUNCHERS = {"xvfb-run": 'shift; exec "$@"\n', "c8": 'shift 2; exec "$@"\n',
+             "nyc": 'shift 2; exec "$@"\n', "yarn": 'exec "$@"\n',
+             "pnpm": 'shift; exec "$@"\n', "npx": 'shift 2; exec "$@"\n'}
+NODE_TEST = 'require("node:test")("a", () => {});\n'
+
+
+@needs_npm
+@pytest.mark.parametrize("script", [
+    "node --env-file .env --test", "node --test-reporter spec --test",
+    "node --test-concurrency 1 --test", "node --input-type module -e 1",
+    'node --test $(find test -name "*.test.js")', "c8 -r lcov node --test"])
+def test_node_behind_these_shapes_passes_GREEN(tmp_path, script):
+    """AC 1: each sent the flag, so node exited 9 (`bad option`)."""
+    root = _project(tmp_path, script, {"c8": LAUNCHERS["c8"]})
+    (root / ".env").write_text("A=1\n")
+    (root / "test").mkdir()
+    (root / "test" / "a.test.js").write_text(NODE_TEST)
+    (root / "a.test.js").write_text(NODE_TEST)
+    assert _green(root) is True
+
+
+@needs_npm
+@pytest.mark.parametrize("script", [
+    "nyc --reporter lcov mocha", "npx -p mocha@10 mocha", "time mocha",
+    "nice -n 5 mocha", "xvfb-run -a mocha", "yarn mocha", "pnpm exec mocha",
+    "pnpm dlx mocha"])
+def test_mocha_behind_these_launchers_is_not_handed_the_flag(tmp_path, script):
+    """AC 1, mocha: a passing suite passes, and mocha's argv has no flag."""
+    root = _project(tmp_path, script, {"mocha": "exit 0\n", **LAUNCHERS})
+    assert _green(root) is True
+    assert not any("--passWithNoTests" in line for line in _argv(root)), _argv(root)
+
+
+@needs_npm
+@pytest.mark.parametrize("script", [
+    "time jest", "nice -n 5 jest", "xvfb-run -a jest", "c8 -r lcov jest",
+    "nyc --reporter lcov jest", "yarn jest", "pnpm exec jest"])
+def test_jest_with_no_matching_tests_behind_these_launchers_still_passes(
+        tmp_path, script):
+    """AC 2: the flag is still sent to jest behind each launcher."""
+    root = _project(tmp_path, script, {"jest": JEST_NO_TESTS, **LAUNCHERS})
+    assert _green(root) is True
+    assert _argv(root)[-1].endswith("--passWithNoTests"), _argv(root)
