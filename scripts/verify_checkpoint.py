@@ -1710,7 +1710,9 @@ _JS_ASSERTION_WORD_RE = re.compile(
     r"\b(?:expect|assert|should|toEqual|toBe|toThrow|toHaveBeenCalled"
     r"|toContain|toMatch|rejects|resolves"
     r"|expectType|expectNotType|expectAssignable|expectNotAssignable"
-    r"|expectError|expectDeprecated|expectNotDeprecated)\b")
+    r"|expectError|expectDeprecated|expectNotDeprecated"
+    # vitest type tests (PR #219 review round 9)
+    r"|expectTypeOf|assertType|toEqualTypeOf|toMatchTypeOf)\b")
 
 #: Text that can never hold an assertion, removed before the vocabulary
 #: search (ISSUE-177): an import's or a `require`'s BINDINGS (the module
@@ -1771,13 +1773,21 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
         # A BOM would keep line 1's `import` from starting its line
         # (PR #219 review round 4). A title keeps its `test(`, so the
         # remaining text still shows whether a test block is code.
-        code = _JS_NOT_ASSERTION_RE.sub(
-            lambda m: m.group(0)[:m.start(1) - m.start(0)] if m.group(1) else " ",
-            content.lstrip("\ufeff"))
-        if not re.search(_JS_TEST_BLOCK_RE, code):
-            # The only test block is in a comment or an import: a support
-            # module, which this check judged as main did (PR #219 review
-            # round 7) — the hole is an empty test in CODE.
+        titled = False
+
+        def _subtract(m: re.Match) -> str:
+            nonlocal titled
+            if not m.group(1):
+                return " "
+            titled = titled or not m.group(0).startswith("describe")
+            return m.group(0)[:m.start(1) - m.start(0)]
+
+        code = _JS_NOT_ASSERTION_RE.sub(_subtract, content.lstrip("\ufeff"))
+        if not titled:
+            # No `it('…')` / `test('…')` in the code — only hooks, config
+            # (`test.use`, `test.beforeEach`) or a test block in a comment:
+            # a support module, which this check judges as main did (PR #219
+            # review rounds 7 and 9). The hole is an empty TITLED test.
             return has_test_block and bool(_JS_ASSERTION_WORD_RE.search(content))
         return has_test_block and bool(_JS_ASSERTION_WORD_RE.search(code))
 

@@ -117,10 +117,29 @@ def test_an_assertion_in_the_code_still_counts(tmp_path, content):
     # PR #219 review round 8
     ("a.test.js", "test('a', fn)\nimport x = N.y\nx.should.be.true\nimport z from 'z'\n"),
     ("a.test.ts", "it('a', () => {\n  const t = `\n// ${expect(1).toBe(1)}\n`\n})\n"),
+    # PR #219 review round 9
+    ("a.test.ts", "import { test, expect } from 'vitest';\ntest('x', () => { expectTypeOf(f).toEqualTypeOf<string>() })\n"),
+    ("a.test.ts", "import { test, expect } from 'vitest';\ntest('x', () => { assertType<string>(x) })\n"),
+    ("tests/hooks.ts", "import { expect, test } from '@playwright/test'\ntest.use({ locale: 'en' })\n"),
+    ("tests/setup.ts", "import { expect, test } from '@playwright/test'\ntest.beforeEach(async () => {})\n"),
+    ("tests/setup.ts", "import { expect } from 'vitest'\ndescribe('setup', () => { beforeEach(() => {}) })\n"),
     ("tests/fixtures.ts", "// fixtures shared by every test() in e2e\nimport { test as base, expect } from '@playwright/test'\nexport const test = base.extend({})\n"),
 ])
 def test_a_real_assertion_in_any_shape_still_counts(tmp_path, name, content):
     assert _verdict(tmp_path, name, content) is True
+
+
+@pytest.mark.parametrize("content", [
+    "// should show the banner\nit('x', () => { cy.visit('/'); cy.contains('Welcome') })\n",
+    "import { test, expect } from '@playwright/test';\n"
+    "test('x', async ({ page }) => { await page.getByRole('button').click() })\n",
+])
+def test_an_implicit_assertion_is_not_an_assertion(tmp_path, content):
+    """Declined in PR #219 review round 9: an action that throws when it
+    fails (`cy.contains`, a Playwright click) names no assertion. Telling it
+    from an empty body needs per-framework knowledge; it is the shape this
+    issue closes, so it is refused, as an empty test is."""
+    assert _verdict(tmp_path, "a.test.ts", content) is False
 
 
 @pytest.mark.parametrize("content", [
