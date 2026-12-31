@@ -746,11 +746,13 @@ last command, the one npm appends it to, rejects or ignores it. Those are
 path, and mocha. The runner is the first of jest, vitest, mocha and node
 the last command names, so any launcher in front of it (`npx -p mocha@10`,
 `c8 -r lcov`, `time`, `nice`, `xvfb-run`, `npm exec`, `pnpm dlx`, `yarn`)
-need not be parsed. Node's options are read past a separate value
-(`--env-file .env --test`), up to a `.js`/`.ts` word or the second bare
-word. A script the parser cannot read, such as one with command
-substitution (`node --test $(find test …)`), is decided from its last
-command with the substitutions dropped (ISSUE-173). A script ending in `;`,
+need not be parsed, and a version suffix (`mocha@10`) is still that
+runner. Node's options are read past the separate value of the options
+`node --help` lists as taking one (`--env-file .env --test`); after any
+other option the next bare word is node's script. A script the parser
+cannot read, such as one with command substitution
+(`node --test $(find test …)`), is decided from its last command with the
+substitutions dropped (ISSUE-173). A script ending in `;`,
 `&` or a newline is withheld the flag too, since npm would run the flag as
 a command of its own. Every other shape gets the flag, as before. It is
 one run, decided from the script alone (ISSUE-136). Tests:

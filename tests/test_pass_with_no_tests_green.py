@@ -178,6 +178,15 @@ def test_the_smoke_passes_a_strict_argv_runner(tmp_path, capsys):
     ("node --test $(find . -name '*.js' | sort)", False),
     ("tsc && node --test `ls`", False), ("node --test `ls` && jest", True),
     ("node --test $(ls) | tap-spec", True),
+    # PR #218 review
+    ('node --test $(find test -name "*.js") 2>&1', False),
+    ("node --test $(ls) &>log", False),
+    ("node --test $(ls) \\\n  --test-reporter spec", False),
+    ("node --import ./register.mjs --test-reporter spec --test", False),
+    ("npx mocha@10 test/", False), ("pnpm dlx mocha@10.2.0", False),
+    ("npx jest@29", True), ("npx @scope/runner", True),
+    ("node --inspect scripts/run-tests --test", True),
+    ("node --expose-gc node_modules/.bin/jest -e", True),
 ])
 def test_which_last_commands_get_the_flag(tmp_path, script, sent):
     root = _project(tmp_path, script)

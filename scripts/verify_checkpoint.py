@@ -3594,8 +3594,28 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
 #: to a script node runs.
 _NODE_STRICT_OPTIONS = frozenset({"--test", "-e", "--eval", "-p", "--print"})
 #: `node` options that take the next word as their value.
-_NODE_VALUE_OPTIONS = frozenset({"-r", "--require", "--import", "--loader",
-                                 "--experimental-loader", "-C", "--conditions"})
+#: node's options that take their value as the NEXT word (`node --help`,
+#: v22-v24). An option not listed is read as taking none, so the word after
+#: it is node's script and the flag is sent — 0.13.3's behaviour, never a
+#: withhold it did not make (ISSUE-173; PR #218 review: a lenient read that
+#: took any bare word as a value withheld from `node --inspect run-tests`).
+_NODE_VALUE_OPTIONS = frozenset({
+    "-r", "--require", "--import", "--loader", "--experimental-loader",
+    "-C", "--conditions", "--env-file", "--env-file-if-exists",
+    "--input-type", "--test-reporter", "--test-reporter-destination",
+    "--test-concurrency", "--test-name-pattern", "--test-skip-pattern",
+    "--test-shard", "--test-timeout", "--test-isolation",
+    "--test-coverage-include", "--test-coverage-exclude",
+    "--test-global-setup", "--watch-path", "--watch-kill-signal",
+    "--disable-warning", "--inspect-port", "--debug-port", "--title",
+    "--redirect-warnings", "--report-dir", "--report-directory",
+    "--report-filename", "--report-signal", "--cpu-prof-dir",
+    "--cpu-prof-name", "--heap-prof-dir", "--heap-prof-name",
+    "--diagnostic-dir", "--icu-data-dir", "--openssl-config",
+    "--unhandled-rejections", "--trace-event-categories",
+    "--trace-event-file-pattern", "--tls-keylog", "--tls-cipher-list",
+    "--localstorage-file", "--experimental-config-file", "--secure-heap",
+    "--heapsnapshot-signal", "--use-largepages", "--stack-trace-limit"})
 #: Launchers that run the command after them with the same argv tail.
 _PASS_THROUGH_LAUNCHERS = frozenset({"npx", "exec", "env", "cross-env",
                                      "dotenv", "c8", "nyc"})
@@ -3901,29 +3921,6 @@ def _node_options_reject_the_flag(words: list[str]) -> bool:
     return False
 
 
-def _node_mode_rejects_leniently(words: list[str]) -> bool:
-    """`_node_options_reject_the_flag` without its list of value-taking
-    options, which never closes (`--env-file .env`, `--test-reporter spec`,
-    `--input-type module`: ISSUE-173): a bare word after an option without
-    `=` is taken as that option's value, so scanning goes on past it. A
-    `.js`/`.ts` word, or a bare word after a non-option, is node's script,
-    and what follows it is the script's own."""
-    after_option = False
-    for word in words[1:]:
-        if word == "--":
-            return False
-        if word.startswith("-"):
-            if word.split("=", 1)[0] in _NODE_STRICT_OPTIONS or (
-                    re.fullmatch(r"-[A-Za-z]+", word) and set(word[1:]) & {"e", "p"}):
-                return True
-            after_option = "=" not in word
-            continue
-        if not after_option or re.search(r"\.[cm]?[jt]sx?$", word):
-            return False
-        after_option = False
-    return False
-
-
 #: Runners whose name decides the flag. The FIRST of them in the last
 #: command is the runner; whatever launches it — `time`, `nice`, `xvfb-run`,
 #: `npm exec`, `pnpm dlx`, `yarn`, `c8 -r lcov`, `npx -p mocha@10` — need
@@ -3937,13 +3934,13 @@ def _green_withholding_runner(words: list[str]) -> str | None:
     its first named runner is mocha, or node in a mode that rejects it.
     None when the first named runner accepts it, or none is named."""
     for i, word in enumerate(words):
-        name = word.rsplit("/", 1)[-1].lower()
+        # `npx mocha@10`: a version suffix is still that runner (PR #218 review).
+        name = re.sub(r"@[^@]*$", "", word.rsplit("/", 1)[-1].lower())
         if name not in _GREEN_RUNNERS:
             continue
         if name in _PASS_WITH_NO_TESTS_BAD:
             return f"runs {name}"
-        if name == "node" and (_node_options_reject_the_flag(words[i:])
-                               or _node_mode_rejects_leniently(words[i:])):
+        if name == "node" and _node_options_reject_the_flag(words[i:]):
             return "runs node in a mode that rejects it"
         return None
     return None
@@ -3954,7 +3951,10 @@ def _unreadable_last_command_words(script: str) -> list[str]:
     read — command substitution, mainly (`node --test $(find test …)`):
     substitutions dropped, the text after the last separator, split on
     whitespace. Used only to WITHHOLD the flag (ISSUE-173)."""
-    text = re.sub(r"\$\([^()]*\)|`[^`]*`", " ", script)
+    # Line continuations join, and `2>&1` / `&>log` are redirections, not
+    # separators, exactly as `_split_test_script` reads them (PR #218 review).
+    text = re.sub(r"\$\([^()]*\)|`[^`]*`", " ", script.replace("\\\n", " "))
+    text = re.sub(r"\d*[<>]&\d*-?|&>>?", " ", text)
     segments = [seg for seg in re.split(r"\|\||&&|[;|&\n]", text) if seg.strip()]
     return segments[-1].split() if segments else []
 
