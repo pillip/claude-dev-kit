@@ -18,15 +18,6 @@ During `/implement` the same document is read from two places
 | `_e2e_gate_disabled(platform, wt_path)` | `tests-written` (SPEC-146 relaxation) | issue worktree |
 | `_run_verify_gates(str(wt))` → `read_gate_config` | `test` (Gate Overrides) | issue worktree |
 
-The worktree's copy is what the branch carries and what merges. The main
-checkout's copy is whatever is on disk there, committed or not. `worktree.sh
-create` cuts a new branch from `git symbolic-ref --short HEAD` of the main
-checkout (`source=new-from-base`); `.worktreeinclude` copies gitignored files
-only. So the two copies differ whenever the main checkout's plan is untracked
-or has uncommitted edits. That is the state the documented flow leaves: the
-kickoff skill has no commit step, and the README invites editing the plan to
-override defaults.
-
 Measured 2026-12-29 on an Expo SDK 58 project (issues `Platform: mobile`),
 plan untracked on the base branch with Gate Overrides `e2e-web | no`,
 `e2e-mobile | no`, `load | no`, and a fresh worktree that therefore has no plan:
@@ -43,6 +34,17 @@ plan untracked on the base branch with Gate Overrides `e2e-web | no`,
 One run took the Risk Matrix from one copy and the gate switches from the
 other, and no line said which.
 
+## Context
+
+The worktree's copy is what the branch carries and what merges. The main
+checkout's copy is whatever is on disk there, committed or not. `worktree.sh
+create` cuts a new branch from `git symbolic-ref --short HEAD` of the main
+checkout (`source=new-from-base`); `.worktreeinclude` copies gitignored files
+only. So the two copies differ whenever the main checkout's plan is untracked
+or has uncommitted edits. That is the state the documented flow leaves: the
+kickoff skill has no commit step, and the README invites editing the plan to
+override defaults.
+
 ## Options
 
 ### Option A: the worktree's copy is authoritative for every reader
@@ -57,17 +59,23 @@ be committed before `/implement`.
 
 Sub-choice: what `test-plan` does when the copies will differ — FAIL or WARN.
 
+- **Trade-off**: +1 WARN line in `test-plan` and +1 line per later phase while the copies differ; 0 new FAILs.
+
 ### Option B: fall back to the main checkout's copy when the worktree has none
 
 Cheapest. Brings back "answered about a different file" for exactly that case
 (the gate itself still runs against the worktree), and does nothing for a plan
 that is tracked but modified.
 
+- **Trade-off**: covers 1 of the 2 diverging states (no worktree copy); 0 lines for a tracked-but-modified plan.
+
 ### Option C: `/kickoff` commits the planning documents
 
 Removes the common case at its source. Changes kickoff's contract, which today
 writes and never commits; and anything else that writes the plan (a user
 editing it by hand, per README) is still uncovered.
+
+- **Trade-off**: +1 commit step in kickoff's contract; 0 coverage of plan edits made after kickoff.
 
 ### Rejected: copy `docs/test_plan.md` into the worktree via `.worktreeinclude`
 
@@ -77,7 +85,7 @@ carry it, so it vanishes at merge and the next branch is back in the measured
 state. It also makes a tracked file look like a gitignored one to
 `.worktreeinclude`, which exists for files that cannot be committed.
 
-## Trade-offs
+## Trade-offs Accepted
 
 - **FAIL vs WARN in `test-plan` is coupled to Option C.** Under Option A with
   FAIL and without Option C, the documented flow — kickoff, then `/implement`,
@@ -96,7 +104,7 @@ state. It also makes a tracked file look like a gitignored one to
 
 ## Decision
 
-**Option A + WARN; kickoff lists, does not commit.**
+**Chosen: Option A** — with WARN; kickoff lists, does not commit.
 
 1. **Readers once a worktree exists** (`tests-written`, `test`) read
    `<worktree>/docs/test_plan.md` for the Risk Matrix, as they already do for

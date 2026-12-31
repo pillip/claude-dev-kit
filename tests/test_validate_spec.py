@@ -1,10 +1,23 @@
 """Unit tests for scripts/validate_spec.py."""
 
+import re
+import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from scripts.validate_spec import is_measurable_tradeoff, parse_spec, validate
+from scripts.validate_spec import (
+    REQUIRED_SECTIONS,
+    is_measurable_tradeoff,
+    main,
+    parse_spec,
+    validate,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+REAL_SPECS = sorted((REPO_ROOT / "docs" / "specs").glob("SPEC-*.md"))
 
 
 def _spec(
@@ -156,3 +169,143 @@ class TestValidatorCli:
 
         rc = main([str(spec_file)])
         assert rc == 1
+
+
+
+# ── ISSUE-104: the validator enforces, through its real consumer ─────────
+
+
+def _ci_command(target: Path) -> list[str]:
+    """The CI step's validate_spec command, exactly as `.github/workflows/
+    ci.yml` writes it, with `uv run python3` as this interpreter and the
+    `docs/specs/` target swapped for `target`. The defect lived in the
+    invocation (a directory exited 0), so the invocation is what runs."""
+    ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    lines = [line.strip() for line in ci.splitlines() if "validate_spec.py" in line]
+    assert len(lines) == 1, lines
+    argv = shlex.split(lines[0])
+    assert argv[:3] == ["uv", "run", "python3"], argv
+    argv = [sys.executable, *argv[3:]]
+    assert argv.count("docs/specs/") == 1, argv
+    return [str(target) if a == "docs/specs/" else a for a in argv]
+
+
+def _run_ci(target: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(_ci_command(target), cwd=REPO_ROOT,
+                          capture_output=True, text=True)
+
+
+class TestTheCiInvocationEnforces:
+    def test_a_directory_with_a_violation_fails(self, tmp_path):
+        (tmp_path / "SPEC-001.md").write_text(_spec(), encoding="utf-8")
+        (tmp_path / "SPEC-120.md").write_text(_spec(chosen="Z"), encoding="utf-8")
+        r = _run_ci(tmp_path)
+        assert r.returncode == 1, (r.stdout, r.stderr)
+        assert "SPEC-120.md" in r.stdout and "SPEC-001.md" not in r.stdout
+
+    def test_a_directory_of_valid_specs_passes(self, tmp_path):
+        for n in (1, 2):
+            (tmp_path / f"SPEC-00{n}.md").write_text(_spec(), encoding="utf-8")
+        r = _run_ci(tmp_path)
+        assert r.returncode == 0, (r.stdout, r.stderr)
+
+    def test_the_repositorys_own_specs_pass(self):
+        r = _run_ci(REPO_ROOT / "docs" / "specs")
+        assert r.returncode == 0, r.stdout
+
+    def test_strict_is_still_accepted(self, tmp_path, capsys):
+        (tmp_path / "SPEC-001.md").write_text(_spec(chosen="Z"), encoding="utf-8")
+        assert main(["--strict", str(tmp_path)]) == 1
+        capsys.readouterr()
+
+
+def test_a_decision_that_names_no_option_is_an_error():
+    errors = validate(parse_spec(_spec().replace("**Chosen: Option A**", "We will decide later.")))
+    assert any("Decision names no option" in e for e in errors), errors
+
+
+def test_an_absent_path_exits_2(tmp_path, capsys):
+    assert main([str(tmp_path / "SPEC-404.md")]) == 2
+    capsys.readouterr()
+
+
+# Disarm direction from every real SPEC (folded from ISSUE-088's bespoke
+# module): each property, mutated out of committed bytes, makes the
+# validator refuse — so the arm half (`test_the_repositorys_own_specs_pass`)
+# cannot be a hollow pass. These pin the VALIDATOR, not the documents' prose.
+
+_TRADEOFF_LINE = re.compile(r"\*\*Trade-off\*\*:")
+_CHOSEN = re.compile(r"\*\*Chosen:\s*Option\s+\w+", re.IGNORECASE)
+_spec_ids = [p.name for p in REAL_SPECS]
+
+
+def _errors(text: str) -> list[str]:
+    return validate(parse_spec(text))
+
+
+@pytest.fixture(params=REAL_SPECS, ids=_spec_ids)
+def real(request) -> str:
+    text = request.param.read_text(encoding="utf-8")
+    assert _errors(text) == [], request.param.name
+    return text
+
+
+def test_stripping_the_trade_off_lines_is_refused(real):
+    kept = [line for line in real.splitlines() if not _TRADEOFF_LINE.search(line)]
+    assert len(kept) < len(real.splitlines()), "mutation did not apply"
+    assert any("missing **Trade-off:** line" in e for e in _errors("\n".join(kept)))
+
+
+def test_a_vague_trade_off_is_refused(real):
+    mutated = re.sub(r"(\*\*Trade-off\*\*:)[^\n]*", r"\1 cheaper and more honest", real)
+    assert mutated != real, "mutation did not apply"
+    assert any("not measurable" in e for e in _errors(mutated))
+
+
+def test_an_unbulleted_trade_off_is_still_accepted(real):
+    """Negative control (ISSUE-088 review's 14th mutant): the oracle needs
+    no `- ` bullet, so un-bulleting honest input must not make it refuse."""
+    assert _errors(real.replace("- **Trade-off**:", "**Trade-off**:")) == []
+
+
+def test_reducing_the_spec_to_one_option_is_refused(real):
+    count = 0
+
+    def demote(m):
+        nonlocal count
+        count += 1
+        return m.group(0) if count == 1 else "### Alternative"
+    mutated = re.sub(r"^###\s+Option", demote, real, flags=re.M)
+    assert count >= 2, "mutation did not apply"
+    assert any("minimum 2 required" in e for e in _errors(mutated))
+
+
+def test_a_decision_naming_an_undeclared_option_is_refused(real):
+    mutated = _CHOSEN.sub("**Chosen: Option ZZ", real, count=1)
+    assert mutated != real, "mutation did not apply"
+    assert any("but options defined are" in e for e in _errors(mutated))
+
+
+def test_a_decision_naming_no_option_is_refused(real):
+    """ISSUE-104 Route 2: before, this mutation of every real SPEC left 0
+    errors."""
+    mutated = _CHOSEN.sub("**Undecided", real)
+    assert mutated != real, "mutation did not apply"
+    assert any("Decision names no option" in e for e in _errors(mutated))
+
+
+@pytest.mark.parametrize("section", REQUIRED_SECTIONS)
+def test_removing_a_required_section_is_refused(real, section):
+    mutated, n = re.subn(rf"^##\s+{re.escape(section)}\s*$", "## Removed", real, flags=re.M)
+    assert n == 1, "mutation did not apply"
+    assert any(f"`## {section}` is missing or empty" in e for e in _errors(mutated))
+
+
+def test_the_chosen_line_is_matched_case_insensitively():
+    text = _spec().replace("**Chosen: Option A**", "**chosen: option A**")
+    assert validate(parse_spec(text)) == []
+
+
+def test_a_missing_date_is_an_error():
+    errors = validate(parse_spec(_spec(date="")))
+    assert any("missing `Date:`" in e for e in errors), errors
