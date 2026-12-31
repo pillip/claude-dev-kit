@@ -205,3 +205,17 @@ def test_an_ac_main_could_fail_is_covered_by_its_keywords_stem(tmp_path, capsys)
     failed, out = _check(tmp_path, ["잘못된 비밀번호면 오류 메시지가 보인다"],
                          "test('비밀번호 검증', () => {})\n", capsys)
     assert failed is False, out
+
+
+@pytest.mark.parametrize("ac", ["HTTP에서는 OK", "있어야합니다"])
+def test_an_ac_main_could_fail_is_not_waved_through_when_no_stem_is_left(tmp_path, capsys, ac):
+    """PR #220 review round 6: no new keyword, but main had one and could FAIL."""
+    failed, out = _check(tmp_path, [ac], "it('renders', () => {})\n", capsys)
+    assert failed is True, out
+
+
+@pytest.mark.parametrize("ac", ["API요청을 보낸다", "Dashboard화면 표시"])
+def test_a_mixed_word_does_not_lend_its_hangul_fragment(tmp_path, capsys, ac):
+    """PR #220 review round 6: `요청` / `화면` covered an AC main FAILed."""
+    failed, out = _check(tmp_path, [ac], "// 요청 헤더 화면\nit('x', () => {})\n", capsys)
+    assert failed is True, out

@@ -1869,20 +1869,24 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
     unmatched = []
     for ac in ac_lines:
         keywords = _ac_keywords(ac)
-        if not keywords:
+        old = _ac_old_keywords(ac)
+        if not keywords and not old:
             # Not "covered": nothing was compared. Said so, because a skip
             # that prints nothing reads as coverage (ISSUE-178).
             unchecked.append(ac.strip()[:80])
             continue
 
-        old = _ac_old_keywords(ac)
         if old:
             # An AC main could FAIL is decided by main's keywords, plus the
             # stems of those words (`비밀번호면` -> `비밀번호`) — never by the
             # short stems of its other words, which would cover it by chance
             # (`오류` in a comment), nor with main's keywords pushed past the
             # 7-keyword cap (PR #220 review round 5).
-            keywords = old[:7] + [k for w in old[:7] for k in _ac_keywords(w) if k != w]
+            # Only a word that is all Hangul gives its stem: `api요청을`'s
+            # `요청` is a fragment main never searched (PR #220 review round 6).
+            keywords = old[:7] + [k for w in old[:7]
+                                  if re.fullmatch(r"[\uac00-\ud7a3]+", w)
+                                  for k in _ac_keywords(w) if k != w]
 
         # Check if any keyword appears in test content or test function names
         found_in_content = any(kw in test_content_lower for kw in keywords)
