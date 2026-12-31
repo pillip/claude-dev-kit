@@ -13131,11 +13131,11 @@ A fix has to choose between two designs:
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-173-green-flag-default
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/218
 - Depends-On: ISSUE-136
 
 #### Goal
@@ -13173,13 +13173,15 @@ is node or mocha but cannot be fully read, withhold rather than send.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given each shape above with a passing suite, when the GREEN leg runs at real npm, then it passes.
-- [ ] Given `jest` with no matching tests behind each launcher above, when the GREEN leg runs, then it still passes.
-- [ ] Given the change, when the test suite runs, then it is green.
+- [x] Given each shape above with a passing suite, when the GREEN leg runs at real npm, then it passes.
+- [x] Given `jest` with no matching tests behind each launcher above, when the GREEN leg runs, then it still passes.
+- [x] Given the change, when the test suite runs, then it is green.
 
 #### Rollback
 
 `git revert`.
+
+Delivered (PR #218). The runner is found by following the last command's launchers through `_GREEN_LAUNCHERS`, a table of each launcher's value options and optional subcommand. A command led by anything else names no runner and gets the flag, as in 0.13.3, so a gap in the table can only fall back to 0.13.3's behaviour. Node's separate-value options come from a list taken from `node --help`. A script the parser cannot read has its substitutions replaced by a placeholder through a depth-counting scan, is lexed with quotes honoured, and is withheld when it ends in a separator or subshell. Six review rounds. Rounds 1 to 5 each found a regression against 0.13.3 or main, all fixed: a lenient node read, scanning every word, and a flat substitution pattern. Round 6 found two 0.13.3-equivalent gaps, filed as ISSUE-176. 31 mutants, all killed against a green baseline.
 
 ---
 
@@ -13299,3 +13301,61 @@ should not.
 `git revert`.
 
 Delivered (PR #215, recorded in SPEC-150 Open Questions). The collect pins `--verbosity=-1` after addopts, so pytest's stock reporter always prints its summary line (measured with `-q`, `-qq`, `-v` and none). That line is read with ANSI codes stripped, and only ever moves exit 0 OUT of `present`. On a non-zero exit, pytest's other reports and `!!! … !!!` banners also count as its own. A Python project whose pytest cannot run is a warn on a schemathesis pass. A server config runs both commands under one gate_server.sh lifecycle, with nonce'd exit markers that must agree with the run's own exit. A wrapper's exit 2 that shows pytest output is a FAIL. Kept: a bare `.venv/` is not a Python sign. Remaining, the same as 0.13.3: a hook forcing exit 0 under a reporter that replaces the summary (pytest-pretty) still passes, and one hung command under a server loses every command's output. Six review rounds. Rounds 3 and 4 fixed regressions the PR itself had introduced (an `unconfirmed` state, then a narrowed error check).
+
+### ISSUE-176: GREEN `--passWithNoTests` — quoted parentheses in a substitution, and launcher value options the table lacks
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; PR #218 review round 6)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-173
+
+#### Goal
+
+The GREEN/smoke decision withholds `--passWithNoTests` from the two shapes
+PR #218's last review measured as still getting it.
+
+#### Context
+
+Both shapes get the flag, as they did in 0.13.3, so neither is a regression.
+Each one is a passing node or mocha project that fails GREEN and the smoke:
+- `_drop_substitutions` counts parentheses without reading quotes. In
+  `node --test $(ls | grep -v "(")` the span is left open, the script is
+  read as unreadable, and the flag is sent. The same happens with a `$(`
+  inside single quotes (`node --test --test-name-pattern '$('`).
+- `_GREEN_LAUNCHERS` lacks some of its launchers' value options: npx
+  `--prefix`, `--registry` and `--loglevel`, and pnpm `--reporter` and
+  `--workspace-concurrency`. `npx --registry https://r.example mocha`
+  reads the URL as the command.
+
+A gap in the table only ever sends the flag, which is 0.13.3's behaviour.
+Weigh making the lists exhaustive against generating them from each
+tool's `--help`.
+
+#### Scope (In/Out)
+
+- In: the two shapes above.
+- Out: the RED leg; launchers not yet in the table.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given `node --test $(ls | grep -v "(")` or a single-quoted `$(`, when the decision is made, then the flag is withheld.
+- [ ] Given `npx --registry <url> mocha` and `pnpm --reporter silent exec mocha`, when the decision is made, then the flag is withheld, and jest behind the same launchers still gets it.
+- [ ] Given the change, when the test suite runs, then it is green.
+
+#### Rollback
+
+`git revert`.
+
+---
