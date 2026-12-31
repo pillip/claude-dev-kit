@@ -8,16 +8,17 @@ Checks each SPEC for:
 - Options: minimum 2 named options
 - Every option has a Trade-off line with a measurable comparator
   (numeric, +/-, %, or a token like "+1 day", "-3 services", "2x faster")
-- Decision section names a chosen option that matches one of the options
+- Decision section names a chosen option (`**Chosen: Option X**`) that
+  matches one of the options
 
 Exit code:
 - 0: all SPECs valid
-- 1: one or more SPECs invalid (when called on a single file or `--strict`)
+- 1: one or more SPECs invalid, for a file or a directory alike (a directory
+  exited 0 before ISSUE-104; `--strict` is accepted and changes nothing)
 
 Usage:
     python3 scripts/validate_spec.py docs/specs/SPEC-007.md
     python3 scripts/validate_spec.py docs/specs/         # validate all SPECs
-    python3 scripts/validate_spec.py --strict docs/specs/
 """
 
 from __future__ import annotations
@@ -172,6 +173,14 @@ def validate(spec: dict, path: str = "<spec>") -> list[str]:
                 f"(needs numeric/+-/% or comparator): {opt['tradeoff']!r}"
             )
 
+    # The Decision must choose: a SPEC whose Decision names no option is a
+    # deferral, and validated clean before ISSUE-104.
+    if not spec["chosen_option"]:
+        errors.append(
+            f"{path}: Decision names no option — expected a "
+            f"`**Chosen: Option X**` line in `## Decision`"
+        )
+
     # Chosen option must match one of the options
     if spec["chosen_option"] and spec["options"]:
         letters = {o["letter"] for o in spec["options"]}
@@ -198,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="Exit non-zero if any SPEC has violations (default for single file)",
+        help="Accepted for compatibility; violations always exit 1 (ISSUE-104)",
     )
     args = parser.parse_args(argv)
 
@@ -224,7 +233,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if total_errors:
         print(f"\n{total_errors} violation(s) across {len(files)} SPEC(s)")
-        return 1 if args.strict or target.is_file() else 0
+        # A directory too (ISSUE-104): it exited 0 here, so CI printed the
+        # violation list and went green.
+        return 1
 
     print(f"All {len(files)} SPEC(s) passed validation.")
     return 0
