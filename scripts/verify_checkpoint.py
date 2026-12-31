@@ -1705,43 +1705,19 @@ def _branch_test_files(all_files: Iterable[str], wt_path: str) -> list[str]:
     return sorted(set(named + in_test_dir))
 
 
-def _js_code_only(content: str) -> str:
-    """A JS/TS source with its comments removed, the contents of its
-    string literals blanked, and its import / `require` bindings dropped, so
-    the assertion vocabulary is looked for in CODE (ISSUE-177).
-
-    A scanner rather than a regex, because `//` inside a string is not a
-    comment: `page.goto('http://localhost'); expect(...)` keeps its
-    `expect`. A template literal's text is blanked whole, `${}` included.
-    """
-    out, i, n = [], 0, len(content)
-    while i < n:
-        c = content[i]
-        if c == "/" and content.startswith("//", i):
-            j = content.find("\n", i)
-            i = n if j < 0 else j
-        elif c == "/" and content.startswith("/*", i):
-            j = content.find("*/", i + 2)
-            i = n if j < 0 else j + 2
-            out.append(" ")
-        elif c in "'\"`":
-            j = i + 1
-            while j < n and content[j] != c:
-                if content[j] == "\\":
-                    j += 1
-                elif content[j] == "\n" and c != "`":
-                    break
-                j += 1
-            out.append(c + c)
-            i = j + 1
-        else:
-            out.append(c)
-            i += 1
-    code = "".join(out)
-    code = re.sub(r"\bimport\b[^;]*?\bfrom\s*(?:''|\"\")|\bimport\s*(?:''|\"\")",
-                  " ", code)
-    return re.sub(r"\b(?:const|let|var)\s+[^=;]*=\s*require\s*\(\s*(?:''|\"\")\s*\)",
-                  " ", code)
+#: An assertion in CALL form (ISSUE-177): `expect(`, `assert(`,
+#: `assert.equal(`, `expectType<T>(`, `x.should…`, `should(`. The bare words
+#: also appear where nothing is asserted — an `import { expect }` binding,
+#: `// TODO expect`, a test named "should expect a toast" — and the old
+#: whole-text word search passed an empty `test()` under any of them. A
+#: call is looked for in the raw text rather than in a comment- and
+#: string-stripped copy: stripping needs a JS lexer (regex literals, JSX
+#: text, ASI), and every shortcut erased real assertions (PR #219 review).
+_JS_ASSERTION_CALL_RE = re.compile(
+    r"\b(?:expect|assert|expectType|expectNotType|expectAssignable"
+    r"|expectNotAssignable|expectError|expectDeprecated|expectNotDeprecated)"
+    r"\s*(?:<[^<>()]*>)?\s*[.(]"
+    r"|\.should\b|\bshould\s*\(")
 
 
 def _has_real_tests(filepath: str, wt_path: str) -> bool:
@@ -1769,17 +1745,8 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
 
     # JS/TS test files
     if filepath.endswith((".ts", ".tsx", ".js", ".jsx")):
-        # Comments, string text and import bindings are not code: an empty
-        # `test()` under `import { expect }` asserted nothing (ISSUE-177).
-        content = _js_code_only(content)
         has_test_block = bool(re.search(_JS_TEST_BLOCK_RE, content))
-        has_expect = bool(re.search(
-            r"\b(?:expect|assert|should|toEqual|toBe|toThrow|toHaveBeenCalled"
-            r"|toContain|toMatch|rejects|resolves"
-            r"|expectType|expectNotType|expectAssignable|expectNotAssignable"
-            r"|expectError|expectDeprecated|expectNotDeprecated)\b",
-            content,
-        ))
+        has_expect = bool(_JS_ASSERTION_CALL_RE.search(content))
         return has_test_block and has_expect
 
     return True  # Unknown language, pass through

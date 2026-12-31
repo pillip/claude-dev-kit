@@ -1,5 +1,6 @@
-"""ISSUE-177: `_has_real_tests` looks for the JS/TS assertion vocabulary in
-CODE — not in an import binding, a comment or a string literal.
+"""ISSUE-177: `_has_real_tests` needs a JS/TS assertion in CALL form —
+`expect(`, `assert.equal(`, `x.should…` — not the bare word, which an import
+binding, a comment or a test's name also carries.
 
 Before: the search ran over the whole file text, so an empty
 `test('x', async () => {})` under `import { test, expect } from
@@ -8,6 +9,11 @@ only `expect` sat in `// TODO expect`.
 
 Measured over this repository's own suite: the 134 JS/TS reads it makes
 return the same verdict before and after.
+
+Not closed: a call written inside a comment (`/* expect(x).toBe(1) */`)
+still counts. Removing comments needs a JS lexer — regex literals, JSX text
+and semicolon-free code each made a stripping scanner erase real
+assertions (PR #219 review), which is worse than the hole.
 """
 from __future__ import annotations
 
@@ -34,10 +40,10 @@ def _verdict(tmp_path: Path, name: str, content: str) -> bool:
     ("a.test.ts", "import expect from 'expect';\ntest('x', () => {});\n"),
     ("a.test.ts", "import 'should';\nit('x', () => {});\n"),
     ("a.test.ts", "// TODO expect\ntest('x', () => {});\n"),
-    ("a.test.ts", "/* expect(x).toBe(1) */\ntest('x', () => {});\n"),
     ("a.test.ts", "test('should expect a toast', () => {});\n"),
     ("a.test.ts", 'test("toBe or not", () => {});\n'),
     ("a.test.ts", "test(`expect ${1}`, () => {});\n"),
+    ("a.test.ts", "test('x', () => {}); // expect a toBe and toEqual here\n"),
     ("a.test.js", "const { expect } = require('chai');\nit('x', () => {});\n"),
     ("a.test.js", "var assert = require(\"assert\");\nit('x', () => {});\n"),
 ])
@@ -69,21 +75,28 @@ def test_an_assertion_in_the_code_still_counts(tmp_path, content):
     assert _verdict(tmp_path, "a.test.ts", content) is True
 
 
-def test_a_test_block_named_only_in_a_comment_is_not_a_test(tmp_path):
-    assert _verdict(tmp_path, "a.test.ts",
-                    "// it('x', () => { expect(1).toBe(1) })\n") is False
+@pytest.mark.parametrize("name,content", [
+    # PR #219 review: real tests a stripping scanner refused
+    ("a.test.js", "let x\nit('a', function () { expect(1).toBe(1) })\nconst y = require('z')\n"),
+    ("a.test.ts", "const re = /^\\/*api/\nit('b', () => { expect('/api').toMatch(re) })\n"),
+    ("a.test.ts", "it('a', () => { const r = /\\/\\//; expect(r).toBeTruthy() })\n"),
+    ("a.test.tsx", "it('a', () => { render(<p>Don't</p>); expect(screen).toBeTruthy() })\n"),
+    ("a.test.ts", "const r = /`/\nit('a', () => { expect(r).toBeTruthy() })\n"),
+    ("a.test.ts", "expectType<string>(f())\ntest('t', () => {})\n"),
+    ("a.test.ts", "import test from 'node:test';\ntest('t', (t) => { t.assert.equal(1, 1) })\n"),
+    ("a.test.js", "it('a', () => { should(x).be.ok() })\n"),
+])
+def test_a_real_assertion_in_any_shape_still_counts(tmp_path, name, content):
+    assert _verdict(tmp_path, name, content) is True
 
 
-def test_an_unterminated_string_ends_at_its_line(tmp_path):
-    """A stray quote (a regex literal such as `/don't/`) blanks the rest of
-    its line only, not the rest of the file."""
-    assert _verdict(tmp_path, "a.test.ts",
-                    "it('a', () => { const r = /don't/;\n  expect('x').toMatch(r);\n});\n") is True
-
-
-def test_an_unterminated_block_comment_ends_the_file(tmp_path):
-    assert _verdict(tmp_path, "a.test.ts",
-                    "it('a', () => {});\n/* expect(1).toBe(1)\n") is False
+def test_the_classifier_and_the_quality_check_read_the_same_text(tmp_path):
+    """PR #219 review: a helper under tests/ that `_defines_test_functions`
+    counts must not be refused by a check reading a different text."""
+    (tmp_path / "tests").mkdir()
+    body = "// call inside test(...) bodies\nexport const ok = (r) => expect(r.ok).toBe(true)\n"
+    (tmp_path / "tests" / "helpers.ts").write_text(body)
+    assert vc._has_real_tests("tests/helpers.ts", str(tmp_path)) is True
 
 
 def test_python_files_are_unchanged(tmp_path):
