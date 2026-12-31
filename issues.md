@@ -10115,7 +10115,7 @@ different command.
 - [x] Given a project whose `scripts.test` is `<runner> | <formatter>` and whose scoped test genuinely FAILS, when the RED checkpoint runs, then it does not refuse the phase — measured at a real runner, because today the pipeline's exit 0 makes the gate read a real failure as a pass.
 - [x] Given that same project, when the checkpoint runs, then the runner receives the scope — measured by dumping the runner's own `"$@"`, because today it receives nothing and runs its default suite.
 - [x] Given a project whose `scripts.test` is `./a.sh && ./b.sh`, when the checkpoint runs, then the gate's output states which command received the scope, or states that it cannot scope this script — rather than reporting a scoped run it did not perform.
-- [ ] Given a project whose `scripts.test` ends in `;` or `&`, or is a subshell, when the checkpoint runs, then it does not fail with a raw shell error — measured, those exit 127 and 2 with nothing run.
+- [x] Given a project whose `scripts.test` ends in `;` or `&`, or is a subshell, when the checkpoint runs, then it does not fail with a raw shell error — measured, those exit 127 and 2 with nothing run.
 - [x] Given an ordinary single-command `scripts.test`, when the checkpoint runs, then its behaviour is byte-identical to today's — the disarm direction, so the control is not a blanket refusal of npm projects.
 - [x] Given the compound-form matrix, when it is recorded, then every row is measured at real npm or labelled unmeasured; no row is inferred from another form.
 
@@ -10134,6 +10134,8 @@ different command.
   issue's decision to make.
 
 Delivered (PR #213, SPEC-137 Option B): when the FIRST command of a compound `scripts.test` is the only jest/vitest/mocha and the last is not (`jest | tap-spec`, `jest && echo done`), the RED leg runs that command directly with the scope and reads its own status — only when its words re-join verbatim, no pretest/posttest and no npm `node-options` exist; every other shape keeps npm's route, with a note naming where the scope went. A script ending in a subshell is declined. AC 4 is met for subshells only: a trailing `;`/`&`/newline keeps npm's route and 0.13.3's verdict (jest exit 127, mocha exit 126 after its full run), because refusing it refused `mocha ;` — the remainder is ISSUE-174.
+
+AC 4 closed by ISSUE-174 (PR #217): a trailing separator no longer reaches the shell as a raw error.
 
 ---
 
@@ -13193,11 +13195,11 @@ is node or mocha but cannot be fully read, withhold rather than send.
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-174-red-direct-route
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/217
 - Depends-On: ISSUE-137
 
 #### Goal
@@ -13227,13 +13229,15 @@ regression.
   other shells.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given `scripts.test` = `jest | tap-spec\n` with a genuinely failing scoped test, when the RED leg runs, then jest receives the scope and RED is certified, measured at real npm.
-- [ ] Given `mocha ;`, when the RED leg runs, then the verdict is still 0.13.3's PASS (the direction measured in PR #213 round 4).
-- [ ] Given no `sh` on PATH, or an npm `script-shell` config, when the route is decided, then it keeps npm's route, and the output states why.
+- [x] Given `scripts.test` = `jest | tap-spec\n` with a genuinely failing scoped test, when the RED leg runs, then jest receives the scope and RED is certified, measured at real npm.
+- [x] Given `mocha ;`, when the RED leg runs, then the verdict is still 0.13.3's PASS (the direction measured in PR #213 round 4).
+- [x] Given no `sh` on PATH, or an npm `script-shell` config, when the route is decided, then it keeps npm's route, and the output states why.
 
 #### Rollback
 
 `git revert`. The route returns to ISSUE-137's form.
+
+Delivered (PR #217). Empty commands at the end of a compound script (`jest | tap-spec\n`, `tsc && jest ;`) are dropped, so its runner command is run directly with the scope. A single runner (`jest ; ;`, `jest\n\n`) keeps npm. The direct route also needs an `sh` on PATH, npm's `script-shell` unset (read through `npm config get`), and a platform other than Windows, MSYS2 or Cygwin. With any of these unmet it keeps npm and says why, also after a trailing separator. Three review rounds; the last found nothing. All mutants killed.
 
 ---
 
