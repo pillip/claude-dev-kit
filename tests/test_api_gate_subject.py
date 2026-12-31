@@ -596,6 +596,8 @@ def test_a_stray_python_file_with_a_spec_and_no_tool_still_names_the_remedy(
     ("tests/a.py::t[1 error in 0.1s]\n1 test collected in 0.01s\n", False),
     ("x\nERROR tests/test_api.py\n", False),  # on exit 0 (see below)
     ("!!!! Interrupted: 1 error during collection !!!!\n1 error in 0.04s\n", True),
+    ("1 error in 0.04 seconds\n", True),  # pytest < 5.3
+    ("no tests ran in 0.01 seconds\n", False),
     # A test's own print of a summary-shaped line comes BEFORE pytest's.
     ("1 test collected in 0.01s\nno tests collected, 1 error in 0.05s\n", True),
     ("", False)])
@@ -743,3 +745,18 @@ def test_an_error_line_printed_on_exit_0_is_still_not_an_error():
     state, _ = vg._classify_api_collect(interp, subprocess.CompletedProcess(
         [], 0, "ERROR connecting\n!!! KeyboardInterrupt !!!\n1 error\n", ""))
     assert state == "present"
+
+
+def test_the_server_runs_budget_counts_the_servers_boot_wait(tmp_path):
+    pp = _project(tmp_path, ORACLE["api tests present"][0], spec=True)
+    seen = []
+
+    def server(pp_, config, test_cmd, timeout=120):
+        seen.append(timeout)
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    a, b, c = _env(schemathesis="/x/schemathesis")
+    with a, b, c, patch.object(vg, "_run_with_server", side_effect=server):
+        vg.run_gate_api(pp, config={"server_start_cmd": "x", "server_health_url": "http://h",
+                                    "server_timeout": 90})
+    assert seen == [120 + 180 + 90]

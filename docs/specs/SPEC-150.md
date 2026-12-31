@@ -209,8 +209,11 @@ Decided by ISSUE-175 (each row in `tests/test_api_gate_subject.py`):
   `pytest_sessionstart`, before any summary). It is then a FAIL, as with a
   direct interpreter. An exit 2 with neither (uv's own failures print
   nothing on stdout) is the wrapper's, and that one stays a `warn`.
-- With a server config, a test that hangs runs out the gate's one timeout,
-  and its output is lost. That run is named for the commands, not the
+- With a server config, the commands share one timeout: their former
+  budgets plus the server's boot wait. A test that hangs runs it out, and
+  every command's output is lost, schemathesis's included (no per-command
+  `timeout`: macOS ships none). The result is a FAIL, where 0.13.3 never
+  ran that test. That run is named for the commands, not the
   server; only `gate_server.sh`'s own messages name the server.
 - Kept: a bare `.venv/` is not a Python sign (PR #157), so a broken suite
   outside the root and `tests/` in such a project stays a `warn`.

@@ -1798,12 +1798,13 @@ API_COLLECT_ARGS = ("--collect-only", "-q", "--verbosity=-1", "-m", "api")
 
 #: pytest's collect-only summary — `1 test collected in 0.01s`,
 #: `1/2 tests collected (1 deselected), 1 error in 0.05s`, `no tests
-#: collected in 0.00s`, and pytest 5's bare `1 error in 0.04s` (measured) —
+#: collected in 0.00s`, pytest 5's bare `1 error in 0.04s` (measured), and
+#: pytest < 5.3's `in 0.04 seconds` (PR #215 review round 5) —
 #: `match`ed at the START of a line, which a node ID
 #: (`tests/a.py::t[...]`) never matches.
 _PYTEST_SUMMARY = re.compile(
     r"=*\s*(\d+(?:/\d+)? tests? collected|no tests collected|\d+ errors?)\b(.*?)"
-    r" in \d+(?:\.\d+)?s\b")
+    r" in \d+(?:\.\d+)? ?s(?:econds)?\b")
 
 
 def _pytest_summary(stdout: str) -> re.Match | None:
@@ -2093,8 +2094,11 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
         nonce = secrets.token_hex(8)
         runs = _split_server_runs(_run_with_server(
             pp, config, _server_test_cmd(commands, nonce),
+            # Each command's former budget, plus the server's boot wait,
+            # which 0.13.3's 180s did not count either (PR #215 review).
             timeout=sum(120 if label == "pytest -m api" else 180
-                        for label, _ in commands)), [l for l, _ in commands], nonce)
+                        for label, _ in commands)
+            + int(config.get("server_timeout", 30))), [l for l, _ in commands], nonce)
     else:
         if run_pytest:
             runs.append(("pytest -m api", _run(pytest_argv, timeout=120, cwd=str(pp))))
