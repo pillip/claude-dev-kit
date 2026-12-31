@@ -1719,8 +1719,11 @@ _JS_ASSERTION_WORD_RE = re.compile(
 #: "should render" passed on the bare word.
 #:
 #: Only SUBTRACTED, never rewritten: each span starts where code cannot
-#: (a line start, or a test call's first argument) and cannot cross a quote
-#: or a `;`, so no assertion is removed. Two earlier designs — a
+#: (a line start, or a test call's first argument), a comment line holds
+#: no quote or `;` that could close a string it sits in, and a title must
+#: be followed by the `,` before the test function — so a `//` inside a
+#: template literal or an `it('` inside a string removes nothing (PR #219
+#: review round 5). Two earlier designs — a
 #: comment/string-stripping scanner, then a call-form pattern — each
 #: refused real tests (regex literals, JSX, `cy.get().should(...)`,
 #: `should.exist(`; PR #219 review rounds 1-2), and a gate that refuses real
@@ -1730,8 +1733,8 @@ _JS_NOT_ASSERTION_RE = re.compile(
     r"^[ \t]*import\b[^;'\"`]{0,2000}?\bfrom[ \t]*(['\"])[^'\"\n]*\1"
     r"|^[ \t]*import[ \t]*(['\"])[^'\"\n]*\2"
     r"|^[ \t]*(?:const|let|var)[ \t]+[^;'\"`=\n]{1,500}=[ \t]*require[ \t]*\([ \t]*(['\"])[^'\"\n]*\3[ \t]*\)"
-    r"|^[ \t]*//[^\n]*"
-    r"|\b(?:it|test|describe)(?:\.\w+)*[ \t]*\(\s{0,200}(['\"`])(?:\\.|(?!\4)[^\\\n]){0,500}\4",
+    r"|^[ \t]*//[^\n'\"`;]*$"
+    r"|\b(?:it|test|describe)(?:\.\w+)*[ \t]*\(\s{0,200}(['\"`])(?:\\.|(?!\4)[^\\\n]){0,500}\4(?=\s*,)",
     re.MULTILINE)
 
 

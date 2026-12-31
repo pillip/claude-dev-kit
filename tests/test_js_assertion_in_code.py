@@ -46,7 +46,6 @@ def _verdict(tmp_path: Path, name: str, content: str) -> bool:
     # PR #219 review round 2: setup calls and module paths are not assertions
     ("a.test.ts", "import expect from 'expect.js';\nit('x', () => {});\n"),
     ("a.test.ts", "import { ok } from './helpers/assert.js';\nit('x', () => {});\n"),
-    ("a.test.ts", "// returns what you'd expect.\ntest('x', () => {})\n"),
     ("a.test.ts", "test('should (eventually) work', () => {})\n"),
     ("a.test.ts", "test('expect(x) works', () => {})\n"),
     ("a.test.ts", "// see expectType<string> docs\ntest('x', () => {})\n"),
@@ -108,6 +107,9 @@ def test_an_assertion_in_the_code_still_counts(tmp_path, content):
     ("a.test.ts", "it('x', async () => { await waitFor(p).resolves.toEqual(1) })\n"),
     ("a.test.ts", "it('x', () => { expect.assertions(1); f() })\n"),
     ("a.test.js", "it('x', () => { x.should.equal(1) })\n"),
+    # PR #219 review round 5
+    ("a.test.ts", "it('a', () => {\n  const html = `<script src=\"\n//cdn.x/a.js\"></script>`; expect(html).toBeTruthy() })\n"),
+    ("a.test.ts", "it('a', () => { const src = \"it('\"; expect(parse(src)).toBe('x') })\n"),
 ])
 def test_a_real_assertion_in_any_shape_still_counts(tmp_path, name, content):
     assert _verdict(tmp_path, name, content) is True
@@ -118,6 +120,8 @@ def test_a_real_assertion_in_any_shape_still_counts(tmp_path, name, content):
     "const chai = require('chai'); chai.should();\nit('x', () => {});\n",
     "expect.extend(matchers);\nit('x', () => {});\n",
     "/* expect(x).toBe(1) */\ntest('x', () => {});\n",
+    # A comment line holding a quote or `;` is kept: it could close a string.
+    "// returns what you'd expect.\ntest('x', () => {})\n",
 ])
 def test_what_main_passed_and_this_still_passes(tmp_path, content):
     """Boundary, as before ISSUE-177: a trailing comment, a block comment
