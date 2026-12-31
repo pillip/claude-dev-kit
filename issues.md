@@ -13792,16 +13792,16 @@ SPEC-114's caveat is printed.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-183.md
 - PRD-Ref: none (kit self-development; blind spots disclosed by ISSUE-177/178/179)
 - References: none
 - Priority: P2
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-183-js-no-assert
 - GH-Issue:
-- PR:
+- PR: #225
 - Depends-On: none
 #### Goal
 
@@ -13837,9 +13837,19 @@ another pattern.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes.
-- [ ] Given every JS/TS test file this repository's suite reads, when the chosen rule runs, then none that 0.13.6 passed is newly refused, unless the SPEC names it.
-- [ ] Given the change, when the test suite runs, then it is green.
+- [x] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes.
+- [x] Given every JS/TS test file this repository's suite reads, when the chosen rule runs, then none that 0.13.6 passed is newly refused, unless the SPEC names it.
+- [x] Given the change, when the test suite runs, then it is green.
+
+#### Delivered
+
+PR #225 (SPEC-183 Option C: accept and pin). No gate changes. README and
+SPEC state that a JS/TS test that runs code and asserts nothing passes
+the file check; RED refuses it only when every test in scope passes
+against a stub that returns, and certifies it beside a missing import, a
+throwing stub or another failing test. `tests/test_js_no_assert_boundary.py`
+pins the four RED outcomes on real vitest (skipped without
+`KIT_VITEST_NODE_MODULES`, as in CI) and the file verdict.
 
 #### Rollback
 
