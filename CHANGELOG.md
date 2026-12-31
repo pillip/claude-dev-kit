@@ -5,6 +5,52 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.13.4 — 2026-12-31
+
+### Fixed
+
+- **A passing `node --test`, `node -e` or mocha project is no longer failed
+  by `/implement`'s GREEN leg or `/ship`'s post-merge smoke** (ISSUE-136,
+  ISSUE-173). Both legs handed `npm test` the jest flag `--passWithNoTests`
+  unconditionally, and node exited 9 (`bad option`).
+  - The decision is made once, from `scripts.test` alone. It reads the
+    last command, the one npm appends the flag to. Node in `--test`,
+    `-e`/`--eval` or `-p`/`--print` mode, mocha, and a trailing `;`, `&`
+    or newline are withheld the flag. Jest and vitest still get it.
+  - The runner is found by following the last command's launchers
+    (`npx -p mocha@10`, `c8 -r lcov`, `nyc`, `time`, `nice`, `timeout`,
+    `xvfb-run`, `env`, `cross-env`, `dotenv`, `npm exec`, `pnpm dlx`,
+    `yarn`), so `npx -p mocha jest` still gets the flag. Node's options
+    are read past a separate value (`--env-file .env --test`). A script
+    with command substitution is read too, and is withheld when it ends
+    in a separator or a subshell.
+  - Anything not recognised (`lerna run`, `yarn workspace mocha test`, a
+    launcher option not listed) gets the flag, as in 0.13.3.
+- **The RED leg delivers its scope to the runner in a compound
+  `scripts.test`** (ISSUE-137, ISSUE-174, SPEC-137).
+  - Before, npm appended the scope to the last command (`jest | tap-spec`,
+    `jest && echo done`), and a pipeline replaced jest's exit status. Now
+    the first command, when it is the only runner, is run directly with
+    the scope, including when the script ends in `;`, `&` or newlines.
+  - npm's route is kept, with a note saying why and where the scope went,
+    when any of these holds: the words do not re-join verbatim, there is a
+    pretest/posttest, npm sets `node-options` or `script-shell`, there is
+    no `sh` on PATH, or the platform is Windows, MSYS2 or Cygwin.
+- **The api gate no longer passes a Python project whose suite it cannot
+  collect** (ISSUE-150, ISSUE-175, SPEC-150).
+  - The collect is classified by exit code, and pytest's text is read
+    only to move a run away from "present". A broken suite in a project
+    with a Python sign is a FAIL. A spec nothing tests, or a Python project
+    whose pytest cannot run, is a warn.
+  - The collect pins `--verbosity=-1`. A server config runs both commands
+    under one `gate_server.sh` lifecycle. The gate no longer installs
+    schemathesis; the warn names `uv tool install schemathesis`.
+- **`validate_spec.py` fails a SPEC directory with any violation**
+  (ISSUE-104). CI ran it in directory mode, which exited 0, so SPEC-158
+  went green with five violations. A Decision that names no option is now
+  an error. `--strict` is accepted and changes nothing. SPEC-158 was fixed
+  in form only.
+
 ## 0.13.3 — 2026-12-31
 
 ### Fixed
