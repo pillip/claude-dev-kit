@@ -5,6 +5,30 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.13.6 — 2026-12-31
+
+### Fixed
+
+- **An empty JS/TS test no longer passes as a real one** (ISSUE-177).
+  Before, `test('x', async () => {})` passed `implement/tests-written` and
+  RED whenever an assertion word appeared anywhere in the file: in
+  `import { test, expect }`, in `// TODO expect`, or in a title such as
+  "should render".
+  - A file is now refused when it is nothing but imports of known test
+    libraries (vitest, `@jest/globals`, `@playwright/test`, mocha, chai,
+    should, expect, assert, `node:test`), `require` bindings, comments,
+    `describe` wrappers and empty tests, with at least one test. It is
+    read statement by statement, so multi-line calls and commented-out
+    tests are read correctly.
+  - Any other statement keeps 0.13.5's verdict. That includes a test that
+    does anything, a hook, a helper call, `test.each`, and an import of a
+    local module, workspace package or alias, which can register tests or
+    supply fixtures.
+  - RED and tests-written apply it to the branch's own files, and only
+    when the branch has a merge base. `review/test-quality` reads the
+    whole worktree and does not apply it, so a placeholder already on the
+    default branch never fails an unrelated branch.
+
 ## 0.13.5 — 2026-12-31
 
 ### Fixed
