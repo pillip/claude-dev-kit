@@ -161,7 +161,6 @@ def test_a_test_that_does_something_keeps_mains_verdict(tmp_path, content):
     "import expect from 'expect';\ntest('x', () => {});\n",
     "import 'should';\nit('x', () => {});\n",
     "import expect from 'expect.js';\nit('x', () => {});\n",
-    "import { ok } from './helpers/assert.js';\nit('x', () => {});\n",
     "var assert = require(\"assert\");\nit('x', () => {});\n",
 ])
 def test_an_empty_test_is_hollow_whatever_words_surround_it(tmp_path, content):
@@ -269,14 +268,23 @@ def test_python_files_are_unchanged(tmp_path):
     "import { expect } from 'vitest'\n// runs the shared behaviour function\nsharedBehaviour()\nit('todo', () => {})\n",
     "import { expect } from 'vitest'\ntest('a', () => {})\n/* unterminated\n",
     # Round 16: the reader's own edges.
-    "import { expect } from 'vitest'\ntest('a', () => { require('./x') })\n",
+    "import { expect } from 'vitest'\ntest('a', () => { require('x') })\n",
     "import { expect } from 'vitest'\ndescribe('s', () => {\n  it('a', () => {})\n",
     "describe('s', () => {})\n// test('x') expect\n",
     "import { expect } from 'vitest'\ntest('a', () => {})\n})\n",
     "import { expect } from 'vitest'\nit(`a ${setup()}`, () => {})\n",
     "import { expect } from 'vitest'\ntest('a', () => run() || {})\n",
     "let res\nres.should.be.ok\nconst app = require('./app')\nit('x', () => {})\n",
-    "const { a = setup() } = require('./a')\nit('x', () => {})\n// expect\n",
+    "const { a = setup() } = require('a')\nit('x', () => {})\n// expect\n",
+    # Round 19: a local module can register tests or supply fixtures.
+    "import { ok } from './helpers/assert.js';\nit('x', () => {});\n",
+    "import { expect } from 'vitest'\nimport './shared-behaviours'\nit('todo', () => {})\n",
+    "const { expect } = require('chai')\ndescribe('Store', () => {\n  require('./behaves-like-list')\n  it('todo', () => {})\n})\n",
+    "import { test, expect } from './fixtures'\ntest('dashboard loads for admin', async ({ adminPage }) => {})\n",
+    "import { test, expect } from '@/fixtures'\ntest('a', async ({ adminPage }) => {})\n",
+    "import { test, expect } from '~/fixtures'\ntest('a', async ({ adminPage }) => {})\n",
+    "import { test, expect } from '#fixtures'\ntest('a', async ({ adminPage }) => {})\n",
+    "import { test, expect } from '/abs/fixtures'\ntest('a', async ({ adminPage }) => {})\n",
     "import x\nx.should.be.true\nimport z from 'z'\nit('x', () => {})\n",
     "describe('s', () => {\n let u\n u.should.exist\n const a = require('a')\n it('x', () => {})\n})\n",
     # PR #219 review round 14
@@ -309,7 +317,7 @@ def test_round_twelve_keeps_mains_verdict(tmp_path, content):
     "import {\n  test,\n  expect,\n} from 'vitest'\ntest(\n  'a long title',\n  async () => {\n    // TODO\n  },\n)\n",
     "import 'should'\nconst { expect } = require('chai')\nit(`a ${1}`, () => {})\n",
     "require('should')\ntest('t', () => {})\nfit('a', () => {})\nxit('b', () => {})\nspecify('c', () => {})\n",
-    "import React, { useState } from 'react'\nimport * as h from './h'\nimport type { T } from './t'\nimport d, * as ns from 'd'\nconst { expect } = require('chai')\ntest('a', () => {})\n",
+    "import React, { useState } from 'react'\nimport * as h from 'h'\nimport type { T } from 't'\nimport d, * as ns from 'd'\nconst { expect } = require('chai')\ntest('a', () => {})\n",
 ])
 def test_every_titled_test_empty_is_refused(tmp_path, content):
     assert _verdict(tmp_path, "tests/a.test.ts", content) is False
@@ -332,6 +340,7 @@ def test_review_gate_refuses_only_the_branchs_own_empty_js_test(tmp_path, monkey
         return branch
 
     monkeypatch.setattr(vc, "_changed_files_vs_base", changed)
+    monkeypatch.setattr(vc, "_merge_base", lambda wt, base: "abc123")
     branch = {"src/app.ts"}
     assert vc.verify_review_test_quality("ISSUE-1") is True
     branch = {"src/new.test.ts"}
@@ -339,3 +348,15 @@ def test_review_gate_refuses_only_the_branchs_own_empty_js_test(tmp_path, monkey
     assert asked == ["main", "main"]
     # Every other gate keeps the refusal on by default.
     assert vc._has_real_tests("src/legacy.test.ts", str(tmp_path)) is False
+
+
+def test_review_gate_says_when_the_branchs_files_are_unknown(tmp_path, monkeypatch, capsys):
+    """PR #219 review round 19: with no merge base the refusal is not applied,
+    and the gate says so instead of a bare PASS."""
+    (tmp_path / "new.test.ts").write_text("import { expect } from 'vitest'\nit('todo', () => {})\n")
+    monkeypatch.setattr(vc, "_find_worktree_path", lambda _i: str(tmp_path))
+    monkeypatch.setattr(vc, "_default_branch", lambda: "main")
+    monkeypatch.setattr(vc, "_changed_files_vs_base", lambda wt, base: {"new.test.ts"})
+    monkeypatch.setattr(vc, "_merge_base", lambda wt, base: None)
+    assert vc.verify_review_test_quality("ISSUE-1") is True
+    assert "UNVERIFIED: HEAD has no merge base with 'main'" in capsys.readouterr().out

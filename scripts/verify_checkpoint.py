@@ -1727,7 +1727,11 @@ _JS_T = (r"""(?:'(?:[^'\\\n]|\\.){0,500}'|"(?:[^"\\\n]|\\.){0,500}"|"""
          r"""`(?:[^`\\$]|\\.|\$(?!\{)|\$\{[\w$. ]{0,100}\}){0,500}`)""")
 _JS_FN = (r"(?:async\s*)?(?:\([^()]{0,300}\)|[\w$]{1,100})\s*=>"
           r"|(?:async\s+)?function\s*[\w$]{0,100}\s*\([^()]{0,300}\)")
-_JS_SRC = r"""(['"])[^'"\n]{1,300}\1"""
+#: A PACKAGE specifier only. A local module (`./x`, `/x`, `@/x`, `~/x`,
+#: `#x`) can register shared tests when loaded or supply fixtures that do
+#: the work of an empty-bodied test, so importing one ends the read and the
+#: word search's verdict stands (PR #219 review round 19).
+_JS_SRC = r"""(['"])(?![./~#]|@/)[^'"\n]{1,300}\1"""
 #: One binding: a name, a `{ … }` list (which cannot hold a statement), or
 #: `* as name` — never free text, which ran across lines and swallowed the
 #: code between them (PR #219 review round 16).
@@ -5616,7 +5620,13 @@ def verify_review_test_quality(issue_id: str, **_) -> bool:
 
     # Check for hollow tests. The empty-JS-test refusal (ISSUE-177) applies
     # only to files the branch changed: this gate reads the whole worktree.
-    branch_files = _changed_files_vs_base(wt_path, _default_branch())
+    base = _default_branch()
+    branch_files = _changed_files_vs_base(wt_path, base)
+    if _merge_base(wt_path, base) is None:
+        print(f"UNVERIFIED: HEAD has no merge base with '{base}', so the branch's own "
+              f"test files are not known and the empty JS/TS test refusal (ISSUE-177) "
+              f"was not applied; the verdict below is 0.13.5's.")
+        branch_files = set()
     hollow = [f for f in test_files
               if not _has_real_tests(f, wt_path, refuse_empty_js=f in branch_files)]
     if hollow:
