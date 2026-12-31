@@ -663,7 +663,7 @@ definition of "a Maestro flow":
 - In a JS/TS test file the assertion word (`expect`, `assert`, `should`,
   `toBe`, …) is looked for outside the text that cannot hold an
   assertion: the names an `import` or `require` binds (its module path
-  is kept), a line that is only a comment, and a test's title. So an empty `test()` under
+  is kept), a line that is only a comment, and a test's title. So an empty `test('…', …)` (a literal title) under
   `import { test, expect }`, after `// TODO expect`, or titled "should
   render" fails. A trailing `// expect`, a `/* */` comment and
   `chai.should()` still count, as before (ISSUE-177). Tests:
