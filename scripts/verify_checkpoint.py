@@ -1705,6 +1705,45 @@ def _branch_test_files(all_files: Iterable[str], wt_path: str) -> list[str]:
     return sorted(set(named + in_test_dir))
 
 
+def _js_code_only(content: str) -> str:
+    """A JS/TS source with its comments removed, the contents of its
+    string literals blanked, and its import / `require` bindings dropped, so
+    the assertion vocabulary is looked for in CODE (ISSUE-177).
+
+    A scanner rather than a regex, because `//` inside a string is not a
+    comment: `page.goto('http://localhost'); expect(...)` keeps its
+    `expect`. A template literal's text is blanked whole, `${}` included.
+    """
+    out, i, n = [], 0, len(content)
+    while i < n:
+        c = content[i]
+        if c == "/" and content.startswith("//", i):
+            j = content.find("\n", i)
+            i = n if j < 0 else j
+        elif c == "/" and content.startswith("/*", i):
+            j = content.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            out.append(" ")
+        elif c in "'\"`":
+            j = i + 1
+            while j < n and content[j] != c:
+                if content[j] == "\\":
+                    j += 1
+                elif content[j] == "\n" and c != "`":
+                    break
+                j += 1
+            out.append(c + c)
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    code = "".join(out)
+    code = re.sub(r"\bimport\b[^;]*?\bfrom\s*(?:''|\"\")|\bimport\s*(?:''|\"\")",
+                  " ", code)
+    return re.sub(r"\b(?:const|let|var)\s+[^=;]*=\s*require\s*\(\s*(?:''|\"\")\s*\)",
+                  " ", code)
+
+
 def _has_real_tests(filepath: str, wt_path: str) -> bool:
     """Check that a test file contains at least one real test with assertions."""
     full_path = Path(wt_path) / filepath
@@ -1730,6 +1769,9 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
 
     # JS/TS test files
     if filepath.endswith((".ts", ".tsx", ".js", ".jsx")):
+        # Comments, string text and import bindings are not code: an empty
+        # `test()` under `import { expect }` asserted nothing (ISSUE-177).
+        content = _js_code_only(content)
         has_test_block = bool(re.search(_JS_TEST_BLOCK_RE, content))
         has_expect = bool(re.search(
             r"\b(?:expect|assert|should|toEqual|toBe|toThrow|toHaveBeenCalled"
