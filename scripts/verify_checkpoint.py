@@ -1753,6 +1753,7 @@ _HANGUL_SUFFIXES = tuple(sorted((
     "되고", "하는", "되는", "된다면", "한다면", "하여", "하게", "되게", "하지",
     "되지", "해도", "니다", "어야", "아야", "여야", "하도록", "되도록", "도록",
     "되면", "지만", "으며", "려고", "어서", "아서",
+    "했다", "됐다", "했", "됐", "인다",
     "된", "한", "할", "될", "됨", "함", "해", "은", "는",
     "이", "가", "을", "를", "에", "로", "와", "과", "의", "도", "만", "면", "다",
 ), key=len, reverse=True))
@@ -1775,6 +1776,13 @@ _AC_STOP_WORDS = frozenset({"given", "which", "should", "their", "there",
                             "between"})
 
 
+def _ac_blocked_before(ac: str) -> bool:
+    """Whether the pre-ISSUE-178 rule had a keyword for `ac` — a word of 5+
+    characters — and so could FAIL it. Only such an AC may still block."""
+    return any(w.lower() not in _AC_STOP_WORDS
+               for w in re.findall(r"\b\w{5,}\b", unicodedata.normalize("NFC", ac)))
+
+
 def _ac_keywords(ac: str) -> list[str]:
     """The words of one AC line the coverage check searches the tests for.
 
@@ -1793,7 +1801,11 @@ def _ac_keywords(ac: str) -> list[str]:
             if re.match(r"[\uac00-\ud7a3]", part):
                 # A suffix is dropped only when 2 syllables remain, so
                 # `결과` and `추가` stay whole (PR #220 review).
-                if len(part) == 2 and part[0] in _HANGUL_DEPENDENT_NOUNS:
+                # `값이`, `후에`: a dependent noun AND a particle. `수정`,
+                # `등록`, `전송` start with one of those syllables and are
+                # nouns (PR #220 review round 4).
+                if (len(part) == 2 and part[0] in _HANGUL_DEPENDENT_NOUNS
+                        and part[1] in _HANGUL_SUFFIXES):
                     continue
                 suffix = next((x for x in _HANGUL_SUFFIXES
                                if part.endswith(x) and len(part) - len(x) >= 2), "")
@@ -1854,6 +1866,7 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
 
     uncovered = []
     unchecked = []
+    unmatched = []
     for ac in ac_lines:
         keywords = _ac_keywords(ac)
         if not keywords:
@@ -1867,7 +1880,20 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
         found_in_funcs = any(kw in test_func_names for kw in keywords[:7])
 
         if not found_in_content and not found_in_funcs:
-            uncovered.append(ac.strip()[:80])
+            if _ac_blocked_before(ac):
+                uncovered.append(ac.strip()[:80])
+            else:
+                # Advisory only. Before ISSUE-178 this AC had no keyword and
+                # passed; a FAIL now would block a Korean AC whose tests are
+                # in English — work main let through (PR #220 review).
+                unmatched.append(ac.strip()[:80])
+
+    if unmatched:
+        print(f"WARN: {len(unmatched)} AC item(s) share no word with the tests:")
+        for ac in unmatched[:5]:
+            print(f"  - {ac}")
+        print("  Advisory: this AC was matched by its Korean stems, which the "
+              "check does not block on. Confirm a test covers it.")
 
     if unchecked and len(unchecked) == len(ac_lines):
         # Not a FAIL: before ISSUE-178 these ACs were skipped and the gate

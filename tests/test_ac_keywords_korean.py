@@ -40,10 +40,22 @@ def test_a_korean_ac_is_covered_by_a_test_naming_its_stem(tmp_path, capsys, ac, 
     assert failed is False and "WARN" not in out, out
 
 
-def test_a_korean_ac_no_test_names_still_fails(tmp_path, capsys):
+def test_a_korean_ac_main_could_fail_still_fails(tmp_path, capsys):
+    """`비밀번호면` was a 5-character keyword before ISSUE-178, so main could
+    FAIL this AC: it still can."""
     failed, out = _check(tmp_path, ["잘못된 비밀번호면 오류 메시지가 보인다"],
                          "test('renders', () => {})\n", capsys)
     assert failed is True and "비밀번호" in out
+
+
+def test_a_korean_ac_main_skipped_is_advisory_when_unmatched(tmp_path, capsys):
+    """PR #220 review round 4: main passed this AC (no 5-character word); a
+    FAIL on English tests would block what main let through."""
+    failed, out = _check(tmp_path, ["로그인 버튼을 누르면 홈 화면으로 이동한다"],
+                         "it('navigates to home after login', () => {})\n", capsys)
+    assert failed is False
+    assert "WARN: 1 AC item(s) share no word with the tests" in out
+    assert "  - 로그인 버튼을 누르면 홈 화면으로 이동한다" in out
 
 
 def test_an_ac_with_no_word_to_match_is_named_and_not_covered(tmp_path, capsys):
@@ -77,7 +89,9 @@ def test_unchecked_and_uncovered_are_both_reported(tmp_path, capsys):
     # PR #220 review round 3
     ("않습니다", None), ("없습니다", None), ("못하면", None), ("그러나", None),
     ("그래서", None), ("되면", None), ("하도록", None), ("후에", None), ("것을", None),
-    ("수가", None), ("값이", None), ("바뀌어야", "바뀌"), ("저장되도록", "저장"),
+    ("수가", None), ("값이", None), ("바뀌어야", "바뀌"),
+    ("수정", "수정"), ("등록", "등록"), ("전송", "전송"), ("안내", "안내"),
+    ("위치", "위치"), ("저장됐다", "저장"), ("이동했다", "이동"), ("보인다", "보인"), ("저장되도록", "저장"),
     ("저장되지", "저장"), ("저장되면", "저장"),
 ])
 def test_a_hangul_word_keeps_at_least_two_syllables(word, stem):
@@ -101,7 +115,7 @@ def test_a_mixed_word_splits_into_its_latin_and_hangul_parts(word, keywords):
 def test_a_latin_fragment_is_not_matched_inside_another_word(tmp_path, capsys):
     """PR #220 review: `UI가` yielded `ui`, which `build` contains."""
     failed, out = _check(tmp_path, ["UI가 보인다"], "test('build output', () => {})\n", capsys)
-    assert failed is True, out
+    assert "share no word with the tests" in out, out
 
 
 def test_every_non_hangul_ac_in_the_registry_keeps_its_keywords():
@@ -138,7 +152,7 @@ def test_a_grammar_word_does_not_cover_an_ac(tmp_path, capsys):
     """PR #220 review: `없는` in an unrelated comment covered `에러가 없는 경우 저장된다`."""
     failed, out = _check(tmp_path, ["에러가 없는 경우 저장된다"],
                          "// 값이 없는 경우\ntest('x', () => {})\n", capsys)
-    assert failed is True, out
+    assert "share no word with the tests" in out, out
 
 
 def test_when_no_ac_is_checkable_the_pass_is_said_to_cover_none(tmp_path, capsys):
@@ -163,4 +177,10 @@ def test_a_dependent_noun_ac_does_not_fail_on_its_particle(tmp_path, capsys):
 def test_a_negation_ending_does_not_cover_an_ac(tmp_path, capsys):
     failed, out = _check(tmp_path, ["결제 버튼이 보이지 않습니다"],
                          "// 캐시는 저장되지 않습니다\ntest('x', () => {})\n", capsys)
-    assert failed is True, out
+    assert "share no word with the tests" in out, out
+
+
+def test_a_stop_word_alone_did_not_make_an_ac_blockable(tmp_path, capsys):
+    """`Given` is a 5-character stop word: main had no keyword for this AC."""
+    failed, out = _check(tmp_path, ["Given 로그인 화면"], "it('renders', () => {})\n", capsys)
+    assert failed is False and "share no word with the tests" in out
