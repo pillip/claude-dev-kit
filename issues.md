@@ -14033,3 +14033,140 @@ marker elsewhere falls back to 0.13.6's FAIL.
 `git revert`.
 
 ---
+
+### ISSUE-186: RED certifies a vitest run that exited non-zero for a non-test reason (missed coverage threshold, config that does not load), and a jest or vitest run whose tests were all skipped beside a missed threshold
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; field report 2026-12-31)
+- References: none
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+`implement/red` refuses a non-zero jest or vitest run in which no test
+failed because a coverage threshold was missed or the vitest config did not
+load, whether the tests passed, were skipped or are todo.
+
+#### Context
+
+SPEC-180 refuses a non-zero run only when a jest or vitest summary says
+tests PASSED beside one of jest's coverage-threshold messages. SPEC-179
+refuses a run that printed a no-run marker. Three measured runs in which no
+test failed still exit non-zero and are certified as RED.
+
+Measured 2026-12-31 on tags `claude-dev-kit--v0.13.6` and
+`claude-dev-kit--v0.13.7` (same verdict on both), node 22.23.5, npm 10.9.9.
+Each time `implement/red` printed `PASS: RED phase — the branch's own tests
+fail as expected (exit 1)`.
+
+A. vitest's coverage threshold — SPEC-180's second open question.
+   vitest 5.1.2 with @vitest/coverage-v8 5.1.2, `"test": "vitest run
+   --coverage"`, `thresholds: { branches: 100, functions: 100 }`, one
+   passing test.
+   - stdout: ` Test Files  1 passed (1)` and `      Tests  1 passed (1)`
+   - stderr: `ERROR: Coverage for functions (50%) does not meet global threshold (100%)`
+             `ERROR: Coverage for branches (0%) does not meet global threshold (100%)`
+   - with `perFile: true`: `ERROR: Coverage for lines (50%) does not meet global threshold (100%) for src/index.js`
+   - vitest 4.1.10's source (`vitest/dist/chunks/coverage.*.js`) prints the
+     same line, a glob's name quoted in place of `global`
+     (`does not meet "src/**" threshold`), and for a negative threshold
+     `ERROR: Uncovered K (N) exceed <global|"glob"> threshold (T)`, with
+     ` for <file>` under `perFile`. Each sets `process.exitCode = 1`.
+B. Every test skipped beside a missed threshold. `_ALL_PASSED_RE` requires
+   `N passed`.
+   - jest 30.5.2, `jest --ci --coverage`, `coverageThreshold: {global:
+     {branches: 100}}`, the branch's only test is `test.skip(...)` with an
+     `expect` in its body (tests-written passes it):
+     `Jest: Coverage for branches (0%) does not meet "global" threshold (100%)`,
+     `Test Suites: 1 skipped, 0 of 1 total`, `Tests:       1 skipped, 1 total`
+   - vitest 5.1.2, same shape: ` Test Files  1 skipped (1)`,
+     `      Tests  1 skipped (1)`, and the two ERROR lines of A.
+   - Without a threshold both runners exit 0 and RED refuses ("tests passed
+     but should fail").
+C. A vitest config that does not load. vitest 5.1.2 and 4.1.10 (both
+   measured), `vitest.config.js` importing a package that is not
+   installed. Exit 1, no summary line at all:
+   `failed to load config from <worktree>/vitest.config.js`
+   `⎯⎯⎯⎯⎯⎯⎯ Startup Error ⎯⎯⎯⎯⎯⎯⎯⎯`
+   `Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'nope-not-installed' imported from …`
+   For comparison, a config naming an environment that cannot load prints
+   ` Test Files  no tests` and is refused, and a test importing a module
+   not written yet prints ` Test Files  1 failed (1)` and is certified.
+
+On main at 0.13.7 `_npm_red_refusal` returns None for each of A, B and C
+(reproduced).
+
+Not measured: vitest 4.x's A output at runtime (`@vitest/coverage-v8` is
+not installed; the wording was read from the source), the istanbul
+coverage provider, pnpm or yarn.
+
+#### Change
+
+1. Read vitest's coverage-threshold lines as a non-test exit cause beside
+   jest's: a line starting `ERROR: Coverage for … does not meet …
+   threshold` or `ERROR: Uncovered … exceed … threshold`, with `global` or
+   a quoted glob, with or without ` for <file>`. Consecutive lines form one
+   block, as jest's do.
+2. Beside a coverage message, refuse a jest or vitest `Tests` summary that
+   counts at least one test and no failed one, whether the tests passed,
+   were skipped or are todo. Failure evidence anywhere, a failed suite, or
+   a vitest `Errors  N error` line keeps the verdict, as SPEC-180 decided.
+3. Add vitest's startup failure (`failed to load config from`, at line
+   start) to SPEC-179's no-run markers — both `_NO_TEST_RAN_RE` and the
+   workspace list `_FAILED_NO_RUN_RE` — under the same rule: any failure
+   evidence keeps the verdict.
+4. The workspace count (ISSUE-181) counts a vitest coverage block and a
+   startup failure as explained, like jest's.
+5. The refusal message says whether the tests passed or were skipped/todo,
+   and names the runner whose coverage message it read (jest or vitest),
+   instead of always "every test passed" and "jest said".
+
+All are refusal filters (SPEC-103): they can only remove a PASS.
+
+#### Scope (In/Out)
+
+- In: the changes above, their tests, SPEC-179/SPEC-180 amendments
+  (SPEC-180's vitest open question answered), README.
+- Out: other non-test exit causes (a later script step, an obsolete
+  snapshot).
+- Out: pnpm, yarn and turbo workspaces.
+- Out: whether tests-written should accept a file whose tests are all
+  skipped.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a vitest run that prints `Tests  1 passed (1)` and `ERROR: Coverage for functions (50%) does not meet global threshold (100%)` and exits 1, when implement/red runs, then RED is refused and the message names vitest's coverage threshold.
+- [ ] Given a vitest run that prints `Tests  1 passed (1)` and `ERROR: Uncovered lines (5) exceed global threshold (2)` (or a quoted glob, or ` for <file>`), when implement/red runs, then RED is refused.
+- [ ] Given a jest run that prints `Tests:       1 skipped, 1 total` beside `Jest: Coverage for branches (0%) does not meet "global" threshold (100%)` and exits 1, when implement/red runs, then RED is refused and the message does not say the tests passed.
+- [ ] Given a vitest run that prints `failed to load config from` and no test summary and exits 1, when implement/red runs, then RED is refused as a run in which no test ran.
+- [ ] Given any of those outputs with a failed test, a failed suite or a vitest `Errors  1 error` line in it, when implement/red runs, then the verdict is 0.13.7's.
+- [ ] Given an npm workspace whose only failed packages printed a vitest coverage block or a vitest startup failure, when implement/red runs, then RED is refused; given one more failed package that printed nothing the kit reads, then RED is kept.
+- [ ] Given a vitest test file that imports a module not written yet (`Test Files  1 failed (1)`), when implement/red runs, then RED is certified as today.
+- [ ] Given the existing suite, when it runs with KIT_JEST_NODE_MODULES and KIT_VITEST_NODE_MODULES set, then it is green with the new cases.
+
+#### Notes
+
+- Kept-surface bucket: C. Priority P2. Spec-Required: false — it answers
+  SPEC-180's open question on vitest and extends its pattern list and
+  SPEC-179's markers; amend those specs rather than writing a new one.
+- Against the ISSUE-156 bar: each shape licenses a false pass — RED is
+  certified although no test failed. A and B need a coverage threshold in
+  the test script; C needs a config that cannot load.
+
+#### Rollback
+
+`git revert`.
+
+---
