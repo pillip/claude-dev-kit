@@ -75,6 +75,10 @@ NPM8_WS_FAIL = ("npm ERR! Lifecycle script `test` failed with error:\n"
      "no-run", "No tests found, exiting with code"),
     (JEST_COVERAGE + NPM_WS_FAIL.format("a") + JEST_COVERAGE + NPM_WS_FAIL.format("b"),
      "all-pass", "Tests:       1 passed, 1 total"),
+    # `jest --passWithNoTests && tsc`: no test ran, and no workspace line
+    # names a package, so it is refused as in 0.13.6 (round 4).
+    ("No tests found, exiting with code 0\nerror TS2304: Cannot find name 'x'.\n",
+     "no-run", "No tests found, exiting with code"),
     # A package whose only failed suite is an empty file is explained, as
     # SPEC-179 refuses it alone (PR #223 review round 3).
     ("  \u25cf Test suite failed to run\n\n    Your test suite must contain at least one test.\n\n"
@@ -109,6 +113,11 @@ def test_a_run_with_no_failure_is_refused(output, kind, line):
     # ava and TAP failures, in the same output as a no-run.
     JEST_NO_TESTS + "  1 test failed\n", JEST_NO_TESTS + "not ok 2 - b\n",
     JEST_COVERAGE + "not ok 1 - b\n",
+    # An empty file's run prints `Test Suites: 1 failed` AND `Tests: 0
+    # total`: one run, which does not explain a second package (round 4).
+    vc._SGR_RE.sub("", "  \u25cf Test suite failed to run\n\n    Your test suite must contain at least one test.\n\n"
+                   "Test Suites: 1 failed, 1 total\nTests:       0 total\n")
+    + NPM_WS_FAIL.format("a") + "boom\n" + NPM_WS_FAIL.format("b"),
     # `--passWithNoTests` exited 0: that package did not fail, so another
     # package's unread failure is not explained by it (round 3).
     "No tests found, exiting with code 0\n" + "boom\n" + NPM_WS_FAIL.format("b"),

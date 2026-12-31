@@ -85,11 +85,14 @@ and RED is refused. 0.13.4 certified that run (ISSUE-181).
 - **Approach**: Refuse as all-pass only when, with no failure evidence
   anywhere, the output has a jest/vitest all-pass summary **and** one of
   jest's coverage-threshold messages (line-anchored), and no vitest
-  `Errors  N error` line. Separately, when npm names two or more failed
-  workspace packages, count the runs a marker explains: each no-run marker
-  with a non-zero exit code (`exiting with code 0` is a `--passWithNoTests`
-  run that succeeded), each jest `Test Suites: N failed` line (an empty test
-  file's run), and each block of consecutive coverage messages. When more packages
+  `Errors  N error` line. Separately, when npm names a failed workspace
+  package, count the failed runs a marker explains, one line
+  per run: each jest `Test Suites: N failed` line (its `Tests: 0 total`
+  and empty files are not counted again), each `No tests found` or vitest
+  no-run line with a non-zero exit code (`exiting with code 0` is a
+  `--passWithNoTests` run that succeeded, though it still refuses a
+  single run as in 0.13.6), each jest Validation Error, and each block of
+  consecutive coverage messages. When more packages
   failed than that, one failed in a format the kit may not read, and
   neither SPEC-179's refusal nor this one applies (ISSUE-181). When every
   failed package is explained (all ran nothing, or all missed coverage),
@@ -134,9 +137,10 @@ one cause.
   line can start the same way), so `jest; playwright test` in one script
   keeps SPEC-179's refusal, as in 0.13.6; in an npm workspace the failed-
   package count covers it.
-- A runner that prints more than one no-run marker in one run (two
-  `● Validation Error` blocks) counts twice, which can leave a mixed
-  workspace refused as in 0.13.6.
+- A run that prints two counted lines (two `● Validation Error` blocks, or
+  an empty test file beside a missed coverage threshold) counts twice. It
+  can then explain another package's unread failure, and the run is
+  refused, as 0.13.6 refused every mixed workspace.
 - A mixed workspace under pnpm, yarn or turbo keeps SPEC-179's refusal
   (ISSUE-181 is closed for npm only).
 - A failure line quoted in a log keeps the verdict, as SPEC-179 accepted.
