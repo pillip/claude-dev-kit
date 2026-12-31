@@ -820,16 +820,19 @@ to load because it imports a module not written yet therefore stays RED.
 Output with none of these lines keeps the old verdict too (another runner,
 a monorepo prefix, a custom reporter). So a broken jest config is no
 longer certified as RED (ISSUE-179, `docs/specs/SPEC-179.md`).
+Tests: `tests/test_red_no_test_ran.py`.
 
 A run whose jest or vitest summary says every test passed is refused too,
 when jest also says a coverage threshold was missed: that, not a failing
 test, exited non-zero. A vitest `Errors  N error` line keeps the old
 verdict, since the error may come from the missing implementation. TAP's
-`not ok` (not `# TODO`) and ava's `N test failed` count as failures. When
-npm names more failed workspace packages (`npm error workspace …`, npm 8/9
-`npm ERR!   in workspace: …`) than printed a no-run marker or a missed
-coverage threshold, neither refusal applies, so a package that fails in a
-format the kit does not read keeps the run RED (ISSUE-180, ISSUE-181,
+`not ok` (not `# TODO`/`# SKIP`) and ava's `N test failed` count as
+failures. When npm names more failed workspace packages (`npm error
+workspace …`, npm 8/9 `npm ERR!   in workspace: …`) than the output
+explains — one per run that ran no test, missed a coverage threshold or had
+no `test` script — neither refusal applies, so a package that fails in a
+format the kit does not read keeps the run RED. pnpm, yarn, turbo and
+`npm --silent` print no such lines and are not read (ISSUE-180, ISSUE-181,
 `docs/specs/SPEC-180.md`). Tests: `tests/test_red_all_pass.py`.
 
 `implement/red` and `implement/tests-written` both read the branch's own
@@ -839,7 +842,19 @@ Before, tests-written reported a committed test there as never written.
 When neither form resolves, tests-written says that only uncommitted and
 untracked files were seen (ISSUE-182). Tests:
 `tests/test_tests_written_remote_base.py`.
-Tests: `tests/test_red_no_test_ran.py`.
+
+`implement/tests-written` also compares each acceptance criterion with the
+tests' text. A Korean AC that 0.13.4 could not compare (no word of five or
+more characters) is matched by its stems and only ever WARNs. A match that
+rests on common stems alone (`확인`, `표시`, `결과`, `보인다` …), which
+appear in some comment of nearly every test file, is reported in that WARN
+("share no word with the tests"), unless two of them are two words of one
+`it`/`test`/`def test_` title, or the AC has nothing but common stems
+(ISSUE-184). A Latin word with a Korean particle (`Gemini가`) is also
+matched without the particle (`gemini`), as a whole word of a test title or
+test name read from code: not a comment, a quoted string, a `.skip`/`.todo`
+test or a Python file with a skip marker (ISSUE-185). Neither change can
+turn a PASS into a FAIL. Tests: `tests/test_ac_keywords_korean.py`.
 
 **Gates and installing.** The rule is that a gate observes a project and does
 not change it to get a tool. Where the kit holds to that, and where it does not,
