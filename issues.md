@@ -13567,3 +13567,300 @@ certified, as in 0.13.4.
 `git revert`.
 
 ---
+
+### ISSUE-180: The RED gate's npm leg certifies a run in which every test passed — a missed coverage threshold exits non-zero
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; blind spots disclosed by ISSUE-177/178/179)
+- References: none
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+#### Goal
+
+`implement/red` does not certify RED for a jest or vitest run whose own
+output shows every test passed, just because the process exited non-zero.
+
+#### Context
+
+ISSUE-179 made RED refuse output that says no test ran. A run where tests
+ran and none failed is still certified: the npm leg treats any non-zero exit
+as RED. Measured on 2026-12-31 with jest 30.5.2: `coverageThreshold` set to
+`branches: 100`, one passing test. jest exits 1 and prints `Jest: Coverage
+for branches (50%) does not meet "global" threshold (100%)` and
+`Tests: 1 passed, 1 total`. `_npm_no_test_ran` returns None, so RED prints
+PASS on a test that already passes. The pytest leg already refuses the same
+shape (`--cov-fail-under`). PR #221's review reported that vitest's unhandled
+errors (`Errors  1 error`) next to all-passing tests give the same shape. That
+is not measured yet; measure it under this issue.
+
+SPEC-179 lists two related under-refusals of the same filter:
+- A log line that quotes a failure count (`Tests: 1 failed`) lets a no-run
+  through, because the failure lines are not line-anchored, so that a
+  monorepo prefix still counts.
+- A no-run marker behind a monorepo prefix or a custom reporter is not read.
+
+#### Scope (In/Out)
+
+- In: a SPEC deciding whether RED reads a positive "tests ran, none failed"
+  summary (jest `Tests: N passed, N total`, vitest `Tests  N passed (N)`) as
+  a refusal, and how it treats the quoted-count and prefixed cases. The
+  implementation, measured against real jest and vitest.
+- Out: mocha, node:test and other runners; the GREEN leg; ISSUE-181's
+  over-refusal.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes.
+- [ ] Given a jest project whose only test passes and whose coverage threshold is missed, when RED runs at real npm, then it is not certified, and the output says every test passed.
+- [ ] Given a branch test that fails for real (jest and vitest), when RED runs, then it is certified as in 0.13.6, with colour on and off.
+- [ ] Given a workspace run in which one package fails a test and another passes all of its own, when RED runs, then it is certified.
+- [ ] Given the change, when the test suite runs, then it is green.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-181: The RED gate refuses a workspace run whose real failure is printed in a format it does not read, beside another package's no-run marker
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; blind spots disclosed by ISSUE-177/178/179)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+#### Goal
+
+A genuine RED in a mixed npm workspace is not refused because the failing
+package's runner prints its failure in a format `_npm_no_test_ran` does not
+list.
+
+#### Context
+
+ISSUE-179 refuses RED when the output carries a jest/vitest no-run marker
+and no failure line it recognises. The failure lines it reads are: jest and
+vitest failed-test or failed-file counts, mocha `N failing`, TAP `# fail N`
+and node:test `ℹ fail N`. A workspace where package A (jest) prints `No
+tests found` and package B fails in any other format (ava, uvu, playwright's
+`N failed`, a custom reporter) is refused. 0.13.4 certified that run.
+SPEC-179 records it as the one refusal the change added outside a no-run,
+and the one exception to ISSUE-179's 4th acceptance criterion.
+
+Review lesson: closing an over-fire opens an under-fire, so both directions
+have to be pinned in the same commit.
+
+#### Scope (In/Out)
+
+- In: an excuse for this shape that keeps ISSUE-179's refusals, for example
+  refusing only when the no-run marker is the output's only runner summary,
+  or reading the failure formats of playwright, ava and uvu. Pin both
+  directions.
+- Out: ISSUE-180.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given workspace output with a jest `No tests found` and a playwright `1 failed` summary, when RED reads it, then RED is certified.
+- [ ] Given each single-package no-run output that ISSUE-179 pins as refused, when RED reads it, then it is still refused.
+- [ ] Given the change, when the test suite runs, then it is green.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-182: `implement/tests-written` does not see committed test files when the default branch exists only as `origin/<base>`
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; blind spots disclosed by ISSUE-177/178/179)
+- References: none
+- Priority: P1
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+#### Goal
+
+`implement/tests-written` finds the branch's committed test files in a
+clone whose default branch is only a remote-tracking ref, as `implement/red`
+already does.
+
+#### Context
+
+`verify_implement_tests_written` diffs against `_default_branch()`, a bare
+name. In a fresh clone whose default branch (for example `develop`) is
+never checked out locally, `git diff develop` fails. Only staged, unstaged
+and untracked files are then seen. `verify_implement_red` resolves
+`origin/<base>` first (`_delta_base_unresolvable`); this gate does not.
+
+Measured on 2026-12-31. A bare origin with `HEAD -> develop`, and a clone
+with only `origin/develop`. The branch commits `tests/a.test.ts`. The gate
+prints `FAIL: no test files were created or modified.` With a local
+`develop` added and nothing else changed, the same gate reads the file
+(`FAIL: test files exist but contain no real assertions: tests/a.test.ts`).
+So a committed real test is reported as missing, which blocks legitimate
+work. This predates ISSUE-177. Because ISSUE-177's empty-test refusal is
+applied only when the delta has a merge base, that refusal is also never
+applied in such a clone.
+
+#### Scope (In/Out)
+
+- In: the same `origin/<base>` resolution `implement/red` uses, from one
+  shared helper, plus the UNVERIFIED scope line when neither base resolves.
+- Out: other gates' base resolution, unless they share the helper.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a clone whose default branch exists only as `origin/develop` and a branch that commits a real test, when `implement/tests-written` runs, then it passes.
+- [ ] Given the same clone and a branch that commits only an empty JS test, when it runs, then the file is refused as hollow.
+- [ ] Given a clone where neither `develop` nor `origin/develop` shares a merge base with HEAD, when it runs, then it prints the UNVERIFIED scope line.
+- [ ] Given the change, when the test suite runs, then it is green.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-183: A JS/TS test that runs code but asserts nothing still passes as a real test
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; blind spots disclosed by ISSUE-177/178/179)
+- References: none
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+#### Goal
+
+Decide, and then implement, how far `_has_real_tests` goes beyond
+ISSUE-177's empty-test refusal for JS/TS.
+
+#### Context
+
+ISSUE-177 refuses only a file made of nothing but known test-library
+imports, comments, `describe` wrappers and EMPTY tests. Everything else
+keeps the word search's verdict. Measured on 2026-12-31 with the RED and
+tests-written setting (`refuse_empty_js=True`):
+- `import { expect } from 'vitest'` + `test('x', () => { render(1) })`
+  passes. The test runs code and asserts nothing.
+- `import { expect } from 'vitest'` + `import { ok } from './helpers'` +
+  `test('x', () => {})` passes. Any import of a local module, workspace
+  package or alias keeps the verdict, because such a module can register
+  tests or supply fixtures (PR #219 review rounds 19-20).
+- `review/test-quality` never applies the refusal, so it reads the whole
+  worktree without failing an unrelated branch.
+
+Twenty-one review rounds on PR #219 showed that discounting parts of
+free-form JS regresses real tests. A wider check needs a decision, not
+another pattern.
+
+#### Scope (In/Out)
+
+- In: a SPEC with at least two options, for example a real JS parser (an
+  added dependency), per-test assertion attribution, or accepting the
+  boundary and documenting it. If chosen, an implementation measured as
+  0 DIFF over this repository's JS/TS fixtures.
+- Out: Python, which already requires an assert inside each test function.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes.
+- [ ] Given every JS/TS test file this repository's suite reads, when the chosen rule runs, then none that 0.13.6 passed is newly refused, unless the SPEC names it.
+- [ ] Given the change, when the test suite runs, then it is green.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-184: The AC-to-test check matches a Korean AC through a common stem in any comment, so a Korean AC is rarely reported as untested
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; blind spots disclosed by ISSUE-177/178/179)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+#### Goal
+
+A Korean acceptance criterion is reported as untested when no test
+exercises it, not merely when no test file contains one of its stems.
+
+#### Context
+
+ISSUE-178 matches a Korean AC against the tests by its stems. A stem as
+common as `확인` ("check") or `표시` ("show") matches any comment or string
+in any test file, so the AC counts as matched. PR #220 accepted this
+because 0.13.4 also matched anywhere in the test text. A Korean AC without
+5+ character keywords is advisory only (a WARN), so the effect is a missing
+WARN, not a wrong FAIL.
+
+#### Scope (In/Out)
+
+- In: a stopword list of common Korean stems, or requiring two distinct
+  stems, or matching only in test names and bodies. Measured against
+  ISSUE-178's fixtures so that no PASS becomes a FAIL.
+- Out: English keyword extraction.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a Korean AC whose only stem in the tests is `확인`, inside a comment, when the check runs, then it WARNs that the AC shares no word with the tests.
+- [ ] Given each Korean AC fixture that ISSUE-178 pins as matched, when the check runs, then it is still matched.
+- [ ] Given the change, when the test suite runs, then it is green.
+
+#### Rollback
+
+`git revert`.
+
+---
