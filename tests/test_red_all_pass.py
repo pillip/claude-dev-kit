@@ -85,6 +85,13 @@ NPM8_WS_FAIL = ("npm ERR! Lifecycle script `test` failed with error:\n"
      "Test Suites: 1 failed, 1 passed, 2 total\nTests:       1 passed, 1 total\n"
      + NPM_WS_FAIL.format("a") + JEST_NO_TESTS + NPM_WS_FAIL.format("b"),
      "no-run", "Your test suite must contain at least one test"),
+    # A package with no `test` script fails without running a test (npm
+    # 11.5.2 `run.js`), and a bare `Tests: 0 total` is a no-run (round 6).
+    (JEST_NO_TESTS + NPM_WS_FAIL.format("a")
+     + "npm error Lifecycle script `test` failed with error:\n"
+       "npm error Missing script: \"test\"\nnpm error workspace c@1.0.0\n",
+     "no-run", "No tests found, exiting with code"),
+    ("Tests:       0 total\n" + NPM_WS_FAIL.format("a"), "no-run", "Tests:       0 total"),
     # A TAP `# TODO` line and a log line that starts with a count are not
     # failures (PR #223 review round 2).
     ("not ok 1 - pending # TODO\n" + vc._SGR_RE.sub("", "\u25cf Validation Error:\n"),

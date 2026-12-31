@@ -91,7 +91,9 @@ and RED is refused. 0.13.4 certified that run (ISSUE-181).
   and empty files are not counted again), each `No tests found` or vitest
   no-run line with a non-zero exit code (`exiting with code 0` is a
   `--passWithNoTests` run that succeeded, though it still refuses a
-  single run as in 0.13.6), each jest Validation Error, and each block of
+  single run as in 0.13.6), each jest Validation Error, a bare `Tests: 0 total` (no
+  `Test Suites:` line before it), each npm `Missing script:` (npm 11.5.2's
+  `run.js` fails a package with no such script), and each block of
   consecutive coverage messages. When more packages
   failed than that, one failed in a format the kit may not read, and
   neither SPEC-179's refusal nor this one applies (ISSUE-181). When every

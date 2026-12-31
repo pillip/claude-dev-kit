@@ -2407,7 +2407,13 @@ _JEST_FAILED_SUITES_RE = re.compile(r"\bTest Suites:[ \t]+([1-9][0-9]*) failed\b
 #: that succeeded, so it explains no failed package (PR #223 review rounds
 #: 3 and 4).
 _FAILED_NO_RUN_RE = re.compile(
-    r"^[ \t]*(?:\u25cf[ \t]+Validation Error"
+    # A `Tests: 0 total` that is not the second line of a `Test Suites:`
+    # summary (that one is counted by its suites line) (round 6).
+    r"(?<!total\n)^[ \t]*Tests:[ \t]+0 total"
+    # npm 11.5.2 `run.js` (and 8/9 `run-script.js`) prints a package with
+    # no such script as a failed workspace: it ran no test (round 6).
+    r"|^npm (?:error|ERR!)[ \t]+Missing script:"
+    r"|^[ \t]*(?:\u25cf[ \t]+Validation Error"
     r"|No tests found, exiting with code [1-9]"
     # vitest 4.1.10 prints it on a run that failed to load its environment
     # (exit 1, `--passWithNoTests` or not); a `--passWithNoTests` run with no
