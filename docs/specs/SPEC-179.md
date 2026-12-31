@@ -24,9 +24,11 @@ Measured at real npm 11 with jest 30.5.2 and vitest 4.1.10. `npm test --
 | jest, syntax error in the test | 1 | `Test suite failed to run`, `Tests:       0 total` |
 | jest, no matching file (flag withheld) | 1 | `No tests found, exiting with code 1` |
 | vitest, real failing test | 1 | `Tests  1 failed (1)` |
-| vitest, environment fails to load | 1 | `Tests  no tests` |
+| vitest, environment fails to load | 1 | `Test Files  no tests`, `Tests  no tests` |
 | vitest, syntax error in the test | 1 | `Test Files  1 failed (1)`, `Tests  no tests` |
 | vitest, no matching file | 1 | `No test files found, exiting with code 1` |
+| jest, a file that defines no test | 1 | `Your test suite must contain at least one test.`, `Test Suites: 1 failed`, `Tests: 0 total` |
+| vitest, a file that defines no test (flag withheld) | 1 | `Error: No test found in suite …`, `Test Files  1 failed (1)` |
 
 With colour on, jest wraps every token in SGR codes, e.g.
 `ESC[1mTests:       ESC[22m0 total`.
@@ -78,6 +80,11 @@ With colour on, jest wraps every token in SGR codes, e.g.
   beside `Tests: 0 total`, and vitest prints `Test Files  1 failed (1)`
   beside `Tests  no tests`. The pytest leg counts a collection error as RED
   the same way (added after the PR #221 review).
+
+  A file that loads and DEFINES no test also counts as a failed suite.
+  jest's `Your test suite must contain at least one test` and vitest's
+  `Error: No test found in suite` are therefore markers that only a failed
+  TEST count can excuse (PR #221 review round 2).
 - **Pros**:
   - It only ever removes a PASS, so it stays inside SPEC-103.
   - An unknown runner, a prefixed line, or a reporter with no summary keeps
@@ -90,7 +97,7 @@ With colour on, jest wraps every token in SGR codes, e.g.
   - A failing test whose own output prints a line that looks exactly like a
     marker, with no real failure count anywhere, would be refused. That needs
     a run with no summary, which jest and vitest always print.
-- **Trade-off**: closes 4/6 measured no-run shapes (the 2 load failures stay RED, as TDD needs); +0 refusals for a run that prints a failed test or file; +0 injected flags.
+- **Trade-off**: closes 6/8 measured no-run shapes (the 2 load failures stay RED, as TDD needs); +0 refusals for a run that prints a failed test or file; +0 injected flags.
 
 ### Option C: Ask the runner for a machine-readable count
 - **Approach**: Inject `--json --outputFile=<tmp>` (both runners support a

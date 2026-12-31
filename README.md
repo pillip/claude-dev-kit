@@ -791,7 +791,9 @@ when the runner's own output says no test file loaded: jest's
 stripped first. A run that also reports a failed test or test file
 anywhere (`Tests: 1 failed`, `Test Suites: 1 failed`) keeps the old
 verdict. So a test file that fails to load because it imports a module
-not written yet stays RED. Output that shows none of these lines keeps
+not written yet stays RED. A file that loads and defines no test (jest's
+`Your test suite must contain at least one test`, vitest's `No test found
+in suite`) is refused unless a test failed. Output that shows none of these lines keeps
 the old verdict too
 (another runner, a monorepo prefix, a custom reporter). So a broken jest
 config is no longer certified as RED (ISSUE-179, `docs/specs/SPEC-179.md`).

@@ -2155,6 +2155,14 @@ _NO_TEST_RAN_RE = re.compile(
 #: keeps the verdict 0.13.4's, the direction that refuses less.
 _SOME_TEST_FAILED_RE = re.compile(
     r"\b(?:Tests:?|Test Suites:|Test Files)[ \t]+[1-9][0-9]* failed\b")
+#: A test file that loaded and DEFINES no test — jest `Your test suite must
+#: contain at least one test.`, vitest `Error: No test found in suite …` —
+#: also counts as a failed suite, so only a failed TEST count excuses it
+#: (PR #221 review round 2).
+_EMPTY_SUITE_RE = re.compile(
+    r"^[ \t]*(?:Your test suite must contain at least one test"
+    r"|Error: No test found in suite)", re.MULTILINE)
+_A_TEST_FAILED_RE = re.compile(r"\bTests:?[ \t]+[1-9][0-9]* failed\b")
 
 
 def _npm_no_test_ran(output: str) -> str | None:
@@ -2166,6 +2174,9 @@ def _npm_no_test_ran(output: str) -> str | None:
     output these markers do not cover (a prefixed monorepo line, another
     runner), which keeps 0.13.4's verdict."""
     text = _SGR_RE.sub("", output)
+    empty = _EMPTY_SUITE_RE.search(text)
+    if empty and not _A_TEST_FAILED_RE.search(text):
+        return empty.group(0).strip()
     if _SOME_TEST_FAILED_RE.search(text):
         return None
     m = _NO_TEST_RAN_RE.search(text)
