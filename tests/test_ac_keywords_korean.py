@@ -1,0 +1,86 @@
+"""ISSUE-178: the AC-to-test check reads Korean ACs, and says which ACs it
+could not check instead of counting them as covered.
+
+Before: keywords were the AC's words of 5+ characters. `로그인 버튼을 누르면
+홈 화면으로 이동한다` has none, so the AC was skipped silently and counted as
+covered; `잘못된 비밀번호면 …` yielded only `비밀번호면`, which a test naming
+`비밀번호` does not contain, so it failed.
+"""
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import verify_checkpoint as vc  # noqa: E402
+
+
+def _check(tmp_path, acs, test_text, capsys):
+    block = "### ISSUE-900: x\n#### Acceptance Criteria (DoD)\n" + "".join(
+        f"- [ ] {a}\n" for a in acs)
+    (tmp_path / "a.test.ts").write_text(test_text)
+    with patch.object(vc, "_find_issue_block", return_value=block):
+        failed = vc._check_ac_test_coverage("ISSUE-900", str(tmp_path), ["a.test.ts"])
+    return failed, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("ac,test_word", [
+    ("로그인 버튼을 누르면 홈 화면으로 이동한다", "로그인"),
+    ("잘못된 비밀번호면 오류 메시지가 보인다", "비밀번호"),
+    ("설정 화면에서 알림을 끈다", "알림"),
+    ("목록이 비어 있으면 안내 문구를 보여준다", "목록"),
+])
+def test_a_korean_ac_is_covered_by_a_test_naming_its_stem(tmp_path, capsys, ac, test_word):
+    failed, out = _check(tmp_path, [ac], f"test('{test_word}', () => {{}})\n", capsys)
+    assert failed is False and "WARN" not in out, out
+
+
+def test_a_korean_ac_no_test_names_still_fails(tmp_path, capsys):
+    failed, out = _check(tmp_path, ["잘못된 비밀번호면 오류 메시지가 보인다"],
+                         "test('renders', () => {})\n", capsys)
+    assert failed is True and "비밀번호" in out
+
+
+def test_an_ac_with_no_word_to_match_is_named_and_not_covered(tmp_path, capsys):
+    failed, out = _check(tmp_path, ["홈 앱 등", "Given 200 OK"],
+                         "test('x', () => {})\n", capsys)
+    assert failed is False
+    assert "WARN: 2 AC item(s) could not be checked" in out
+    assert "NOT counted as covered" in out
+    assert "  - 홈 앱 등" in out and "  - Given 200 OK" in out
+
+
+def test_unchecked_and_uncovered_are_both_reported(tmp_path, capsys):
+    failed, out = _check(tmp_path, ["홈 앱 등", "dashboard renders totals"],
+                         "test('x', () => {})\n", capsys)
+    assert failed is True
+    assert "WARN: 1 AC item(s) could not be checked" in out
+    assert "FAIL: 1 AC item(s) have no corresponding test coverage" in out
+
+
+@pytest.mark.parametrize("word,stem", [
+    ("비밀번호면", "비밀번호"), ("화면으로", "화면"), ("설정에서", "설정"),
+    ("이동한다", "이동"), ("버튼을", "버튼"), ("로그인", "로그인"),
+    ("홈", None), ("앱은", None), ("가다", None), ("에서는", None),
+])
+def test_a_hangul_word_keeps_at_least_two_syllables(word, stem):
+    assert vc._ac_keywords(word) == ([stem] if stem else [])
+
+
+def test_every_non_hangul_ac_in_the_registry_keeps_its_keywords():
+    """English verdicts are unchanged: over every AC line of this repository's
+    own issues.md, a line with no Hangul yields the keywords the old rule
+    did."""
+    text = (ROOT / "issues.md").read_text(encoding="utf-8")
+    lines = re.findall(r"(?:^[-*]\s+\[.\]\s+|^\s+\d+\.\s+)(.+)", text, re.MULTILINE)
+    lines = [ac for ac in lines if not re.search(r"[\uac00-\ud7a3]", ac)]
+    assert len(lines) > 500
+    for ac in lines:
+        old = [w.lower() for w in re.findall(r"\b\w{5,}\b", ac)
+               if w.lower() not in vc._AC_STOP_WORDS]
+        assert vc._ac_keywords(ac) == old, ac

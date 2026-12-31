@@ -1743,6 +1743,39 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
     return True  # Unknown language, pass through
 
 
+#: Korean particles and verb endings dropped from a Hangul AC word, longest
+#: first, so `비밀번호면` is matched as `비밀번호` (ISSUE-178).
+_HANGUL_SUFFIXES = tuple(sorted((
+    "에서는", "으로는", "에게서", "에서", "에게", "으로", "이면", "하면", "처럼",
+    "까지", "부터", "보다", "마다", "이나", "한다", "된다", "하다", "은", "는",
+    "이", "가", "을", "를", "에", "로", "와", "과", "의", "도", "만", "면", "다",
+), key=len, reverse=True))
+_AC_STOP_WORDS = frozenset({"given", "which", "should", "their", "there",
+                            "these", "those", "about", "after", "before",
+                            "between"})
+
+
+def _ac_keywords(ac: str) -> list[str]:
+    """The words of one AC line the coverage check searches the tests for.
+
+    A word with no Hangul is kept when it has 5 or more characters, as
+    before. A Hangul word — Korean words are mostly shorter than that, and
+    a 4-letter one carries a particle — is kept as its stem: its longest
+    trailing particle or ending dropped, and only when 2 or more syllables
+    are left (ISSUE-178)."""
+    keywords = []
+    for word in re.findall(r"\w+", ac):
+        if re.search(r"[\uac00-\ud7a3]", word):
+            suffix = next((x for x in _HANGUL_SUFFIXES if word.endswith(x)), "")
+            stem = word[:len(word) - len(suffix)]
+            # `앱은`, `가다`: one syllable left is too short to search for.
+            if len(stem) >= 2:
+                keywords.append(stem.lower())
+        elif len(word) >= 5 and word.lower() not in _AC_STOP_WORDS:
+            keywords.append(word.lower())
+    return keywords
+
+
 def _check_ac_test_coverage(issue_id: str, wt_path: str,
                             test_files: list[str],
                             strip_text_of=None) -> bool:
@@ -1786,14 +1819,13 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
     )
 
     uncovered = []
+    unchecked = []
     for ac in ac_lines:
-        # Extract keywords (5+ chars, skip common stop words)
-        stop_words = {"given", "which", "should", "their", "there", "these", "those", "about", "after", "before", "between"}
-        keywords = [
-            w.lower() for w in re.findall(r"\b\w{5,}\b", ac)
-            if w.lower() not in stop_words
-        ]
+        keywords = _ac_keywords(ac)
         if not keywords:
+            # Not "covered": nothing was compared. Said so, because a skip
+            # that prints nothing reads as coverage (ISSUE-178).
+            unchecked.append(ac.strip()[:80])
             continue
 
         # Check if any keyword appears in test content or test function names
@@ -1802,6 +1834,13 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
 
         if not found_in_content and not found_in_funcs:
             uncovered.append(ac.strip()[:80])
+
+    if unchecked:
+        print(f"WARN: {len(unchecked)} AC item(s) could not be checked against "
+              f"the tests — no word to match, so they are NOT counted as covered:")
+        for ac in unchecked[:5]:
+            print(f"  - {ac}")
+        print("  Confirm by hand that a test covers each one.")
 
     if uncovered:
         print(f"FAIL: {len(uncovered)} AC item(s) have no corresponding test coverage:")
