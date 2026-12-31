@@ -1733,7 +1733,7 @@ _JS_ASSERTION_WORD_RE = re.compile(
 #: tests is worse than the hole. Kept, as before: a trailing `// expect`,
 #: a `/* */` comment, and `chai.should()`.
 _JS_NOT_ASSERTION_RE = re.compile(
-    r"^[ \t]*import\b[^;'\"`]{0,2000}?\bfrom(?=[ \t]*['\"])"
+    r"^[ \t]*import(?![ \t]*[(.])\b[^;'\"`()]{0,2000}?\bfrom(?=[ \t]*['\"])"
     r"|^[ \t]*(?:const|let|var)[ \t]+[^;'\"`=\n]{1,500}=[ \t]*require[ \t]*\((?=[ \t]*['\"])"
     r"|^[ \t]*//[^\n'\"`;*]*$"
     r"|\b(?:it|test|describe)(?:\.\w+){0,3}[ \t]*\(\s{0,200}(['\"`])(?:\\.|(?!\1)[^\\\n]){0,500}\1(?=\s*,)",
@@ -1767,10 +1767,17 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
     if filepath.endswith((".ts", ".tsx", ".js", ".jsx")):
         has_test_block = bool(re.search(_JS_TEST_BLOCK_RE, content))
         # A BOM would keep line 1's `import` from starting its line
-        # (PR #219 review round 4).
-        has_expect = bool(_JS_ASSERTION_WORD_RE.search(
-            _JS_NOT_ASSERTION_RE.sub(" ", content.lstrip("\ufeff"))))
-        return has_test_block and has_expect
+        # (PR #219 review round 4). A title keeps its `test(`, so the
+        # remaining text still shows whether a test block is code.
+        code = _JS_NOT_ASSERTION_RE.sub(
+            lambda m: m.group(0)[:m.start(1) - m.start(0)] if m.group(1) else " ",
+            content.lstrip("\ufeff"))
+        if not re.search(_JS_TEST_BLOCK_RE, code):
+            # The only test block is in a comment or an import: a support
+            # module, which this check judged as main did (PR #219 review
+            # round 7) — the hole is an empty test in CODE.
+            return has_test_block and bool(_JS_ASSERTION_WORD_RE.search(content))
+        return has_test_block and bool(_JS_ASSERTION_WORD_RE.search(code))
 
     return True  # Unknown language, pass through
 
