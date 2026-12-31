@@ -5,6 +5,34 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.13.5 — 2026-12-31
+
+### Fixed
+
+- **The RED leg no longer certifies a jest or vitest run that executed no
+  test** (ISSUE-179, SPEC-179). Before, any non-zero exit on the npm route
+  was certified as RED, including a broken jest config.
+  - RED is refused when the runner's own output says no test ran: jest's
+    `● Validation Error`, `Tests: 0 total` or `No tests found`, vitest's
+    `Test Files  no tests` or `No test files found`, and a jest file that
+    defines no test when every failed suite is such a file. Colour codes
+    are stripped first.
+  - Any failure in the output keeps 0.13.4's verdict: a jest or vitest
+    failed-test or failed-file count, mocha's `N failing`, TAP's `# fail
+    N`, node:test's `ℹ fail N`. A test file that fails to load because it
+    imports a module not written yet is still RED.
+  - Output with none of these lines keeps 0.13.4's verdict. Two boundaries
+    are disclosed in SPEC-179. A workspace mixing a no-run marker with a
+    failure in another format is refused. A run that exits non-zero with
+    every test passing is still certified.
+- **The AC-to-test check reads Korean acceptance criteria** (ISSUE-178).
+  - A Korean AC is matched against the tests by its stems. An AC 0.13.4
+    could fail is searched with a superset of its keywords, so no PASS
+    becomes a FAIL. Any other AC only gets a WARN when it shares no word
+    with the tests.
+  - An AC with no keyword is listed by name instead of being skipped
+    silently.
+
 ## 0.13.4 — 2026-12-31
 
 ### Fixed
