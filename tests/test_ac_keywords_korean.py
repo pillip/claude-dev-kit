@@ -317,6 +317,8 @@ def test_a_mixed_word_still_fails_as_in_0_13_6(tmp_path, capsys, ac, test_text):
     "const g = 'src/*.ts'\ntest('retries gemini', () => {})\n/** doc */\n",
     "test('issue #12 gemini retries', () => {})\n",
     "test(\"doesn't drop gemini\", () => {})\n",
+    # An arrow body (round 8).
+    "describe('a', () => test('retries gemini', () => {}))\n",
     "# @pytest.mark.skip\ndef test_retries_gemini(): pass\n",
 ])
 def test_a_title_survives_what_only_looks_like_a_comment(tmp_path, capsys, test_text):

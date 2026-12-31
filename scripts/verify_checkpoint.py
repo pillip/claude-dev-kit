@@ -2005,7 +2005,7 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
 
     def _titles(names: str, chain_stop: str) -> list[str]:
         return re.findall(
-            r"""(?m)(?:^|[;{}(),])[ \t]*(?:""" + names + r""")(?:\.(?!"""
+            r"""(?m)(?:^|[;{}(),>])[ \t]*(?:""" + names + r""")(?:\.(?!"""
             + chain_stop + r""")\w+)*\(\s*(['"`])((?:(?!\1)[^\n])*)""", title_source)
 
     titles = [t for _, t in _titles("it|test|describe", r"skip\b|todo\b|fixme\b")] + py_names
