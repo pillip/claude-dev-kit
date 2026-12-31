@@ -13359,3 +13359,175 @@ tool's `--help`.
 `git revert`.
 
 ---
+
+### ISSUE-177: `_has_real_tests` accepts a JS test whose only `expect` is in an import or a comment
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; field report 2026-12-31)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+A JS/TS test file passes `_has_real_tests` only when an assertion word
+appears in its code, not only in an import line or a comment.
+
+#### Context
+
+Measured on main: `e2e/x.test.ts` with
+`import { test, expect } from '@playwright/test';` and an empty
+`test('x', async ({ page }) => {});` returns True, and so does a file whose
+only `expect` is in `// TODO expect`. The search runs over the whole file
+text. An empty file is already refused. `implement/tests-written` and
+`implement/red` both read this predicate.
+
+ISSUE-149 owns the other question, whether `expect(true).toBe(true)` is an
+assertion. This issue only fixes where the word is looked for.
+
+#### Scope (In/Out)
+
+- In: comments and import/require lines are not searched for the
+  assertion vocabulary in JS/TS files.
+- Out: tautological assertions (ISSUE-149); Python files.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a JS/TS test file whose only assertion word is in an `import` line or a comment, when `_has_real_tests` reads it, then it returns False.
+- [ ] Given a file with `expect(...)` in a test body, or `assert` from `node:assert` called in a test, when it is read, then it returns True as before.
+- [ ] Given every JS/TS test fixture in this repository's own suite, when the new rule runs over it, then none is newly rejected.
+- [ ] Given the change, when the test suite runs, then it is green.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-178: The AC-to-test check skips an AC it can extract no keyword from without saying so — every short-word (e.g. Korean) AC
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; field report 2026-12-31)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+`_check_ac_test_coverage` reports the ACs it could not check, rather than
+counting them as covered.
+
+#### Context
+
+The check extracts words of 5 or more characters from each AC and searches
+the tests for them. Measured on main:
+- `로그인 버튼을 누르면 홈 화면으로 이동한다` yields no keyword. The AC
+  is skipped and counted as covered, with nothing printed.
+- `잘못된 비밀번호면 오류 메시지가 보인다` yields only `비밀번호면`. A test
+  naming `비밀번호` does not match, so the AC fails.
+
+Making a keyword heuristic understand Korean morphology would turn every
+mismatch into a new issue. The control's job is that its silence is not
+read as coverage.
+
+#### Scope (In/Out)
+
+- In: a WARN that names each AC the check could not extract a keyword
+  from. Hangul words of 2 or more characters as keywords, matched by their
+  stem with a trailing particle removed.
+- Out: morphological analysis; changing the check from FAIL to WARN for
+  ACs it does check.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given an AC with no extractable keyword, when the check runs, then it prints a WARN naming that AC and the count, and does not report it as covered.
+- [ ] Given `로그인 버튼을 누르면 홈 화면으로 이동한다` and a test containing `로그인`, when the check runs, then the AC is covered.
+- [ ] Given `잘못된 비밀번호면 오류 메시지가 보인다` and a test containing `비밀번호`, when the check runs, then the AC is covered.
+- [ ] Given an English AC, when the check runs, then its verdict is unchanged.
+- [ ] Given the change, when the test suite runs, then it is green.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-179: The RED gate's npm leg certifies a jest/vitest run that executed no test — a broken config exits 1 like a failing test
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; field report 2026-12-31)
+- References: none
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+`implement/red` does not certify RED for a jest or vitest run that
+executed no test: a configuration error, or a suite that failed to load.
+
+#### Context
+
+The npm leg has no output parser. Any non-zero exit certifies RED unless
+the kit synthesised the code or the shell said the command does not exist.
+The code records this as carried and not closed. Jest exits 1 for a
+`● Validation Error` in its config, and for `Test suite failed to run`
+with `Tests: 0 total`. Both are certified as "the branch's own tests fail".
+
+The RED leg's verdict is inverted, so every way of exiting non-zero
+without running a test is a fake pass. Reading runner output has been
+declined before (SPEC-103: attribution is a refusal filter, not evidence)
+because output decoration varies (colour, monorepo prefixes, versions).
+
+#### Scope (In/Out)
+
+- In: a SPEC deciding whether, and how, the RED leg reads jest/vitest output to
+  refuse a run that executed no test. The implementation, measured against
+  real jest and vitest.
+- Out: mocha and other runners; the GREEN leg.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes.
+- [ ] Given a jest project with an invalid config and a branch test, when RED runs at real npm, then it is not certified, and the output says no test ran.
+- [ ] Given a branch test that fails for real (jest and vitest), when RED runs, then it is certified as before, with colour on and off.
+- [ ] Given a runner the decision cannot read, when RED runs, then the verdict is 0.13.4's, not a new refusal.
+- [ ] Given the change, when the test suite runs, then it is green.
+
+#### Rollback
+
+`git revert`.
+
+---
