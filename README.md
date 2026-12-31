@@ -811,7 +811,8 @@ On the npm route the RED phase certifies a non-zero exit as RED, except
 when the runner's own output says no test ran: jest's `● Validation
 Error`, `Tests: 0 total` or `No tests found`, and vitest's `Test Files  no
 tests`, `No test files found` or `failed to load config from` followed by
-vitest's `Startup Error` block (ISSUE-186). Colour codes are stripped first. Any
+vitest's `Startup Error` block when a package the config imports is not
+installed (ISSUE-186). Colour codes are stripped first. Any
 failure anywhere in the output keeps the old verdict: a jest or vitest
 failed-test count, vitest's `Test Files  N failed`, mocha's `N failing`,
 TAP's `# fail N` or node:test's `ℹ fail N`. So does a jest `Test Suites: N

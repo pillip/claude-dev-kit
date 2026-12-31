@@ -111,6 +111,16 @@ def test_failure_evidence_keeps_the_verdict(base, evidence):
         "Error: Build failed with 1 error:\n\n[UNRESOLVED_IMPORT] Could not resolve "
         "'./src/plugin.js' in vitest.config.js\n"),
     VITEST_CONFIG_FAIL + "Error: Cannot find module '/w/src/plugin.js' imported from x\n",
+    # Other bundlers' wordings, an indented marker, and a cause that is not
+    # a missing package (PR #226 review round 4).
+    VITEST_CONFIG_FAIL + '\u2718 [ERROR] Could not resolve "./src/plugin"\n',
+    VITEST_CONFIG_FAIL + "Error: Cannot find module 'C:\\w\\src\\p.js'\n",
+    VITEST_CONFIG_FAIL + "Failed to load url ./src/plugin.ts. Does the file exist?\n",
+    VITEST_CONFIG_FAIL.replace("failed to load", "  failed to load")
+    + "Could not resolve './src/p.js'\n",
+    VITEST_CONFIG_FAIL.replace(
+        "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'nope-not-installed' imported",
+        "SyntaxError: Unexpected token"),
     VITEST_CONFIG_FAIL + NPM_WS_FAIL.format("a")
     + "[UNRESOLVED_IMPORT] Could not resolve '../src/p.js'\n" + NPM_WS_FAIL.format("b"),
     # A coverage line that does not start the line is not vitest's.
