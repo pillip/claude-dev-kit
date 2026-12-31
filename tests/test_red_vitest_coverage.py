@@ -98,6 +98,10 @@ def test_failure_evidence_keeps_the_verdict(base, evidence):
     VITEST_SKIP + "     Errors  1 error\n" + VITEST_COVERAGE,
     # A skipped or passed summary with no coverage message: not read.
     VITEST_SKIP, "Tests:       1 skipped, 1 total\n",
+    # vite build's own config failure has no vitest `Startup Error` rule
+    # after it (PR #226 review).
+    "failed to load config from /w/vite.config.js\nerror during build:\nError: x\n",
+    VITEST_PASS + "failed to load config from /w/vite.config.js\n\nError: x\n",
     # A coverage line that does not start the line is not vitest's.
     VITEST_PASS + "log: ERROR: Coverage for x (1%) does not meet global threshold (2%)\n",
     # A second workspace package failed in a format the kit does not read.
@@ -114,8 +118,9 @@ def test_the_gate_names_vitest_for_a_vitest_coverage_miss(tmp_path, capsys):
     ok, out = _red(_project(tmp_path, stdout=VITEST_PASS, stderr=VITEST_COVERAGE), capsys)
     assert ok is False, out
     assert "says every test passed ('Tests  1 passed (1)')" in out
-    assert "  vitest said a coverage threshold was missed" in out
-    assert "jest said" not in out and "PASS: RED phase" not in out
+    assert ("  The output says a coverage threshold was missed ('ERROR: Coverage for "
+            "functions (50%) does not meet global threshold (100%)')") in out
+    assert "PASS: RED phase" not in out
 
 
 def test_the_gate_does_not_say_skipped_tests_passed(tmp_path, capsys):
@@ -124,7 +129,8 @@ def test_the_gate_does_not_say_skipped_tests_passed(tmp_path, capsys):
     assert ("says no test failed — every test it counted was skipped or todo "
             "('Tests:       1 skipped, 1 total')") in out
     assert "passed" not in out.split("\n")[0]
-    assert "  jest said a coverage threshold was missed" in out
+    assert ("  The output says a coverage threshold was missed ('Jest: Coverage for "
+            "branches (0%) does not meet \"global\" threshold (100%)')") in out
 
 
 def test_the_gate_refuses_a_config_that_did_not_load(tmp_path, capsys):

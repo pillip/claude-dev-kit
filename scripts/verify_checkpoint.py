@@ -2453,8 +2453,9 @@ _NO_TEST_RAN_RE = re.compile(
     r"|No test files found, exiting with code"
     # vite's own line when the vitest config does not load (vitest 4.1.10
     # and 5.1.2 measured): exit 1, a `Startup Error` block, no summary
-    # (ISSUE-186).
-    r"|failed to load config from)",
+    # (ISSUE-186). Only with vitest's `Startup Error` rule after it: `vite
+    # build` prints the same line for its own config (PR #226 review).
+    r"|failed to load config from(?=[^\n]*\n(?:[ \t]*\n)*[ \t]*\u23af+[ \t]+Startup Error))",
     re.MULTILINE)
 #: Evidence that a test or a vitest test FILE failed, from any runner a
 #: workspace may mix in: jest/vitest `Tests … N failed`, vitest `Test Files
@@ -2509,7 +2510,7 @@ _FAILED_NO_RUN_RE = re.compile(
     r"|Test Files[ \t]+no tests"
     r"|No test files found, exiting with code [1-9]"
     # A vitest config that does not load: exit 1, always (ISSUE-186).
-    r"|failed to load config from)", re.MULTILINE)
+    r"|failed to load config from(?=[^\n]*\n(?:[ \t]*\n)*[ \t]*\u23af+[ \t]+Startup Error))", re.MULTILINE)
 
 
 #: A jest (`Tests:       1 passed, 1 total`) or vitest (`Tests  1 passed
@@ -2544,7 +2545,10 @@ _JEST_COVERAGE_MISSED_RE = re.compile(
 #: (T%)`, a glob's name quoted in place of `global`, and for a negative
 #: threshold `ERROR: Uncovered K (N) exceed global threshold (T)`, each
 #: with ` for <file>` under `perFile` (ISSUE-186). One run's lines are
-#: consecutive, as jest's are.
+#: consecutive, as jest's are. istanbul's own check (nyc, c8) prints the
+#: same wording, so the line does not prove vitest printed it: a passing
+#: vitest beside a failing runner the kit does not read under nyc is
+#: refused (accepted, SPEC-180's 2026-12-31 amendment).
 _VITEST_COVERAGE_LINE = (
     r"ERROR: (?:Coverage for [^\n]* does not meet|Uncovered [^\n]* exceed)"
     r" (?:global|\"[^\"\n]*\") threshold \([^\n]*")
@@ -2552,11 +2556,13 @@ _VITEST_COVERAGE_MISSED_RE = re.compile(
     r"^" + _VITEST_COVERAGE_LINE + r"(?:\n" + _VITEST_COVERAGE_LINE + r")*", re.MULTILINE)
 
 
-def _coverage_runners(text: str) -> str:
-    """Which runner's coverage-threshold message an all-pass refusal read."""
-    names = [n for n, r in (("jest", _JEST_COVERAGE_MISSED_RE),
-                            ("vitest", _VITEST_COVERAGE_MISSED_RE)) if r.search(text)]
-    return " and ".join(names)
+def _coverage_message(text: str) -> str:
+    """The first coverage-threshold line an all-pass refusal read, quoted
+    rather than attributed: `Jest: …` names its runner, `ERROR: …` may be
+    vitest's or istanbul's (PR #226 review)."""
+    found = [m for r in (_JEST_COVERAGE_MISSED_RE, _VITEST_COVERAGE_MISSED_RE)
+             if (m := r.search(text))]
+    return min(found, key=lambda m: m.start()).group(0).split("\n")[0].strip()
 #: npm names each workspace package whose script failed: npm 10/11 `npm
 #: error workspace a@1.0.0` (measured), npm 8/9 `npm ERR!   in workspace:
 #: a@1.0.0` (read from the 8.19.4 and 9.9.4 sources). When more packages
@@ -3442,9 +3448,10 @@ def verify_implement_red(issue_id: str, **_) -> bool:
             f"missed — the branch's tests do not fail, so this is not RED"
         )
         print(f"  Scope requested: {', '.join(scoped)}")
-        print(f"  {_coverage_runners(_SGR_RE.sub('', output))} said a coverage "
-              "threshold was missed: that, not a failing test, is what exited "
-              "non-zero. Write a test that fails without the implementation.")
+        print(f"  The output says a coverage threshold was missed "
+              f"({_coverage_message(_SGR_RE.sub('', output))!r}): that, not a "
+              "failing test, is what exited non-zero. Write a test that fails "
+              "without the implementation.")
         return False
     no_run = refusal[1] if refusal is not None else None
     if no_run is not None:

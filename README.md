@@ -810,8 +810,8 @@ script is compound, the output names the command that received the scope
 On the npm route the RED phase certifies a non-zero exit as RED, except
 when the runner's own output says no test ran: jest's `● Validation
 Error`, `Tests: 0 total` or `No tests found`, and vitest's `Test Files  no
-tests`, `No test files found` or vite's `failed to load config from`
-(ISSUE-186). Colour codes are stripped first. Any
+tests`, `No test files found` or `failed to load config from` followed by
+vitest's `Startup Error` block (ISSUE-186). Colour codes are stripped first. Any
 failure anywhere in the output keeps the old verdict: a jest or vitest
 failed-test count, vitest's `Test Files  N failed`, mocha's `N failing`,
 TAP's `# fail N` or node:test's `ℹ fail N`. So does a jest `Test Suites: N
@@ -827,7 +827,9 @@ A run whose jest or vitest summary counts tests and no failed one —
 passed, or all skipped or todo — is refused too, when jest (`Jest: Coverage
 for …`) or vitest (`ERROR: Coverage for …`, `ERROR: Uncovered …`) also
 says a coverage threshold was missed: that, not a failing test, exited
-non-zero (ISSUE-186 added vitest and the skipped/todo summary). A vitest
+non-zero (ISSUE-186 added vitest and the skipped/todo summary; nyc and c8
+print vitest's wording too, so a passing vitest beside an unread failure
+under nyc is refused). A vitest
 `Errors  N error` line keeps the old verdict, since the error may come
 from the missing implementation. TAP's `not ok` (not `# TODO`/`# SKIP`) and ava's `N test failed` count as
 failures. When npm names more failed workspace packages (`npm error

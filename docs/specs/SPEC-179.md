@@ -189,7 +189,9 @@ Rollback takes one commit and restores 0.13.4's verdict.
 > Option B stands; its marker list grows by one (ISSUE-186).
 
 vite's `failed to load config from <path>`, at line start, is a no-run
-marker. vitest 4.1.10 and 5.1.2 (both measured) print it with a `Startup
+marker when vitest's `⎯⎯⎯ Startup Error ⎯⎯⎯` rule follows it (blank lines
+between allowed); `vite build` prints the same line for its own config
+without that rule, and is not read (PR #226 review). vitest 4.1.10 and 5.1.2 (both measured) print it with a `Startup
 Error` block and no summary, exit 1, when `vitest.config.js` cannot be
 loaded (an import of a package that is not installed). It always means a
 failed run, so it also counts in the npm workspace count of SPEC-180. As

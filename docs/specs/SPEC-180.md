@@ -200,8 +200,16 @@ restores 0.13.6's verdict.
   instead of passed ones (`Tests:       1 skipped, 1 total`, `Tests  1
   skipped (1)`): no test failed either way. The refusal's kind is then
   `all-skipped`, and the message says that no test failed rather than that
-  every test passed. It names the runner (jest or vitest) whose coverage
-  message it read.
+  every test passed. It quotes the coverage line it read instead of naming
+  a runner.
+- Accepted (PR #226 review): istanbul's own check (nyc, c8) prints the same
+  `ERROR: Coverage for …` wording, so a script that runs a passing vitest
+  and then a failing runner the kit does not read under `nyc
+  --check-coverage` is refused, and in a workspace that line explains a
+  failed package. A skipped-only summary can now pair with another run's
+  coverage line in one script, as a passing one already could. Both are
+  this SPEC's accepted class — an unread failure beside a stated coverage
+  miss in ONE script — widened to vitest's wording and to skipped/todo.
 - Unchanged: failure evidence anywhere, a failed jest suite, or a vitest
   `Errors  N error` line keeps the verdict. Not measured: the istanbul
   provider, pnpm and yarn.
