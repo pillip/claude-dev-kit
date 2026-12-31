@@ -63,8 +63,10 @@ VITEST_EMPTY_SUITE = ("Error: No test found in suite e.test.js\n"
     # A file that loaded and defines no test (PR #221 review round 2).
     (JEST_EMPTY_SUITE, "Your test suite must contain at least one test"),
     (f"{E}[1m" + JEST_EMPTY_SUITE, "Your test suite must contain at least one test"),
-    (VITEST_EMPTY_SUITE, "Error: No test found in suite"),
-    (JEST_EMPTY_SUITE + JEST_LOAD_FAIL, "Your test suite must contain at least one test"),
+    ("  \u25cf Test suite failed to run\n    Your test suite must contain at least one test.\n"
+     "  \u25cf Test suite failed to run\n    Your test suite must contain at least one test.\n"
+     "Test Suites: 2 failed, 2 total\nTests:       0 total\n",
+     "Your test suite must contain at least one test"),
     # A count of 0 failed is not a failure.
     (VITEST_NO_TESTS + "Test Files  0 failed (0)\n", "Test Files  no tests"),
     (JEST_NO_TESTS + "Tests  0 failed (0)\n", "No tests found, exiting with code"),
@@ -83,7 +85,13 @@ def test_a_no_run_output_is_named(output, marker):
     # A test file that failed to LOAD — it imports a module not written
     # yet — is a genuine TDD RED (PR #221 review).
     JEST_LOAD_FAIL, vc._SGR_RE.sub("", JEST_LOAD_FAIL), VITEST_LOAD_FAIL,
-    VITEST_NO_TESTS + VITEST_LOAD_FAIL, JEST_EMPTY_SUITE + JEST_FAIL, VITEST_EMPTY_SUITE + VITEST_FAIL, "Tests:       0 total\n" + JEST_LOAD_FAIL,
+    VITEST_NO_TESTS + VITEST_LOAD_FAIL, JEST_EMPTY_SUITE + JEST_FAIL, VITEST_EMPTY_SUITE + VITEST_FAIL,
+    # An empty file beside one that fails to load: the load failure is RED
+    # (PR #221 review round 3). vitest's empty-suite line is not read.
+    "  \u25cf Test suite failed to run\n    Cannot find module '../src/add'\n"
+    "  \u25cf Test suite failed to run\n    Your test suite must contain at least one test.\n"
+    "Test Suites: 2 failed, 2 total\nTests:       0 total\n",
+    VITEST_EMPTY_SUITE, "Tests:       0 total\n" + JEST_LOAD_FAIL,
     # Output the markers do not cover keeps 0.13.4's verdict.
     "", "1 failing\n", "pkg:test: Tests:       0 total\n",
     "  expect(received).toBe(expected) // Tests: 0 total inside a message\n",
@@ -147,7 +155,7 @@ def _hermetic_npm(tmp_path_factory, monkeypatch):
 @needs_npm
 @pytest.mark.parametrize("stdout,stderr", [
     ("", JEST_VALIDATION), ("", JEST_VALIDATION_PLAIN), ("", JEST_NO_TESTS),
-    (VITEST_NO_TESTS, ""), (VITEST_NO_FILES, ""), ("", JEST_EMPTY_SUITE), (VITEST_EMPTY_SUITE, ""),
+    (VITEST_NO_TESTS, ""), (VITEST_NO_FILES, ""), ("", JEST_EMPTY_SUITE),
 ])
 def test_red_refuses_a_run_that_says_no_test_ran(tmp_path, capsys, stdout, stderr):
     ok, out = _red(_project(tmp_path, stdout=stdout, stderr=stderr), capsys)

@@ -81,10 +81,14 @@ With colour on, jest wraps every token in SGR codes, e.g.
   beside `Tests  no tests`. The pytest leg counts a collection error as RED
   the same way (added after the PR #221 review).
 
-  A file that loads and DEFINES no test also counts as a failed suite.
-  jest's `Your test suite must contain at least one test` and vitest's
-  `Error: No test found in suite` are therefore markers that only a failed
-  TEST count can excuse (PR #221 review round 2).
+  A jest file that loads and DEFINES no test also counts as a failed
+  suite, and prints `Your test suite must contain at least one test` once.
+  The run is refused when no test failed and every failed suite is such a
+  file. A failed suite beyond them, such as a file importing a module not
+  written yet, is RED (PR #221 review rounds 2-3). vitest's `No test found
+  in suite` repeats once per describe block, so it cannot be counted
+  against files and is not read. Without `--passWithNoTests` that case
+  keeps 0.13.4's verdict, and with the flag vitest exits 0.
 - **Pros**:
   - It only ever removes a PASS, so it stays inside SPEC-103.
   - An unknown runner, a prefixed line, or a reporter with no summary keeps

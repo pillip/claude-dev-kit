@@ -2155,14 +2155,16 @@ _NO_TEST_RAN_RE = re.compile(
 #: keeps the verdict 0.13.4's, the direction that refuses less.
 _SOME_TEST_FAILED_RE = re.compile(
     r"\b(?:Tests:?|Test Suites:|Test Files)[ \t]+[1-9][0-9]* failed\b")
-#: A test file that loaded and DEFINES no test — jest `Your test suite must
-#: contain at least one test.`, vitest `Error: No test found in suite …` —
-#: also counts as a failed suite, so only a failed TEST count excuses it
-#: (PR #221 review round 2).
+#: A jest test file that loaded and DEFINES no test prints this once and
+#: counts as a failed suite. When every failed suite is such a file, and no
+#: test failed, no test ran (PR #221 review rounds 2-3); a failed suite
+#: beyond them — a file importing a module not written yet — is RED.
+#: vitest's `No test found in suite` repeats per describe block, so it
+#: cannot be counted against files and is not read.
 _EMPTY_SUITE_RE = re.compile(
-    r"^[ \t]*(?:Your test suite must contain at least one test"
-    r"|Error: No test found in suite)", re.MULTILINE)
+    r"^[ \t]*Your test suite must contain at least one test", re.MULTILINE)
 _A_TEST_FAILED_RE = re.compile(r"\bTests:?[ \t]+[1-9][0-9]* failed\b")
+_JEST_FAILED_SUITES_RE = re.compile(r"\bTest Suites:[ \t]+([1-9][0-9]*) failed\b")
 
 
 def _npm_no_test_ran(output: str) -> str | None:
@@ -2174,9 +2176,11 @@ def _npm_no_test_ran(output: str) -> str | None:
     output these markers do not cover (a prefixed monorepo line, another
     runner), which keeps 0.13.4's verdict."""
     text = _SGR_RE.sub("", output)
-    empty = _EMPTY_SUITE_RE.search(text)
+    empty = _EMPTY_SUITE_RE.findall(text)
     if empty and not _A_TEST_FAILED_RE.search(text):
-        return empty.group(0).strip()
+        failed = _JEST_FAILED_SUITES_RE.search(text)
+        if failed is None or int(failed.group(1)) <= len(empty):
+            return empty[0].strip()
     if _SOME_TEST_FAILED_RE.search(text):
         return None
     m = _NO_TEST_RAN_RE.search(text)
