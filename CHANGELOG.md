@@ -5,6 +5,59 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.13.7 — 2026-12-31
+
+### Fixed
+
+- **RED no longer certifies a run in which every test passed** (ISSUE-180,
+  SPEC-180). Before, a jest run whose tests all passed but which missed a
+  coverage threshold, and so exited non-zero, was certified as RED.
+  - RED is refused when the output has a jest or vitest all-pass summary
+    beside jest's own coverage-threshold message (jest 29 and 30
+    wordings), and no failure anywhere. A vitest `Errors  N error` line
+    keeps the verdict, since the error may come from the missing
+    implementation.
+  - TAP's `not ok N` (not a `# todo`/`# skip` one) and ava's `N test(s)
+    failed` now count as failures for both RED refusals.
+  - Other non-test exit causes (a later script step, an obsolete snapshot)
+    are still certified, as in 0.13.6.
+- **A mixed npm workspace keeps its RED** (ISSUE-181, SPEC-180). Before,
+  one package that ran no test made RED refuse the run even when another
+  package failed in a format the kit does not read.
+  - When npm names more failed workspace packages (`npm error workspace
+    …`, npm 8/9 `npm ERR!   in workspace: …`) than the output explains (a
+    run that ran no test, missed a coverage threshold, or had no `test`
+    script), neither refusal applies.
+  - Closed for npm only. pnpm, yarn, turbo and `npm --silent` print no
+    such lines. There, a missed coverage threshold beside an unread failure
+    in another package is refused, which 0.13.6 certified.
+- **`implement/tests-written` sees committed tests in a clone without a
+  local default branch** (ISSUE-182). Before, in a fresh clone of a
+  `develop`-default repo, a committed test was reported as never written.
+  tests-written now resolves `origin/<base>` as RED already did. When
+  neither resolves, it says only uncommitted and untracked files were
+  seen.
+- **A Korean AC is not matched by a common stem alone** (ISSUE-184). `확인`,
+  `표시` and similar stems are in some comment of nearly every test file.
+  An advisory AC whose match rests only on them now gets the "share no
+  word with the tests" WARN. Two of them as two words of one test title
+  count, and so does any match for an AC made of nothing but such stems.
+  This changes a WARN only.
+- **A Latin word with a Korean particle is matched without it**
+  (ISSUE-185). `Gemini가` is also searched as `gemini`, as a whole word of a
+  test title or test name read from code (not a comment, a quoted string,
+  a skipped or todo test). Only keywords are added, so no PASS becomes a
+  FAIL.
+
+### Documented
+
+- **A JS/TS test that runs code and asserts nothing** (ISSUE-183,
+  SPEC-183). It passes the file check when the file has any assertion
+  word. RED refuses it only when every test in scope passes against a stub
+  that returns. A missing import, a stub that throws or another failing
+  test certifies it. The README states this, and
+  `tests/test_js_no_assert_boundary.py` pins it.
+
 ## 0.13.6 — 2026-12-31
 
 ### Fixed
