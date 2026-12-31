@@ -205,6 +205,10 @@ def test_a_long_line_is_linear(tmp_path):
     import time
     t0 = time.monotonic()
     _verdict(tmp_path, "a.test.ts", "it." * 40000 + "\n")
+    # PR #219 review round 13: a slash banner was exponential.
+    _verdict(tmp_path, "a.test.ts", "test('x', () => {\n  " + "/" * 80 + "\n  expect(1).toBe(1)\n})\n")
+    _verdict(tmp_path, "a.test.ts", "expect\n" + "test('a', () => {})\n" * 20000)
+    _verdict(tmp_path, "a.test.ts", "expect " + "test('a', () => {}); " * 20000)
     _verdict(tmp_path, "a.test.ts", "assert<" * 20000 + "\n" + "import a\n" * 20000
              + "test('" * 20000 + "\n")
     assert time.monotonic() - t0 < 2
@@ -233,6 +237,22 @@ def test_python_files_are_unchanged(tmp_path):
     "import { expect } from 'vitest'\n/*\n  test('x', () => {})\n*/\nexport function setup() { beforeEach(() => {}) }\n",
     "import { expect } from 'vitest'\nconst s = \"it('a', b)\"\nexport const f = () => {}\n",
     "import { test, expect } from 'vitest';\ntest('a', () => {});\ntest('b', () => { run() });\n",
+    # A test call the check cannot classify keeps main's verdict, even
+    # beside an empty test (PR #219 review round 13).
+    "import { expect } from 'vitest'\nconst s = schema.test('n', v => !!v)\ntest('a', () => {})\n",
+    "import { expect } from 'vitest'\nconst s = \"it('a', b)\"\ntest('a', () => {})\n",
+    "import { expect } from 'vitest'\nconst s = `test('a', b)`\ntest('a', () => {})\n",
+    "import { expect } from 'vitest'\n// test('a', () => { run() })\ntest('b', () => {})\n",
+    "import { expect } from 'vitest'\n/**\n * test('a', () => { run() })\n */\ntest('b', () => {})\n",
+    "test('x', () => {\n  // returns {}\n  expect(f()).toEqual({})\n})\n",
+    "const g = 'src/*.ts'\ntest('a', () => { expect(1).toBe(1) })\n/* end */\ntest('b', () => {})\n",
+    "import {expect} from 'vitest'\nfoo() // e.g. test('a', () => {})\n",
+    "import {expect} from 'vitest'\n// e.g. setup(); test('a', () => {})\n",
+    "import {expect} from 'vitest'\nconst s = \"see it('a', () => {})\"\n",
+    "test.each([1])('a %i', (n) => { expect(n).toBe(1) })\ntest('b', () => {})\n",
+    "const t='a'\ntest(t, () => { expect(1).toBe(1) })\ntest('b', () => {})\n",
+    "test(`a\nb`, () => { expect(1).toBe(1) })\ntest('b', () => {})\n",
+    "import { test, expect } from '@playwright/test'\ntest.beforeEach(async ({ page }) => { await page.goto('/') })\ntest('x', async () => {})\n",
 ])
 def test_round_twelve_keeps_mains_verdict(tmp_path, content):
     assert _verdict(tmp_path, "tests/a.test.ts", content) is True
@@ -243,13 +263,8 @@ def test_round_twelve_keeps_mains_verdict(tmp_path, content):
     "import { test, expect } from 'vitest';\ntest('a', function () {});\n",
     "import { test, expect } from 'vitest';\ntest('a', async function named() {}, 5000);\n",
     "// expectNothing is a local\ntest('x', () => {})\n",
-    # Not tests, so they do not make the file's one test non-empty:
-    "import { expect } from 'vitest'\nconst s = schema.test('n', v => !!v)\ntest('a', () => {})\n",
-    "import { expect } from 'vitest'\nconst s = \"it('a', b)\"\ntest('a', () => {})\n",
-    "import { expect } from 'vitest'\nconst s = `test('a', b)`\ntest('a', () => {})\n",
     "import { expect } from 'vitest'\ndescribe('s', () => {\n  it('a', () => {})\n})\n",
-    "import { expect } from 'vitest'\n// test('a', () => { run() })\ntest('b', () => {})\n",
-    "import { expect } from 'vitest'\n/**\n * test('a', () => { run() })\n */\ntest('b', () => {})\n",
+    "import { expect } from 'vitest'\ndescribe('s', () => { it('a', () => {}); it('b', () => {}) })\n",
 ])
 def test_every_titled_test_empty_is_refused(tmp_path, content):
     assert _verdict(tmp_path, "tests/a.test.ts", content) is False

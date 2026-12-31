@@ -1716,11 +1716,13 @@ _JS_ASSERTION_WORD_RE = re.compile(
 
 #: What follows a test's title when the test is EMPTY: `, () => {}`,
 #: `, async ({ page }) => {}`, `, function () {}`, with nothing but blanks
-#: and `//` comments in the body (PR #219 review round 12).
+#: and whole `//` comment lines in the body (PR #219 review round 12). A
+#: comment must run to its newline, so a `}` inside one cannot close the
+#: body, and `\s` and `//` cannot split the same text two ways (round 13).
 _JS_EMPTY_TEST_FN_RE = re.compile(
     r"\s{0,200},\s{0,200}(?:async\s{0,20})?"
     r"(?:(?:\([^()]{0,500}\)|[\w$]{1,100})\s{0,200}=>|function\b[^(){};]{0,100}\([^()]{0,500}\))"
-    r"\s{0,200}\{(?:\s|//[^\n]*){0,500}\}")
+    r"\s{0,200}\{(?:\s|//[^\n]{0,500}\n){0,500}\}")
 
 
 def _js_block_comment_spans(text: str) -> list[tuple[int, int]]:
@@ -1735,14 +1737,15 @@ def _js_block_comment_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-#: A test call with a literal title, then its function: `test('x', …`,
-#: `it.only("x", …`, `test(\n  'long title',\n  …` (PR #219 review round 4).
-#: Not after `.`, a word character, `$` or a quote, so `schema.test('…', …)`
-#: and `"it('a', b)"` are not tests (round 11). Bounded, so the scan is
-#: linear (rounds 2 and 6).
+#: A test call with a literal one-line title, matched AT a test-block call:
+#: `test('x', …`, `it.only("x", …`, `test(\n  'long title',\n  …`.
 _JS_TITLED_TEST_RE = re.compile(
-    r"(?<![.\w$'\"`])(?:it|test|describe)(?:\.\w+){0,3}[ \t]*\(\s{0,200}"
+    r"(?:it|test)(?:\.\w+){0,3}[ \t]*\(\s{0,200}"
     r"(['\"`])(?:\\.|(?!\1)[^\\\n]){0,500}\1(?=\s{0,200},)")
+#: What may precede an empty test on its line for it to be a statement:
+#: nothing, or code ending in `;`, `{` or `}`. `foo() // e.g. test(…`,
+#: `"see it('a', …"` and `x = test(…` are not (PR #219 review round 13).
+_JS_STATEMENT_PREFIX_RE = re.compile(r"(?:^|[;{}])[ \t]*$")
 
 
 def _has_real_tests(filepath: str, wt_path: str) -> bool:
@@ -1782,25 +1785,31 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
         # verdict: what counts as an assertion there is the vocabulary's
         # guess, and eleven review rounds of narrowing that guess each
         # refused a real test (PR #219 review round 12).
+        # The refusal needs POSITIVE evidence for every test call in the
+        # file. One call it cannot classify — `test.each(...)(...)`,
+        # `test(name, …)`, a hook, a call inside a `/* */` span (which a
+        # `'src/*.ts'` string can fake), or after a `//` on its line — keeps
+        # main's verdict, so an unread shape never refuses (round 13).
         text = content
         line_starts = [0] + [m.end() for m in re.finditer(r"\n", text)]
         blocks = _js_block_comment_spans(text)
         block_starts = [b[0] for b in blocks]
         tests = 0
-        for m in _JS_TITLED_TEST_RE.finditer(text):
-            # `describe(` and `test.describe(` title a group, not a test
-            # (round 10). A title in a `//` line or a `/* */` block (JSDoc
-            # included) is an example, not a test (rounds 11-12).
-            chain = re.match(r"[\w.]+", m.group(0)).group(0).split(".")
-            ls = line_starts[bisect.bisect_right(line_starts, m.start()) - 1]
-            k = bisect.bisect_right(block_starts, m.start()) - 1
-            if ("describe" in chain or (k >= 0 and m.start() < blocks[k][1])
-                    or text[ls:m.start()].lstrip().startswith("//")):
-                continue
-            if not _JS_EMPTY_TEST_FN_RE.match(text, m.end()):
-                return True
+        for b in re.finditer(_JS_TEST_BLOCK_RE, text):
+            p = b.start()
+            chain = re.findall(r"\w+", b.group(0))
+            if "describe" in chain:
+                continue  # `describe(` / `test.describe(` title a group
+            ls = line_starts[bisect.bisect_right(line_starts, p) - 1]
+            k = bisect.bisect_right(block_starts, p) - 1
+            prefix = text[max(ls, p - 2000):p]
+            m = _JS_TITLED_TEST_RE.match(text, p)
+            if (m is None or (k >= 0 and p < blocks[k][1]) or p - ls > 2000
+                    or "//" in prefix or not _JS_STATEMENT_PREFIX_RE.search(prefix)
+                    or not _JS_EMPTY_TEST_FN_RE.match(text, m.end())):
+                return main_verdict
             tests += 1
-        return tests == 0
+        return tests == 0 and main_verdict
 
     return True  # Unknown language, pass through
 
