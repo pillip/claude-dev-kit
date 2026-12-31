@@ -759,4 +759,4 @@ def test_the_server_runs_budget_counts_the_servers_boot_wait(tmp_path):
     with a, b, c, patch.object(vg, "_run_with_server", side_effect=server):
         vg.run_gate_api(pp, config={"server_start_cmd": "x", "server_health_url": "http://h",
                                     "server_timeout": 90})
-    assert seen == [120 + 180 + 90]
+    assert seen == [120 + 180 + 3 * 90 + 1]

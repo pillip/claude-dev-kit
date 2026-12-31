@@ -1962,9 +1962,11 @@ def _split_server_runs(r: subprocess.CompletedProcess, labels: list[str],
                  f"{' + '.join(labels)} under one server", r)]
     codes = lines[last].split()[2:]
     if len(codes) != len(labels) or (r.returncode == 0) != all(c == "0" for c in codes):
-        # The exits line must agree with the run's own exit: a per-run nonce
-        # keeps a test from printing it, and the agreement keeps any line
-        # from turning a failed run into a pass (PR #215 review round 3).
+        # The exits line must agree with the run's own exit, so no printed
+        # line can turn a failed run into a pass. The per-run nonce only
+        # guards against ACCIDENTAL marker lines: it is on gate_server.sh's
+        # command line, so a test that reads `ps` can still forge which
+        # command failed (PR #215 review rounds 3 and 6).
         return [(f"{' + '.join(labels)} under one server", r)]
     starts = [next((i for i in range(last) if lines[i].strip() == f"{_SERVER_RUN} {nonce} {n}"), None)
               for n in range(len(labels))]
@@ -2094,11 +2096,13 @@ def run_gate_api(project_path: Path, config: dict | None = None, **_kwargs) -> G
         nonce = secrets.token_hex(8)
         runs = _split_server_runs(_run_with_server(
             pp, config, _server_test_cmd(commands, nonce),
-            # Each command's former budget, plus the server's boot wait,
-            # which 0.13.3's 180s did not count either (PR #215 review).
+            # Each command's former budget, plus the server's worst-case boot
+            # wait, which 0.13.3's 180s did not count at all: gate_server.sh
+            # counts one second per poll, but a poll can also spend 2s in
+            # `curl --max-time 2`, after a 0.5s start sleep (PR #215 review).
             timeout=sum(120 if label == "pytest -m api" else 180
                         for label, _ in commands)
-            + int(config.get("server_timeout", 30))), [l for l, _ in commands], nonce)
+            + 3 * int(config.get("server_timeout", 30)) + 1), [l for l, _ in commands], nonce)
     else:
         if run_pytest:
             runs.append(("pytest -m api", _run(pytest_argv, timeout=120, cwd=str(pp))))

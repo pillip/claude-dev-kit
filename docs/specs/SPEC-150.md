@@ -210,7 +210,10 @@ Decided by ISSUE-175 (each row in `tests/test_api_gate_subject.py`):
   direct interpreter. An exit 2 with neither (uv's own failures print
   nothing on stdout) is the wrapper's, and that one stays a `warn`.
 - With a server config, the commands share one timeout: their former
-  budgets plus the server's boot wait. A test that hangs runs it out, and
+  budgets plus the server's worst-case boot wait (3 × `server_timeout` + 1s,
+  since each health poll can also spend 2s in `curl`). The markers' per-run
+  nonce guards against accidental marker lines, not a test that reads `ps`;
+  the agreement with the run's exit is what keeps a failure from passing. A test that hangs runs it out, and
   every command's output is lost, schemathesis's included (no per-command
   `timeout`: macOS ships none). The result is a FAIL, where 0.13.3 never
   ran that test. That run is named for the commands, not the
