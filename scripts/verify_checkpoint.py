@@ -2383,7 +2383,7 @@ _A_TEST_FAILED_RE = re.compile(
     # ava `1 test failed`, TAP `not ok 1` but not a `# TODO`/`# SKIP` one,
     # which TAP does not count (SPEC-180, PR #223 review round 2)
     r"|^[ \t]*[1-9][0-9]* tests? failed\b"
-    r"|^not ok [0-9]+(?![^\n]*#[ \t]*(?:TODO|SKIP)\b)", re.MULTILINE)
+    r"|^not ok [0-9]+(?![^\n]*#[ \t]*(?i:todo|skip)\b)", re.MULTILINE)
 #: vitest's unhandled errors. Not a failure count: a broken config prints it
 #: beside `Tests  no tests` (measured), so it must not excuse a no-run. It
 #: only stops an all-pass refusal, since the error may come from the
@@ -2409,6 +2409,10 @@ _JEST_FAILED_SUITES_RE = re.compile(r"\bTest Suites:[ \t]+([1-9][0-9]*) failed\b
 _FAILED_NO_RUN_RE = re.compile(
     r"^[ \t]*(?:\u25cf[ \t]+Validation Error"
     r"|No tests found, exiting with code [1-9]"
+    # vitest 4.1.10 prints it on a run that failed to load its environment
+    # (exit 1, `--passWithNoTests` or not); a `--passWithNoTests` run with no
+    # test prints `Test Files  1 passed` or `… exiting with code 0`
+    # (measured, PR #223 review round 5).
     r"|Test Files[ \t]+no tests"
     r"|No test files found, exiting with code [1-9])", re.MULTILINE)
 

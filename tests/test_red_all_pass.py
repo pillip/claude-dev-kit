@@ -89,6 +89,9 @@ NPM8_WS_FAIL = ("npm ERR! Lifecycle script `test` failed with error:\n"
     # failures (PR #223 review round 2).
     ("not ok 1 - pending # TODO\n" + vc._SGR_RE.sub("", "\u25cf Validation Error:\n"),
      "no-run", "\u25cf Validation Error"),
+    # TAP directives are case-insensitive (PR #223 review round 5).
+    ("not ok 1 - x # todo\n" + JEST_NO_TESTS, "no-run", "No tests found, exiting with code"),
+    ("not ok 1 - x #Skip slow\n" + JEST_NO_TESTS, "no-run", "No tests found, exiting with code"),
     ("  2 failed to download\n" + JEST_NO_TESTS, "no-run", "No tests found, exiting with code"),
     # Two runners in ONE package script print no npm workspace line: a
     # playwright failure beside a jest no-run stays refused, as in 0.13.6.
