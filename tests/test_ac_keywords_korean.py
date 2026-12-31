@@ -74,6 +74,11 @@ def test_unchecked_and_uncovered_are_both_reported(tmp_path, capsys):
     # PR #220 review round 2
     ("전송됨", "전송"), ("로그인한", "로그인"), ("완료된", "완료"), ("삭제할", "삭제"),
     ("있으면", None), ("없는", None), ("경우", None), ("위해", None), ("사용", None),
+    # PR #220 review round 3
+    ("않습니다", None), ("없습니다", None), ("못하면", None), ("그러나", None),
+    ("그래서", None), ("되면", None), ("하도록", None), ("후에", None), ("것을", None),
+    ("수가", None), ("값이", None), ("바뀌어야", "바뀌"), ("저장되도록", "저장"),
+    ("저장되지", "저장"), ("저장되면", "저장"),
 ])
 def test_a_hangul_word_keeps_at_least_two_syllables(word, stem):
     assert vc._ac_keywords(word) == ([stem] if stem else [])
@@ -146,3 +151,16 @@ def test_when_no_ac_is_checkable_the_pass_is_said_to_cover_none(tmp_path, capsys
 def test_some_checkable_acs_do_not_print_the_none_line(tmp_path, capsys):
     _, out = _check(tmp_path, ["홈 앱 등", "로그인 화면"], "test('로그인', () => {})\n", capsys)
     assert "none of the" not in out and "WARN: 1 AC item(s) could not be checked" in out
+
+
+def test_a_dependent_noun_ac_does_not_fail_on_its_particle(tmp_path, capsys):
+    """PR #220 review round 3: `값이 바뀌어야 함` kept `값이` and `바뀌어야`, so a
+    test naming `값` and `바뀌` failed an AC main never checked."""
+    failed, out = _check(tmp_path, ["값이 바뀌어야 함"], "test('값이 바뀌면', () => {})\n", capsys)
+    assert failed is False, out
+
+
+def test_a_negation_ending_does_not_cover_an_ac(tmp_path, capsys):
+    failed, out = _check(tmp_path, ["결제 버튼이 보이지 않습니다"],
+                         "// 캐시는 저장되지 않습니다\ntest('x', () => {})\n", capsys)
+    assert failed is True, out

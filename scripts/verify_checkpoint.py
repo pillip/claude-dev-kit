@@ -1751,7 +1751,9 @@ _HANGUL_SUFFIXES = tuple(sorted((
     "까지", "부터", "보다", "마다", "이나", "한다", "된다", "하다", "됩니다",
     "합니다", "습니다", "입니다", "되어야", "해야", "되어", "해서", "하고",
     "되고", "하는", "되는", "된다면", "한다면", "하여", "하게", "되게", "하지",
-    "되지", "해도", "된", "한", "할", "될", "됨", "함", "해", "은", "는",
+    "되지", "해도", "니다", "어야", "아야", "여야", "하도록", "되도록", "도록",
+    "되면", "지만", "으며", "려고", "어서", "아서",
+    "된", "한", "할", "될", "됨", "함", "해", "은", "는",
     "이", "가", "을", "를", "에", "로", "와", "과", "의", "도", "만", "면", "다",
 ), key=len, reverse=True))
 #: Hangul stems that carry no feature: an AC matched on one of them is
@@ -1760,7 +1762,14 @@ _HANGUL_STOP_STEMS = frozenset({
     "있으", "없으", "있는", "없는", "있다", "없다", "있을", "없을", "경우",
     "위해", "때문", "사용", "그리고", "또는", "모든", "각각", "해당", "다음",
     "이후", "이전", "통해", "대한", "같은", "같이", "이상", "이하", "미만",
-    "초과", "그리", "또한"})
+    "초과", "그리", "또한", "그러나", "그래서", "하지만", "따라서", "되면",
+    "하도록"})
+#: Stems that begin with a negation or existence auxiliary (`않습니`,
+#: `못하`, `없습니`) are grammar too (PR #220 review round 3).
+_HANGUL_STOP_PREFIXES = ("않", "못하", "없", "있")
+#: One-syllable dependent nouns: `후에`, `것을`, `수가`, `값이` is that noun
+#: plus a particle, and too short to search for once the particle is off.
+_HANGUL_DEPENDENT_NOUNS = frozenset("것수때후전중등값곳뒤앞안밖위데줄적")
 _AC_STOP_WORDS = frozenset({"given", "which", "should", "their", "there",
                             "these", "those", "about", "after", "before",
                             "between"})
@@ -1784,12 +1793,15 @@ def _ac_keywords(ac: str) -> list[str]:
             if re.match(r"[\uac00-\ud7a3]", part):
                 # A suffix is dropped only when 2 syllables remain, so
                 # `결과` and `추가` stay whole (PR #220 review).
+                if len(part) == 2 and part[0] in _HANGUL_DEPENDENT_NOUNS:
+                    continue
                 suffix = next((x for x in _HANGUL_SUFFIXES
                                if part.endswith(x) and len(part) - len(x) >= 2), "")
                 stem = part[:len(part) - len(suffix)]
                 # A bare particle (`OS에서`'s `에서`) is in every Korean text.
                 if (len(stem) >= 2 and stem not in _HANGUL_SUFFIXES
-                        and stem not in _HANGUL_STOP_STEMS):
+                        and stem not in _HANGUL_STOP_STEMS
+                        and not stem.startswith(_HANGUL_STOP_PREFIXES)):
                     keywords.append(stem)
             elif len(part) >= 5 and part.lower() not in _AC_STOP_WORDS:
                 keywords.append(part.lower())
