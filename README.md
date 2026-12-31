@@ -810,7 +810,8 @@ script is compound, the output names the command that received the scope
 On the npm route the RED phase certifies a non-zero exit as RED, except
 when the runner's own output says no test ran: jest's `● Validation
 Error`, `Tests: 0 total` or `No tests found`, and vitest's `Test Files  no
-tests` or `No test files found`. Colour codes are stripped first. Any
+tests`, `No test files found` or vite's `failed to load config from`
+(ISSUE-186). Colour codes are stripped first. Any
 failure anywhere in the output keeps the old verdict: a jest or vitest
 failed-test count, vitest's `Test Files  N failed`, mocha's `N failing`,
 TAP's `# fail N` or node:test's `ℹ fail N`. So does a jest `Test Suites: N
@@ -822,18 +823,21 @@ a monorepo prefix, a custom reporter). So a broken jest config is no
 longer certified as RED (ISSUE-179, `docs/specs/SPEC-179.md`).
 Tests: `tests/test_red_no_test_ran.py`.
 
-A run whose jest or vitest summary says every test passed is refused too,
-when jest also says a coverage threshold was missed: that, not a failing
-test, exited non-zero. A vitest `Errors  N error` line keeps the old
-verdict, since the error may come from the missing implementation. TAP's
-`not ok` (not `# TODO`/`# SKIP`) and ava's `N test failed` count as
+A run whose jest or vitest summary counts tests and no failed one —
+passed, or all skipped or todo — is refused too, when jest (`Jest: Coverage
+for …`) or vitest (`ERROR: Coverage for …`, `ERROR: Uncovered …`) also
+says a coverage threshold was missed: that, not a failing test, exited
+non-zero (ISSUE-186 added vitest and the skipped/todo summary). A vitest
+`Errors  N error` line keeps the old verdict, since the error may come
+from the missing implementation. TAP's `not ok` (not `# TODO`/`# SKIP`) and ava's `N test failed` count as
 failures. When npm names more failed workspace packages (`npm error
 workspace …`, npm 8/9 `npm ERR!   in workspace: …`) than the output
 explains — one per run that ran no test, missed a coverage threshold or had
 no `test` script — neither refusal applies, so a package that fails in a
 format the kit does not read keeps the run RED. pnpm, yarn, turbo and
 `npm --silent` print no such lines and are not read (ISSUE-180, ISSUE-181,
-`docs/specs/SPEC-180.md`). Tests: `tests/test_red_all_pass.py`.
+`docs/specs/SPEC-180.md`). Tests: `tests/test_red_all_pass.py`,
+`tests/test_red_vitest_coverage.py`.
 
 `implement/red` and `implement/tests-written` both read the branch's own
 test files against the default branch, or against `origin/<base>` when the

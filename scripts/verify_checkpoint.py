@@ -2450,7 +2450,11 @@ _NO_TEST_RAN_RE = re.compile(
     r"|\u25cf[ \t]+Validation Error"
     r"|No tests found, exiting with code"
     r"|Test Files[ \t]+no tests"
-    r"|No test files found, exiting with code)",
+    r"|No test files found, exiting with code"
+    # vite's own line when the vitest config does not load (vitest 4.1.10
+    # and 5.1.2 measured): exit 1, a `Startup Error` block, no summary
+    # (ISSUE-186).
+    r"|failed to load config from)",
     re.MULTILINE)
 #: Evidence that a test or a vitest test FILE failed, from any runner a
 #: workspace may mix in: jest/vitest `Tests … N failed`, vitest `Test Files
@@ -2503,14 +2507,20 @@ _FAILED_NO_RUN_RE = re.compile(
     # test prints `Test Files  1 passed` or `… exiting with code 0`
     # (measured, PR #223 review round 5).
     r"|Test Files[ \t]+no tests"
-    r"|No test files found, exiting with code [1-9])", re.MULTILINE)
+    r"|No test files found, exiting with code [1-9]"
+    # A vitest config that does not load: exit 1, always (ISSUE-186).
+    r"|failed to load config from)", re.MULTILINE)
 
 
 #: A jest (`Tests:       1 passed, 1 total`) or vitest (`Tests  1 passed
-#: (1)`) summary with passed tests and none failed (SPEC-180).
+#: (1)`) summary that counts a test and no failed one (SPEC-180): passed,
+#: or — every test skipped or todo — `Tests:       1 skipped, 1 total`,
+#: `Tests  1 skipped (1)` (ISSUE-186).
 _ALL_PASSED_RE = re.compile(
-    r"^[ \t]*Tests:?[ \t]+(?![^\n]*\bfailed\b)[^\n]*?\b[1-9][0-9]* passed\b[^\n]*",
+    r"^[ \t]*Tests:?[ \t]+(?![^\n]*\bfailed\b)[^\n]*?"
+    r"\b[1-9][0-9]* (?:passed|skipped|todo)\b[^\n]*",
     re.MULTILINE)
+_A_TEST_PASSED_RE = re.compile(r"\b[1-9][0-9]* passed\b")
 #: jest's own statement that a coverage threshold failed the run, as
 #: `@jest/reporters` prints it: 30.5.2 `Coverage for K (N%) does not meet
 #: "G" threshold (T%)`, 29.7.0 `"G" coverage threshold for K (T%) not met:
@@ -2528,6 +2538,25 @@ _JEST_COVERAGE_LINE = (
     r"|Coverage data for [^\n]* was not found)[^\n]*")
 _JEST_COVERAGE_MISSED_RE = re.compile(
     r"^" + _JEST_COVERAGE_LINE + r"(?:\n" + _JEST_COVERAGE_LINE + r")*", re.MULTILINE)
+#: vitest's statement of the same, as its coverage base provider prints it
+#: (read from the 4.1.10 source, `vitest/dist/chunks/coverage.*.js`; 5.1.2
+#: measured): `ERROR: Coverage for K (N%) does not meet global threshold
+#: (T%)`, a glob's name quoted in place of `global`, and for a negative
+#: threshold `ERROR: Uncovered K (N) exceed global threshold (T)`, each
+#: with ` for <file>` under `perFile` (ISSUE-186). One run's lines are
+#: consecutive, as jest's are.
+_VITEST_COVERAGE_LINE = (
+    r"ERROR: (?:Coverage for [^\n]* does not meet|Uncovered [^\n]* exceed)"
+    r" (?:global|\"[^\"\n]*\") threshold \([^\n]*")
+_VITEST_COVERAGE_MISSED_RE = re.compile(
+    r"^" + _VITEST_COVERAGE_LINE + r"(?:\n" + _VITEST_COVERAGE_LINE + r")*", re.MULTILINE)
+
+
+def _coverage_runners(text: str) -> str:
+    """Which runner's coverage-threshold message an all-pass refusal read."""
+    names = [n for n, r in (("jest", _JEST_COVERAGE_MISSED_RE),
+                            ("vitest", _VITEST_COVERAGE_MISSED_RE)) if r.search(text)]
+    return " and ".join(names)
 #: npm names each workspace package whose script failed: npm 10/11 `npm
 #: error workspace a@1.0.0` (measured), npm 8/9 `npm ERR!   in workspace:
 #: a@1.0.0` (read from the 8.19.4 and 9.9.4 sources). When more packages
@@ -2539,8 +2568,8 @@ _NPM_FAILED_WORKSPACE_RE = re.compile(
 
 
 def _npm_red_refusal(output: str) -> tuple[str, str] | None:
-    """Why a non-zero npm run is not RED, or None: (`no-run` | `all-pass`,
-    the line that said so).
+    """Why a non-zero npm run is not RED, or None: (`no-run` | `all-pass` |
+    `all-skipped`, the line that said so).
 
     A refusal FILTER (SPEC-103, SPEC-179, SPEC-180): it can only remove a
     PASS. Any failure evidence, or two failed npm workspace packages, keeps
@@ -2558,7 +2587,8 @@ def _npm_red_refusal(output: str) -> tuple[str, str] | None:
         # every mixed workspace (SPEC-180 Trade-offs).
         explained = (len(_FAILED_NO_RUN_RE.findall(text))
                      + len(_JEST_FAILED_SUITES_RE.findall(text))
-                     + len(_JEST_COVERAGE_MISSED_RE.findall(text)))
+                     + len(_JEST_COVERAGE_MISSED_RE.findall(text))
+                     + len(_VITEST_COVERAGE_MISSED_RE.findall(text)))
         if failed_packages > explained:
             return None
     return refusal
@@ -2579,10 +2609,13 @@ def _npm_refusal_kind(text: str) -> tuple[str, str] | None:
     m = _NO_TEST_RAN_RE.search(text)
     if m:
         return "no-run", m.group(0).strip()
-    cause = _JEST_COVERAGE_MISSED_RE.search(text)
+    cause = _JEST_COVERAGE_MISSED_RE.search(text) or _VITEST_COVERAGE_MISSED_RE.search(text)
     m = _ALL_PASSED_RE.search(text)
     if cause and m and not _VITEST_ERRORS_RE.search(text):
-        return "all-pass", m.group(0).strip()
+        # `all-pass`: a test passed; `all-skipped`: every counted test was
+        # skipped or todo (ISSUE-186).
+        line = m.group(0).strip()
+        return ("all-pass" if _A_TEST_PASSED_RE.search(line) else "all-skipped"), line
     return None
 
 
@@ -3398,17 +3431,20 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # contract — see the hazard note's residual on this — except when the
     # runner itself said it ran no test (SPEC-179): a broken jest config
     # exits 1 like a failing test.
-    refusal = _npm_red_refusal((result.stdout or "") + "\n" + (result.stderr or ""))
-    if refusal is not None and refusal[0] == "all-pass":
+    output = (result.stdout or "") + "\n" + (result.stderr or "")
+    refusal = _npm_red_refusal(output)
+    if refusal is not None and refusal[0] in ("all-pass", "all-skipped"):
+        said = ("every test passed" if refusal[0] == "all-pass"
+                else "no test failed — every test it counted was skipped or todo")
         print(
             f"FAIL: RED phase — {runner} exited {result.returncode} but its output "
-            f"says every test passed ({refusal[1]!r}) and a coverage threshold was "
+            f"says {said} ({refusal[1]!r}) and a coverage threshold was "
             f"missed — the branch's tests do not fail, so this is not RED"
         )
         print(f"  Scope requested: {', '.join(scoped)}")
-        print("  jest said a coverage threshold was missed: that, not a failing "
-              "test, is what exited non-zero. Write a test that fails without the "
-              "implementation.")
+        print(f"  {_coverage_runners(_SGR_RE.sub('', output))} said a coverage "
+              "threshold was missed: that, not a failing test, is what exited "
+              "non-zero. Write a test that fails without the implementation.")
         return False
     no_run = refusal[1] if refusal is not None else None
     if no_run is not None:

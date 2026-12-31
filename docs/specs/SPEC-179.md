@@ -182,3 +182,17 @@ Rollback takes one commit and restores 0.13.4's verdict.
 - Should a prefixed monorepo line (`pkg:test: Tests: 0 total`) be matched?
   It needs a prefix grammar per tool. Owner: kit maintainer, when a field
   report shows one.
+
+## Amendment — 2026-12-31 (a vitest config that does not load)
+
+> Recorded as a dated amendment rather than a rewrite of the Decision above.
+> Option B stands; its marker list grows by one (ISSUE-186).
+
+vite's `failed to load config from <path>`, at line start, is a no-run
+marker. vitest 4.1.10 and 5.1.2 (both measured) print it with a `Startup
+Error` block and no summary, exit 1, when `vitest.config.js` cannot be
+loaded (an import of a package that is not installed). It always means a
+failed run, so it also counts in the npm workspace count of SPEC-180. As
+for every marker, any failure evidence keeps the verdict: a test file that
+imports a module not written yet prints `Test Files  1 failed (1)` and is
+RED.
