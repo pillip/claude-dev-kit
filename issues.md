@@ -13703,11 +13703,11 @@ have to be pinned in the same commit.
 - References: none
 - Priority: P1
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-182-tests-written-remote-base
 - GH-Issue:
-- PR:
+- PR: #222
 - Depends-On: none
 #### Goal
 
@@ -13741,10 +13741,20 @@ applied in such a clone.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given a clone whose default branch exists only as `origin/develop` and a branch that commits a real test, when `implement/tests-written` runs, then it passes.
-- [ ] Given the same clone and a branch that commits only an empty JS test, when it runs, then the file is refused as hollow.
-- [ ] Given a clone where neither `develop` nor `origin/develop` shares a merge base with HEAD, when it runs, then it prints the UNVERIFIED scope line.
-- [ ] Given the change, when the test suite runs, then it is green.
+- [x] Given a clone whose default branch exists only as `origin/develop` and a branch that commits a real test, when `implement/tests-written` runs, then it passes.
+- [x] Given the same clone and a branch that commits only an empty JS test, when it runs, then the file is refused as hollow.
+- [x] Given a clone where neither `develop` nor `origin/develop` shares a merge base with HEAD, when it runs, then it prints the UNVERIFIED scope line.
+- [x] Given the change, when the test suite runs, then it is green.
+
+#### Delivered
+
+PR #222 (1 review round). `_resolve_delta_base` (base, then
+`origin/<base>`) is shared by `implement/red` and `implement/tests-written`;
+`_default_branch` is unchanged. In a clone with only `origin/develop`, a
+committed real test passes tests-written and a committed empty JS test is
+refused. With neither form resolvable the verdict is unchanged and an
+UNVERIFIED line says committed files were not seen; with no fork point
+SPEC-114's caveat is printed.
 
 #### Rollback
 
