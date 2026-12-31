@@ -1705,26 +1705,34 @@ def _branch_test_files(all_files: Iterable[str], wt_path: str) -> list[str]:
     return sorted(set(named + in_test_dir))
 
 
-#: An assertion in CALL form (ISSUE-177): `expect(`, `assert(`,
-#: `assert.equal(`, `expectType<T>(`, `x.should.equal(`, `should(`, or a
-#: `.toBe(`-style matcher called on a call's result. The bare words
-#: also appear where nothing is asserted — an `import { expect }` binding,
-#: `// TODO expect`, a test named "should expect a toast" — and the old
-#: whole-text word search passed an empty `test()` under any of them. A
-#: call is looked for in the raw text rather than in a comment- and
-#: string-stripped copy: stripping needs a JS lexer (regex literals, JSX
-#: text, ASI), and every shortcut erased real assertions (PR #219 review).
-_JS_ASSERTION_CALL_RE = re.compile(
-    # `expect(`, `expectObservable(`, `assertEquals(`, `assert.equal(`,
-    # `expectType<Promise<string>>(` — not `expect.extend(`, a setup call,
-    # and not a module path (`'expect.js'`, `./helpers/assert.js`).
-    r"(?<!['\"])\b(?:expect|assert)\w*"
-    r"(?:\s*\(|\s*<[^;\n]*?>\s*\("
-    r"|\.(?!extend\b|addSnapshotSerializer\b|[cm]?[jt]sx?\b)\w)"
-    # should.js / chai: `x.should.equal(`, `should(x)` — not `chai.should()`.
-    r"|\.should\.\w|(?<![.\w])should\("
-    # A matcher called on a call's result: `check(x).not.toBe(`.
-    r"|\)\s*\.(?:(?:not|resolves|rejects)\.)*to[A-Z]\w*\s*\(")
+#: The JS/TS assertion vocabulary, unchanged from before ISSUE-177.
+_JS_ASSERTION_WORD_RE = re.compile(
+    r"\b(?:expect|assert|should|toEqual|toBe|toThrow|toHaveBeenCalled"
+    r"|toContain|toMatch|rejects|resolves"
+    r"|expectType|expectNotType|expectAssignable|expectNotAssignable"
+    r"|expectError|expectDeprecated|expectNotDeprecated)\b")
+
+#: Text that can never hold an assertion, removed before the vocabulary
+#: search (ISSUE-177): an import or a `require` binding, a line that is a
+#: comment and nothing else, and a test's title. An empty test under
+#: `import { test, expect }`, after `// TODO expect`, or titled
+#: "should render" passed on the bare word.
+#:
+#: Only SUBTRACTED, never rewritten: each span starts where code cannot
+#: (a line start, or a test call's first argument) and cannot cross a quote
+#: or a `;`, so no assertion is removed. Two earlier designs — a
+#: comment/string-stripping scanner, then a call-form pattern — each
+#: refused real tests (regex literals, JSX, `cy.get().should(...)`,
+#: `should.exist(`; PR #219 review rounds 1-2), and a gate that refuses real
+#: tests is worse than the hole. Kept, as before: a trailing `// expect`,
+#: a `/* */` comment, and `chai.should()`.
+_JS_NOT_ASSERTION_RE = re.compile(
+    r"^[ \t]*import\b[^;'\"`]{0,2000}?\bfrom[ \t]*(['\"])[^'\"\n]*\1"
+    r"|^[ \t]*import[ \t]*(['\"])[^'\"\n]*\2"
+    r"|^[ \t]*(?:const|let|var)[ \t]+[^;'\"`=\n]{1,500}=[ \t]*require[ \t]*\([ \t]*(['\"])[^'\"\n]*\3[ \t]*\)"
+    r"|^[ \t]*//[^\n]*"
+    r"|\b(?:it|test|describe)(?:\.\w+)*[ \t]*\([ \t]*(['\"`])(?:\\.|(?!\4)[^\\\n]){0,500}\4",
+    re.MULTILINE)
 
 
 def _has_real_tests(filepath: str, wt_path: str) -> bool:
@@ -1753,7 +1761,8 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
     # JS/TS test files
     if filepath.endswith((".ts", ".tsx", ".js", ".jsx")):
         has_test_block = bool(re.search(_JS_TEST_BLOCK_RE, content))
-        has_expect = bool(_JS_ASSERTION_CALL_RE.search(content))
+        has_expect = bool(_JS_ASSERTION_WORD_RE.search(
+            _JS_NOT_ASSERTION_RE.sub(" ", content)))
         return has_test_block and has_expect
 
     return True  # Unknown language, pass through
