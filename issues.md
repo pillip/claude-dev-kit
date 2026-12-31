@@ -14056,8 +14056,8 @@ marker elsewhere falls back to 0.13.6's FAIL.
 #### Goal
 
 `implement/red` refuses a non-zero jest or vitest run in which no test
-failed because a coverage threshold was missed or the vitest config did not
-load, whether the tests passed, were skipped or are todo.
+failed because a coverage threshold was missed (the config-load case
+moved to ISSUE-187), whether the tests passed, were skipped or are todo.
 
 #### Context
 
@@ -14123,12 +14123,12 @@ coverage provider, pnpm or yarn.
    counts at least one test and no failed one, whether the tests passed,
    were skipped or are todo. Failure evidence anywhere, a failed suite, or
    a vitest `Errors  N error` line keeps the verdict, as SPEC-180 decided.
-3. Add vitest's startup failure (`failed to load config from`, at line
-   start) to SPEC-179's no-run markers — both `_NO_TEST_RAN_RE` and the
-   workspace list `_FAILED_NO_RUN_RE` — under the same rule: any failure
-   evidence keeps the verdict.
-4. The workspace count (ISSUE-181) counts a vitest coverage block and a
-   startup failure as explained, like jest's.
+3. ~~Add vitest's startup failure (`failed to load config from`) to
+   SPEC-179's no-run markers.~~ Taken out in PR #226 review (round 5): the
+   same line can mean the implementation is not written yet. Moved to
+   ISSUE-187.
+4. The workspace count (ISSUE-181) counts a vitest coverage block as
+   explained, like jest's.
 5. The refusal message says whether the tests passed or were skipped/todo,
    and names the runner whose coverage message it read (jest or vitest),
    instead of always "every test passed" and "jest said".
@@ -14144,15 +14144,16 @@ All are refusal filters (SPEC-103): they can only remove a PASS.
 - Out: pnpm, yarn and turbo workspaces.
 - Out: whether tests-written should accept a file whose tests are all
   skipped.
+- Out (moved in review): case C, a vitest config that does not load —
+  ISSUE-187.
 
 #### Acceptance Criteria (DoD)
 
 - [ ] Given a vitest run that prints `Tests  1 passed (1)` and `ERROR: Coverage for functions (50%) does not meet global threshold (100%)` and exits 1, when implement/red runs, then RED is refused and the message names vitest's coverage threshold.
 - [ ] Given a vitest run that prints `Tests  1 passed (1)` and `ERROR: Uncovered lines (5) exceed global threshold (2)` (or a quoted glob, or ` for <file>`), when implement/red runs, then RED is refused.
 - [ ] Given a jest run that prints `Tests:       1 skipped, 1 total` beside `Jest: Coverage for branches (0%) does not meet "global" threshold (100%)` and exits 1, when implement/red runs, then RED is refused and the message does not say the tests passed.
-- [ ] Given a vitest run that prints `failed to load config from` and no test summary and exits 1, when implement/red runs, then RED is refused as a run in which no test ran.
 - [ ] Given any of those outputs with a failed test, a failed suite or a vitest `Errors  1 error` line in it, when implement/red runs, then the verdict is 0.13.7's.
-- [ ] Given an npm workspace whose only failed packages printed a vitest coverage block or a vitest startup failure, when implement/red runs, then RED is refused; given one more failed package that printed nothing the kit reads, then RED is kept.
+- [ ] Given an npm workspace whose only failed packages printed a vitest coverage block, when implement/red runs, then RED is refused; given one more failed package that printed nothing the kit reads, then RED is kept.
 - [ ] Given a vitest test file that imports a module not written yet (`Test Files  1 failed (1)`), when implement/red runs, then RED is certified as today.
 - [ ] Given the existing suite, when it runs with KIT_JEST_NODE_MODULES and KIT_VITEST_NODE_MODULES set, then it is green with the new cases.
 
@@ -14164,6 +14165,89 @@ All are refusal filters (SPEC-103): they can only remove a PASS.
 - Against the ISSUE-156 bar: each shape licenses a false pass — RED is
   certified although no test failed. A and B need a coverage threshold in
   the test script; C needs a config that cannot load.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-187: RED certifies a vitest run whose config did not load (a package that is not installed), but the same line can mean the implementation is not written yet
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: true
+- Spec: none
+- PRD-Ref: none (kit self-development; split from ISSUE-186, PR #226 review)
+- References: none
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+`implement/red` refuses a vitest run in which no test ran because the
+config could not load for an environment reason, and still certifies one
+whose config failed because it imports what the branch has not written yet.
+
+#### Context
+
+Measured 2026-12-31 on vitest 4.1.10 and 5.1.2: a `vitest.config.js`
+importing a package that is not installed exits 1 with no summary:
+`failed to load config from <worktree>/vitest.config.js`, a `⎯⎯⎯ Startup
+Error ⎯⎯⎯` rule, `Error [ERR_MODULE_NOT_FOUND]: Cannot find package
+'nope-not-installed' imported from …`. 0.13.7 certifies it as RED.
+
+ISSUE-186 (PR #226) added the line as a SPEC-179 no-run marker. Review
+rounds 1 and 3-5 found that it also refused genuine REDs, and it was taken out
+(SPEC-179's 2026-12-31 amendment):
+- `vite build` prints the same line for its own config (no `Startup Error`
+  rule follows it).
+- A config importing a file not written yet (a vite plugin under
+  development): vitest 4.1.10 prints `Error: Build failed with 1 error:` /
+  `[UNRESOLVED_IMPORT] Could not resolve './src/plugin.js'` (measured);
+  esbuild-era bundles print `Could not resolve "./src/plugin"`, vite may
+  print `Failed to load url ./src/plugin.ts`, Windows paths differ.
+- A config importing a workspace package the branch is adding by bare
+  name prints the same `Cannot find package 'my-plugin'` as a missing
+  dependency.
+- In a workspace, deciding per output rather than per Startup Error block
+  lets one package's cause decide another's.
+
+#### Change
+
+Decide in a SPEC. Candidates: read the marker only when the missing
+package is declared in the package's `package.json` dependencies and absent
+from `node_modules` (needs the worktree path in the parser); decide per
+Startup Error block; or keep 0.13.7's verdict and document it.
+
+#### Scope (In/Out)
+
+- In: the config-load cause on the vitest npm route, its tests, SPEC-179.
+- Out: jest config errors (already refused as Validation Error), pnpm and yarn.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a vitest config importing a package declared in package.json but not installed, when implement/red runs, then RED is refused as a run in which no test ran.
+- [ ] Given a vitest config importing `./src/plugin.js` that the branch has not written, when implement/red runs, then RED is certified as in 0.13.7.
+- [ ] Given a vitest config importing a workspace package the branch is adding, when implement/red runs, then RED is certified as in 0.13.7.
+- [ ] Given `vite build` failing to load its own config in the test script, when implement/red runs, then the verdict is 0.13.7's.
+- [ ] Given the existing suite, when it runs with KIT_VITEST_NODE_MODULES set, then it is green with the new cases.
+
+#### Notes
+
+- Kept-surface bucket: C.
+- Against the ISSUE-156 bar: a false pass, but it needs an environment
+  with a missing dependency, which `npm ci` in the worktree usually
+  prevents. That is why this is P2 and was split out rather than fixed
+  under review.
 
 #### Rollback
 
