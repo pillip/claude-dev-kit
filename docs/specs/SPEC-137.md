@@ -96,9 +96,10 @@ Bounding constraints:
   note: its verdict there is 0.13.3's (exit 127 for jest, which is sent the
   flag; exit 126 after mocha's full run, which is not), and refusing it
   refused `mocha ;`, which 0.13.3 certified (PR #213 review round 4). The
-  direct route also needs an `sh` on PATH and npm's `script-shell` config
-  unset, since npm runs the script in that shell (`cmd.exe` on Windows); with
-  either missing it stays on npm and says why (ISSUE-174).
+  direct route also needs an `sh` on PATH, npm's `script-shell` config
+  unset, and a platform other than Windows, since npm runs the script in
+  that shell, which is cmd.exe on Windows even when it reads `null`. With
+  any of these unmet it stays on npm and says why (ISSUE-174).
 - **Pros**:
   - The serious row, a pipeline masking a real failure, becomes a correct RED.
   - Every row that works today keeps its exact argv.

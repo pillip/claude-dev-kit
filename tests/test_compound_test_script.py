@@ -200,6 +200,7 @@ def test_a_single_command_keeps_its_exact_argv(tmp_path, capsys, script):
     ("jest | tap-spec\n", "direct"), ("jest | tap-spec ;", "direct"),
     ("jest | tap-spec\n\n", "direct"), ("mocha ;", "npm"),
     ("tsc && jest ;", "npm"), ("jest $X | tap-spec ;", "npm"),
+    ("jest\n\n", "npm"), ("jest ; ;", "npm"), ("jest | tap ; ;", "direct"),
     # PR #213 review round 3: words that do not re-join verbatim keep npm
     ('NODE_OPTIONS="--a --b" jest | tap-spec', "npm"),
     ("jest --json>out.json | tap-spec", "npm"), ('jest -t "&&" | tap-spec', "npm"),
@@ -410,3 +411,15 @@ def test_a_trailing_separator_not_run_directly_says_no_command_receives_it(
          patch.object(vc, "_npm_script_shell", return_value=""):
         route, _, note = vc._red_npm_route(tmp_path)
     assert route == "npm" and "no command receives it" in note, note
+
+
+def test_windows_keeps_npm_whatever_sh_is_on_path(tmp_path):
+    """PR #217 review: npm runs scripts in cmd.exe on Windows with
+    `script-shell` unset, so a Git Bash `sh` on PATH is not npm's shell."""
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": "jest | tap-spec"}}))
+    with patch.object(vc.sys, "platform", "win32"), \
+         patch.object(vc.shutil, "which", return_value="C:/Git/usr/bin/sh.exe"), \
+         patch.object(vc, "_npm_script_shell", return_value=""), \
+         patch.object(vc, "_npm_node_options", return_value=""):
+        route, _, note = vc._red_npm_route(tmp_path)
+    assert route == "npm" and "cmd.exe" in note, note

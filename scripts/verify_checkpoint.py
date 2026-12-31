@@ -3759,7 +3759,10 @@ def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:
         trailing = (
             "scripts.test ends in `;`, `&` or a newline, so npm runs the scope "
             "as a command of its own after the script, and no command receives it")
-        commands, ops = commands[:-1], ops[:-1]
+        # EVERY trailing empty command (`jest\n\n`, `jest ; ;`): dropping one
+        # left a single runner looking compound (PR #217 review).
+        while len(commands) > 1 and not commands[-1]:
+            commands, ops = commands[:-1], ops[:-1]
         route = _red_compound_route(data, script.rstrip(), commands, ops, False, wt)
         if route[0] != "direct":
             return "npm", None, trailing
@@ -3826,6 +3829,11 @@ def _red_compound_route(data: dict, script: str, commands: list[list[str]],
             why = f"would skip scripts.{hooks[0]}, which npm runs"
         elif not shutil.which("sh"):
             why = "would need an `sh` on PATH, and there is none"
+        elif sys.platform == "win32":
+            # Unset, `script-shell` reads `null` on Windows too, and npm then
+            # runs the script in cmd.exe — not the `sh` a Git Bash puts on
+            # PATH (PR #217 review).
+            why = "would run in `sh`, where npm runs scripts in cmd.exe on Windows"
         elif (script_shell := _npm_script_shell(wt)) != "":
             # npm runs the script in its `script-shell` (`cmd.exe` on
             # Windows); a direct run in `sh` is only known to match npm's
