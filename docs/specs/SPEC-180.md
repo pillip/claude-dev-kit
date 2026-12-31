@@ -178,8 +178,49 @@ restores 0.13.6's verdict.
 - Should a step that fails after the runner in the same script (`jest &&
   tsc`) be named in the message? Owner: kit maintainer, when a field report
   shows one.
-- Should vitest's coverage-threshold message join jest's? It was not
-  measured: `@vitest/coverage-v8` was not available. Owner: kit maintainer,
-  when it is measured.
+- ~~Should vitest's coverage-threshold message join jest's?~~ Answered by
+  the 2026-12-31 amendment below (ISSUE-186): yes.
 - Should pnpm's and yarn's failed-package lines count like npm's? Owner:
   kit maintainer, when a field report shows one.
+
+## Amendment — 2026-12-31 (vitest's coverage message, and a run whose tests were all skipped)
+
+> Recorded as a dated amendment rather than a rewrite of the Decision above.
+> Option D stands. ISSUE-186 measured what this SPEC left open.
+
+- vitest's coverage-threshold lines are a stated non-test exit cause beside
+  jest's. vitest 5.1.2 was measured (`@vitest/coverage-v8` 5.1.2); vitest
+  4.1.10's coverage base provider (`vitest/dist/chunks/coverage.*.js`) has
+  the same format strings: `ERROR: Coverage for K (N%) does not meet
+  <global|"glob"> threshold (T%)` and, for a negative threshold, `ERROR:
+  Uncovered K (N) exceed <global|"glob"> threshold (T)`, each with ` for
+  <file>` under `perFile`. Line-anchored; a block of consecutive lines is
+  one run, for the workspace count as for jest's.
+- The summary beside a coverage message may count skipped or todo tests
+  instead of passed ones (`Tests:       1 skipped, 1 total`, `Tests  1
+  skipped (1)`): no test failed either way. The refusal's kind is then
+  `all-skipped`, and the message says that no test failed rather than that
+  every test passed. It quotes the coverage line it read instead of naming
+  a runner.
+- Accepted (PR #226 review): istanbul's own check (nyc, c8) prints the same
+  `ERROR: Coverage for …` wording, so a script that runs a passing vitest
+  and then a failing runner the kit does not read under `nyc
+  --check-coverage` is refused, and in a workspace that line explains a
+  failed package. A skipped-only summary can now pair with another run's
+  coverage line in one script, as a passing one already could. Both are
+  this SPEC's accepted class — an unread failure beside a stated coverage
+  miss in ONE script — widened to vitest's wording and to skipped/todo.
+- Accepted (PR #226 review round 3): vitest prints its coverage lines on
+  stderr and its summary on stdout. When two workspace packages' coverage
+  lines end up adjacent on stderr, they read as ONE block, so fewer failed
+  packages are explained than failed and RED is kept — 0.13.7's verdict,
+  the direction that refuses less. jest's blocks have the same property.
+- Accepted (PR #226 review round 5): the opposite split. One run whose
+  coverage lines come in two blocks — `nyc --check-coverage vitest run`,
+  where nyc prints its own `ERROR: Coverage for …` after vitest's, or a line
+  between two of vitest's — counts as two explained packages, so beside an
+  unread failure in another package the run is refused. It needs istanbul's
+  wording or interleaved output in the same script, the class above.
+- Unchanged: failure evidence anywhere, a failed jest suite, or a vitest
+  `Errors  N error` line keeps the verdict. Not measured: the istanbul
+  provider, pnpm and yarn.

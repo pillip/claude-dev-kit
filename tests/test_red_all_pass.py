@@ -158,7 +158,7 @@ def test_the_gate_names_an_all_pass_run(tmp_path, capsys):
     assert ok is False, out
     assert ("but its output says every test passed ('Tests:       1 passed, 1 total') "
             "and a coverage threshold was missed") in out
-    assert "jest said a coverage threshold was missed" in out
+    assert "The output says a coverage threshold was missed ('Jest: Coverage for branches" in out
     assert "PASS: RED phase" not in out
 
 

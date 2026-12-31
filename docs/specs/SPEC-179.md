@@ -182,3 +182,20 @@ Rollback takes one commit and restores 0.13.4's verdict.
 - Should a prefixed monorepo line (`pkg:test: Tests: 0 total`) be matched?
   It needs a prefix grammar per tool. Owner: kit maintainer, when a field
   report shows one.
+
+## Amendment — 2026-12-31 (a vitest config that does not load: deferred)
+
+> Recorded so the next attempt starts from what was learned. Option B and
+> its marker list are unchanged.
+
+ISSUE-186 proposed vite's `failed to load config from` as a no-run marker
+(vitest 4.1.10 and 5.1.2 print it, with a `Startup Error` block and no
+summary, exit 1). PR #226's review rounds 1 and 3-5 found that a config can fail to load
+because it imports the implementation the branch has not written yet — a
+file (`Could not resolve './src/plugin.js'`, measured on 4.1.10; other
+bundlers word it differently) or a workspace package (`Cannot find package
+'my-plugin'`) — which is RED. `vite build` prints the same line for its own
+config. No reading of the output separated those causes from an
+environment problem without consulting the project's dependencies, so the
+marker was taken out and the run keeps 0.13.7's verdict. Carried by
+ISSUE-187.
