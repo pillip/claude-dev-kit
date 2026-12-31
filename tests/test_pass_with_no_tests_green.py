@@ -219,6 +219,13 @@ def test_the_smoke_passes_a_strict_argv_runner(tmp_path, capsys):
     ("env -u HOME node --test", False), ("nice -n 5 jest", True),
     ("npx -c mocha jest", True), ("pnpm -F mocha exec jest", True),
     ("yarn run run mocha", True),
+    # PR #218 review round 5
+    ("jest $((1+2))", True), ("jest --maxWorkers=$((N))", True),
+    ("jest $(echo $(ls))", True), ('jest $(find . -name "*.(js)")', True),
+    ("node --test $(echo $(ls))", False), ("jest $(unclosed", True),
+    ("node --test $(unclosed", True), ("node --test `ls; true`", False),
+    ("c8 -c .c8rc.json mocha", False), ("c8 --config .c8rc mocha", False),
+    ("nyc --cache-dir x mocha", False),
 ])
 def test_which_last_commands_get_the_flag(tmp_path, script, sent):
     root = _project(tmp_path, script)

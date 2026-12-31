@@ -3945,14 +3945,17 @@ _GREEN_LAUNCHERS: dict[str, tuple[frozenset, frozenset | None, int]] = {
     "env": (frozenset({"-u", "--unset", "-C", "--chdir"}), None, 0),
     "cross-env": (frozenset(), None, 0),
     "dotenv": (frozenset({"-e", "-c", "-v", "-p"}), None, 0),
-    "c8": (frozenset({"-r", "--reporter", "-o", "--reports-dir", "--report-dir",
+    "c8": (frozenset({"-c", "--config", "--exclude-after-remap-ignore",
+                      "-r", "--reporter", "-o", "--reports-dir", "--report-dir",
                       "-n", "--include", "-x", "--exclude", "--temp-directory",
                       "--src", "--extension", "-e", "--lines", "--branches",
                       "--functions", "--statements"}), None, 0),
     "nyc": (frozenset({"-r", "--reporter", "--report-dir", "-n", "--include",
                        "-x", "--exclude", "-i", "--require", "-e", "--extension",
                        "--temp-dir", "-t", "--cwd", "--lines", "--branches",
-                       "--functions", "--statements", "--nycrc-path"}), None, 0),
+                       "--functions", "--statements", "--nycrc-path",
+                       "--cache-dir", "--instrumenter", "--source-map",
+                       "--require-extension"}), None, 0),
     "time": (frozenset({"-o", "--output", "-f", "--format"}), None, 0),
     "nice": (frozenset({"-n", "--adjustment"}), None, 0),
     "timeout": (frozenset({"-s", "--signal", "-k", "--kill-after"}), None, 1),
@@ -4009,6 +4012,28 @@ def _green_withholding_runner(words: list[str]) -> str | None:
     return None
 
 
+def _drop_substitutions(text: str) -> str | None:
+    """`text` with each `$(…)` — nested, or arithmetic `$((…))` — and each
+    backtick span replaced by a placeholder word; None when a `$(` is not
+    closed (PR #218 review round 5: a flat pattern left `$((1+2))`'s
+    parentheses behind, read as a subshell)."""
+    out, i = [], 0
+    while i < len(text):
+        if text.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < len(text) and depth:
+                depth += {"(": 1, ")": -1}.get(text[j], 0)
+                j += 1
+            if depth:
+                return None
+            out.append(" __subst__ ")
+            i = j
+        else:
+            out.append(text[i])
+            i += 1
+    return re.sub(r"`[^`]*`", " __subst__ ", "".join(out))
+
+
 def _unreadable_last_command_words(script: str) -> list[str] | None:
     """A best-effort last command of a script `_split_test_script` cannot
     read — command substitution, mainly (`node --test $(find test …)`):
@@ -4019,7 +4044,9 @@ def _unreadable_last_command_words(script: str) -> list[str] | None:
     # Line continuations join, and `2>&1` / `&>log` are redirections, not
     # separators, exactly as `_split_test_script` reads them (PR #218 review).
     # A placeholder, not a space, so `node -r $(x) --test` keeps `-r`'s value.
-    text = re.sub(r"\$\([^()]*\)|`[^`]*`", " __subst__ ", script.replace("\\\n", " "))
+    text = _drop_substitutions(script.replace("\\\n", " "))
+    if text is None:
+        return []
     text = re.sub(r"\d*[<>]&\d*-?|&>>?", " ", text).replace("\n", " ; ")
     # Quotes are honoured, so `--test-name-pattern "a|b"` is one word
     # (PR #218 review round 2); a text shlex cannot read splits raw.
