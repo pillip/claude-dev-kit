@@ -660,17 +660,15 @@ definition of "a Maestro flow":
   fails like a test function with no `expect`. This is a command-NAME check,
   not semantic validation: a flow asserting something always true passes,
   exactly as `expect(true).toBe(true)` does in TypeScript today (ISSUE-149).
-- A JS/TS test file whose every titled test is empty (`test('x', () =>
-  {})`, or a body holding only blanks and `//` comments) has no real
-  test, whatever assertion words sit around it: `import { test, expect }`,
-  `// TODO expect`, a title like "should render". A test that does
-  anything keeps the word search's verdict, as before, and so does a file
-  holding any test call the check cannot read as an empty literal-titled
-  test at the start of a statement: `test.each(…)(…)`, `test(name, …)`,
-  `fit`/`specify`, a hook (`beforeEach`), a call in a comment, a string,
-  a template literal or after `.`. `describe` titles a
-  group (ISSUE-177). Tests:
-  `tests/test_js_assertion_in_code.py`.
+- A JS/TS test file is refused when every test in it is empty
+  (`test('x', () => {})`, or a body of blanks and `//` comment lines), each
+  starts its line, and the file calls nothing but `it`/`test`/`describe`
+  and `require`. That covers an empty test under `import { test, expect }`,
+  after `// TODO expect` or titled "should render", which the word search
+  passed. Any other file keeps the word search's verdict, as before: one
+  with a test that does anything, a helper or hook call, an unknown test
+  definer (`suite`, `bench`), a test call in a string, a template literal
+  or a `/* */` span (ISSUE-177). Tests: `tests/test_js_assertion_in_code.py`.
 - A flow that only `runFlow:`s into a subflow counts: its assertions live in
   a file that may already be on the base branch, which this checkpoint cannot
   see. An assertion nested under `repeat:`, `retry:` or `when:` counts too — any

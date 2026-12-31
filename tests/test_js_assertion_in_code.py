@@ -161,8 +161,6 @@ def test_a_test_that_does_something_keeps_mains_verdict(tmp_path, content):
 
 @pytest.mark.parametrize("content", [
     "test('x', () => {}); // expect a toBe and toEqual here\n",
-    "const chai = require('chai'); chai.should();\nit('x', () => {});\n",
-    "expect.extend(matchers);\nit('x', () => {});\n",
     "/* expect(x).toBe(1) */\ntest('x', () => {});\n",
     "// returns what you'd expect.\ntest('x', () => {})\n",
     "import expect from 'expect';\ntest('x', () => {});\n",
@@ -170,8 +168,6 @@ def test_a_test_that_does_something_keeps_mains_verdict(tmp_path, content):
     "import expect from 'expect.js';\nit('x', () => {});\n",
     "import { ok } from './helpers/assert.js';\nit('x', () => {});\n",
     "var assert = require(\"assert\");\nit('x', () => {});\n",
-    # An assertion OUTSIDE every test does not make an empty test real.
-    "expectType<string>(f())\ntest('t', () => {})\n",
 ])
 def test_an_empty_test_is_hollow_whatever_words_surround_it(tmp_path, content):
     """PR #219 review round 12: these passed on main through a word outside
@@ -207,6 +203,7 @@ def test_a_long_line_is_linear(tmp_path):
     _verdict(tmp_path, "a.test.ts", "it." * 40000 + "\n")
     # PR #219 review round 13: a slash banner was exponential.
     _verdict(tmp_path, "a.test.ts", "test('x', () => {\n  " + "/" * 80 + "\n  expect(1).toBe(1)\n})\n")
+    _verdict(tmp_path, "a.test.ts", "test('x', () => {\n  " + "/" * 80 + "\n  a.should.be.ok\n})\n")
     _verdict(tmp_path, "a.test.ts", "expect\n" + "test('a', () => {})\n" * 20000)
     _verdict(tmp_path, "a.test.ts", "expect " + "test('a', () => {}); " * 20000)
     _verdict(tmp_path, "a.test.ts", "assert<" * 20000 + "\n" + "import a\n" * 20000
@@ -255,6 +252,22 @@ def test_python_files_are_unchanged(tmp_path):
     "const t='a'\ntest(t, () => { expect(1).toBe(1) })\ntest('b', () => {})\n",
     "test(`a\nb`, () => { expect(1).toBe(1) })\ntest('b', () => {})\n",
     "import { test, expect } from '@playwright/test'\ntest.beforeEach(async ({ page }) => { await page.goto('/') })\ntest('x', async () => {})\n",
+    # A call to anything but the test API keeps main's verdict (round 15).
+    "const chai = require('chai'); chai.should();\nit('x', () => {});\n",
+    "expect.extend(matchers);\nit('x', () => {});\n",
+    "expectType<string>(f())\ntest('t', () => {})\n",
+    "const Foo = suite('Foo'); Foo('real', () => { assert.is(1,1) }); test('todo', () => {})\n",
+    "// expect\nScenario('real', ({I}) => { I.see('x') }); it('todo', () => {})\n",
+    "bench('real', () => { expect(1).toBe(1) }); test('t', () => {})\n",
+    "import { expect } from 'vitest'\nsharedBehaviour(); it('todo', () => {})\n",
+    "test\n  .each([1])('a %i', (n) => { expect(n).toBe(1) })\ntest('b', () => {})\n",
+    "it\n  ('real', () => { a.should.be.ok })\nit('todo', () => {})\n",
+    "import {expect} from 'vitest'\n// odd ` tick\nconst s = `\nit('a', () => {})\n`\n",
+    "import { expect } from 'vitest'\nexport const src = \"a; it('b', () => {})\"\n",
+    "import { expect } from 'vitest'\nconst r = /x; it('b', () => {})/\n",
+    "describe('s', () => {}) // expect\n",
+    # An empty test that does not start its line is not read (round 15).
+    "import { expect } from 'vitest'\ndescribe('s', () => { it('a', () => {}); it('b', () => {}) })\n",
     # PR #219 review round 14
     "fit('a', () => { expect(1).toBe(1) })\nit('todo', () => {})\n",
     "specify('a', () => { expect(1).toBe(1) })\nit('todo', () => {})\n",
@@ -273,8 +286,8 @@ def test_round_twelve_keeps_mains_verdict(tmp_path, content):
     "import { test, expect } from 'vitest';\ntest('a', function () {});\n",
     "import { test, expect } from 'vitest';\ntest('a', async function named() {}, 5000);\n",
     "// expectNothing is a local\ntest('x', () => {})\n",
+    "import {expect} from 'vitest'\n/*\n// note\nfoo()\n*/\ntest('a', () => {})\n",
     "import { expect } from 'vitest'\ndescribe('s', () => {\n  it('a', () => {})\n})\n",
-    "import { expect } from 'vitest'\ndescribe('s', () => { it('a', () => {}); it('b', () => {}) })\n",
     "import { expect } from 'vitest'\ncontext('s', () => {\n  it.only('a', () => {})\n})\n",
     "import { expect } from 'vitest'\ntest.describe.parallel('s', () => {\n  test('a', async ({ page }) => {})\n})\n",
 ])

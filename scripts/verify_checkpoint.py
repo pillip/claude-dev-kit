@@ -1742,19 +1742,24 @@ def _js_block_comment_spans(text: str) -> list[tuple[int, int]]:
 _JS_TITLED_TEST_RE = re.compile(
     r"(?:it|test)(?:\.\w+){0,3}[ \t]*\(\s{0,200}"
     r"(['\"`])(?:\\.|(?!\1)[^\\\n]){0,500}\1(?=\s{0,200},)")
-#: What may precede an empty test on its line for it to be a statement:
-#: nothing, or code ending in `;`, `{` or `}`. `foo() // e.g. test(…`,
-#: `"see it('a', …"` and `x = test(…` are not (PR #219 review round 13).
-_JS_STATEMENT_PREFIX_RE = re.compile(r"(?:^|[;{}])[ \t]*$")
-#: Every call a test file uses to define or wrap tests: jest/vitest/mocha
-#: names, focused/excluded forms, any member chain, and bare hooks — each
-#: must be a classified empty test, or a group, for the file to be refused
-#: (PR #219 review round 14).
+#: What may precede an empty test on its line: only blanks, `;`, braces
+#: and parens — so a call inside a string, a regex, JSX text or after a
+#: `//` is never one (PR #219 review rounds 13 and 15).
+_JS_STATEMENT_PREFIX_RE = re.compile(r"^[ \t;{}()]*$")
+#: The only names a refusable file may call: the test API itself, `require`
+#: and the `async`/`function` keywords that precede a parameter list. Any
+#: other call — an unknown test definer (`suite`, `Scenario`, `bench`), a
+#: shared-behaviour helper, a setup call — keeps main's verdict (round 15).
+_JS_CALL_RE = re.compile(r"([\w$]+)\s{0,200}\(")
+_JS_REFUSABLE_CALLEES = frozenset({"it", "test", "describe", "context", "only",
+                                   "skip", "parallel", "serial", "require",
+                                   "async", "function"})
+#: The test-API calls whose shape the refusal reads, through any member
+#: chain and across newlines (`it\n  ('x', …)`). Any other callee already
+#: kept main's verdict (`_JS_REFUSABLE_CALLEES`).
 _JS_ANY_TEST_CALL_RE = re.compile(
-    r"\b(?:[fx]?(?:it|test|specify|describe|context|suite)"
-    r"|(?:before|after)(?:Each|All)?|setup|teardown)"
-    r"(?:[ \t]*\.[ \t]*\w+){0,10}[ \t]*[(`]")
-_JS_GROUP_CALLS = frozenset({"describe", "fdescribe", "xdescribe", "context", "suite"})
+    r"\b(?:it|test)"
+    r"(?:\s{0,200}\.\s{0,200}\w+){0,10}\s{0,200}[(`]")
 
 
 def _has_real_tests(filepath: str, wt_path: str) -> bool:
@@ -1804,11 +1809,37 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
         blocks = _js_block_comment_spans(text)
         block_starts = [b[0] for b in blocks]
         ticks = [i for i, c in enumerate(text) if c == "`"]
+        # Calls are looked for outside whole-line `//` comments, `/* */`
+        # spans and test titles, which name calls without making them.
+        skip = [(b0, b1) for b0, b1 in blocks]
+        skip += [(t.start(1), t.end()) for t in _JS_TITLED_TEST_RE.finditer(text)]
+        skip += [(c.start(), c.end()) for c in re.finditer(r"^[ \t]*//[^\n]*", text, re.M)]
+        merged: list[list[int]] = []
+        for a0, a1 in sorted(skip):
+            if merged and a0 <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], a1)
+            else:
+                merged.append([a0, a1])
+        starts = [a0 for a0, _ in merged]
+
+        def _skipped(i: int) -> bool:
+            j = bisect.bisect_right(starts, i) - 1
+            return j >= 0 and i < merged[j][1]
+
+        for c in _JS_CALL_RE.finditer(text):
+            name = c.group(1)
+            if name in _JS_REFUSABLE_CALLEES or _skipped(c.start()):
+                continue
+            if text[max(0, c.start() - 20):c.start()].rstrip().endswith("function"):
+                continue  # `function named(` declares, it does not call
+            return main_verdict
+        if len(ticks) % 2:
+            return main_verdict
         tests = 0
         for b in _JS_ANY_TEST_CALL_RE.finditer(text):
             p = b.start()
             chain = re.findall(r"\w+", b.group(0))
-            if _JS_GROUP_CALLS & set(chain):
+            if "describe" in chain:
                 continue  # `describe(` / `test.describe(` title a group
             if bisect.bisect_left(ticks, p) % 2:
                 return main_verdict  # inside a template literal (round 14)
@@ -1817,7 +1848,7 @@ def _has_real_tests(filepath: str, wt_path: str) -> bool:
             prefix = text[max(ls, p - 2000):p]
             m = _JS_TITLED_TEST_RE.match(text, p)
             if (m is None or (k >= 0 and p < blocks[k][1]) or p - ls > 2000
-                    or "//" in prefix or not _JS_STATEMENT_PREFIX_RE.search(prefix)
+                    or not _JS_STATEMENT_PREFIX_RE.search(prefix)
                     or not _JS_EMPTY_TEST_FN_RE.match(text, m.end())):
                 return main_verdict
             tests += 1
