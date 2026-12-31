@@ -33,7 +33,9 @@ and RED is refused. 0.13.4 certified that run (ISSUE-181).
     `Coverage for … does not meet "global" threshold`, 29.7.0 prints
     `"global" coverage threshold for … not met`, and both print `Uncovered
     count for … exceeds … threshold` and `Coverage data for … was not
-    found.` One run prints its messages as consecutive lines.
+    found.` One run prints its messages as consecutive lines: jest 30.5.2
+    missing three thresholds printed three adjacent `Jest:` lines on
+    stderr, then `Test Suites:` (measured, PR #223 review round 7).
   - jest writes its summary, `No tests found` and the coverage message to
     **stderr**. The gate captures stdout and stderr separately.
   - vitest 4.1.10, a test that throws in a `setTimeout`: exit 1, `Tests  1
@@ -114,7 +116,7 @@ and RED is refused. 0.13.4 certified that run (ISSUE-181).
     are still certified, as in 0.13.6.
   - pnpm, yarn and turbo print no `npm error workspace` line, so a mixed
     workspace under them keeps SPEC-179's refusal.
-- **Trade-off**: closes 1/1 measured all-pass shape and ISSUE-181's measured npm shape; +0 genuine-RED shapes refused that 0.13.6 certified, except an unread failure beside a missed jest coverage threshold in ONE package script.
+- **Trade-off**: closes 1/1 measured all-pass shape and ISSUE-181's measured npm shape; +0 genuine-RED shapes refused that 0.13.6 certified, except an unread failure beside a missed jest coverage threshold in ONE package script, or in a workspace run under `--silent`.
 
 ## Decision
 
@@ -143,6 +145,11 @@ one cause.
   an empty test file beside a missed coverage threshold) counts twice. It
   can then explain another package's unread failure, and the run is
   refused, as 0.13.6 refused every mixed workspace.
+- `npm test --workspaces --silent` prints neither the `> name@version`
+  headers nor the `npm error workspace` lines, so a workspace looks like
+  one package script: a missed jest coverage threshold in one package
+  beside an unread failure in another is refused. 0.13.6 certified it.
+  Nothing in that output tells the two apart (PR #223 review round 7).
 - A mixed workspace under pnpm, yarn or turbo keeps SPEC-179's refusal
   (ISSUE-181 is closed for npm only).
 - A failure line quoted in a log keeps the verdict, as SPEC-179 accepted.
