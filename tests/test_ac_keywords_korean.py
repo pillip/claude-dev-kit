@@ -310,6 +310,20 @@ def test_a_mixed_word_still_fails_as_in_0_13_6(tmp_path, capsys, ac, test_text):
     assert failed is True, out
 
 
+@pytest.mark.parametrize("test_text", [
+    # Round 7: what looks like a comment opener inside a string, an
+    # apostrophe in a double-quoted title, a skip marker elsewhere in a
+    # comment.
+    "const g = 'src/*.ts'\ntest('retries gemini', () => {})\n/** doc */\n",
+    "test('issue #12 gemini retries', () => {})\n",
+    "test(\"doesn't drop gemini\", () => {})\n",
+    "# @pytest.mark.skip\ndef test_retries_gemini(): pass\n",
+])
+def test_a_title_survives_what_only_looks_like_a_comment(tmp_path, capsys, test_text):
+    failed, out = _check(tmp_path, [GEMINI], test_text, capsys)
+    assert failed is False, out
+
+
 def test_a_letter_and_digit_part_is_kept(tmp_path, capsys):
     """`OAuth2로` gives `oauth2`: a digit beside a letter is still a word."""
     failed, out = _check(tmp_path, ["Given OAuth2로 로그인하면, then 토큰을 받는다"],
@@ -386,6 +400,8 @@ def test_an_inflected_common_verb_alone_still_warns(tmp_path, capsys):
     # title names no behaviour (round 6).
     ("결제 성공 시 성공적 저장", "test('성공적', () => {})\n", True),
     ("로그인 결과를 확인한다", "test.describe('결과 확인', () => {})\n", True),
+    # One stem written twice is one stem (round 7).
+    ("로그인 버튼을 누르면 확인 창을 표시한다", "test('확인 후 확인됨', () => {})\n", True),
     # Two common stems as two words of one Python test name count.
     ("확인 창을 표시한다", "def test_확인_창_표시():\n    pass\n", False),
     # Polite and past forms of 보이다 are common too.

@@ -1994,23 +1994,26 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
     # review rounds 3-6). A test nested in `describe.skip(...)` is still
     # read: telling that needs a parser, and an English AC word has matched
     # such a test, or a comment, since 0.13.4.
-    title_source = re.sub(r"/\*.*?\*/", " ", test_content_lower, flags=re.S)
-    title_source = re.sub(r"(?m)(?:^|[ \t])(?://|#)[^\n]*", "", title_source)
+    # A comment opens at a line start or after whitespace, and `#` before a
+    # space: `'src/*.ts'` and `'issue #12'` are not comments (round 7).
+    title_source = re.sub(r"(?m)(?:^|(?<=[ \t]))/\*.*?\*/", " ", test_content_lower,
+                          flags=re.S)
+    title_source = re.sub(r"(?m)(?:^|[ \t])(?://|#(?=[ \t]|$))[^\n]*", "", title_source)
     py_names = ([] if re.search(r"@(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.skip)",
-                                test_content_lower)
+                                title_source)
                 else re.findall(r"\bdef (test\w*)", title_source))
 
     def _titles(names: str, chain_stop: str) -> list[str]:
         return re.findall(
             r"""(?m)(?:^|[;{}(),])[ \t]*(?:""" + names + r""")(?:\.(?!"""
-            + chain_stop + r""")\w+)*\(\s*['"`]([^'"`\n]*)""", title_source)
+            + chain_stop + r""")\w+)*\(\s*(['"`])((?:(?!\1)[^\n])*)""", title_source)
 
-    titles = _titles("it|test|describe", r"skip\b|todo\b|fixme\b") + py_names
+    titles = [t for _, t in _titles("it|test|describe", r"skip\b|todo\b|fixme\b")] + py_names
     title_words = set(re.findall(r"[^\W_\uac00-\ud7a3]+", " ".join(titles)))
     # The titles of tests only, for the common-stem rule below: a grouping
     # title (`describe('결과 확인')`, `test.describe(…)`) names no behaviour
     # (round 4).
-    test_titles = (_titles("it|test", r"skip\b|todo\b|fixme\b|describe\b|step\b")
+    test_titles = ([t for _, t in _titles("it|test", r"skip\b|todo\b|fixme\b|describe\b|step\b")]
                    + py_names)
 
     uncovered = []
@@ -2063,10 +2066,12 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
         # only decides a WARN.
         if (not old and not (found - _HANGUL_COMMON_STEMS)
                 and set(keywords) - _HANGUL_COMMON_STEMS
-                # Two WORDS of one title: `성공적` holds `성공` and `성공적`,
-                # one word (round 6).
-                and not any(sum(any(w.startswith(k) for k in found)
-                                for w in set(re.findall(r"[^\W_]+", t))) >= 2
+                # Two distinct stems on two WORDS of one title: `성공적` holds
+                # `성공` and `성공적`, one word (round 6); `확인 후 확인됨` is
+                # one stem (round 7).
+                and not any(len({min((k for k in found if w.startswith(k)), key=len)
+                                 for w in re.findall(r"[^\W_]+", t)
+                                 if any(w.startswith(k) for k in found)}) >= 2
                             for t in test_titles)):
             found = set()
 
