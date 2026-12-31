@@ -1994,8 +1994,10 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
             # `요청` is a fragment main never searched (PR #220 review round 6).
             # A word that mixes the two (`Gemini가`) gives its non-Hangul part
             # under `_ac_keywords`' 5-character rule (`gemini`), never its
-            # Hangul part (ISSUE-185). Only keywords are added, so no PASS
-            # becomes a FAIL.
+            # Hangul part (ISSUE-185), and only a part with a letter in it:
+            # `10000원`'s `10000` is in every `jest.setTimeout(10000)`
+            # (PR #224 review). Only keywords are added, so no PASS becomes a
+            # FAIL.
             keywords = old[:7] + [k for w in old[:7]
                                   if re.fullmatch(r"[\uac00-\ud7a3]+", w)
                                   for k in _ac_keywords(w) if k != w]
@@ -2003,7 +2005,8 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
                          if re.search(r"[\uac00-\ud7a3]", w)
                          and not re.fullmatch(r"[\uac00-\ud7a3]+", w)
                          for k in _ac_keywords(w)
-                         if not re.search(r"[\uac00-\ud7a3]", k)]
+                         if not re.search(r"[\uac00-\ud7a3]", k)
+                         and re.search(r"[^\W\d_]", k)]
 
         # Check if any keyword appears in test content or test function names
         found = {kw for kw in keywords
