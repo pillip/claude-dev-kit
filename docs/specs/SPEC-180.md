@@ -86,8 +86,10 @@ and RED is refused. 0.13.4 certified that run (ISSUE-181).
   anywhere, the output has a jest/vitest all-pass summary **and** one of
   jest's coverage-threshold messages (line-anchored), and no vitest
   `Errors  N error` line. Separately, when npm names two or more failed
-  workspace packages, count the runs a marker explains: each no-run marker,
-  and each block of consecutive coverage messages. When more packages
+  workspace packages, count the runs a marker explains: each no-run marker
+  with a non-zero exit code (`exiting with code 0` is a `--passWithNoTests`
+  run that succeeded), each jest `Test Suites: N failed` line (an empty test
+  file's run), and each block of consecutive coverage messages. When more packages
   failed than that, one failed in a format the kit may not read, and
   neither SPEC-179's refusal nor this one applies (ISSUE-181). When every
   failed package is explained (all ran nothing, or all missed coverage),

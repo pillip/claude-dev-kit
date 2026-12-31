@@ -75,6 +75,12 @@ NPM8_WS_FAIL = ("npm ERR! Lifecycle script `test` failed with error:\n"
      "no-run", "No tests found, exiting with code"),
     (JEST_COVERAGE + NPM_WS_FAIL.format("a") + JEST_COVERAGE + NPM_WS_FAIL.format("b"),
      "all-pass", "Tests:       1 passed, 1 total"),
+    # A package whose only failed suite is an empty file is explained, as
+    # SPEC-179 refuses it alone (PR #223 review round 3).
+    ("  \u25cf Test suite failed to run\n\n    Your test suite must contain at least one test.\n\n"
+     "Test Suites: 1 failed, 1 passed, 2 total\nTests:       1 passed, 1 total\n"
+     + NPM_WS_FAIL.format("a") + JEST_NO_TESTS + NPM_WS_FAIL.format("b"),
+     "no-run", "Your test suite must contain at least one test"),
     # A TAP `# TODO` line and a log line that starts with a count are not
     # failures (PR #223 review round 2).
     ("not ok 1 - pending # TODO\n" + vc._SGR_RE.sub("", "\u25cf Validation Error:\n"),
@@ -103,6 +109,10 @@ def test_a_run_with_no_failure_is_refused(output, kind, line):
     # ava and TAP failures, in the same output as a no-run.
     JEST_NO_TESTS + "  1 test failed\n", JEST_NO_TESTS + "not ok 2 - b\n",
     JEST_COVERAGE + "not ok 1 - b\n",
+    # `--passWithNoTests` exited 0: that package did not fail, so another
+    # package's unread failure is not explained by it (round 3).
+    "No tests found, exiting with code 0\n" + "boom\n" + NPM_WS_FAIL.format("b"),
+    "No test files found, exiting with code 0\n" + "boom\n" + NPM_WS_FAIL.format("b"),
     # ISSUE-181: a second workspace package failed, in a format not read.
     JEST_NO_TESTS + NPM_WS_FAIL.format("a") + "  FAIL  b\n" + NPM_WS_FAIL.format("b"),
     JEST_NO_TESTS + NPM_WS_FAIL.format("a")

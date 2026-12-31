@@ -2365,9 +2365,11 @@ _SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
 _NO_TEST_RAN_RE = re.compile(
     r"^[ \t]*(?:Tests:[ \t]+0 total"
     r"|\u25cf[ \t]+Validation Error"
-    r"|No tests found, exiting with code"
+    # `… exiting with code 0` is a run given `--passWithNoTests`, which
+    # succeeded: not a no-run that failed (PR #223 review round 3).
+    r"|No tests found, exiting with code(?= [1-9])"
     r"|Test Files[ \t]+no tests"
-    r"|No test files found, exiting with code)",
+    r"|No test files found, exiting with code(?= [1-9]))",
     re.MULTILINE)
 #: Evidence that a test or a vitest test FILE failed, from any runner a
 #: workspace may mix in: jest/vitest `Tests … N failed`, vitest `Test Files
@@ -2446,7 +2448,12 @@ def _npm_red_refusal(output: str) -> tuple[str, str] | None:
     refusal = _npm_refusal_kind(text)
     failed_packages = len(set(_NPM_FAILED_WORKSPACE_RE.findall(text)))
     if refusal is not None and failed_packages >= 2:
+        # One run per no-run marker, per jest failed-suite count of empty
+        # files, per block of missed-coverage lines. An empty-file run that
+        # also printed `Tests: 0 total` counts twice, which can only keep a
+        # refusal (PR #223 review round 3).
         explained = (len(_NO_TEST_RAN_RE.findall(text))
+                     + len(_JEST_FAILED_SUITES_RE.findall(text))
                      + len(_JEST_COVERAGE_MISSED_RE.findall(text)))
         if failed_packages > explained:
             return None
