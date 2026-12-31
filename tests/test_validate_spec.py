@@ -18,6 +18,9 @@ from scripts.validate_spec import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REAL_SPECS = sorted((REPO_ROOT / "docs" / "specs").glob("SPEC-*.md"))
+# An empty glob would parametrize every disarm test below to nothing, and
+# pytest would skip them green (PR #216 review).
+assert len(REAL_SPECS) >= 30, REAL_SPECS
 
 
 def _spec(
@@ -252,14 +255,40 @@ def real(request) -> str:
 
 def test_stripping_the_trade_off_lines_is_refused(real):
     kept = [line for line in real.splitlines() if not _TRADEOFF_LINE.search(line)]
-    assert len(kept) < len(real.splitlines()), "mutation did not apply"
-    assert any("missing **Trade-off:** line" in e for e in _errors("\n".join(kept)))
+    # Mirror-vs-oracle pin (ISSUE-088 review): the mutator removes every line
+    # the oracle accepts as a trade-off, bulleted or not.
+    removed = len(real.splitlines()) - len(kept)
+    assert removed == len(_TRADEOFF_LINE.findall(real)) >= 2, removed
+    errors = _errors("\n".join(kept))
+    letters = [o["letter"] for o in parse_spec(real)["options"]]
+    for letter in letters:
+        assert any(f"Option {letter} (" in e and "missing **Trade-off:** line" in e
+                   for e in errors), (letter, errors)
 
 
-def test_a_vague_trade_off_is_refused(real):
-    mutated = re.sub(r"(\*\*Trade-off\*\*:)[^\n]*", r"\1 cheaper and more honest", real)
-    assert mutated != real, "mutation did not apply"
-    assert any("not measurable" in e for e in _errors(mutated))
+def _option_tradeoff_spans(text: str) -> list[tuple[str, int, int]]:
+    """(letter, start, end) of each option's own `**Trade-off**:` text,
+    found the way `parse_spec` finds it: the first one in the option body."""
+    options = re.search(r"^##\s+Options\s*$(.*?)(?=^##\s|\Z)", text, re.M | re.S)
+    spans = []
+    for m in re.finditer(r"^###\s+Option\s+(\w+):?\s*.+?$(.*?)(?=^###|\Z)",
+                         options.group(1), re.M | re.S):
+        t = re.search(r"\*\*Trade-off\*\*:\s*(.+?)$", m.group(2), re.M)
+        base = options.start(1) + m.start(2)
+        spans.append((m.group(1), base + t.start(1), base + t.end(1)))
+    return spans
+
+
+def test_each_options_vague_trade_off_is_refused_by_name(real):
+    """One option at a time (PR #216 review): a validator that checked only
+    the first option's trade-off would survive a whole-document rewrite."""
+    spans = _option_tradeoff_spans(real)
+    assert len(spans) == len(parse_spec(real)["options"]) >= 2
+    for letter, start, end in spans:
+        mutated = real[:start] + "cheaper and more honest" + real[end:]
+        errors = _errors(mutated)
+        assert [e for e in errors if "not measurable" in e] and all(
+            f"Option {letter} " in e for e in errors), (letter, errors)
 
 
 def test_an_unbulleted_trade_off_is_still_accepted(real):
