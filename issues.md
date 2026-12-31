@@ -14046,11 +14046,11 @@ marker elsewhere falls back to 0.13.6's FAIL.
 - References: none
 - Priority: P2
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-186-red-vitest-coverage
 - GH-Issue:
-- PR:
+- PR: #226
 - Depends-On: none
 
 #### Goal
@@ -14149,13 +14149,13 @@ All are refusal filters (SPEC-103): they can only remove a PASS.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given a vitest run that prints `Tests  1 passed (1)` and `ERROR: Coverage for functions (50%) does not meet global threshold (100%)` and exits 1, when implement/red runs, then RED is refused and the message names vitest's coverage threshold.
-- [ ] Given a vitest run that prints `Tests  1 passed (1)` and `ERROR: Uncovered lines (5) exceed global threshold (2)` (or a quoted glob, or ` for <file>`), when implement/red runs, then RED is refused.
-- [ ] Given a jest run that prints `Tests:       1 skipped, 1 total` beside `Jest: Coverage for branches (0%) does not meet "global" threshold (100%)` and exits 1, when implement/red runs, then RED is refused and the message does not say the tests passed.
-- [ ] Given any of those outputs with a failed test, a failed suite or a vitest `Errors  1 error` line in it, when implement/red runs, then the verdict is 0.13.7's.
-- [ ] Given an npm workspace whose only failed packages printed a vitest coverage block, when implement/red runs, then RED is refused; given one more failed package that printed nothing the kit reads, then RED is kept.
-- [ ] Given a vitest test file that imports a module not written yet (`Test Files  1 failed (1)`), when implement/red runs, then RED is certified as today.
-- [ ] Given the existing suite, when it runs with KIT_JEST_NODE_MODULES and KIT_VITEST_NODE_MODULES set, then it is green with the new cases.
+- [x] Given a vitest run that prints `Tests  1 passed (1)` and `ERROR: Coverage for functions (50%) does not meet global threshold (100%)` and exits 1, when implement/red runs, then RED is refused and the message names vitest's coverage threshold.
+- [x] Given a vitest run that prints `Tests  1 passed (1)` and `ERROR: Uncovered lines (5) exceed global threshold (2)` (or a quoted glob, or ` for <file>`), when implement/red runs, then RED is refused.
+- [x] Given a jest run that prints `Tests:       1 skipped, 1 total` beside `Jest: Coverage for branches (0%) does not meet "global" threshold (100%)` and exits 1, when implement/red runs, then RED is refused and the message does not say the tests passed.
+- [x] Given any of those outputs with a failed test, a failed suite or a vitest `Errors  1 error` line in it, when implement/red runs, then the verdict is 0.13.7's.
+- [x] Given an npm workspace whose only failed packages printed a vitest coverage block, when implement/red runs, then RED is refused; given one more failed package that printed nothing the kit reads, then RED is kept.
+- [x] Given a vitest test file that imports a module not written yet (`Test Files  1 failed (1)`), when implement/red runs, then RED is certified as today.
+- [x] Given the existing suite, when it runs with KIT_JEST_NODE_MODULES and KIT_VITEST_NODE_MODULES set, then it is green with the new cases.
 
 #### Notes
 
@@ -14165,6 +14165,22 @@ All are refusal filters (SPEC-103): they can only remove a PASS.
 - Against the ISSUE-156 bar: each shape licenses a false pass — RED is
   certified although no test failed. A and B need a coverage threshold in
   the test script; C needs a config that cannot load.
+
+#### Delivered
+
+PR #226. vitest's coverage-threshold lines (`ERROR: Coverage for … does not
+meet <global|"glob"> threshold`, `ERROR: Uncovered … exceed …`, ± ` for
+<file>`) are a non-test exit cause beside jest's and count in the workspace
+count. A `Tests` summary counting only skipped/todo tests beside a coverage
+message is refused as `all-skipped`; the message quotes the coverage line
+and no longer says the tests passed. vitest `--typecheck`'s `Type Errors  N
+failed` is failure evidence. Case C (a vitest config that does not load)
+was taken out in review and moved to ISSUE-187; it keeps 0.13.7's verdict.
+Disclosed (SPEC-180 amendment): nyc/c8 print vitest's wording, so a
+passing vitest beside an unread failure under nyc is refused; a
+skipped-only summary can pair with another run's coverage line in one
+script; adjacent coverage blocks of two packages read as one (keeps RED),
+and one run's two blocks count as two.
 
 #### Rollback
 
