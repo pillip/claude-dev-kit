@@ -1986,29 +1986,32 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
     # a mixed word (`Gemini가` -> `gemini`) is matched only against these,
     # whole: in the file body `false`, `render` or `expect` is in nearly every
     # JS test (PR #224 review round 2).
-    # Titles are read from code lines only: not a whole-line comment
-    # (`// test('…')`), not a Python test under a skip or xfail decorator
-    # (PR #224 review round 5). A test nested in `describe.skip(...)` is
-    # still read — telling that needs a parser; an English AC word has
-    # matched such a test, or a comment, since 0.13.4.
-    title_source = re.sub(r"(?m)^[ \t]*(?://|#|/?\*)[^\n]*", "", test_content_lower)
-    title_source = re.sub(
-        r"(?m)^[ \t]*@(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.skip\w*)\b[^\n]*\n"
-        r"(?:[ \t]*@[^\n]*\n)*[ \t]*(?:async[ \t]+)?def[ \t]+test\w*", "", title_source)
-    titles = (
-        # Not a `.skip`/`.todo`/`.fixme` test, which never runs, nor a
-        # method of another object (`/x/.test('…')`) (PR #224 review round 3).
-        re.findall(r"""(?<![.\w$])(?:it|test|describe)(?:\.(?!skip\b|todo\b|fixme\b)\w+)*"""
-                   r"""\(\s*['"`]([^'"`\n]*)""",
-                   title_source)
-        + re.findall(r"\bdef (test\w*)", title_source))
+    # Titles are read from code, not comments (`/* … */`, `// …`, `# …`),
+    # and only from a test call that starts a statement — not one quoted in
+    # a string (`"test('…')"`) nor a method of another object (`/x/.test(`)
+    # — and not a `.skip`/`.todo`/`.fixme` one, which never runs. A file
+    # with a Python skip or xfail marker gives no `def test*` names (PR #224
+    # review rounds 3-6). A test nested in `describe.skip(...)` is still
+    # read: telling that needs a parser, and an English AC word has matched
+    # such a test, or a comment, since 0.13.4.
+    title_source = re.sub(r"/\*.*?\*/", " ", test_content_lower, flags=re.S)
+    title_source = re.sub(r"(?m)(?:^|[ \t])(?://|#)[^\n]*", "", title_source)
+    py_names = ([] if re.search(r"@(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.skip)",
+                                test_content_lower)
+                else re.findall(r"\bdef (test\w*)", title_source))
+
+    def _titles(names: str, chain_stop: str) -> list[str]:
+        return re.findall(
+            r"""(?m)(?:^|[;{}(),])[ \t]*(?:""" + names + r""")(?:\.(?!"""
+            + chain_stop + r""")\w+)*\(\s*['"`]([^'"`\n]*)""", title_source)
+
+    titles = _titles("it|test|describe", r"skip\b|todo\b|fixme\b") + py_names
     title_words = set(re.findall(r"[^\W_\uac00-\ud7a3]+", " ".join(titles)))
     # The titles of tests only, for the common-stem rule below: a grouping
-    # title (`describe('결과 확인')`) names no behaviour (round 4).
-    test_titles = (
-        re.findall(r"""(?<![.\w$])(?:it|test)(?:\.(?!skip\b|todo\b|fixme\b)\w+)*"""
-                   r"""\(\s*['"`]([^'"`\n]*)""", title_source)
-        + re.findall(r"\bdef (test\w*)", title_source))
+    # title (`describe('결과 확인')`, `test.describe(…)`) names no behaviour
+    # (round 4).
+    test_titles = (_titles("it|test", r"skip\b|todo\b|fixme\b|describe\b|step\b")
+                   + py_names)
 
     uncovered = []
     unchecked = []
@@ -2060,7 +2063,11 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
         # only decides a WARN.
         if (not old and not (found - _HANGUL_COMMON_STEMS)
                 and set(keywords) - _HANGUL_COMMON_STEMS
-                and not any(sum(k in t for k in found) >= 2 for t in test_titles)):
+                # Two WORDS of one title: `성공적` holds `성공` and `성공적`,
+                # one word (round 6).
+                and not any(sum(any(w.startswith(k) for k in found)
+                                for w in set(re.findall(r"[^\W_]+", t))) >= 2
+                            for t in test_titles)):
             found = set()
 
         if not found:

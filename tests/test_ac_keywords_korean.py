@@ -338,6 +338,13 @@ def test_a_latin_part_matches_a_test_name_or_a_describe_title(tmp_path, capsys, 
     "  # def test_retries_gemini(): pass\ndef test_renders(): pass\n",
     "@pytest.mark.skip(reason='later')\ndef test_retries_gemini():\n    pass\n",
     "@pytest.mark.xfail\n@pytest.mark.slow\nasync def test_retries_gemini():\n    pass\n",
+    # Round 6: a multi-line decorator, a skipped class, a block comment, a
+    # trailing comment, a quoted call.
+    "@pytest.mark.skip(\n    reason='x')\ndef test_retries_gemini(): pass\n",
+    "@pytest.mark.skip\nclass TestG:\n    def test_retries_gemini(self): pass\n",
+    "/*\ntest('retries gemini', () => {})\n*/\ntest('x', () => {})\n",
+    "foo() // test('retries gemini')\ntest('x', () => {})\n",
+    "const s = \"test('retries gemini')\";\ntest('x', () => {})\n",
 ])
 def test_a_test_that_never_runs_or_a_method_call_gives_no_title(tmp_path, capsys, test_text):
     failed, out = _check(tmp_path, [GEMINI], test_text, capsys)
@@ -375,6 +382,12 @@ def test_an_inflected_common_verb_alone_still_warns(tmp_path, capsys):
     ("로그인 결과를 확인한다", "describe('결과 확인', () => {})\n", True),
     # A commented-out title does not count its two common stems.
     ("로그인 버튼을 누르면 확인 창을 표시한다", "// test('확인 표시', () => {})\ntest('x', () => {})\n", True),
+    # One word holding two common stems is one word; a Playwright group
+    # title names no behaviour (round 6).
+    ("결제 성공 시 성공적 저장", "test('성공적', () => {})\n", True),
+    ("로그인 결과를 확인한다", "test.describe('결과 확인', () => {})\n", True),
+    # Two common stems as two words of one Python test name count.
+    ("확인 창을 표시한다", "def test_확인_창_표시():\n    pass\n", False),
     # Polite and past forms of 보이다 are common too.
     ("로그인 화면이 보입니다", "// 잘 보입니다\ntest('x', () => {})\n", True),
     ("로그인 버튼이 보였다", "// 보였다\ntest('x', () => {})\n", True),
