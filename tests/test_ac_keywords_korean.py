@@ -366,6 +366,11 @@ def test_an_inflected_common_verb_alone_still_warns(tmp_path, capsys):
     ("로그인 버튼을 누르면 확인 창을 표시한다", "test('확인', () => {})\n", True),
     # `테스트` is common: in every test file's comments.
     ("결제 모듈이 테스트를 통과한다", "// 테스트\ntest('x', () => {})\n", True),
+    # A grouping title names no behaviour (PR #224 review round 4).
+    ("로그인 결과를 확인한다", "describe('결과 확인', () => {})\n", True),
+    # Polite and past forms of 보이다 are common too.
+    ("로그인 화면이 보입니다", "// 잘 보입니다\ntest('x', () => {})\n", True),
+    ("로그인 버튼이 보였다", "// 보였다\ntest('x', () => {})\n", True),
     # An AC of nothing but common stems is matched by any of them, even in
     # a comment.
     ("결과를 확인한다", "// 확인\ntest('x', () => {})\n", False),

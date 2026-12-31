@@ -1863,13 +1863,14 @@ _HANGUL_STOP_STEMS = frozenset({
 #: AC's keywords: an advisory AC whose match rests on one of them alone is
 #: reported as sharing no word with the tests (ISSUE-184). Written as
 #: inflected forms; `_HANGUL_COMMON_STEMS`, below `_ac_keywords`, is what
-#: the stemmer makes of them, so the set cannot drift from it (`보인다` ->
-#: `보인`, PR #224 review round 3).
+#: the stemmer makes of them (`보인다` -> `보인`, PR #224 review round 3).
+#: A form not listed here (`표시해요`) is a specific keyword, as every
+#: keyword was in 0.13.6.
 _HANGUL_COMMON_WORDS = (
     "확인", "표시", "처리", "실행", "동작", "수행", "결과", "출력", "정상",
     "성공", "실패", "오류", "에러", "테스트", "데이터", "기능", "반환", "호출",
     "검증", "보인다", "보이는", "보이지", "보여준다", "보여주면", "보여야",
-    "보여줘야", "보여진다")
+    "보여줘야", "보여진다", "보입니다", "보였다", "보여요", "보여집니다")
 #: Stems that begin with a negation or existence auxiliary (`않습니`,
 #: `못하`, `없습니`) are grammar too (PR #220 review round 3).
 _HANGUL_STOP_PREFIXES = ("않", "못하", "없", "있")
@@ -1992,6 +1993,12 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
                    test_content_lower)
         + re.findall(r"\bdef (test\w*)", test_content_lower))
     title_words = set(re.findall(r"[^\W_\uac00-\ud7a3]+", " ".join(titles)))
+    # The titles of tests only, for the common-stem rule below: a grouping
+    # title (`describe('결과 확인')`) names no behaviour (round 4).
+    test_titles = (
+        re.findall(r"""(?<![.\w$])(?:it|test)(?:\.(?!skip\b|todo\b|fixme\b)\w+)*"""
+                   r"""\(\s*['"`]([^'"`\n]*)""", test_content_lower)
+        + re.findall(r"\bdef (test\w*)", test_content_lower))
 
     uncovered = []
     unchecked = []
@@ -2043,7 +2050,7 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
         # only decides a WARN.
         if (not old and not (found - _HANGUL_COMMON_STEMS)
                 and set(keywords) - _HANGUL_COMMON_STEMS
-                and not any(sum(k in t for k in found) >= 2 for t in titles)):
+                and not any(sum(k in t for k in found) >= 2 for t in test_titles)):
             found = set()
 
         if not found:
