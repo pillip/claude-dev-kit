@@ -235,3 +235,66 @@ def test_an_nfd_ac_main_could_fail_still_fails(tmp_path, capsys):
     assert failed is True, out
     failed, out = _check(tmp_path, [ac], "it('로그인', () => {})\n", capsys)
     assert failed is False, out
+
+
+# ── ISSUE-184: a common stem alone does not match an advisory AC ─────
+
+
+@pytest.mark.parametrize("test_text", [
+    "// 결과를 확인한다\ntest('renders', () => {})\n",
+    "test('x', () => { /* 표시 확인 */ })\n",
+])
+def test_a_common_stem_alone_does_not_match_an_advisory_ac(tmp_path, capsys, test_text):
+    failed, out = _check(tmp_path, ["로그인 버튼을 누르면 확인 창을 표시한다"], test_text, capsys)
+    assert failed is False
+    assert "WARN: 1 AC item(s) share no word with the tests" in out, out
+
+
+def test_a_common_stem_beside_a_specific_one_matches(tmp_path, capsys):
+    failed, out = _check(tmp_path, ["로그인 버튼을 누르면 확인 창을 표시한다"],
+                         "// 로그인 확인\ntest('x', () => {})\n", capsys)
+    assert failed is False and "WARN" not in out, out
+
+
+def test_an_ac_of_only_common_stems_matches_any_of_them(tmp_path, capsys):
+    """Otherwise such an AC would WARN however well it is tested."""
+    failed, out = _check(tmp_path, ["결과를 확인한다"], "test('결과 확인', () => {})\n", capsys)
+    assert failed is False and "WARN" not in out, out
+
+
+def test_a_common_stem_still_counts_for_an_ac_main_could_fail(tmp_path, capsys):
+    """The rule decides a WARN only: an AC with 5+-character words is decided
+    by main's keywords and their stems, as in 0.13.6 — `표시되어야` gives
+    `표시`, and a test naming `표시` covers it."""
+    failed, out = _check(tmp_path, ["배너가 표시되어야 한다"], "// 표시\ntest('x', () => {})\n", capsys)
+    assert failed is False, out
+
+
+# ── ISSUE-185: a Latin word with a Korean particle ───────────────────
+
+GEMINI = "Given Gemini가 빈 응답을 줄 때, when 답을 받으면, then 다시 요청한다"
+
+
+@pytest.mark.parametrize("title", [
+    "retries when Gemini returns an empty reply",
+    "Gemini에 다시 요청한다",
+])
+def test_a_latin_word_with_a_particle_is_covered_without_the_particle(tmp_path, capsys, title):
+    failed, out = _check(tmp_path, [GEMINI], f"test('{title}', () => {{}})\n", capsys)
+    assert failed is False, out
+
+
+def test_a_latin_word_with_a_particle_still_fails_when_nothing_matches(tmp_path, capsys):
+    failed, out = _check(tmp_path, [GEMINI], "test('renders the header', () => {})\n", capsys)
+    assert failed is True, out
+
+
+@pytest.mark.parametrize("ac,test_text", [
+    # PR #220 review round 6: the Hangul part of a mixed word stays out.
+    ("Given api요청을 보내면, then 결과를 저장한다", "test('요청 결과 저장', () => {})\n"),
+    # A Latin part under 5 characters stays literal.
+    ("Given jest를 실행하면, then 결과를 저장한다", "test('runs jest and saves', () => {})\n"),
+])
+def test_a_mixed_word_still_fails_as_in_0_13_6(tmp_path, capsys, ac, test_text):
+    failed, out = _check(tmp_path, [ac], test_text, capsys)
+    assert failed is True, out

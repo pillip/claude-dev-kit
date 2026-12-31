@@ -1858,6 +1858,14 @@ _HANGUL_STOP_STEMS = frozenset({
     "이후", "이전", "통해", "대한", "같은", "같이", "이상", "이하", "미만",
     "초과", "그리", "또한", "그러나", "그래서", "하지만", "따라서", "되면",
     "하도록", "되었", "하였"})
+#: Stems so common in test text (comments, messages, titles) that matching
+#: one says nothing about which behaviour a test covers. Not dropped from an
+#: AC's keywords: an advisory AC whose found keywords are all from this set
+#: is reported as sharing no word with the tests (ISSUE-184).
+_HANGUL_COMMON_STEMS = frozenset({
+    "확인", "표시", "처리", "실행", "동작", "수행", "결과", "출력", "정상",
+    "성공", "실패", "오류", "에러", "테스트", "데이터", "기능", "반환", "호출",
+    "검증", "보여", "보이"})
 #: Stems that begin with a negation or existence auxiliary (`않습니`,
 #: `못하`, `없습니`) are grammar too (PR #220 review round 3).
 _HANGUL_STOP_PREFIXES = ("않", "못하", "없", "있")
@@ -1984,15 +1992,31 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
             # 7-keyword cap (PR #220 review round 5).
             # Only a word that is all Hangul gives its stem: `api요청을`'s
             # `요청` is a fragment main never searched (PR #220 review round 6).
+            # A word that mixes the two (`Gemini가`) gives its non-Hangul part
+            # under `_ac_keywords`' 5-character rule (`gemini`), never its
+            # Hangul part (ISSUE-185). Only keywords are added, so no PASS
+            # becomes a FAIL.
             keywords = old[:7] + [k for w in old[:7]
                                   if re.fullmatch(r"[\uac00-\ud7a3]+", w)
                                   for k in _ac_keywords(w) if k != w]
+            keywords += [k for w in old[:7]
+                         if re.search(r"[\uac00-\ud7a3]", w)
+                         and not re.fullmatch(r"[\uac00-\ud7a3]+", w)
+                         for k in _ac_keywords(w)
+                         if not re.search(r"[\uac00-\ud7a3]", k)]
 
         # Check if any keyword appears in test content or test function names
-        found_in_content = any(kw in test_content_lower for kw in keywords)
-        found_in_funcs = any(kw in test_func_names for kw in keywords)
+        found = {kw for kw in keywords
+                 if kw in test_content_lower or kw in test_func_names}
+        # An advisory (stem-matched) AC is not matched by its common stems
+        # alone (`확인`, `표시`): one of them is in some comment of nearly
+        # every test file. When the AC has nothing but common stems, any of
+        # them counts (ISSUE-184). This only decides a WARN.
+        if (not old and not (found - _HANGUL_COMMON_STEMS)
+                and set(keywords) - _HANGUL_COMMON_STEMS):
+            found = set()
 
-        if not found_in_content and not found_in_funcs:
+        if not found:
             if old:
                 uncovered.append(ac.strip()[:80])
             else:
