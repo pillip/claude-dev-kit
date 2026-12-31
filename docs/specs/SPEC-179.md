@@ -93,8 +93,11 @@ With colour on, jest wraps every token in SGR codes, e.g.
   - It only ever removes a PASS, so it stays inside SPEC-103.
   - An unknown runner, a prefixed line, or a reporter with no summary keeps
     today's verdict.
-  - The failure-count guard keeps a workspace run genuine when one package
-    ran no tests and another failed.
+  - The failure guard keeps a workspace run genuine when one package ran no
+    tests and another failed: a jest/vitest failed test or test-file count,
+    mocha's `N failing`, or TAP's `# fail N`. A failure printed in another
+    runner's format is not read, and that run is refused. Disclosed in
+    Trade-offs Accepted.
 - **Cons**:
   - A prefixed monorepo line or an unlisted message still certifies a no-run.
     That is the 0.13.4 behaviour, not a new hole.
@@ -129,6 +132,10 @@ cost again and still fails open behind a wrapper.
   module (TDD), and also a broken transform that fails every file. The
   two print the same summary. Telling them apart needs the error text,
   which varies by transformer.
+- A workspace run where one package printed a no-run marker and another
+  failed in a format the guard does not read (not jest, vitest, mocha or
+  TAP) is refused. 0.13.4 certified it. This is the one refusal the change
+  adds outside a no-run.
 - A no-run that prints no listed marker is still certified, as in 0.13.4.
   This covers a prefixed monorepo line, a custom reporter, another runner,
   and a future message change.

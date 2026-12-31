@@ -2148,22 +2148,24 @@ _NO_TEST_RAN_RE = re.compile(
     r"|Test Files[ \t]+no tests"
     r"|No test files found, exiting with code)",
     re.MULTILINE)
-#: A summary that reports at least one failed test or test FILE: jest
-#: `Tests:  2 failed, 3 total` / `Test Suites: 1 failed`, vitest `Tests  2
-#: failed (3)` / `Test Files  1 failed (1)` — each prints the failed count
-#: first. Not line-anchored: one anywhere, a monorepo-prefixed line included,
-#: keeps the verdict 0.13.4's, the direction that refuses less.
-_SOME_TEST_FAILED_RE = re.compile(
-    r"\b(?:Tests:?|Test Suites:|Test Files)[ \t]+[1-9][0-9]* failed\b")
+#: Evidence that a test or a vitest test FILE failed, from any runner a
+#: workspace may mix in: jest/vitest `Tests … N failed`, vitest `Test Files
+#: N failed`, mocha `N failing`, TAP / node:test `# fail N` (PR #221 review
+#: round 4). Each prints the count first. Not line-anchored for the
+#: summaries: one anywhere, a monorepo-prefixed line included, keeps
+#: 0.13.4's verdict — the direction that refuses less.
+_A_TEST_FAILED_RE = re.compile(
+    r"\b(?:Tests:?|Test Files)[ \t]+[1-9][0-9]* failed\b"
+    r"|^[ \t]*[1-9][0-9]* failing\b|^#[ \t]*fail[ \t]+[1-9]", re.MULTILINE)
 #: A jest test file that loaded and DEFINES no test prints this once and
-#: counts as a failed suite. When every failed suite is such a file, and no
-#: test failed, no test ran (PR #221 review rounds 2-3); a failed suite
-#: beyond them — a file importing a module not written yet — is RED.
+#: counts as a failed suite. When every failed suite in every summary is
+#: such a file, and nothing failed, no test ran (PR #221 review rounds 2-4);
+#: a failed suite beyond them — a file importing a module not written yet —
+#: is RED, and with no suite count to compare the verdict is 0.13.4's.
 #: vitest's `No test found in suite` repeats per describe block, so it
 #: cannot be counted against files and is not read.
 _EMPTY_SUITE_RE = re.compile(
     r"^[ \t]*Your test suite must contain at least one test", re.MULTILINE)
-_A_TEST_FAILED_RE = re.compile(r"\bTests:?[ \t]+[1-9][0-9]* failed\b")
 _JEST_FAILED_SUITES_RE = re.compile(r"\bTest Suites:[ \t]+([1-9][0-9]*) failed\b")
 
 
@@ -2171,17 +2173,18 @@ def _npm_no_test_ran(output: str) -> str | None:
     """The line by which jest or vitest said it ran no test, or None.
 
     A refusal FILTER (SPEC-103, SPEC-179): it can only remove a PASS. A run
-    that also reports a failed-test count — a workspace run where one
-    package ran nothing and another failed — returns None, as does any
-    output these markers do not cover (a prefixed monorepo line, another
-    runner), which keeps 0.13.4's verdict."""
+    that also reports a failure — a workspace run where one package ran
+    nothing and another failed — returns None, as does any output these
+    markers do not cover (a prefixed monorepo line, another runner), which
+    keeps 0.13.4's verdict."""
     text = _SGR_RE.sub("", output)
+    if _A_TEST_FAILED_RE.search(text):
+        return None
     empty = _EMPTY_SUITE_RE.findall(text)
-    if empty and not _A_TEST_FAILED_RE.search(text):
-        failed = _JEST_FAILED_SUITES_RE.search(text)
-        if failed is None or int(failed.group(1)) <= len(empty):
-            return empty[0].strip()
-    if _SOME_TEST_FAILED_RE.search(text):
+    suites = [int(n) for n in _JEST_FAILED_SUITES_RE.findall(text)]
+    if empty and suites and sum(suites) <= len(empty):
+        return empty[0].strip()
+    if suites:
         return None
     m = _NO_TEST_RAN_RE.search(text)
     return m.group(0).strip() if m else None

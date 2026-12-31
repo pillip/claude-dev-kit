@@ -91,7 +91,13 @@ def test_a_no_run_output_is_named(output, marker):
     "  \u25cf Test suite failed to run\n    Cannot find module '../src/add'\n"
     "  \u25cf Test suite failed to run\n    Your test suite must contain at least one test.\n"
     "Test Suites: 2 failed, 2 total\nTests:       0 total\n",
-    VITEST_EMPTY_SUITE, "Tests:       0 total\n" + JEST_LOAD_FAIL,
+    VITEST_EMPTY_SUITE,
+    # PR #221 review round 4: workspace mixes.
+    JEST_EMPTY_SUITE + "  \u25cf Test suite failed to run\n    Cannot find module 'x'\n"
+    "Test Suites: 1 failed, 1 total\nTests:       0 total\n",
+    JEST_EMPTY_SUITE + VITEST_LOAD_FAIL,
+    JEST_NO_TESTS + "\n  1 failing\n", "Tests:       0 total\n# fail 1\n",
+    "  \u25cf Test suite failed to run\n    Your test suite must contain at least one test.\n", "Tests:       0 total\n" + JEST_LOAD_FAIL,
     # Output the markers do not cover keeps 0.13.4's verdict.
     "", "1 failing\n", "pkg:test: Tests:       0 total\n",
     "  expect(received).toBe(expected) // Tests: 0 total inside a message\n",
