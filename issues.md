@@ -13490,16 +13490,16 @@ anywhere in the test text too.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-179.md
 - PRD-Ref: none (kit self-development; field report 2026-12-31)
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-179-red-no-test-ran
 - GH-Issue:
-- PR:
+- PR: #221
 - Depends-On: none
 
 #### Goal
@@ -13529,11 +13529,25 @@ because output decoration varies (colour, monorepo prefixes, versions).
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes.
-- [ ] Given a jest project with an invalid config and a branch test, when RED runs at real npm, then it is not certified, and the output says no test ran.
-- [ ] Given a branch test that fails for real (jest and vitest), when RED runs, then it is certified as before, with colour on and off.
-- [ ] Given a runner the decision cannot read, when RED runs, then the verdict is 0.13.4's, not a new refusal.
-- [ ] Given the change, when the test suite runs, then it is green.
+- [x] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes.
+- [x] Given a jest project with an invalid config and a branch test, when RED runs at real npm, then it is not certified, and the output says no test ran.
+- [x] Given a branch test that fails for real (jest and vitest), when RED runs, then it is certified as before, with colour on and off.
+- [x] Given a runner the decision cannot read, when RED runs, then the verdict is 0.13.4's, not a new refusal.
+- [x] Given the change, when the test suite runs, then it is green.
+
+#### Delivered
+
+PR #221 (5 review rounds). On the npm route RED refuses a run whose output
+says no test ran: jest `● Validation Error`, `Tests: 0 total`, `No tests
+found`, vitest `Test Files  no tests`, `No test files found`, and a jest
+file that defines no test when every failed suite is one. Any failure
+count (jest/vitest tests or files, mocha `N failing`, TAP `# fail N`,
+node:test `ℹ fail N`) keeps 0.13.4's verdict, so a file that fails to load
+stays RED. Measured against real jest 30 and vitest 4, colour on and off.
+Disclosed in SPEC-179: a workspace mixing a no-run marker with a failure in
+a format not listed above is refused (AC 4's one exception); a log line
+quoting a failure count fails open; an all-pass non-zero exit is still
+certified, as in 0.13.4.
 
 #### Rollback
 
