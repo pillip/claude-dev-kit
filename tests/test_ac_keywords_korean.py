@@ -324,3 +324,52 @@ def test_a_letter_and_digit_part_is_kept(tmp_path, capsys):
 def test_a_latin_part_matches_a_test_name_or_a_describe_title(tmp_path, capsys, test_text):
     failed, out = _check(tmp_path, [GEMINI], test_text, capsys)
     assert failed is False, out
+
+
+# ── PR #224 review round 3 ───────────────────────────────────────────
+
+@pytest.mark.parametrize("test_text", [
+    "it.skip('retries gemini', () => {})\n",
+    "test.todo('retries gemini')\n",
+    "describe.skip('gemini', () => { it('x', () => {}) })\n",
+    "test('renders', () => { expect(/x/.test('gemini')).toBe(true) })\n",
+])
+def test_a_test_that_never_runs_or_a_method_call_gives_no_title(tmp_path, capsys, test_text):
+    failed, out = _check(tmp_path, [GEMINI], test_text, capsys)
+    assert failed is True, out
+
+
+@pytest.mark.parametrize("ac,title", [
+    ("확인 창을 표시한다", "확인 창 표시"),
+    ("결과를 빨리 출력한다", "결과 출력"),
+    ("오류 시 다시 실행한다", "오류 시 실행"),
+])
+def test_two_common_stems_beside_an_unmatched_word_count(tmp_path, capsys, ac, title):
+    failed, out = _check(tmp_path, [ac], f"test('{title}', () => {{}})\n", capsys)
+    assert failed is False and "share no word" not in out, out
+
+
+def test_the_common_set_holds_what_the_stemmer_makes_of_its_words():
+    assert {"보인", "보여준", "보여야", "보여줘야", "보이"} <= vc._HANGUL_COMMON_STEMS
+    assert vc._HANGUL_COMMON_STEMS == frozenset(
+        k for w in vc._HANGUL_COMMON_WORDS for k in vc._ac_keywords(w))
+
+
+def test_an_inflected_common_verb_alone_still_warns(tmp_path, capsys):
+    failed, out = _check(tmp_path, ["로그인 버튼이 보인다"],
+                         "// 화면에 보인다\ntest('x', () => {})\n", capsys)
+    assert failed is False and "share no word" in out, out
+
+
+@pytest.mark.parametrize("ac,test_text,warns", [
+    # One common stem in a title is still one stem.
+    ("로그인 버튼을 누르면 확인 창을 표시한다", "test('확인', () => {})\n", True),
+    # `테스트` is common: in every test file's comments.
+    ("결제 모듈이 테스트를 통과한다", "// 테스트\ntest('x', () => {})\n", True),
+    # An AC of nothing but common stems is matched by any of them, even in
+    # a comment.
+    ("결과를 확인한다", "// 확인\ntest('x', () => {})\n", False),
+])
+def test_the_common_stem_rule_rows(tmp_path, capsys, ac, test_text, warns):
+    failed, out = _check(tmp_path, [ac], test_text, capsys)
+    assert failed is False and ("share no word" in out) is warns, out

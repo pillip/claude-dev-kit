@@ -1858,14 +1858,18 @@ _HANGUL_STOP_STEMS = frozenset({
     "이후", "이전", "통해", "대한", "같은", "같이", "이상", "이하", "미만",
     "초과", "그리", "또한", "그러나", "그래서", "하지만", "따라서", "되면",
     "하도록", "되었", "하였"})
-#: Stems so common in test text (comments, messages, titles) that matching
+#: Words so common in test text (comments, messages, titles) that matching
 #: one says nothing about which behaviour a test covers. Not dropped from an
-#: AC's keywords: an advisory AC whose found keywords are all from this set
-#: is reported as sharing no word with the tests (ISSUE-184).
-_HANGUL_COMMON_STEMS = frozenset({
+#: AC's keywords: an advisory AC whose match rests on one of them alone is
+#: reported as sharing no word with the tests (ISSUE-184). Written as
+#: inflected forms; `_HANGUL_COMMON_STEMS`, below `_ac_keywords`, is what
+#: the stemmer makes of them, so the set cannot drift from it (`보인다` ->
+#: `보인`, PR #224 review round 3).
+_HANGUL_COMMON_WORDS = (
     "확인", "표시", "처리", "실행", "동작", "수행", "결과", "출력", "정상",
     "성공", "실패", "오류", "에러", "테스트", "데이터", "기능", "반환", "호출",
-    "검증", "보여", "보이"})
+    "검증", "보인다", "보이는", "보이지", "보여준다", "보여주면", "보여야",
+    "보여줘야", "보여진다")
 #: Stems that begin with a negation or existence auxiliary (`않습니`,
 #: `못하`, `없습니`) are grammar too (PR #220 review round 3).
 _HANGUL_STOP_PREFIXES = ("않", "못하", "없", "있")
@@ -1928,6 +1932,10 @@ def _ac_keywords(ac: str) -> list[str]:
     return keywords
 
 
+#: See `_HANGUL_COMMON_WORDS`.
+_HANGUL_COMMON_STEMS = frozenset(k for w in _HANGUL_COMMON_WORDS for k in _ac_keywords(w))
+
+
 def _check_ac_test_coverage(issue_id: str, wt_path: str,
                             test_files: list[str],
                             strip_text_of=None) -> bool:
@@ -1976,10 +1984,14 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
     # a mixed word (`Gemini가` -> `gemini`) is matched only against these,
     # whole: in the file body `false`, `render` or `expect` is in nearly every
     # JS test (PR #224 review round 2).
-    title_words = set(re.findall(r"[^\W_\uac00-\ud7a3]+", " ".join(
-        re.findall(r"""\b(?:it|test|describe)(?:\.\w+)*\(\s*['"`]([^'"`\n]*)""",
+    titles = (
+        # Not a `.skip`/`.todo`/`.fixme` test, which never runs, nor a
+        # method of another object (`/x/.test('…')`) (PR #224 review round 3).
+        re.findall(r"""(?<![.\w$])(?:it|test|describe)(?:\.(?!skip\b|todo\b|fixme\b)\w+)*"""
+                   r"""\(\s*['"`]([^'"`\n]*)""",
                    test_content_lower)
-        + re.findall(r"\bdef (test\w*)", test_content_lower))))
+        + re.findall(r"\bdef (test\w*)", test_content_lower))
+    title_words = set(re.findall(r"[^\W_\uac00-\ud7a3]+", " ".join(titles)))
 
     uncovered = []
     unchecked = []
@@ -2024,11 +2036,14 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
                  if kw in test_content_lower or kw in test_func_names}
         found |= title_keywords & title_words
         # An advisory (stem-matched) AC is not matched by its common stems
-        # alone (`확인`, `표시`): one of them is in some comment of nearly
-        # every test file. When the AC has nothing but common stems, any of
-        # them counts (ISSUE-184). This only decides a WARN.
+        # alone (`확인`, `표시`): they are in some comment of nearly every
+        # test file. Two of them in ONE test title count (`확인 창 표시` for
+        # `확인 창을 표시한다`), and so does any match when the AC has
+        # nothing but common stems (ISSUE-184, PR #224 review round 3). This
+        # only decides a WARN.
         if (not old and not (found - _HANGUL_COMMON_STEMS)
-                and set(keywords) - _HANGUL_COMMON_STEMS):
+                and set(keywords) - _HANGUL_COMMON_STEMS
+                and not any(sum(k in t for k in found) >= 2 for t in titles)):
             found = set()
 
         if not found:
