@@ -2464,7 +2464,9 @@ _NO_TEST_RAN_RE = re.compile(
 #: summaries: one anywhere, a monorepo-prefixed line included, keeps
 #: 0.13.4's verdict — the direction that refuses less.
 _A_TEST_FAILED_RE = re.compile(
-    r"\b(?:Tests:?|Test Files)[ \t]+[1-9][0-9]* failed\b"
+    # vitest `--typecheck`'s `Type Errors  N failed` (4.1.10 source): a test
+    # naming a type not written yet is RED (PR #226 review round 2).
+    r"\b(?:Tests:?|Test Files|Type Errors)[ \t]+[1-9][0-9]* failed\b"
     r"|^[ \t]*[1-9][0-9]* failing\b|^#[ \t]*fail[ \t]+[1-9]"
     # node:test's default `spec` reporter (PR #221 review round 5)
     r"|^[ \t]*\u2139[ \t]+fail[ \t]+[1-9]"

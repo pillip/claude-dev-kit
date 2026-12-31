@@ -87,6 +87,8 @@ def test_a_run_with_no_failed_test_is_refused(output, kind, line):
 @pytest.mark.parametrize("evidence", [
     "      Tests  1 failed (1)\n", " Test Files  1 failed (1)\n",
     "Test Suites: 1 failed, 1 total\n",
+    # vitest `--typecheck` (PR #226 review round 2).
+    "   Type Errors  1 failed\n",
 ])
 def test_failure_evidence_keeps_the_verdict(base, evidence):
     assert vc._npm_red_refusal(base + evidence) is None
