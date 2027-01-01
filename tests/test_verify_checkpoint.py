@@ -1309,22 +1309,88 @@ class TestVerifyShipChecks:
 
 
 class TestVerifyShipMerge:
-    def test_pass_when_merged(self, repo_root):
-        _setup_issues(
-            repo_root,
-            "### ISSUE-001: Test\n"
-            "- PR: https://github.com/org/repo/pull/42\n",
-        )
-        with patch.object(vc, "_run", return_value=_mock_run(0, stdout="MERGED")):
+    """The gate is driven through its own subprocess seam (`vc._run`)."""
+
+    BRANCH = "issue/ISSUE-001-feature"
+
+    @staticmethod
+    def _answer(state="MERGED", head="issue/ISSUE-001-feature"):
+        answer = {"state": state}
+        if head is not None:
+            answer["headRefName"] = head
+        return _mock_run(0, stdout=json.dumps(answer))
+
+    def _board(self, repo_root, branch_line="- Branch: issue/ISSUE-001-feature\n",
+               pr="https://github.com/org/repo/pull/42"):
+        _setup_issues(repo_root, f"### ISSUE-001: Test\n{branch_line}- PR: {pr}\n")
+
+    def test_pass_when_merged(self, repo_root, capsys):
+        self._board(repo_root)
+        with patch.object(vc, "_run", return_value=self._answer()) as run:
             assert vc.verify_ship_merge("ISSUE-001") is True
+        assert run.call_args[0][0] == ["gh", "pr", "view", "42", "--json",
+                                       "state,headRefName"]
+        assert capsys.readouterr().out == (
+            "PASS: PR #42 is merged (from issue/ISSUE-001-feature)\n")
 
     def test_fail_when_open(self, repo_root):
-        _setup_issues(
-            repo_root,
-            "### ISSUE-001: Test\n"
-            "- PR: https://github.com/org/repo/pull/42\n",
-        )
-        with patch.object(vc, "_run", return_value=_mock_run(0, stdout="OPEN")):
+        self._board(repo_root)
+        with patch.object(vc, "_run", return_value=self._answer(state="OPEN")):
+            assert vc.verify_ship_merge("ISSUE-001") is False
+
+    def test_a_merged_pr_of_another_branch_is_not_this_issues(self, repo_root, capsys):
+        """ISSUE-077: `PR: 93` is a merged PR of the repository and satisfied
+        this gate for any issue that carried the number."""
+        self._board(repo_root, pr="93")
+        with patch.object(vc, "_run",
+                          return_value=self._answer(head="chore/release-0.6.0")):
+            assert vc.verify_ship_merge("ISSUE-001") is False
+        out = capsys.readouterr().out
+        assert "'chore/release-0.6.0'" in out and "'issue/ISSUE-001-feature'" in out
+        assert "PASS" not in out
+
+    @pytest.mark.parametrize("head", [None, "", 5, ["x"],
+                                      "issue/ISSUE-001-feature-2",
+                                      "ISSUE/ISSUE-001-FEATURE"])
+    def test_the_branch_must_be_the_same(self, head, repo_root, capsys):
+        self._board(repo_root)
+        with patch.object(vc, "_run", return_value=self._answer(head=head)):
+            assert vc.verify_ship_merge("ISSUE-001") is False
+        assert "PASS" not in capsys.readouterr().out
+
+    def test_a_row_with_no_branch_answers_as_before_and_says_so(self, repo_root, capsys):
+        """Refusing here would block every ship of a row whose `Branch:` was
+        never filled in. The gate passes, and does not claim a check it
+        could not make."""
+        for line in ("", "- Branch:\n", "- Branch:   \n"):
+            self._board(repo_root, branch_line=line)
+            with patch.object(vc, "_run",
+                              return_value=self._answer(head="anything")):
+                assert vc.verify_ship_merge("ISSUE-001") is True
+            out = capsys.readouterr().out
+            assert out.startswith("PASS: PR #42 is merged\n"), out
+            assert "records no `Branch:`" in out and "not checked" in out, out
+
+    @pytest.mark.parametrize("branch", ["--repo attacker/evil", "-x", "a b",
+                                        "a" * 201])
+    def test_a_branch_value_that_is_not_a_branch_fails(self, branch, repo_root, capsys):
+        self._board(repo_root, branch_line=f"- Branch: {branch}\n")
+        with patch.object(vc, "_run", return_value=self._answer(head=branch)):
+            assert vc.verify_ship_merge("ISSUE-001") is False
+        out = capsys.readouterr().out
+        assert "is not a branch name" in out and len(out) < 400
+
+    @pytest.mark.parametrize("stdout", ["MERGED", "", "null", "[]", '"MERGED"'])
+    def test_an_answer_that_is_not_an_object_fails(self, stdout, repo_root, capsys):
+        self._board(repo_root)
+        with patch.object(vc, "_run", return_value=_mock_run(0, stdout=stdout)):
+            assert vc.verify_ship_merge("ISSUE-001") is False
+        assert "did not return a JSON object" in capsys.readouterr().out
+
+    def test_gh_failing_fails(self, repo_root):
+        self._board(repo_root)
+        with patch.object(vc, "_run", return_value=_mock_run(1)), \
+                patch.object(vc.time, "sleep", lambda *_a, **_k: None):
             assert vc.verify_ship_merge("ISSUE-001") is False
 
 

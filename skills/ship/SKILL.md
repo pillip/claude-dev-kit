@@ -90,11 +90,13 @@ Steps:
    the idempotent decision helper BEFORE merging so recovery never attempts a second
    merge:
    ```bash
-   python3 scripts/sprint_queue.py ship-merge-decision --pr <pr_number>
+   python3 scripts/sprint_queue.py ship-merge-decision --pr <pr_number> --issue <ISSUE-ID>
    ```
-   - `{"action": "skip", ...}` (PR already merged) → do NOT run `gh pr merge`; proceed
+   Pass the issue being shipped: a merged PR counts only when it is from that
+   issue's Board `Branch:`. Without `--issue` the answer is always `merge`.
+   - `{"action": "skip", ...}` (PR already merged, and this issue's own) → do NOT run `gh pr merge`; proceed
      straight to worktree cleanup, the smoke checkpoint, and registry finalization.
-   - `{"action": "merge", ...}` (un-merged, or `gh` indeterminate) → merge via
+   - `{"action": "merge", ...}` (un-merged, another issue's PR, or `gh` indeterminate) → merge via
      `gh pr merge` (merge/squash per repo rules) and delete the branch as usual.
 
    The probe degrades gracefully (an offline/unauthenticated `gh` yields `merge`, so a

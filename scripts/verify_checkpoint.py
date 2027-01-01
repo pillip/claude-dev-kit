@@ -7112,23 +7112,63 @@ def verify_ship_checks(issue_id: str, **_) -> bool:
     return True
 
 
+#: A Board `Branch:` value worth comparing with: a bounded git ref that
+#: cannot be read as an option (the same shape `sprint_queue.py` accepts).
+_BOARD_BRANCH_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
+
+
 def verify_ship_merge(issue_id: str, **_) -> bool:
-    """PR is in merged state."""
+    """PR is in merged state, and is the issue's own.
+
+    A PR number proves nothing about whose PR it is: the Board `PR:` field
+    is written by hand or by a model, and any merged PR of the repository
+    satisfied this gate for any issue that carried its number (ISSUE-077).
+    The PR's branch arrives in the same `gh` call and is compared with the
+    Board `Branch:`. Where the Board records no branch there is nothing to
+    compare with, and the gate answers as it did before, saying so.
+    """
     pr_num = _extract_pr_number(issue_id)
     if pr_num is None:
         return False
 
-    result = _run_with_retry(["gh", "pr", "view", pr_num, "--json", "state", "-q", ".state"])
+    result = _run_with_retry(
+        ["gh", "pr", "view", pr_num, "--json", "state,headRefName"])
     if result.returncode != 0:
         print("FAIL: gh pr view failed")
         return False
 
-    state = result.stdout.strip()
+    try:
+        data = json.loads(result.stdout)
+    except (ValueError, TypeError):
+        data = None
+    if not isinstance(data, dict):
+        print("FAIL: gh pr view did not return a JSON object")
+        return False
+
+    state = str(data.get("state") or "")
     if state != "MERGED":
         print(f"FAIL: PR #{pr_num} state is '{state}', expected 'MERGED'")
         return False
 
-    print(f"PASS: PR #{pr_num} is merged")
+    branch = _extract_field(_find_issue_block(issue_id) or "", "Branch").strip()
+    head = data.get("headRefName")
+    if not branch:
+        print(f"PASS: PR #{pr_num} is merged")
+        print(f"  NOTE: {issue_id} records no `Branch:` in issues.md, so this "
+              "PR was not checked against the issue's own branch.")
+        return True
+    if not _BOARD_BRANCH_RE.fullmatch(branch):
+        print(f"FAIL: {issue_id}'s `Branch:` value {branch[:120]!r} is not a "
+              f"branch name, so PR #{pr_num} cannot be attributed to the issue")
+        return False
+    if head != branch:
+        shown = repr(head)[:120]
+        print(f"FAIL: PR #{pr_num} is merged, but from branch {shown}; "
+              f"{issue_id}'s `Branch:` is {branch!r} — not this issue's PR")
+        print("  Correct the `PR:` (or `Branch:`) field in issues.md.")
+        return False
+
+    print(f"PASS: PR #{pr_num} is merged (from {branch})")
     return True
 
 
