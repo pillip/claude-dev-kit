@@ -509,18 +509,39 @@ def pr_is_issues_own(head, issue_id, board_branch="") -> bool:
     Nothing here is passed to a command, so the values are compared and
     never shape-checked: a branch name git accepts is a branch name.
 
-    Not told apart: a slug that starts with a number. ``issue/ISSUE-012-404-page``
-    reads as a PR for ISSUE-012 and ISSUE-404, exactly as
-    ``issue/ISSUE-133-134-specs`` is one for two issues. Counting only the
-    first number refuses the shared PR, and a refusal is what blocks a ship.
+    Not told apart: a slug that starts with a number as wide as the id.
+    ``issue/ISSUE-012-404-page`` reads as a PR for ISSUE-012 and ISSUE-404,
+    exactly as ``issue/ISSUE-133-134-specs`` is one for two issues.
+    Counting only the first number refuses the shared PR, and a refusal is
+    what blocks a ship.
     """
     if not isinstance(head, str) or not head:
         return False
-    if isinstance(board_branch, str) and board_branch and head == board_branch:
-        return True
-    named = _ISSUE_BRANCH_RE.match(head)
+    if isinstance(board_branch, str):
+        # The Board's own legend writes the value in backticks.
+        recorded = board_branch.strip().strip("`").strip()
+        if recorded and head == recorded:
+            return True
     own = _ROSTER_ID_RE.fullmatch(issue_id) if isinstance(issue_id, str) else None
-    return bool(named and own and own.group(1) in named.group(1).split("-"))
+    return bool(own and own.group(1) in _issues_named(head))
+
+
+def _issues_named(head: str) -> list[str]:
+    """The issue numbers a kit branch names: the first, and those after it
+    that are written like it. ``issue/ISSUE-133-134-specs`` names two;
+    ``issue/ISSUE-070-2026-10-11-retro`` and ``issue/ISSUE-001-2fa`` name
+    one, because an id is padded to one width and a date or a count is not.
+    """
+    named = _ISSUE_BRANCH_RE.match(head)
+    if not named:
+        return []
+    numbers = named.group(1).split("-")
+    ids = [numbers[0]]
+    for number in numbers[1:]:
+        if len(number) != len(numbers[0]):
+            break
+        ids.append(number)
+    return ids
 
 
 def pr_is_another_issues(head, issue_id, board_branch="") -> bool:
@@ -656,7 +677,10 @@ def _gh_pr_merge_state(pr_ref, expected_branch=None, *, issue_id=None,
         return None
     if pr_is_issues_own(head, issue_id, expected_branch):
         return "merged" if merged else "open"
-    if not expected_branch and not pr_is_another_issues(head, issue_id):
+    # "Somebody else's" needs a somebody: with no issue named (the old call
+    # form, a mistyped `--issue`) a kit branch contradicts nothing.
+    another = bool(issue_id) and pr_is_another_issues(head, issue_id)
+    if not expected_branch and not another:
         if not merged:
             # A row nobody gave a branch, and a `fix/…` PR: the ordinary
             # hand-made ship. Nothing contradicts it.
@@ -751,9 +775,9 @@ def ship_merge_decision(pr_ref, expected_branch=None, *, issue_id=None,
     if state == "other-branch":
         return {
             "action": "stop",
-            "reason": f"PR {pr_ref} is not from this issue's branch: the "
-                      "issue's `PR:` and `Branch:` fields disagree — do not "
-                      "merge it, and do not finalize the issue",
+            "reason": f"PR {pr_ref} is another issue's: its branch is "
+                      "neither this issue's `Branch:` nor one that names this "
+                      "issue — do not merge it, and do not finalize the issue",
         }
     if state == "unattributed":
         return {
@@ -762,7 +786,8 @@ def ship_merge_decision(pr_ref, expected_branch=None, *, issue_id=None,
                       "name this issue, and no `Branch:` is known for the "
                       "issue — nothing says it is this issue's. Do not merge "
                       "it and do not finalize the issue; a person has to "
-                      "confirm whose pull request it is",
+                      "confirm whose pull request it is and record the "
+                      "issue's `Branch:`",
         }
     if state == "open":
         return {
@@ -2651,7 +2676,7 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "The issue being shipped (ISSUE-NNN). A merged PR counts as this "
             "issue's when its branch names the issue or is the issue's Board "
-            "`Branch:`. Without it a merged PR is never `skip`."
+            "`Branch:`. Without it a merged PR is `stop`, never `skip`."
         ),
     )
     smd.add_argument(

@@ -1335,9 +1335,9 @@ class TestTheProbeAnswersForItsOwnIssue:
         # is merged.
         assert decided[0] == 0 and decided[1] == {
             "action": "stop",
-            "reason": f"PR {pr} is not from this issue's branch: the issue's "
-                      "`PR:` and `Branch:` fields disagree — do not merge it, "
-                      "and do not finalize the issue"}, decided
+            "reason": f"PR {pr} is another issue's: its branch is neither "
+                      "this issue's `Branch:` nor one that names this issue — "
+                      "do not merge it, and do not finalize the issue"}, decided
 
     def test_the_issues_own_pr_still_finalizes(self, tmp_path, capsys, monkeypatch):
         """The binding is not vacuous: same fixture, the branch matches."""
@@ -1360,7 +1360,7 @@ class TestTheProbeAnswersForItsOwnIssue:
         "issue/ISSUE-001-tighten-x", "issue/ISSUE-001",
         # One PR for two issues (ISSUE-133 and ISSUE-134's rows, live).
         "issue/ISSUE-001-002-specs", "issue/ISSUE-000-001-specs",
-        "issue/ISSUE-001-2fa-login",
+        "issue/ISSUE-001-2fa-login", "issue/ISSUE-001-2026-10-11-retro",
     ])
     def test_a_branch_that_names_the_issue_is_its_own_whatever_the_board_says(
             self, branch_line, head, tmp_path, capsys, monkeypatch):
@@ -1388,6 +1388,28 @@ class TestTheProbeAnswersForItsOwnIssue:
         fake = _runner(state="MERGED", head_ref_name=head)
         assert _gh_pr_merge_state("7", BRANCH, issue_id="ISSUE-001",
                                   runner=fake) == "other-branch"
+
+    @pytest.mark.parametrize("head,ids", [
+        ("issue/ISSUE-133-134-specs", ["133", "134"]),
+        ("issue/ISSUE-070-2026-10-11-retro", ["070"]),
+        ("issue/ISSUE-070-071-2026-retro", ["070", "071"]),
+        ("issue/ISSUE-070-2026-071-x", ["070"]),
+        ("issue/ISSUE-001-2fa", ["001"]),
+        ("issue/ISSUE-001-2-fa", ["001"]),
+        ("issue/ISSUE-012-404-page", ["012", "404"]),   # not told apart
+        ("fix/ISSUE-012", []),
+    ])
+    def test_the_issues_a_branch_names(self, head, ids):
+        """An id is padded to one width; a date or a count is not."""
+        assert sq._issues_named(head) == ids
+
+    @pytest.mark.parametrize("recorded", ["`chore/remove-lint`", " `chore/remove-lint` ",
+                                          "chore/remove-lint  ", "` chore/remove-lint `"])
+    def test_a_branch_recorded_in_backticks_is_that_branch(self, recorded):
+        """PR #239 review: the Board's own legend writes it that way."""
+        assert sq.pr_is_issues_own("chore/remove-lint", "ISSUE-001", recorded) is True
+        assert sq.pr_is_issues_own("chore/remove-lint-2", "ISSUE-001", recorded) is False
+        assert sq.pr_is_issues_own("`chore/remove-lint`", "ISSUE-001", "``") is False
 
     def test_somebody_elses_is_a_branch_cut_for_other_issues(self):
         other = sq.pr_is_another_issues
@@ -1433,7 +1455,24 @@ class TestTheProbeAnswersForItsOwnIssue:
         assert "not merged" not in decided[1]["reason"]
         # What it asks for is a person, not an edit an agent could make.
         assert decided[1]["reason"].endswith(
-            "a person has to confirm whose pull request it is")
+            "a person has to confirm whose pull request it is and record "
+            "the issue's `Branch:`")
+
+    def test_a_hand_made_row_merged_then_run_again(self, tmp_path, capsys, monkeypatch):
+        """The sequence, pinned (PR #239 review). A row with no `Branch:`
+        and a `fix/…` PR: the first ship merges; a second run after a crash
+        stops for a person, where main finalized. Recording the branch is
+        what lets it through."""
+        head = "fix/login-crash"
+        before = _runner(state="OPEN", head_ref_name=head)
+        _c, _o, _e, issues = _next_action(tmp_path, capsys, monkeypatch, before, "#7",
+                                          branch_line="")
+        assert _cli_decision(capsys, monkeypatch, before, "#7", issues)[1]["action"] == "merge"
+        after = _runner(state="MERGED", head_ref_name=head)
+        assert _cli_decision(capsys, monkeypatch, after, "#7", issues)[1]["action"] == "stop"
+        _sprint, issues = _write_reviewed_issue(tmp_path, "#7",
+                                                branch_line=f"- Branch: {head}\n")
+        assert _cli_decision(capsys, monkeypatch, after, "#7", issues)[1]["action"] == "skip"
 
     @pytest.mark.parametrize("branch_line", ["", "- Branch:\n"])
     def test_with_no_branch_recorded_an_open_unnamed_pr_is_an_ordinary_ship(
@@ -1450,8 +1489,10 @@ class TestTheProbeAnswersForItsOwnIssue:
 
     @pytest.mark.parametrize("head,merged,open_", [
         ("fix/login-crash", "unattributed", "open"),
-        # A branch the kit cut for an issue, asked about for nobody.
-        (BRANCH, "other-branch", "other-branch"),
+        # A branch the kit cut for an issue, asked about for nobody:
+        # "somebody else's" needs a somebody (PR #239 review — the old call
+        # form got `stop` for an ordinary open PR).
+        (BRANCH, "unattributed", "open"),
     ])
     def test_with_neither_issue_nor_branch_a_merged_pr_is_never_merged(
             self, head, merged, open_):
@@ -1475,7 +1516,10 @@ class TestTheProbeAnswersForItsOwnIssue:
         assert json.loads(out)["action"] == "SHIP"
         decided = _cli_decision(capsys, monkeypatch, fake, "#240", issues)
         assert decided[1]["action"] == action
-        assert "fields disagree" in decided[1]["reason"]
+        # True of a row with no `Branch:` too: the reason names no
+        # disagreement between two fields when one of them is empty.
+        assert "is another issue's" in decided[1]["reason"]
+        assert "disagree" not in decided[1]["reason"]
 
     @pytest.mark.parametrize("head", [None, 5, ["x"], "", {"a": 1}, True])
     def test_a_merged_answer_that_names_no_branch_is_not_merged(self, head, capsys):
@@ -1569,10 +1613,13 @@ class TestShipMergeDecisionIdentityArgument:
         _real_probe_with_seam(monkeypatch, fake)
         assert main(["ship-merge-decision", "--pr", "121"]) == 0
         assert json.loads(capsys.readouterr().out)["action"] == "stop"
-        fake = _runner(state="OPEN", head_ref_name="fix/login-crash")
+        fake = _runner(state="OPEN", head_ref_name=head)
         _real_probe_with_seam(monkeypatch, fake)
-        assert main(["ship-merge-decision", "--pr", "121"]) == 0
-        assert json.loads(capsys.readouterr().out)["action"] == "merge"
+        for extra in ([], ["--issue", "issue-001"], ["--issue", "77"]):
+            assert main(["ship-merge-decision", "--pr", "121", *extra]) == 0
+            assert json.loads(capsys.readouterr().out) == {
+                "action": "merge",
+                "reason": "PR 121 not merged (state=open) — perform the merge"}
 
     @pytest.mark.parametrize("issue", ["ISSUE-999", "issue-001", "ISSUE-１", "--repo x",
                                        "ISSUE-001 x", ""])
@@ -1587,6 +1634,9 @@ class TestShipMergeDecisionIdentityArgument:
         # read or `gh` is run.
         known = issue == "ISSUE-999"
         assert (code, out["action"], len(fake.calls)) == (0, "stop", 1)
+        # ISSUE-999 is somebody, and this is not its PR. Nobody at all is
+        # only unattributed.
+        assert ("is another issue's" in out["reason"]) == known
         assert ("ISSUE-999 has no row in" in err) == known, err
         assert ("is not an issue id" in err) == (issue not in ("ISSUE-999", "")), err
 

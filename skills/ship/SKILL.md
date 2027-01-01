@@ -94,7 +94,7 @@ Steps:
    ```
    Pass the issue being shipped: a merged PR counts only when its branch names
    that issue or is the issue's Board `Branch:`. Without `--issue` a merged
-   PR is never `skip`.
+   PR is `stop`, never `skip`.
    - `{"action": "skip", ...}` (PR already merged, and this issue's own) → do NOT run `gh pr merge`; proceed
      straight to worktree cleanup, the smoke checkpoint, and registry finalization.
    - `{"action": "merge", ...}` (un-merged, or `gh` indeterminate) → merge via
