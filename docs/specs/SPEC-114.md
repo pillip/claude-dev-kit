@@ -572,6 +572,13 @@ is inadmissible here. What ships is the disclosure: the hazard note in
 `scripts/verify_checkpoint.py` names route (e) and states that the inventory is four routes rather
 than every route.
 
+> **Amendment — 2027-01-01 (ISSUE-119).** Route (e) is decided in `docs/specs/SPEC-135.md`.
+> Re-measured on npm 11.5.2 / node v22.18.0 / jest 30.5.2: `jest; true`, `jest && true` and
+> `jest | cat` reach the runner through ISSUE-137's direct route, and `jest #` does not. The
+> trailing-metacharacter refusal is declined, because it refuses `jest #` with a genuinely failing
+> scoped test, which the gate certifies today. The false pass is closed another way for jest and
+> vitest: a run whose named failed files are all outside the scope is refused.
+
 ### What this Decision does NOT do
 
 It does not re-open SPEC-103's attribution declination, and nothing here depends on attribution

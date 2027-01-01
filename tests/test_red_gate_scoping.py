@@ -3580,11 +3580,15 @@ class TestSeparatorIsANoOpOnOrdinaryInput:
         # every jest project behind a wrapper, so the original expectation was
         # right and is restored rather than defended.
         #
+        # SPEC-135: for exactly this case the flag carries its own value, so
+        # a mocha up to 10.8.2 behind the stub cannot read the scope as the
+        # flag's value.
+        #
         # The subject of this test is unchanged either way — it pins the
         # separator npm forwards and the `./`-prefixed scope that reaches the
         # runner.
         assert forwarded == [
-            "--passWithNoTests", "./tests/feature.test.ts",
+            "--passWithNoTests=true", "./tests/feature.test.ts",
         ], dump.read_text()
         # Stated separately from the equality above so that a reintroduced
         # second separator names itself in the failure message rather than
