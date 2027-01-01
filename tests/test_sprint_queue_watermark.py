@@ -4435,8 +4435,9 @@ class TestIssue080TheScanIsLinear:
 class TestIssue188TheLoopRefusesAnUnreadableStatus:
     DISPATCH_ERROR = "Sprint status cannot be read while the sprint is dispatching"
 
-    @pytest.mark.parametrize("status", ["in progress", "paused -> running",
-                                        "completed — all shipped", None])
+    @pytest.mark.parametrize("status", [
+        "in progress", "paused -> running", "dispatching",
+        "completed (except ISSUE-011 still running)", "done? RUNNING again", None])
     def test_unknown_status_is_refused_when_dispatching(self, tmp_path, capsys, status):
         replay = _harm_b_meta_variant(tmp_path, name="i188_u", watermark=None,
                                       status=status)
@@ -4503,6 +4504,7 @@ class TestIssue188TheLoopRefusesAnUnreadableStatus:
                                       status="in progress")
         _exit, out = replay.run_validate(capsys, "SHIP", "ISSUE-010", dispatching=True)
         assert "MAKE the Status line in ## Meta one recognised word" in out["errors"][0]
+        assert "ADD one" not in out["errors"][0] and "MOVE that" not in out["errors"][0]
         text = replay.sprint_path.read_text(encoding="utf-8")
         assert text.count("- Status: in progress\n") == 1
         replay.sprint_path.write_text(
@@ -4511,3 +4513,74 @@ class TestIssue188TheLoopRefusesAnUnreadableStatus:
         exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010",
                                              dispatching=True)
         assert (exit_code, out["roster_boundary"]["state"]) == expected
+
+    @pytest.mark.parametrize("status", [
+        "completed — all shipped", "paused (back Monday)", "**done**: 2 merged",
+        "Complete, see notes"])
+    def test_a_finished_sprint_with_a_note_is_not_refused(self, tmp_path, capsys, status):
+        """The team-lead's last rewrite of a sprint that finished cleanly
+        writes this. It keeps its warning; the loop reaches its own end."""
+        replay = _harm_b_meta_variant(tmp_path, name="i188_fin", watermark=None,
+                                      status=status)
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010",
+                                             dispatching=True)
+        assert (exit_code, _without_boundary(out)) == AC3_PASSING_VERDICT
+        assert out["roster_boundary"]["state"] == "status-unknown"
+        assert replay.last_stderr.count(UNKNOWN_WARNING) == 1
+
+    def test_one_annotated_line_does_not_excuse_an_unknown_one(self, tmp_path, capsys):
+        replay = _harm_b_meta_variant(
+            tmp_path, name="i188_two", watermark=None, status="completed — shipped",
+            meta_extra=["- Status: in progress"])
+        exit_code, _out = replay.run_validate(capsys, "SHIP", "ISSUE-010",
+                                              dispatching=True)
+        assert exit_code == sq.ROSTER_BOUNDARY_EXIT
+
+    def test_no_status_line_is_told_to_add_one(self, tmp_path, capsys):
+        """Replayed, both ways the advice offers."""
+        replay = _harm_b_meta_variant(tmp_path, name="i188_add", watermark="ISSUE-011",
+                                      status=None)
+        _exit, out = replay.run_validate(capsys, "SHIP", "ISSUE-010", dispatching=True)
+        assert "ADD one '- Status: <word>' line inside ## Meta" in out["errors"][0]
+        assert "MAKE the Status line" not in out["errors"][0]
+        text = replay.sprint_path.read_text(encoding="utf-8")
+        for word, expected in (("running", (0, "accepted")), ("paused", (0, "not-running"))):
+            replay.sprint_path.write_text(
+                text.replace("## Meta\n", f"## Meta\n- Status: {word}\n", 1),
+                encoding="utf-8")
+            exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010",
+                                                 dispatching=True)
+            assert (exit_code, out["roster_boundary"]["state"]) == expected
+
+    def test_a_status_line_outside_meta_is_told_to_move(self, tmp_path, capsys):
+        """Replayed: restoring the heading clears it without a second line."""
+        replay = _rewritten(
+            tmp_path,
+            lambda t: t.replace("## Meta\n", "## Sprint Meta\n").replace(
+                "- Status: running\n", "- Status: paused\n"),
+            name="i188_move", watermark="ISSUE-011")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010", dispatching=True)
+        assert exit_code == sq.ROSTER_BOUNDARY_EXIT
+        assert "MOVE that Status line into ## Meta" in out["errors"][0]
+        assert "do NOT add a second Status line" in out["errors"][0]
+        text = replay.sprint_path.read_text(encoding="utf-8")
+        replay.sprint_path.write_text(text.replace("## Sprint Meta\n", "## Meta\n"),
+                                      encoding="utf-8")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010", dispatching=True)
+        assert (exit_code, out["roster_boundary"]["state"]) == (0, "not-running")
+
+    def test_the_paused_branch_of_the_advice_does_not_lead_back_into_the_loop(
+        self, tmp_path, capsys
+    ):
+        """The sentence for a sprint a person paused ends the loop. "Then
+        re-run validate" belongs to the running branch only: a re-run on
+        `paused` passes, and a pass reads as "continue"."""
+        replay = _harm_b_meta_variant(tmp_path, name="i188_p", watermark=None,
+                                      status="in progress")
+        _exit, out = replay.run_validate(capsys, "SHIP", "ISSUE-010", dispatching=True)
+        error = out["errors"][0]
+        running, _sep, paused = error.partition("If a person paused or finished")
+        assert _sep and running.count("re-run validate") == 1
+        assert paused.startswith(" the sprint, the word is theirs (paused, "
+                                 "completed): END the loop now and do not re-run "
+                                 "validate to continue. No target is retried")
