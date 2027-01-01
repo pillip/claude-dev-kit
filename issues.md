@@ -65,7 +65,7 @@
 - [ ] ISSUE-092: Decide what the worktree branch resolver keys on — the ladder reads a cache artifact of one hard-coded remote _(track: platform, P1, 1d — ISSUE-083 / PR #139 review: the ISSUE-083 harm verbatim at four seams on paths the kit itself walks, two of them empirically reproduced (a branch on origin with no cached tracking ref, and a remote not named `origin`, both silently re-root onto HEAD at exit 0 announcing `source=new-from-base`); plus a stale-cache hard refusal and a pre-existing early return that bypasses the refusal while PR #139's header newly states the fail-closed guarantee ABSOLUTELY; decision issue, SPEC required; depends on 083)_
 - [ ] ISSUE-093: Harden the worktree fail-closed path's own failure modes — a defeated knob validator, an unnamed escape, an invisible hang, and two untested refusals _(track: platform, P2, 1d — ISSUE-083 / PR #139 review: five findings against the refusal machinery itself, the theme being a fail-closed guard whose failure modes are unguarded or misreported (a multi-line `KIT_WORKTREE_FETCH_TIMEOUT` passes `grep -q`, exits 125 and is reported as `reason=remote-unreachable` on a healthy remote — and the obvious `grep -Exq` fix was measured NOT to close it); depends on 083)_
 - [x] ISSUE-094: Stop the hollow-test predicate from failing `tests/conftest.py` — editing it reddens a blocking implement gate _(track: platform, P2, 0.5d — ISSUE-083 implement discovered and review confirmed: `test_dir_pattern` classifies every `tests/*.py` as a test file and `_has_real_tests("tests/conftest.py", wt)` returns False, so the blocking `implement/tests-written` gate goes red on any branch that touches conftest.py — in direct conflict with the standing review lesson that tells implementers to put hermetic env guards there; ISSUE-083 had to route around it and the review accepted that only as narrower-not-tighter, conditional on this fix; depends on none)_ **SHIPPED 2026-12-11 — PR #163.** Reviewed REWORK: a UTF-8 BOM defeated the new `^` anchor, so a genuinely failing test on line 1 of a BOM'd file was dropped and the gate refused with a false reason. Fixed with `utf-8-sig`. The review's Low was bigger than reported — `^\\s*` under MULTILINE measured **70.43 s** on 160 KB of BLANK LINES (a spaces-only fixture let the mutant survive, because that is one line and one anchor); bounded to `[ \\t]*`. Reviewer's verdict on the fail-open direction: no way past either gate with no real test, 12 rows.
-- [ ] ISSUE-095: Close the telemetry emitter's remaining containment escape — swapping a directory component still redirects the append outside the root _(track: platform, P1, 1d — ISSUE-070 / PR #141 review residual GAP-070e (Medium), empirically reproduced by the reviewing agent 2026-10-25: `O_NOFOLLOW` binds only the FINAL component and the post-open `fstat` validates the node's TYPE not its LOCATION, so a `.claude` directory-symlink swap inside the check→open window made `emit_event` return **True** and write `<outside>/runs/toc.jsonl`; the last open leg of the containment invariant ISSUE-070 exists to make falsifiable, and ISSUE-075 is sequenced to adopt this module's contract; GAP-070f + GAP-070g folded in; depends on 070)_
+- [x] ISSUE-095: Close the telemetry emitter's remaining containment escape — swapping a directory component still redirects the append outside the root _(track: platform, P1, 1d — ISSUE-070 / PR #141 review residual GAP-070e (Medium), empirically reproduced by the reviewing agent 2026-10-25: `O_NOFOLLOW` binds only the FINAL component and the post-open `fstat` validates the node's TYPE not its LOCATION, so a `.claude` directory-symlink swap inside the check→open window made `emit_event` return **True** and write `<outside>/runs/toc.jsonl`; the last open leg of the containment invariant ISSUE-070 exists to make falsifiable, and ISSUE-075 is sequenced to adopt this module's contract; GAP-070f + GAP-070g folded in; depends on 070)_
 - [x] ISSUE-096: Bind the delegated review to the PR's own diff — both runtime skills auto-collected an empty one on two consecutive PRs _(track: platform, P1, 1d — observed twice in one sprint (ISSUE-083 review / PR #139 and ISSUE-070 review / PR #141, 2026-10-25): `decide` returned `delegated` for both dimensions and the runtime skills then auto-collected their own diff against the MAIN checkout, so `security-review`'s prompt arrived with the literal `DIFF CONTENT: (Bash completed with no output)`; uncorrected, both passes would have returned a clean bill having reviewed nothing — a silent fail-open on a BLOCKING gate, on the primary path ISSUE-072 worked to make reachable; depends on none)_
 - [ ] ISSUE-097: Harden trace_query.py's read path and bound its timestamp coercion — the telemetry READER kept the defences its writer gained _(track: platform, P1, 1d — ISSUE-071 review Mediums without a carrier until now: a planted FIFO at a read target hangs it, `_parse_ts`'s catch is too narrow, and the AC-4 root gap leaves worktree streams unread from main; the write side was hardened by ISSUE-070/058 and the read side was never revisited)_
 - [x] ISSUE-098: Retire the stale silent-no-op docstrings in synthesize_gate_results.py _(track: platform, P2, 0.5d — ISSUE-071 review Medium; the module still documents the emit behaviour ISSUE-067 replaced, so the file argues against its own code)_ **DROPPED 2026-12-11 — premise FALSIFIED, and dropped as already-satisfied rather than as declined.** The goal (the module stops arguing against its own code) is already true in `main`. The only two surviving mentions describe the CURRENT behaviour and explicitly contrast it with the old: `synthesize_gate_results.py:76` reads "...announcement naming the knob — **no longer** a silent no-op" and `:393` reads "...`unattributed` run id **instead of** silently dropping the event". No PR, because no edit is owed.
@@ -115,7 +115,7 @@
 - [ ] ISSUE-144: `_numeric_key` reads only dot-separated numbers, so a PRD that numbers subsections with hyphens cannot be cited by number _(track: platform, P1, 1d — measured 2026-12-27 on a 9-chapter × 5-subsection fixture: 9 of 54 short refs resolve (the chapters), all 45 subsection refs fail, every full slug resolves. `validate_issues.py` then exits 1 and `implement/prd-refs` blocks. Reported from a real 878-line PRD where 17 of 59 short refs resolved; depends on none)_
 - [ ] ISSUE-145: `References:` has five consumers and no producer: `agents/planner.md`'s output format omits it _(track: platform, P1, 1d — measured 2026-12-27: the template's detail block has Spec-Required, Spec and References; `agents/planner.md` omits all three, and neither `skills/kickoff/SKILL.md` nor `skills/issue/SKILL.md` mentions References at all. So every UI issue from `/kickoff` ships without design references and ISSUE-133's delivery path is unused unless a person edits `issues.md` by hand; depends on ISSUE-133)_
 - [ ] ISSUE-146: `tests-written` rejects the Maestro flow its own failure message recommends, so the cheapest way past a blocking gate is a hollow `.test.ts` _(track: platform, P1, 1d — measured 2026-12-27 on an Expo project: `e2e/chat.yaml` with an `assertVisible` FAILS, `e2e/chat.test.ts` containing only `expect(true).toBe(true)` PASSES. The checkpoint picks test files by name (`_TEST_NAME_RE`, no yaml) while `verify_gates.py`'s `_detect_mobile_framework` reads `e2e/*.yaml` as Maestro — the two disagree about what a mobile e2e test is, and no shared helper exists; depends on none)_
-- [ ] ISSUE-149: A trivially-true expectation satisfies `_has_real_tests`, so an `e2e/*.test.ts` containing only `expect(true).toBe(true)` passes a blocking gate _(track: platform, P2, 1d — measured 2026-12-27 against a real worktree: that file returns `PASS: 1 test file(s) with real assertions`. ISSUE-146 closed the same hole for Maestro flows (a launch-only flow now FAILS) and SPEC-146 states this one as an accepted boundary rather than closing it, because a blocklist of tautological expectations is defeated by appending — `expect(1).toBe(1)`, `expect([]).toEqual([])`, any renaming. Needs a decision about what 'real assertion' means in JS, which is why it is not folded into ISSUE-146; depends on ISSUE-146)_
+- [x] ISSUE-149: A trivially-true expectation satisfies `_has_real_tests`, so an `e2e/*.test.ts` containing only `expect(true).toBe(true)` passes a blocking gate _(track: platform, P2, 1d — measured 2026-12-27 against a real worktree: that file returns `PASS: 1 test file(s) with real assertions`. ISSUE-146 closed the same hole for Maestro flows (a launch-only flow now FAILS) and SPEC-146 states this one as an accepted boundary rather than closing it, because a blocklist of tautological expectations is defeated by appending — `expect(1).toBe(1)`, `expect([]).toEqual([])`, any renaming. Needs a decision about what 'real assertion' means in JS, which is why it is not folded into ISSUE-146; depends on ISSUE-146)_
 - [ ] ISSUE-147: `run_gate_load` installs k6 and locust BEFORE checking whether the project has any load script, and the locust path runs `uv add --dev locust` inside the project _(track: platform, P1, 0.5d — measured 2026-12-27: one `verify_gates.py` run on a project with no load scripts installed locust 2.48.0 into the system Python (5.2s) and then reported `SKIP: load`. Read in the code: `brew install k6` first on macOS, and `_ensure_tool(..., project_path=pp)` runs `uv add --dev locust` with `cwd` set to the project, so a gate edits the issue branch's `pyproject.toml` and `uv.lock`; depends on none)_
 - [x] ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky — it pins cleanup the signal path cannot guarantee _(track: platform, P2, 0.5d — observed 2026-12-27 while verifying ISSUE-132: FAILED once in a full-suite run (`Left contains one more item: 'wti.lCcKue'`), then passed 5/5 in isolation, 3/3 in-class, 2/2 in-file and on a second full-suite run. Its last assertion requires the temp directory to be gone after SIGTERM, but ISSUE-130 deliberately traps EXIT only — whether bash finishes the trap's `rm -rf` before dying depends on where the signal lands, so the assertion is timing-dependent by construction. The test's SUBJECT (SIGTERM is not swallowed) is pinned by the `-signal.SIGTERM` assertion above it and is not at risk; depends on none)_
 - [x] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-006's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-006's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (17 violations when this was filed; the script prints the current count, which is why the number is not relied on elsewhere). Decide which of the remaining checks enforce, and what happens to them. Note that a caller reading the exit code ALREADY exists — `.github/workflows/ci.yml` runs the script with no `|| true` — so this issue does not need to add one; depends on none)_
@@ -6005,11 +6005,11 @@ A branch that edits `tests/conftest.py` alongside real tests passes the blocking
 - PRD-Ref: none (kit self-development; ISSUE-070 / PR #141 review residual GAP-070e, with GAP-070f and GAP-070g folded in — all three reproduced by the reviewing agent on 2026-10-25 at head `8626f8c`/`afbab1b`, recorded in `docs/review_notes/ISSUE-070.md` and `docs/test_plan.md`. Native-memory review lessons: "a deferred finding is only real if it has a durable carrier"; "a newly added defence must be tested in the DISARM direction and through its real consumer"; "a control whose legitimate quiet output is identical to its defeated output must emit counter-evidence"; "a test that would hang the suite if the guard regressed is not acceptable")
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-095-telemetry-dir-swap
 - GH-Issue:
-- PR:
+- PR: 236
 - Depends-On: ISSUE-070
 
 #### Goal
@@ -6030,12 +6030,12 @@ No swap of a **directory** component between the containment check and the open 
   - Moving the hermetic `delenv` into `tests/conftest.py` — that placement waits for ISSUE-094.
 
 #### Acceptance Criteria (DoD)
-- [ ] **The demonstrated escape is closed, asserted by the demonstration.** Given a contained project whose `.claude/runs` already exists, when `<project>/.claude` is replaced by a symlink to an outside directory inside the check→open window (driven through the same `kt.datetime` seam `TestToctou` uses) and `emit_event` runs, then it returns **False**, stdout carries **exactly one** `[kit-telemetry]` line naming a containment reason, and `<outside>/runs/` does not exist. The identical test run against `scripts/kit_telemetry.py` as of merge commit `bcc174e` returns **True** and creates the file — both runs recorded in the PR.
-- [ ] **Every directory component, not just the one that was demonstrated.** Given the same plant applied in turn to each directory component of `<project>/.claude/runs/<run-id>.jsonl` (`.claude`, then `runs`), when `emit_event` runs for each, then each returns **False** and `find <outside> -name '*.jsonl'` lists nothing. Parametrized over both components; a fix that special-cases `.claude` fails this AC.
-- [ ] **The guard is observable in the disarm direction.** Given the chosen location check mutated out (one textual mutant), when the AC-1 and AC-2 tests run, then at least **one** fails (KILLED), and the mutation run's literal pass/fail counts are recorded in the PR.
-- [ ] **The anti-hang contract survives the new syscalls.** Given a FIFO planted at a **directory** component of the event path (not just at the event path itself), when the bounded subprocess probe runs under `KIT_TELEMETRY_PROBE_TIMEOUT=5`, then the probe's return code is **not 124**, the process exits **0**, and its stderr contains no `Traceback` — so an `O_DIRECTORY` open on a planted node cannot reintroduce the 600 s stall ISSUE-070's own implement hit.
-- [ ] **A deleted CWD no longer disables an explicitly rooted emit (GAP-070f), in both arms.** Given a subprocess whose CWD has been removed under it, when `emit_event(..., project_path=<valid contained dir>)` runs with `CLAUDE_PROJECT_DIR=<that root>` exported, then it returns **True** and the line is appended; and when the same call runs with `CLAUDE_PROJECT_DIR` unset, then it returns **False** with a **named** reason rather than today's `skipped: emit failed ([Errno 2] No such file or directory)`, asserted against the exact rendered string. Today's behaviour (False in both arms) is the pre-fix measurement.
-- [ ] **The documented fallback is unmoved and the oracle tests are hermetic (GAP-070g).** Given `GIT_DIR` and `GIT_WORK_TREE` exported to values for which `bash scripts/worktree.sh root` exits **128**, when `pytest tests/test_kit_telemetry.py -k ContainmentRootDerivation` runs, then it exits **0** with **0 errors** (today both oracle tests ERROR on `_oracle`'s `returncode == 0` assertion); and `test_git_work_tree_wins_over_the_env_knob` plus the non-git `CLAUDE_PROJECT_DIR` case pass **unmodified**.
+- [x] **The demonstrated escape is closed, asserted by the demonstration.** Given a contained project whose `.claude/runs` already exists, when `<project>/.claude` is replaced by a symlink to an outside directory inside the check→open window (driven through the same `kt.datetime` seam `TestToctou` uses) and `emit_event` runs, then it returns **False**, stdout carries **exactly one** `[kit-telemetry]` line naming a containment reason, and `<outside>/runs/` does not exist. The identical test run against `scripts/kit_telemetry.py` as of merge commit `bcc174e` returns **True** and creates the file — both runs recorded in the PR.
+- [x] **Every directory component, not just the one that was demonstrated.** Given the same plant applied in turn to each directory component of `<project>/.claude/runs/<run-id>.jsonl` (`.claude`, then `runs`), when `emit_event` runs for each, then each returns **False** and `find <outside> -name '*.jsonl'` lists nothing. Parametrized over both components; a fix that special-cases `.claude` fails this AC.
+- [x] **The guard is observable in the disarm direction.** Given the chosen location check mutated out (one textual mutant), when the AC-1 and AC-2 tests run, then at least **one** fails (KILLED), and the mutation run's literal pass/fail counts are recorded in the PR.
+- [x] **The anti-hang contract survives the new syscalls.** Given a FIFO planted at a **directory** component of the event path (not just at the event path itself), when the bounded subprocess probe runs under `KIT_TELEMETRY_PROBE_TIMEOUT=5`, then the probe's return code is **not 124**, the process exits **0**, and its stderr contains no `Traceback` — so an `O_DIRECTORY` open on a planted node cannot reintroduce the 600 s stall ISSUE-070's own implement hit.
+- [x] **A deleted CWD no longer disables an explicitly rooted emit (GAP-070f), in both arms.** Given a subprocess whose CWD has been removed under it, when `emit_event(..., project_path=<valid contained dir>)` runs with `CLAUDE_PROJECT_DIR=<that root>` exported, then it returns **True** and the line is appended; and when the same call runs with `CLAUDE_PROJECT_DIR` unset, then it returns **False** with a **named** reason rather than today's `skipped: emit failed ([Errno 2] No such file or directory)`, asserted against the exact rendered string. Today's behaviour (False in both arms) is the pre-fix measurement.
+- [x] **The documented fallback is unmoved and the oracle tests are hermetic (GAP-070g).** Given `GIT_DIR` and `GIT_WORK_TREE` exported to values for which `bash scripts/worktree.sh root` exits **128**, when `pytest tests/test_kit_telemetry.py -k ContainmentRootDerivation` runs, then it exits **0** with **0 errors** (today both oracle tests ERROR on `_oracle`'s `returncode == 0` assertion); and `test_git_work_tree_wins_over_the_env_knob` plus the non-git `CLAUDE_PROJECT_DIR` case pass **unmodified**.
 
 #### Implementation Notes
 - The open is `os.open(runs_dir / f"{run_id}.jsonl", flags, 0o644)` in `emit_event`, with `flags = O_APPEND|O_CREAT|O_WRONLY|O_NOFOLLOW|O_NONBLOCK`. The containment legs that precede it are `resolved_project.is_relative_to(root)` and `runs_dir.resolve().is_relative_to(resolved_project)`; both are path-resolution checks, which is exactly why the swap defeats them. Keep the ISSUE-058 lesson about the control's **position** — anything new must sit before the `mkdir`, or hold a handle taken before it.
@@ -6047,14 +6047,36 @@ No swap of a **directory** component between the containment check and the open 
 - Open question, stated rather than filled in: whether the per-emit cost of the chosen mechanism is material on the gate path is **unmeasured**; AC's trade-off number is the first measurement, and a regression threshold is not in scope.
 
 #### Tests
-- [ ] Component-swap, parametrized over `.claude` and `runs`: `emit_event` returns False, exactly one `[kit-telemetry]` line, nothing created outside the root.
-- [ ] Same test body executed against the pre-fix module (merge commit `bcc174e`): returns True and creates the outside file — the pre-fix measurement, recorded in the PR rather than committed as a passing assertion.
-- [ ] Mutation: delete the new location check → at least one swap test fails (KILLED), counts recorded.
-- [ ] Healthy path, disarm direction: no plant, run from the main checkout **and** from a linked worktree → True, the line lands in `<root>/.claude/runs/<run-id>.jsonl`, stdout empty on the clean path.
-- [ ] Bounded probe with a FIFO at a directory component → rc != 124, exit 0, no `Traceback`.
-- [ ] Deleted CWD, both arms: `CLAUDE_PROJECT_DIR` set → True and appended; unset → False with the exact named reason.
-- [ ] `GIT_DIR`/`GIT_WORK_TREE` exported → `TestContainmentRootDerivation` passes with 0 errors.
-- [ ] The full pre-existing `tests/test_kit_telemetry.py` passes unmodified apart from the `GIT_*` hermeticity addition; any edited test is named in the PR as a change to an ISSUE-070 acceptance criterion.
+- [x] Component-swap, parametrized over `.claude` and `runs`: `emit_event` returns False, exactly one `[kit-telemetry]` line, nothing created outside the root.
+- [x] Same test body executed against the pre-fix module (merge commit `bcc174e`): returns True and creates the outside file — the pre-fix measurement, recorded in the PR rather than committed as a passing assertion.
+- [x] Mutation: delete the new location check → at least one swap test fails (KILLED), counts recorded.
+- [x] Healthy path, disarm direction: no plant, run from the main checkout **and** from a linked worktree → True, the line lands in `<root>/.claude/runs/<run-id>.jsonl`, stdout empty on the clean path.
+- [x] Bounded probe with a FIFO at a directory component → rc != 124, exit 0, no `Traceback`.
+- [x] Deleted CWD, both arms: `CLAUDE_PROJECT_DIR` set → True and appended; unset → False with the exact named reason.
+- [x] `GIT_DIR`/`GIT_WORK_TREE` exported → `TestContainmentRootDerivation` passes with 0 errors.
+- [x] The full pre-existing `tests/test_kit_telemetry.py` passes unmodified apart from the `GIT_*` hermeticity addition; any edited test is named in the PR as a change to an ISSUE-070 acceptance criterion.
+
+#### Delivered
+
+- PR #236. The event file is opened relative to a directory handle
+  reached from the containment root one component at a time
+  (`O_NOFOLLOW | O_DIRECTORY`, search access only); `.claude/runs` is
+  created the same way. A `.claude` or `runs` swapped for a symlink after
+  the path checks is refused with a containment reason. Against `bcc174e`
+  the same demonstration returns True and writes `<outside>/runs/`.
+- Chosen mechanism: the handle walk (candidate a). It follows the resolved
+  path, so a `.claude` linked inside the project still writes. Without
+  handle-relative `open` (Windows) the path checks are all there is, as
+  before. Cost: 198 -> 237 us per emit on the measuring machine.
+- GAP-070f: with the CWD removed, `CLAUDE_PROJECT_DIR` is the root; with
+  neither, the skip line says there is no containment root. Own commit.
+- GAP-070g: the emitter's tests clear `GIT_DIR`, `GIT_WORK_TREE` and
+  `GIT_INDEX_FILE` (12 of 13 derivation tests failed with them exported).
+  A workaround in the test file until ISSUE-094.
+- Deviation: AC-1's "`<outside>/runs/` does not exist" is tested as
+  "nothing was added to it", because the pre-fix write needs it to exist.
+- 26 mutations, 25 killed (`O_NONBLOCK` on the directory open is not
+  observable where `O_DIRECTORY` already answers a FIFO at once).
 
 #### Rollback
 `git revert`. The revert direction restores the escape rather than losing data, so it is safe for existing event files — but note the asymmetry: if the chosen mechanism is `dir_fd`-based and a platform lacks `supports_dir_fd`, the failure mode is **every emit refusing**, which silences the instrument entirely; check that arm's named reason is firing before deciding a revert is the smaller harm. Do not revert the guard while keeping a test that asserts the post-fix end state — that combination reddens the suite on every branch. Leave GAP-070f's fallback change revertible on its own commit: it alters which root wins when the CWD is gone, which is a semantics change independent of the containment fix.
@@ -11064,16 +11086,16 @@ matters.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-149.md
 - PRD-Ref: none (kit self-development; the boundary SPEC-146 states and does not close)
 - References: none
 - Priority: P2
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-149-js-real-assertion
 - GH-Issue:
-- PR:
+- PR: 235
 - Depends-On: ISSUE-146
 
 #### Goal
@@ -11114,10 +11136,10 @@ tautological one.
   `assert True` has the same property and is a separate measurement.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes with at least two options and a measurable trade-off.
-- [ ] Given a test file whose only assertion compares two literals, when `tests-written` runs, then it fails and names the file.
-- [ ] Given a test file asserting about a value the file computed, when `tests-written` runs, then it passes.
-- [ ] Given every existing test fixture in this repository's own suite, when the new rule runs over it, then the set of files it newly rejects is printed and reviewed — a rule that rejects legitimate tests is worse than the hole it closes.
+- [x] Given a SPEC for this issue, when `validate_spec.py` runs, then it passes with at least two options and a measurable trade-off.
+- [x] Given a test file whose only assertion compares two literals, when `tests-written` runs, then it fails and names the file.
+- [x] Given a test file asserting about a value the file computed, when `tests-written` runs, then it passes.
+- [x] Given every existing test fixture in this repository's own suite, when the new rule runs over it, then the set of files it newly rejects is printed and reviewed — a rule that rejects legitimate tests is worse than the hole it closes.
 
 #### Implementation Notes
 
@@ -11127,7 +11149,28 @@ first: run any candidate rule over `tests/` in this repository and over a real
 Expo project, and report what it newly rejects before choosing.
 
 #### Tests
-- [ ] A matrix of assertion shapes, each labelled real or tautological, with the boundary between them stated.
+- [x] A matrix of assertion shapes, each labelled real or tautological, with the boundary between them stated.
+
+#### Delivered
+
+- PR #235, SPEC-149 (Option A). A JS/TS test file whose every expectation
+  compares literals (`expect(1 + 1).toBe(2)`, `assert.equal(1, 1)`) is no
+  longer a real test. Alone in the delta it is refused at `tests-written`
+  and at RED, with a note that states the fact.
+- Beside a real test file (or an asserting Maestro flow at
+  `tests-written`) it is not counted and does not block: the gate prints a
+  NOTE and RED leaves it out of the scope. When the project's script runs
+  it anyway and every failed file jest or vitest names is an excused path,
+  RED is refused.
+- Measured over 6673 JS/TS test files: the chosen rule refuses 29, none a
+  real test; the import-based alternative refused 63, 31 of them real.
+- Matchers are a closed list; concise arrow bodies are read; whitespace
+  runs are read in linear time (one pattern was cubic).
+- Limits recorded in SPEC-149: behind mocha or a compound script the exit
+  code still decides RED; RED has no notion of a Maestro flow; an empty
+  test beside a literal one is literal-only, as 0.13.8 passes it.
+- `tests/test_js_literal_expectations.py`; 59 fixtures in 8 files moved
+  from `expect(1).` to `expect([1].length).`. 37 mutations, all killed.
 
 #### Rollback
 
