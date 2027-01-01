@@ -7112,10 +7112,6 @@ def verify_ship_checks(issue_id: str, **_) -> bool:
     return True
 
 
-#: A Board `Branch:` value worth comparing with: a bounded git ref that
-#: cannot be read as an option (the same shape `sprint_queue.py` accepts).
-_BOARD_BRANCH_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
-
 
 def verify_ship_merge(issue_id: str, **_) -> bool:
     """PR is in merged state, and is the issue's own.
@@ -7123,10 +7119,15 @@ def verify_ship_merge(issue_id: str, **_) -> bool:
     A PR number proves nothing about whose PR it is: the Board `PR:` field
     is written by hand or by a model, and any merged PR of the repository
     satisfied this gate for any issue that carried its number (ISSUE-077).
-    The PR's branch arrives in the same `gh` call and is compared with the
-    Board `Branch:`. Where the Board records no branch there is nothing to
-    compare with, and the gate answers as it did before, saying so.
+    The PR's branch arrives in the same `gh` call. It must name the issue
+    (`issue/ISSUE-007-…`) or be the Board's `Branch:` — the rule and the
+    measurement behind it are `sprint_queue.pr_is_issues_own`. A row with no
+    `Branch:` whose PR is from a branch that does not name it (a `fix/…`
+    branch shipped by hand) has nothing to be compared with: the gate
+    answers as it did before, and says the PR was not checked.
     """
+    from sprint_queue import pr_is_issues_own
+
     pr_num = _extract_pr_number(issue_id)
     if pr_num is None:
         return False
@@ -7152,24 +7153,19 @@ def verify_ship_merge(issue_id: str, **_) -> bool:
 
     branch = _extract_field(_find_issue_block(issue_id) or "", "Branch").strip()
     head = data.get("headRefName")
+    if pr_is_issues_own(head, issue_id, branch):
+        print(f"PASS: PR #{pr_num} is merged (from {head})")
+        return True
     if not branch:
         print(f"PASS: PR #{pr_num} is merged")
-        print(f"  NOTE: {issue_id} records no `Branch:` in issues.md, so this "
-              "PR was not checked against the issue's own branch.")
+        print(f"  NOTE: its branch {repr(head)[:120]} does not name {issue_id}, "
+              "and the issue records no `Branch:` in issues.md, so this PR was "
+              "not checked against the issue.")
         return True
-    if not _BOARD_BRANCH_RE.fullmatch(branch):
-        print(f"FAIL: {issue_id}'s `Branch:` value {branch[:120]!r} is not a "
-              f"branch name, so PR #{pr_num} cannot be attributed to the issue")
-        return False
-    if head != branch:
-        shown = repr(head)[:120]
-        print(f"FAIL: PR #{pr_num} is merged, but from branch {shown}; "
-              f"{issue_id}'s `Branch:` is {branch!r} — not this issue's PR")
-        print("  Correct the `PR:` (or `Branch:`) field in issues.md.")
-        return False
-
-    print(f"PASS: PR #{pr_num} is merged (from {branch})")
-    return True
+    print(f"FAIL: PR #{pr_num} is merged, but from branch {repr(head)[:120]}; "
+          f"{issue_id}'s `Branch:` is {repr(branch)[:120]} — not this issue's PR")
+    print("  The `PR:` field in issues.md names another issue's pull request.")
+    return False
 
 
 def _read_text_or_empty(path: Path) -> str:

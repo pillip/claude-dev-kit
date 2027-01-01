@@ -1350,35 +1350,64 @@ class TestVerifyShipMerge:
         assert "PASS" not in out
 
     @pytest.mark.parametrize("head", [None, "", 5, ["x"],
-                                      "issue/ISSUE-001-feature-2",
+                                      "issue/ISSUE-0010-feature",
+                                      "issue/ISSUE-002-feature",
                                       "ISSUE/ISSUE-001-FEATURE"])
-    def test_the_branch_must_be_the_same(self, head, repo_root, capsys):
+    def test_a_branch_that_is_neither_the_boards_nor_the_issues_fails(
+            self, head, repo_root, capsys):
         self._board(repo_root)
         with patch.object(vc, "_run", return_value=self._answer(head=head)):
             assert vc.verify_ship_merge("ISSUE-001") is False
-        assert "PASS" not in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "PASS" not in out
+        # The remedy names the field that is wrong, and not the one that
+        # would make the check pass if it were edited.
+        assert out.splitlines()[-1] == (
+            "  The `PR:` field in issues.md names another issue's pull request.")
+
+    @pytest.mark.parametrize("branch_line", [
+        "", "- Branch:\n", "- Branch: issue/ISSUE-001-spec\n",
+        "- Branch: --repo attacker/evil\n"])
+    @pytest.mark.parametrize("head", ["issue/ISSUE-001-tighten-x",
+                                      "issue/ISSUE-001-002-specs",
+                                      "issue/ISSUE-001-로그인-수정"])
+    def test_a_branch_that_names_the_issue_passes_whatever_the_board_says(
+            self, branch_line, head, repo_root, capsys):
+        """PR #239 review: `Branch:` is filled in once. A spec-phase value
+        that outlived its phase failed the ship of a merged PR."""
+        self._board(repo_root, branch_line=branch_line)
+        with patch.object(vc, "_run", return_value=self._answer(head=head)):
+            assert vc.verify_ship_merge("ISSUE-001") is True
+        assert capsys.readouterr().out == f"PASS: PR #42 is merged (from {head})\n"
+
+    @pytest.mark.parametrize("branch", ["feature/foo+bar", "chore/릴리즈", "a@b#c=d"])
+    def test_any_branch_name_the_board_records_is_compared_not_judged(
+            self, branch, repo_root):
+        self._board(repo_root, branch_line=f"- Branch: {branch}\n")
+        with patch.object(vc, "_run", return_value=self._answer(head=branch)):
+            assert vc.verify_ship_merge("ISSUE-001") is True
+        with patch.object(vc, "_run", return_value=self._answer(head=branch + "x")):
+            assert vc.verify_ship_merge("ISSUE-001") is False
 
     def test_a_row_with_no_branch_answers_as_before_and_says_so(self, repo_root, capsys):
-        """Refusing here would block every ship of a row whose `Branch:` was
-        never filled in. The gate passes, and does not claim a check it
-        could not make."""
+        """Failing here would block the ship of a `fix/…` PR for a row
+        nobody gave a branch. The gate passes, and does not claim a check
+        it could not make."""
         for line in ("", "- Branch:\n", "- Branch:   \n"):
             self._board(repo_root, branch_line=line)
             with patch.object(vc, "_run",
-                              return_value=self._answer(head="anything")):
+                              return_value=self._answer(head="fix/anything")):
                 assert vc.verify_ship_merge("ISSUE-001") is True
             out = capsys.readouterr().out
             assert out.startswith("PASS: PR #42 is merged\n"), out
-            assert "records no `Branch:`" in out and "not checked" in out, out
+            assert "does not name ISSUE-001" in out and "not checked" in out, out
 
-    @pytest.mark.parametrize("branch", ["--repo attacker/evil", "-x", "a b",
-                                        "a" * 201])
-    def test_a_branch_value_that_is_not_a_branch_fails(self, branch, repo_root, capsys):
-        self._board(repo_root, branch_line=f"- Branch: {branch}\n")
-        with patch.object(vc, "_run", return_value=self._answer(head=branch)):
+    def test_an_echoed_branch_is_bounded(self, repo_root, capsys):
+        long = "x" * 5000
+        self._board(repo_root, branch_line=f"- Branch: {long}\n")
+        with patch.object(vc, "_run", return_value=self._answer(head="y" * 5000)):
             assert vc.verify_ship_merge("ISSUE-001") is False
-        out = capsys.readouterr().out
-        assert "is not a branch name" in out and len(out) < 400
+        assert len(capsys.readouterr().out) < 500
 
     @pytest.mark.parametrize("stdout", ["MERGED", "", "null", "[]", '"MERGED"'])
     def test_an_answer_that_is_not_an_object_fails(self, stdout, repo_root, capsys):
