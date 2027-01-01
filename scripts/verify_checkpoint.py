@@ -1567,10 +1567,11 @@ def _unquoted_paths_env() -> dict[str, str]:
     files found".
 
     Through the environment, not `-c` or `-z`, on purpose:
-    - git STILL C-quotes a path holding a control character, a double quote
-      or a backslash with `quotePath=false`. That quoting is what keeps a
-      newline or an ESC in a file name out of the gates' own output, and
-      `-z` would hand those bytes over raw.
+    - git STILL C-quotes a path holding a byte below 0x20, 0x7f, a double
+      quote or a backslash with `quotePath=false`. That quoting is what
+      keeps a newline or an ESC in a file name out of the gates' own
+      output, and `-z` would hand those bytes over raw. (The non-ASCII
+      characters git does not quote are escaped by `_printable_path`.)
     - the commands stay the ones every caller and test double matches on.
     A git older than 2.31 ignores these variables and behaves as before."""
     env = dict(os.environ)
@@ -1582,6 +1583,24 @@ def _unquoted_paths_env() -> dict[str, str]:
     env[f"GIT_CONFIG_VALUE_{count}"] = "false"
     env["GIT_CONFIG_COUNT"] = str(count + 1)
     return env
+
+
+#: Unicode categories a path may not carry into a gate's output as itself:
+#: controls (C0 and C1 — U+009B is a one-character CSI), format characters
+#: (U+202E, the right-to-left override), line and paragraph separators,
+#: lone surrogates (an undecodable byte) and unassigned code points.
+_UNPRINTABLE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs", "Cn", "Co"})
+
+
+def _printable_path(path: str) -> str:
+    """`path`, or its JSON-escaped form when it holds a character of
+    `_UNPRINTABLE_CATEGORIES`. git quotes only bytes below 0x20, 0x7f, `"`
+    and `\\`; the rest of that class arrives raw with `quotePath=false`.
+    The escaped form names nothing on disk and prints as ASCII, which is
+    what git's own octal quoting gave such a name before ISSUE-121."""
+    if any(unicodedata.category(ch) in _UNPRINTABLE_CATEGORIES for ch in path):
+        return json.dumps(path)
+    return path
 
 
 def _changed_files_vs_base(wt_path: str, base: str) -> set[str]:
@@ -1597,23 +1616,30 @@ def _changed_files_vs_base(wt_path: str, base: str) -> set[str]:
     Returns committed + staged + unstaged + untracked paths as a set.
     """
     diff_base = _merge_base(wt_path, base) or base
-    env = _unquoted_paths_env()
+    # Raw path bytes now arrive, so the decoding is stated: UTF-8, and a
+    # byte that is not UTF-8 becomes a lone surrogate (escaped below)
+    # instead of a UnicodeDecodeError under a non-UTF-8 locale.
+    read = {"cwd": wt_path, "env": _unquoted_paths_env(),
+            "encoding": "utf-8", "errors": "surrogateescape"}
 
     # Committed changes vs the branch's fork point (its own delta only)
-    diff_committed = _run(["git", "diff", "--name-only", diff_base], cwd=wt_path, env=env)
+    diff_committed = _run(["git", "diff", "--name-only", diff_base], **read)
     # Staged but not yet committed
-    diff_staged = _run(["git", "diff", "--name-only", "--cached"], cwd=wt_path, env=env)
+    diff_staged = _run(["git", "diff", "--name-only", "--cached"], **read)
     # Unstaged modifications
-    diff_unstaged = _run(["git", "diff", "--name-only"], cwd=wt_path, env=env)
+    diff_unstaged = _run(["git", "diff", "--name-only"], **read)
     # Untracked files
-    untracked = _run(
-        ["git", "ls-files", "--others", "--exclude-standard"], cwd=wt_path, env=env
-    )
+    untracked = _run(["git", "ls-files", "--others", "--exclude-standard"], **read)
 
     all_files: set[str] = set()
     for r in (diff_committed, diff_staged, diff_unstaged, untracked):
         if r.returncode == 0 and r.stdout.strip():
-            all_files.update(r.stdout.strip().splitlines())
+            # On "\n" only: `splitlines()` also breaks on U+2028, U+2029 and
+            # U+0085, which git now prints raw, and would cut one name into
+            # two paths — the second possibly a real file the branch never
+            # touched (PR #233 review).
+            all_files.update(_printable_path(line)
+                             for line in r.stdout.strip("\n").split("\n") if line)
     return all_files
 
 
@@ -1653,7 +1679,8 @@ def _is_own_regular_file(wt_path: str, rel: str) -> bool:
         root = Path(wt_path).resolve()
         target = (root / rel).resolve()
         return target.is_file() and target.is_relative_to(root)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
+        # RuntimeError: `resolve()` on a symlink loop, Python 3.11 and 3.12.
         return False
 
 

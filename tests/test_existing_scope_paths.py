@@ -145,6 +145,92 @@ def test_a_control_character_quote_or_backslash_stays_c_quoted(repo, name):
     assert vc._existing(str(wt), changed) == set()
 
 
+@pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\u0085"])
+def test_a_unicode_line_separator_in_a_name_does_not_split_it(repo, sep):
+    """PR #233 review: `splitlines()` cut `x<U+2028>tests/test_real.py` in
+    two, and the second half was a real file the branch never touched."""
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_real.py").write_text(PY_FAIL)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "a base test")
+    wt = _branch(repo, {f"x{sep}tests/test_real.py": "x"})
+    changed = vc._changed_files_vs_base(str(wt), "main")
+    assert "tests/test_real.py" not in changed and "x" not in changed
+    assert len(changed) == 1
+    assert vc._existing(str(wt), changed) == set()
+
+
+@pytest.mark.parametrize("ch", ["\u009b", "\u202e", "\u200b", "\u2028", "\x7f"])
+def test_a_control_or_format_character_git_does_not_quote_is_escaped(repo, ch):
+    """PR #233 review: git quotes bytes below 0x20, 0x7f, `"` and `\\`
+    only. U+009B is a one-character CSI and U+202E reverses the text after
+    it; both reached a gate's output raw."""
+    name = f"tests/test_{ch}2Kb.py"
+    wt = _branch(repo, {name: PY_FAIL})
+    changed = vc._changed_files_vs_base(str(wt), "main")
+    assert len(changed) == 1
+    (path,) = changed
+    assert path.isascii() and path.isprintable() and ch not in path, repr(path)
+    assert vc._existing(str(wt), changed) == set()
+
+
+def test_printable_path_leaves_ordinary_names_alone():
+    for name in ("tests/test_a.py", UNI, "tests/\u00e9 \U0001f600.py", "a b/- c.js",
+                 "tests/\u4e2d\u6587/test_\u3042.ts"):
+        assert vc._printable_path(name) == name
+    assert vc._printable_path("a\udce9.py") == '"a\\udce9.py"'
+
+
+def test_a_name_that_is_not_utf8_is_read_not_raised(repo):
+    """PR #233 review: raw path bytes under a strict decode raised
+    UnicodeDecodeError out of every gate that reads the delta."""
+    wt = _branch(repo, {"tests/test_a.py": PY_FAIL})
+    raw = os.fsencode(str(wt / "tests")) + b"/caf\xe9.py"
+    try:
+        with open(raw, "wb") as handle:
+            handle.write(b"x")
+    except OSError:
+        pytest.skip("this filesystem refuses a non-UTF-8 file name")
+    changed = vc._changed_files_vs_base(str(wt), "main")
+    assert "tests/test_a.py" in changed
+    others = changed - {"tests/test_a.py"}
+    assert len(others) == 1 and next(iter(others)).isascii()
+
+
+def test_the_delta_is_decoded_as_utf8_whatever_the_locale(repo):
+    wt = _branch(repo, {UNI: PY_FAIL})
+    seen, real = [], vc._run
+
+    def run(cmd, **kw):
+        seen.append((kw.get("encoding"), kw.get("errors")))
+        return real(cmd, **kw)
+
+    with patch.object(vc, "_run", side_effect=run):
+        assert UNI in vc._changed_files_vs_base(str(wt), "main")
+    assert seen[-4:] == [("utf-8", "surrogateescape")] * 4
+
+
+def test_a_symlink_loop_is_not_a_file(tmp_path):
+    """PR #233 review: `resolve()` raises RuntimeError on a loop in Python
+    3.11 and 3.12; `.exists()` answered False."""
+    (tmp_path / "tests").mkdir()
+    os.symlink("test_loop.py", tmp_path / "tests" / "test_loop.py")
+    assert vc._existing(str(tmp_path), {"tests/test_loop.py"}) == set()
+
+
+def test_a_resolve_that_raises_runtime_error_is_not_a_file(tmp_path, monkeypatch):
+    (tmp_path / "a.py").write_text("x")
+    real = Path.resolve
+
+    def resolve(self, *a, **k):
+        if self.name == "a.py":
+            raise RuntimeError("Symlink loop from 'a.py'")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    assert vc._existing(str(tmp_path), {"a.py"}) == set()
+
+
 def test_the_setting_is_appended_to_an_existing_git_config_env(monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "user.name")
