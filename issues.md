@@ -159,7 +159,7 @@
 - [x] ISSUE-186: RED certifies a vitest run that exited non-zero for a non-test reason (missed coverage threshold, config that does not load), and a jest or vitest run whose tests were all skipped beside a missed threshold _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on none)_
 - [x] ISSUE-187: RED certifies a vitest run whose config did not load (a package that is not installed), but the same line can mean the implementation is not written yet _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on none)_
 - [ ] ISSUE-188: Residuals disclosed in the reviews of ISSUE-077, ISSUE-080 and ISSUE-097 _(track: platform, P2, 1.5d; depends on none)_
-- [ ] ISSUE-189: The sprint's `## Meta` block is written by the script, not by the agent — so there is always exactly one _(track: platform, P1, 1.5d; depends on none)_
+- [x] ISSUE-189: The sprint's `## Meta` block is written by the script, not by the agent — so there is always exactly one _(track: platform, P1, 1.5d; depends on none)_
 
 ### Doing
 
@@ -14656,11 +14656,11 @@ not a durable record, so they are listed here.
 - References: none
 - Priority: P1
 - Estimate: 1.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-189-script-owned-meta
 - GH-Issue:
-- PR:
+- PR: 242
 - Depends-On: none
 
 #### Goal
@@ -14691,13 +14691,13 @@ owner's decision on ISSUE-188 item 7 is to stop the damage at its source.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given a sprint_state with one readable `## Meta`, when `set-meta --status paused` runs, then only the `Status` line's value changes and every other byte of the file is identical; and given `--status "in progress"`, then the command exits non-zero and the file is unchanged.
-- [ ] Given a sprint_state whose `## Meta` cannot be located (none, more than one, an ambiguous line separator), when `set-meta` runs, then it exits non-zero, names the cause and does not write.
-- [ ] Given a saved `## Meta` block and a sprint_state in which the executor dropped `Roster-Watermark`, reworded `Status`, appended a second `## Meta`, or renamed the heading, when `meta-restore` runs, then the file has exactly one `## Meta` block equal to the saved one, every section outside `## Meta` is unchanged, the output says what was restored, and `validate --dispatching` on the result reports `accepted`.
-- [ ] Given a sprint_state whose `## Meta` already equals the saved block, when `meta-restore` runs, then the file is not written and the output says nothing was restored.
-- [ ] Given a saved block that is not a single plain `## Meta` section (another heading, a code fence, an ambiguous separator, over the size cap, missing), when `meta-restore` runs, then it exits non-zero and leaves the sprint_state untouched.
-- [ ] Given `skills/sprint/SKILL.md.tmpl`, when it is read, then the loop saves before dispatch and restores after it and before step 4f, every `Status` / `Iteration` change goes through `set-meta`, and `agents/team-lead.md` no longer licenses editing `## Meta`.
-- [ ] Given a write that is interrupted, when the file is read afterwards, then it is either the old content or the new content (write to a temporary file in the same directory, then rename).
+- [x] Given a sprint_state with one readable `## Meta`, when `set-meta --status paused` runs, then only the `Status` line's value changes and every other byte of the file is identical; and given `--status "in progress"`, then the command exits non-zero and the file is unchanged.
+- [x] Given a sprint_state whose `## Meta` cannot be located (none, more than one, an ambiguous line separator), when `set-meta` runs, then it exits non-zero, names the cause and does not write.
+- [x] Given a saved `## Meta` block and a sprint_state in which the executor dropped `Roster-Watermark`, reworded `Status`, appended a second `## Meta`, or renamed the heading, when `meta-restore` runs, then the file has exactly one `## Meta` block equal to the saved one, every section outside `## Meta` is unchanged, the output says what was restored, and `validate --dispatching` on the result reports `accepted`.
+- [x] Given a sprint_state whose `## Meta` already equals the saved block, when `meta-restore` runs, then the file is not written and the output says nothing was restored.
+- [x] Given a saved block that is not a single plain `## Meta` section (another heading, a code fence, an ambiguous separator, over the size cap, missing), when `meta-restore` runs, then it exits non-zero and leaves the sprint_state untouched.
+- [x] Given `skills/sprint/SKILL.md.tmpl`, when it is read, then the loop saves before dispatch and restores after it and before step 4f, every `Status` / `Iteration` change goes through `set-meta`, and `agents/team-lead.md` no longer licenses editing `## Meta`.
+- [x] Given a write that is interrupted, when the file is read afterwards, then it is either the old content or the new content (write to a temporary file in the same directory, then rename).
 
 #### Implementation Notes
 
@@ -14707,10 +14707,14 @@ owner's decision on ISSUE-188 item 7 is to stop the damage at its source.
 
 #### Tests
 
-- [ ] `set-meta`: byte-identity outside the changed line; vocabulary refusal; structural refusal; missing `Status` line.
-- [ ] `meta-restore`: one case per kind of damage, the no-op case, and each invalid saved block.
-- [ ] Skill text: the three commands appear at their steps, in the template and the generated file.
-- [ ] Mutation run over the new code.
+- [x] `set-meta`: byte-identity outside the changed line; vocabulary refusal; structural refusal; missing `Status` line.
+- [x] `meta-restore`: one case per kind of damage, the no-op case, and each invalid saved block.
+- [x] Skill text: the three commands appear at their steps, in the template and the generated file.
+- [x] Mutation run over the new code.
+
+#### Delivered
+
+`sprint_queue.py` gained `set-meta`, `meta-save` and `meta-restore`; `/sprint` runs them (step 2, 4c2, 4e, end of step 5) and `agents/team-lead.md` no longer edits `## Meta`. The managed block is the heading and its field lines; a stop written into `Status` is kept; a saved block exists only between a save and its restore. Four review rounds (30 findings) addressed; round-4 fixes not re-reviewed. 7565 passed / 62 skipped, 85 mutants 0 survived.
 
 #### Rollback
 
