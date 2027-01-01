@@ -225,6 +225,31 @@ def test_a_board_that_comes_after_the_issues_is_still_the_board():
     assert rr.regressions(base, merged) != []
 
 
+def test_board_entries_is_the_largest_board_section():
+    text = ("## Issue Detail\n\n" + issue(1).replace("Text.\n", BODY_BOARD) + issue(2)
+            + "## Board\n\n- [ ] ISSUE-001: a\n- [ ] ISSUE-002: b\n")
+    assert rr.board_entries(text) == [("ISSUE-001", False), ("ISSUE-002", False)]
+    assert rr.board_entries("# nothing\n") == []
+
+
+def test_crlf_line_endings_parse_as_lf_does():
+    """The lines are broken at `\\n` now; a `\\r` left on each must not
+    cost a heading, a field, a Board line or a fence."""
+    text = registry(issue(1, "done", PR="#5").replace("Text.\n", "Text.\n\n```\n### ISSUE-009: x\n```\n"),
+                    issue(2), board="- [x] ISSUE-001: a\n- [ ] ISSUE-002: b\n")
+    assert rr.parse(text.replace("\n", "\r\n")) == rr.parse(text)
+    assert rr.unreadable(text.replace("\n", "\r\n")) == ""
+    assert set(rr.parse(text)[0]) == {"ISSUE-001", "ISSUE-002"}
+
+
+def test_fence_flags_can_mark_everything_after_an_unclosed_opener():
+    lines = ["a", "```", "b", "```", "c", "~~~", "d", "### ISSUE-001: x"]
+    assert rr.fence_flags(lines, unclosed_ok=True) == [
+        False, True, True, True, False, True, True, True]
+    with pytest.raises(rr.UnclosedFence):
+        rr.fence_flags(lines)
+
+
 def test_parse_still_reads_every_board_section():
     """What `regressions` compares is unchanged by `board_entries`."""
     text = registry(issue(1).replace("Text.\n", BODY_BOARD), board="- [ ] ISSUE-001: a\n")

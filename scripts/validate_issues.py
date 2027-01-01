@@ -145,21 +145,37 @@ def parse_issues(text: str) -> list[dict]:
 
 
 def _fence_flags(lines: list[str]) -> list[bool]:
-    """`registry_regression.fence_flags`, or all-unfenced when that module
-    is missing or too old, or a fence never closes: the parse then behaves
-    as it did before fences were considered."""
+    """`registry_regression.fence_flags`. When a fence never closes, every
+    line from its opener on counts as fenced, so the checks that fail the
+    run skip what they cannot read instead of reading examples as issues
+    (`unclosed_fence` is what reports it). All-unfenced when that module is
+    missing or too old: the parse then behaves as it did before fences
+    were considered."""
     try:
-        return _registry_module().fence_flags(lines)
-    except (OSError, ValueError, SyntaxError, AttributeError):
+        return _registry_module().fence_flags(lines, unclosed_ok=True)
+    except (OSError, ValueError, SyntaxError, AttributeError, TypeError):
         return [False] * len(lines)
 
 
+def unclosed_fence(text: str) -> str:
+    """One warning line when a code fence in `text` never closes, else ''."""
+    try:
+        _registry_module().fence_flags(text.split("\n"))
+    except ValueError as exc:       # UnclosedFence
+        return (f"{exc}: the checks that fail the run (duplicate number, "
+                f"done without its SPEC) skip every issue after that line")
+    except (OSError, SyntaxError, AttributeError):
+        pass
+    return ""
+
+
 def _spec_written(value: str) -> list[str]:
-    """The ways a `Spec:` value may name its file: as written, and its
-    first token without backticks — `` `docs/specs/SPEC-7.md` `` and
-    `docs/specs/SPEC-7.md (shared with ISSUE-125)` both name that file."""
-    token = re.match(r"`?([^\s`]+)", value.strip())
-    return [value] + ([token.group(1)] if token and token.group(1) != value else [])
+    """The ways a `Spec:` value may name its file: as written, and each
+    `.md` path inside it — `` `docs/specs/SPEC-7.md` ``,
+    `docs/specs/SPEC-7.md (shared with ISSUE-125)`,
+    `[SPEC-7](docs/specs/SPEC-7.md)` and `a.md, b.md` all name a file."""
+    return [value] + [path for path in re.findall(r"[^\s`,()\[\]<>]+\.md\b", value)
+                      if path != value]
 
 
 def _first_word(value: str) -> str:
@@ -760,6 +776,9 @@ def main(argv: list[str] | None = None) -> int:
 
     issues_md_dir = path.resolve().parent
     warnings = validate(issues, issues_md_dir=issues_md_dir)
+    unclosed = unclosed_fence(text)
+    if unclosed:
+        warnings.insert(0, unclosed)
     try:
         errors = validate_errors(issues, issues_md_dir)
     except FileNotFoundError as exc:

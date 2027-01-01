@@ -299,6 +299,62 @@ def test_a_board_that_comes_after_the_details_is_compared():
         "(`- [ ] ISSUE-002: …` under `## Board`)"]
 
 
+def test_a_body_board_heading_above_a_trailing_board_is_not_the_board():
+    """Round 3: with the details first, "the first `## Board`" was the one
+    in ISSUE-001's body."""
+    text = ("# Issues\n\n## Issue Detail\n\n"
+            + detail(1).replace("Text.\n", "Text.\n\n## Board\n\n- [ ] ISSUE-009: sub\n")
+            + detail(2) + "## Board\n\n- [ ] ISSUE-001: Title 1\n- [ ] ISSUE-002: Title 2\n")
+    assert vi.board_parity(text) == []
+
+
+def test_an_unclosed_fence_is_reported_as_itself(tmp_path):
+    """Round 3: the fallback to "nothing is fenced" turned the example
+    above the unclosed fence into a duplicate of ISSUE-001, and no line
+    said why."""
+    text = (registry([1, 2, 3], [1, 2])
+            .replace("Text.\n", "Text.\n\n" + FENCED_DONE, 1))
+    text += "\n```\nnever closed\n"
+    result = run(tmp_path, text)
+    assert result.returncode == 0, result.stdout
+    assert "is never closed" in result.stdout
+    assert "ISSUE-001: duplicate number" not in result.stdout
+    assert "Status=done" not in result.stdout
+
+
+def test_no_fence_warning_on_a_file_whose_fences_close(tmp_path):
+    text = registry([1, 2], [1, 2]).replace("Text.\n", "Text.\n\n" + FENCED_FIELDS, 1)
+    assert "never closed" not in run(tmp_path, text).stdout
+
+
+@pytest.mark.parametrize("written", ["[SPEC-001]({path})", "{path}, docs/specs/SPEC-404.md",
+                                     "docs/specs/SPEC-404.md, {path}", "<{path}>"])
+def test_a_link_or_a_list_that_names_an_existing_spec_passes(tmp_path, written):
+    (tmp_path / "docs" / "specs").mkdir(parents=True)
+    (tmp_path / "docs" / "specs" / "SPEC-001.md").write_text("# spec\n")
+    value = written.format(path="docs/specs/SPEC-001.md")
+    text = registry([1], [1]).replace(
+        "- Status: backlog", f"- Status: done\n- Spec-Required: true\n- Spec: {value}")
+    result = run(tmp_path, text)
+    assert result.returncode == 0, result.stdout
+
+
+def test_a_link_that_names_no_file_still_fails(tmp_path):
+    text = registry([1], [1]).replace(
+        "- Status: backlog",
+        "- Status: done\n- Spec-Required: true\n- Spec: [SPEC-404](docs/specs/SPEC-404.md)")
+    assert run(tmp_path, text).returncode == 1
+
+
+def test_a_form_feed_does_not_open_a_fence_or_a_section():
+    """Round 3: the comparison split lines as `splitlines()` does, so
+    `see<FF>```` opened a fence that is not in the file and
+    `<FF>### ISSUE-009:` added a detail section."""
+    text = registry([1, 2], [1, 2]).replace(
+        "Text.\n", "Text. see\x0c```\n\nx\x0c### ISSUE-009: not a heading\n", 1)
+    assert vi.board_parity(text) == []
+
+
 def test_a_board_heading_inside_an_issue_body_is_not_the_board():
     body = "Text.\n\n## Board\n\n- [ ] ISSUE-009: a sub-task\n"
     text = registry([1], [1]).replace("Text.\n", body, 1)
