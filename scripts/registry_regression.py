@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Refuse an `issues.md` in which a record moved backwards (ISSUE-143, SPEC-143).
+
+Usage:
+    python3 scripts/registry_regression.py <base issues.md> <merged issues.md>
+
+`base` is the file on the merge target; `merged` is the file the merge would
+produce. A squash merge replays one branch's view of `issues.md`, and a
+branch that resolved a conflict by keeping its own copy deletes what the
+target recorded since. Each issue's shape stays valid, so
+`validate_issues.py` cannot see it: this compares the two versions.
+
+Reported, per issue, naming both values:
+  - an issue the base has and the merged file lacks;
+  - a `Status` that left `done` or `drop`;
+  - a Board box that went from `[x]` to `[ ]`, or a Board entry that is gone
+    (entries are read from the `## Board` section);
+  - a `Spec`, `PR`, `Branch` or `GH-Issue` the base had set and the merged
+    file has empty (or `none`).
+
+Not reported: a forward Status change, a new issue, a changed title or body.
+Text the target added inside an issue body and the merge dropped is NOT
+detected (SPEC-143, Trade-offs).
+
+Exit 0: nothing moved backwards. Exit 1: something did. Exit 2: a file
+could not be read or compared record by record (a code fence never closed,
+an issue id with two sections, a merge conflict marker), or the base holds
+no issue at all.
+"""
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+#: A record in one of these states is finished; leaving it is the regression.
+TERMINAL = ("done", "drop")
+#: Fields that identify delivered work. Set on the base and empty after the
+#: merge is the `Spec:` revert PR #181 made.
+IDENTITY_FIELDS = ("Spec", "PR", "Branch", "GH-Issue")
+
+_HEADER_RE = re.compile(r"^### (ISSUE-\d+):")
+_BOARD_RE = re.compile(r"^- \[([ xX])\] (ISSUE-\d+):")
+#: A fence opener (CommonMark): three or more backticks with no backtick
+#: after them on the line, or three or more tildes. "```code``` is inline"
+#: is prose, and read as an opener it hid every issue below it (PR #230).
+_FENCE_RE = re.compile(r"^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
+
+
+class UnclosedFence(ValueError):
+    """A fenced block opened and never closed: everything after it would be
+    skipped, so the file cannot be compared."""
+
+
+
+def _unfenced(text: str):
+    """Yield `(line, fenced)` for each line. A fenced code block quotes
+    registry syntax without being registry content: an issue that documents
+    the format in its body must not be read as two issues. A fence closes on
+    a line of only the same character, at least as many as opened it, so a
+    longer fence can hold a shorter one. Raises `UnclosedFence` when the
+    text ends inside one."""
+    opened, at = "", 0
+    for number, line in enumerate(text.splitlines(), 1):
+        fence = _FENCE_RE.match(line)
+        marker = (fence.group(1) or fence.group(2)) if fence else ""
+        if opened:
+            yield line, True
+            if (marker and marker[0] == opened[0] and len(marker) >= len(opened)
+                    and not line.strip().strip(opened[0])):
+                opened = ""
+        elif marker:
+            opened, at = marker, number
+            yield line, True
+        else:
+            yield line, False
+    if opened:
+        raise UnclosedFence(f"a code fence opened on line {at} is never closed")
+
+
+def _state(status: str) -> str:
+    """The first word of a Status value, lowercased and without markdown
+    decoration: `drop (superseded …)` is `drop`, `**done**` and `done.` are
+    `done`."""
+    match = re.match(r"[^a-z]*([a-z]+)", status.lower())
+    return match.group(1) if match else ""
+
+
+def _unset(value: str) -> bool:
+    """Empty, or `none` with or without a reason after it."""
+    return re.match(r"(?:none\b.*)?$", value.strip().lower(), re.DOTALL) is not None
+
+
+def parse(text: str) -> tuple[dict[str, dict[str, str]], dict[str, bool]]:
+    """`(issues, board)`: each issue's Status and identity fields by id, and
+    each Board entry's checked state by id.
+
+    A field is read from the issue's metadata block only — the lines between
+    its `### ISSUE-N:` header and its first `####` sub-heading — so a `- PR:`
+    bullet in the body is not the field. Board entries are read from the
+    `## Board` section only, so a checklist line in a body is not one.
+    Nothing inside a fenced code block is read."""
+    wanted = ("Status", *IDENTITY_FIELDS)
+    issues: dict[str, dict[str, str]] = {}
+    board: dict[str, bool] = {}
+    current: dict[str, str] | None = None   # the issue whose metadata is open
+    in_board = False
+    for line, fenced in _unfenced(text):
+        if fenced:
+            continue
+        header = _HEADER_RE.match(line)
+        if header:
+            in_board = False
+            # A duplicated id keeps its first section here; `unreadable`
+            # is what refuses such a file before it is compared.
+            current = {name: "" for name in wanted}
+            issues.setdefault(header.group(1), current)
+            continue
+        if line.startswith("## "):
+            in_board = line.strip().lower() == "## board"
+            current = None
+            continue
+        if line.startswith("#"):
+            current = None          # `####` ends the metadata block
+            continue
+        if current is not None:
+            field = re.match(r"- ([A-Za-z-]+):[ \t]*(.*)$", line)
+            if field and field.group(1) in wanted and not current[field.group(1)]:
+                current[field.group(1)] = field.group(2).strip()
+        elif in_board:
+            entry = _BOARD_RE.match(line)
+            if entry:
+                board.setdefault(entry.group(2), entry.group(1).lower() == "x")
+    return issues, board
+
+
+def unreadable(text: str) -> str:
+    """Why this text cannot be compared record by record, or `""`: a fence
+    that never closes, an issue id with two sections, or a conflict marker.
+    Each means one record has two candidate values (or none), and picking
+    one would let the other go unchecked (PR #230 review)."""
+    seen: set[str] = set()
+    try:
+        for line, fenced in _unfenced(text):
+            if fenced:
+                continue
+            header = _HEADER_RE.match(line)
+            if header and header.group(1) in seen:
+                return f"{header.group(1)} has more than one section"
+            if header:
+                seen.add(header.group(1))
+            if line.startswith(("<<<<<<< ", ">>>>>>> ")):
+                return f"it holds a merge conflict marker ({line.strip()[:40]!r})"
+    except UnclosedFence as exc:
+        return f"{exc}, so the issues after it cannot be compared"
+    return ""
+
+
+def regressions(base_text: str, merged_text: str) -> list[str]:
+    """One line per record that moved backwards from `base` to `merged`."""
+    base, base_board = parse(base_text)
+    merged, merged_board = parse(merged_text)
+    found: list[str] = []
+    for issue_id, was in base.items():
+        now = merged.get(issue_id)
+        if now is None:
+            found.append(
+                f"{issue_id}: the target has this issue (Status: "
+                f"{was['Status'] or '(none)'}) and the merged file does not")
+            continue
+        if _state(was["Status"]) in TERMINAL and _state(now["Status"]) not in TERMINAL:
+            found.append(
+                f"{issue_id}: Status went from '{was['Status']}' on the target "
+                f"to '{now['Status'] or '(none)'}' in the merged file")
+        for name in IDENTITY_FIELDS:
+            if not _unset(was[name]) and _unset(now[name]):
+                found.append(
+                    f"{issue_id}: {name} went from '{was[name]}' on the target "
+                    f"to '{now[name] or '(empty)'}' in the merged file")
+    for issue_id, checked in base_board.items():
+        if issue_id not in merged_board:
+            found.append(
+                f"{issue_id}: the target's Board lists it "
+                f"({'[x]' if checked else '[ ]'}) and the merged Board does not")
+        elif checked and not merged_board[issue_id]:
+            found.append(
+                f"{issue_id}: its Board box went from [x] on the target to [ ] "
+                "in the merged file")
+    return found
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 2:
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    try:
+        base_text = Path(args[0]).read_text(encoding="utf-8")
+        merged_text = Path(args[1]).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"registry_regression: could not read a file: {exc}", file=sys.stderr)
+        return 2
+    for name, text in zip(args, (base_text, merged_text)):
+        why = unreadable(text)
+        if why:
+            print(f"registry_regression: {name} cannot be compared: {why}",
+                  file=sys.stderr)
+            return 2
+    if not parse(base_text)[0]:
+        # "Nothing moved backwards" and "there was nothing to compare" are
+        # different answers; a wrong path must not read as a pass.
+        print(f"registry_regression: {args[0]} holds no `### ISSUE-N:` section, "
+              "so there is nothing to compare against", file=sys.stderr)
+        return 2
+    found = regressions(base_text, merged_text)
+    if not found:
+        print("registry_regression: no record moved backwards")
+        return 0
+    print(f"registry_regression: {len(found)} record(s) moved backwards "
+          f"between {args[0]} and {args[1]}:")
+    for line in found:
+        print(f"  - {line}")
+    print("The branch's copy of issues.md is older than the target's. Merge the "
+          "target into the branch and keep the target's lines, or restore them, "
+          "then push again.")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

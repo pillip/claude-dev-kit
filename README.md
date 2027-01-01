@@ -603,6 +603,7 @@ claude-dev-kit/
 │   ├── gen_skills.py        # Template → SKILL.md generator
 │   ├── preambles.py         # Tiered preamble injection
 │   ├── validate_issues.py   # issues.md format validator
+│   ├── registry_regression.py # Refuses a merge that moves an issues.md record backwards
 │   ├── verify_checkpoint.py # Skill phase checkpoint verification
 │   ├── verify_gates.py      # Platform gate engine (e2e-web, e2e-mobile, api, load, …)
 │   ├── gate_server.sh       # Server lifecycle wrapper for e2e/api gates

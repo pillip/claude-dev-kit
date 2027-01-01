@@ -49,6 +49,19 @@ jobs:
             uv run python3 scripts/validate_issues.py issues.md
           fi
 
+      # On a pull request HEAD is the merge of the branch into its target,
+      # and HEAD^1 is the target: the comparison is between what the target
+      # records now and what the merge would leave. A squash merge from a
+      # branch that kept its own older copy of issues.md reverted the
+      # registry four times in two days, and every shape check stayed green.
+      - name: Refuse a registry record that moved backwards (ISSUE-143)
+        if: github.event_name == 'pull_request'
+        run: |
+          if git cat-file -e HEAD^1:issues.md; then
+            git show HEAD^1:issues.md > "$RUNNER_TEMP/issues.target.md"
+            uv run python3 scripts/registry_regression.py "$RUNNER_TEMP/issues.target.md" issues.md
+          fi
+
       - name: Validate SPECs (if any)
         run: |
           if [ -d docs/specs ]; then
