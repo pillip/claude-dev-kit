@@ -570,6 +570,12 @@ copy_worktree_includes() {
   # dies from a fatal signal, so the directory is still removed, and the abort is
   # honoured. Measured, same harness: `EXIT HUP INT TERM` -> rc 0, resumed;
   # `EXIT` -> rc 143, not resumed, nothing leaked.
+  #
+  # What this does NOT cover (ISSUE-139): a signal that lands after `mktemp -d`
+  # above and before this statement kills bash with no trap installed, and an
+  # empty directory stays in TMPDIR. The window is two statements wide and the
+  # cost is one empty directory, so it is left; the signal test sends its
+  # signal from the copy's pause, after this line, for that reason.
   trap 'rm -rf "$tmp"' EXIT
 
   # 1. Declared AND untracked, listed FROM THE REPO ROOT — which is the premise
