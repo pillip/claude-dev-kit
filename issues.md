@@ -117,7 +117,7 @@
 - [ ] ISSUE-146: `tests-written` rejects the Maestro flow its own failure message recommends, so the cheapest way past a blocking gate is a hollow `.test.ts` _(track: platform, P1, 1d — measured 2026-12-27 on an Expo project: `e2e/chat.yaml` with an `assertVisible` FAILS, `e2e/chat.test.ts` containing only `expect(true).toBe(true)` PASSES. The checkpoint picks test files by name (`_TEST_NAME_RE`, no yaml) while `verify_gates.py`'s `_detect_mobile_framework` reads `e2e/*.yaml` as Maestro — the two disagree about what a mobile e2e test is, and no shared helper exists; depends on none)_
 - [ ] ISSUE-149: A trivially-true expectation satisfies `_has_real_tests`, so an `e2e/*.test.ts` containing only `expect(true).toBe(true)` passes a blocking gate _(track: platform, P2, 1d — measured 2026-12-27 against a real worktree: that file returns `PASS: 1 test file(s) with real assertions`. ISSUE-146 closed the same hole for Maestro flows (a launch-only flow now FAILS) and SPEC-146 states this one as an accepted boundary rather than closing it, because a blocklist of tautological expectations is defeated by appending — `expect(1).toBe(1)`, `expect([]).toEqual([])`, any renaming. Needs a decision about what 'real assertion' means in JS, which is why it is not folded into ISSUE-146; depends on ISSUE-146)_
 - [ ] ISSUE-147: `run_gate_load` installs k6 and locust BEFORE checking whether the project has any load script, and the locust path runs `uv add --dev locust` inside the project _(track: platform, P1, 0.5d — measured 2026-12-27: one `verify_gates.py` run on a project with no load scripts installed locust 2.48.0 into the system Python (5.2s) and then reported `SKIP: load`. Read in the code: `brew install k6` first on macOS, and `_ensure_tool(..., project_path=pp)` runs `uv add --dev locust` with `cwd` set to the project, so a gate edits the issue branch's `pyproject.toml` and `uv.lock`; depends on none)_
-- [ ] ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky — it pins cleanup the signal path cannot guarantee _(track: platform, P2, 0.5d — observed 2026-12-27 while verifying ISSUE-132: FAILED once in a full-suite run (`Left contains one more item: 'wti.lCcKue'`), then passed 5/5 in isolation, 3/3 in-class, 2/2 in-file and on a second full-suite run. Its last assertion requires the temp directory to be gone after SIGTERM, but ISSUE-130 deliberately traps EXIT only — whether bash finishes the trap's `rm -rf` before dying depends on where the signal lands, so the assertion is timing-dependent by construction. The test's SUBJECT (SIGTERM is not swallowed) is pinned by the `-signal.SIGTERM` assertion above it and is not at risk; depends on none)_
+- [x] ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky — it pins cleanup the signal path cannot guarantee _(track: platform, P2, 0.5d — observed 2026-12-27 while verifying ISSUE-132: FAILED once in a full-suite run (`Left contains one more item: 'wti.lCcKue'`), then passed 5/5 in isolation, 3/3 in-class, 2/2 in-file and on a second full-suite run. Its last assertion requires the temp directory to be gone after SIGTERM, but ISSUE-130 deliberately traps EXIT only — whether bash finishes the trap's `rm -rf` before dying depends on where the signal lands, so the assertion is timing-dependent by construction. The test's SUBJECT (SIGTERM is not swallowed) is pinned by the `-signal.SIGTERM` assertion above it and is not at risk; depends on none)_
 - [ ] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-006's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-006's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (17 violations when this was filed; the script prints the current count, which is why the number is not relied on elsewhere). Decide which of the remaining checks enforce, and what happens to them. Note that a caller reading the exit code ALREADY exists — `.github/workflows/ci.yml` runs the script with no `|| true` — so this issue does not need to add one; depends on none)_
 - [x] ISSUE-157: Worktree dependency install rewrites the project's lockfile — install from the lock and never write it _(track: platform, P1, 1d — measured 2026-12-29 on an Expo SDK 58 project: `npm install --legacy-peer-deps` in a fresh worktree deleted 62 entries from `package-lock.json`; `npm ci` then fails `EUSAGE` while the unit gate and post-merge smoke both PASS; depends on none)_
 - [x] ISSUE-158: One run reads `docs/test_plan.md` from two checkouts — decide which copy counts, and say so when they differ _(track: platform, P1, 1.5d, Spec-Required — measured 2026-12-29: with the plan untracked, `test-plan` PASSes from the main checkout while the worktree's gates run without it, so Gate Overrides `no` rows are ignored; depends on none)_
@@ -10738,7 +10738,7 @@ whether the project has anything for them to run.
 
 ### ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky
 
-- Status: todo
+- Status: done
 - Track: platform
 - Priority: P2
 - Estimate: 0.5d
@@ -10786,8 +10786,23 @@ design does not promise.
   it and is not flaky.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given the full test suite under load, when the signal test runs 10 times, then it has the same verdict every time — measured by running it, not by reasoning about the trap.
-- [ ] Given a `worktree.sh` whose trap swallows SIGTERM, when the suite runs, then the test still FAILS — the fix must not be "delete the assertion".
+- [x] Given the full test suite under load, when the signal test runs 10 times, then it has the same verdict every time — measured by running it, not by reasoning about the trap.
+- [x] Given a `worktree.sh` whose trap swallows SIGTERM, when the suite runs, then the test still FAILS — the fix must not be "delete the assertion".
+
+#### Delivered
+
+- Cause, reproduced: the test sent SIGTERM as soon as `wti.*` appeared, and
+  `mktemp -d` creates that directory one statement before the `trap … EXIT`
+  that removes it. A `sleep 1` between the two made the old test fail every
+  time with the same leftover.
+- Decision: the signal path promises cleanup once the trap is installed. The
+  test now sends its signal from the copy's pause (the git shim writes a
+  marker). `worktree.sh` is unchanged apart from a comment naming the window.
+- Measured: 10/10 while the full suite ran beside it; a trap on
+  `EXIT HUP INT TERM` fails the test (returncode 1); a trap body of `:` fails
+  it (directory left behind).
+- Left open: a signal between `mktemp -d` and the trap leaves one empty
+  directory in `TMPDIR`.
 
 #### Rollback
 
