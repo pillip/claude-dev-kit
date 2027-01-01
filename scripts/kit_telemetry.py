@@ -370,6 +370,14 @@ def _dir_fd_supported() -> bool:
 _DIR_ACCESS = getattr(os, "O_SEARCH", None) or getattr(os, "O_PATH", os.O_RDONLY)
 
 
+def _searchable(dir_fd: int) -> bool:
+    """Whether names can be looked up under this directory handle."""
+    try:
+        return os.access(".", os.X_OK, dir_fd=dir_fd)
+    except (OSError, NotImplementedError):
+        return True  # cannot tell: leave the blame where the error was
+
+
 class _ComponentRefused(Exception):
     """A directory on the way to the event file could not be opened as a
     plain directory under its parent's handle."""
@@ -425,8 +433,14 @@ def _open_dir_under(root: Path, parts: tuple[str, ...], create_from: int) -> int
                     pass
                 nxt = os.open(name, flags, dir_fd=fd)
         except OSError as exc:
+            # EACCES on a name means the directory HOLDING it cannot be
+            # searched. Where the holder itself opened (an `O_PATH` open
+            # needs no permission on its target), it is the one to name.
+            blamed = name
+            if exc.errno == errno.EACCES and index and not _searchable(fd):
+                blamed = parts[index - 1]
             os.close(fd)
-            raise _ComponentRefused(name, exc) from exc
+            raise _ComponentRefused(blamed, exc) from exc
         os.close(fd)
         fd = nxt
     return fd

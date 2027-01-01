@@ -1732,6 +1732,42 @@ class TestTheWalkOnTheCleanPath:
         assert (ok, capsys.readouterr().out) == (True, "")
         assert len(_events(project, "testrun")) == 1
 
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
+    def test_the_directory_that_cannot_be_searched_is_the_one_named(
+        self, project, monkeypatch, capsys
+    ):
+        """PR #236 review: where the unsearchable directory itself opens
+        (Linux `O_PATH`; here a readable one opened `O_RDONLY`), the error
+        arrives on the NEXT name, and that is not the directory to fix."""
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        monkeypatch.setattr(kt, "_DIR_ACCESS", os.O_RDONLY)
+        (project / ".claude" / "runs").mkdir(parents=True)
+        (project / ".claude").chmod(0o400)
+        try:
+            ok = kt.emit_event("test_event", {}, script_name="kit_test",
+                               project_path=project)
+        finally:
+            (project / ".claude").chmod(0o755)
+        out = capsys.readouterr().out
+        assert ok is False
+        assert "could not open directory '.claude': EACCES" in out, out
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
+    def test_an_unopenable_child_of_a_searchable_directory_is_named_itself(
+        self, project, monkeypatch, capsys
+    ):
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        monkeypatch.setattr(kt, "_DIR_ACCESS", os.O_RDONLY)
+        (project / ".claude" / "runs").mkdir(parents=True)
+        (project / ".claude" / "runs").chmod(0o300)
+        try:
+            ok = kt.emit_event("test_event", {}, script_name="kit_test",
+                               project_path=project)
+        finally:
+            (project / ".claude" / "runs").chmod(0o755)
+        assert ok is False
+        assert "could not open directory 'runs': EACCES" in capsys.readouterr().out
+
     def test_a_component_name_cannot_forge_a_second_line(
         self, kit_root, monkeypatch, capsys
     ):
