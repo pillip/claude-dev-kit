@@ -91,7 +91,7 @@
 - [x] ISSUE-118: Pin the blocking gates' interpreter — `verify_gates` runs bare `python3`, which on a dev machine drifted to an untested 3.14 and turns every ship red _(track: platform, P1, 1d — measured 2026-11-15 on ISSUE-117's post-merge smoke: 5 failures under the gate's `python3` 3.14.7 and 0 under the canonical `uv run --extra dev` 3.11.13, with the SAME 5 reproducing at pre-117 main, so the gate blocks legitimate work)_ **SHIPPED 2026-12-11 — PR #157, squash `96f8e81`.** Independently reviewed; the review's one High (a bare `.venv/` counting as a declaration, turning a PASS into a blocking FAIL on a non-project directory) was fixed with a measured control before merge. Residuals carried: ISSUE-123 (creation-time venv drift) and ISSUE-126 (the blocking surface outside `verify_gates.py` still shells bare `python3`).
 - [x] ISSUE-119: Decide route (e) — the RED gate's npm leg loses its scope to the project's own `test` script _(track: platform, P1, 1d — SPEC-114 route (e), disclosed by ISSUE-114 and left undecided: measured at npm 9.8.1 / node v18.18.0, four ordinary `scripts.test` shapes (`#`, `;`, `&&`, `|`) delete the forwarded scope entirely because npm appends to the script STRING, and with the npm leg's `no_run_codes = ()` / `attributes_failures = False` the resulting unscoped whole-suite run certifies RED off any standing failure — `"test": "jest #"` is a one-line bypass and `"jest | tee log"` does it by accident; both obvious closures ADD a refusal against ordinary pipelines, so declining with the measurement is a legitimate outcome; depends on 114)_
 - [x] ISSUE-120: Stop the RED gate from refusing every test path that contains WHITESPACE — such a branch can never certify RED _(track: platform, P2, 0.5d — `_PYTEST_SUMMARY_RE`'s `(\S+)` truncates the nodeid at the first space, so a scoped `tests/my dir/test_dashfile.py` is never matched back and `_failed_test_files` returns empty; reproduced at the real consumer on both main @29b52ef and the ISSUE-114 branch, so pre-existing and general to whitespace in ANY scoped path rather than specific to ISSUE-114's dash route. Fails CLOSED but blocks legitimate work, which a declaration may never license; depends on 114)_ **SHIPPED 2026-12-11 — PR #165.** Reviewed **PASS**, including an independent judgement that the two rewritten ISSUE-114 tests are correct and no route-(c) defence was weakened. Its Mediums closed: the tests now discriminate the attributed PASS from the `_summary_section_suppressed` fallback, and a docstring that presented a real-consumer table for unit-seam tests is corrected. Two overclaims of mine were measured FALSE and reworded — `_blamed_test_files` kept the `(\\S+)` grab (printing `pytest blamed: tests/my`), and "can only ever REMOVE a PASS" is untrue under a forged summary line, which is inside SPEC-103's declined property and not introduced here.
-- [ ] ISSUE-121: Validate the TYPE and the ENCODING of the paths `_existing` returns to the RED gate's scope _(track: platform, P3, 0.5d — two measured shapes in one ISSUE-048 function: `.exists()` admits a directory named `tests/test_link.py`, which ISSUE-114's `./` prefix makes pytest RECURSE into (measured scope expansion), contained today only incidentally by `_has_real_tests`' `IsADirectoryError`; and git's default C-quoting makes a non-ASCII test path arrive quoted, so the gate prints a FALSE `no test files found`. The same C-quoting is what makes newline/ESC output-forgery unreachable, so one mechanism carries two opposite consequences; depends on 114)_
+- [x] ISSUE-121: Validate the TYPE and the ENCODING of the paths `_existing` returns to the RED gate's scope _(track: platform, P3, 0.5d — two measured shapes in one ISSUE-048 function: `.exists()` admits a directory named `tests/test_link.py`, which ISSUE-114's `./` prefix makes pytest RECURSE into (measured scope expansion), contained today only incidentally by `_has_real_tests`' `IsADirectoryError`; and git's default C-quoting makes a non-ASCII test path arrive quoted, so the gate prints a FALSE `no test files found`. The same C-quoting is what makes newline/ESC output-forgery unreachable, so one mechanism carries two opposite consequences; depends on 114)_
 - [x] ISSUE-122: The RED gate injects a jest-specific `--passWithNoTests` into every npm run — on mocha that flag alone destroys the scope and certifies a RED off a run that tested nothing _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-114's rework: mocha 10.8.2 consumes the unrecognised flag and the positional behind it, falls back to its default `./test/` spec and reports `Error: No test files found`, so a run that executed ZERO tests certifies the TDD RED phase; dash-leading filenames are not required. A scope-ENFORCEMENT route in SPEC-114's sense but not one of SPEC-103's four, and `./`-prefixing does not touch it; depends on 114)_
 - [ ] ISSUE-123: `uv` builds each checkout's `.venv` from whatever interpreter is newest at creation time, so three checkouts of one commit can test three different Pythons _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-118: main and one worktree at 3.11.13, a second worktree at 3.13.6, a series CI never exercises. ISSUE-118 removed the PATH dependency and ships VISIBILITY (every gate verdict prints its interpreter), which is a mitigation, not a closure. The obvious fix was measured WORSE and withdrawn: `.python-version` made CI's 3.12 job rebuild at 3.11 without the dev extra, so the coverage step died at exit 4 and the matrix collapsed to one series; depends on 118)_
 - [x] ISSUE-124: Generate the plugin manifests' version from `VERSION` — `marketplace.json` has advertised 0.6.0 since the 0.7.0 release _(track: platform, P2, 0.5d — measured 2026-12-10: `VERSION` and `.claude-plugin/plugin.json` say 0.7.0 while `.claude-plugin/marketplace.json` says 0.6.0. Every release 0.3.0 through 0.6.0 bumped all three; the 0.7.0 bump `16151da` touched two and nothing checks they agree. Fix by GENERATING the derived fields from `VERSION`, not by linting them — a test that re-checks a recorded number is an issue generator; depends on none)_ **SHIPPED 2026-12-11 — PR #159.** TWO review rounds. Round 1 found a High: the regex span search matched a NESTED `version`, left both real fields stale and let `--check` certify the drift. Round 2 confirmed the closure and found three Mediums of the same shape (duplicate/aliasing key, unparseable marketplace, a write failure borrowing the DRIFT exit code) — all fixed, and the read-back is now verified through `json` rather than through the scanner that wrote the bytes.
@@ -7605,11 +7605,11 @@ A branch whose genuinely failing test lives at a path containing whitespace cert
 - PRD-Ref: none (kit self-development; measured alongside ISSUE-114; review lessons "input a gate reads is untrusted — validate on read" and "a gate whose subject is COMPUTED must distinguish 'computed and empty' from 'could not compute'")
 - Priority: P3
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-121-existing-type-encoding
 - GH-Issue:
-- PR:
+- PR: 233
 - Depends-On: ISSUE-114
 
 #### Goal
@@ -7620,11 +7620,11 @@ A branch whose genuinely failing test lives at a path containing whitespace cert
 - Out: `_has_real_tests`' hollow-test vocabulary; ISSUE-094's `conftest.py` classification; ISSUE-120's whitespace parse; ISSUE-114's routes (a)–(d).
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a directory named `tests/test_link.py`, and separately a symlink to one, in the branch's delta, when `_existing` runs, then neither is returned to the scope — asserted against `_existing` directly, not via `_has_real_tests`' incidental `IsADirectoryError`.
-- [ ] Given `_has_real_tests` softened to treat an unreadable file as allowed, when the directory construction is re-run, then the scope still excludes the directory — so containment no longer depends on a second function's `except OSError`.
-- [ ] Given a branch whose only test file is `tests/test_uni_<non-ascii>.py` under git's default `core.quotePath`, when the RED gate runs at the real consumer, then the file is found and the `no test files found — write tests before RED phase` refusal does not fire; the pre-fix control is recorded.
-- [ ] Given the unquoting change, when a path containing a newline or an ESC byte arrives, then it cannot reach the gate's own output as unescaped bytes — mutation-tested in that direction, because the mechanism being changed is the one that currently makes forgery unreachable.
-- [ ] Given the type and encoding checks, when an ordinary project's test paths are run through them, then no new refusal appears — and if one does, that check is DECLINED with its measurement rather than shipped.
+- [x] Given a directory named `tests/test_link.py`, and separately a symlink to one, in the branch's delta, when `_existing` runs, then neither is returned to the scope — asserted against `_existing` directly, not via `_has_real_tests`' incidental `IsADirectoryError`.
+- [x] Given `_has_real_tests` softened to treat an unreadable file as allowed, when the directory construction is re-run, then the scope still excludes the directory — so containment no longer depends on a second function's `except OSError`.
+- [x] Given a branch whose only test file is `tests/test_uni_<non-ascii>.py` under git's default `core.quotePath`, when the RED gate runs at the real consumer, then the file is found and the `no test files found — write tests before RED phase` refusal does not fire; the pre-fix control is recorded.
+- [x] Given the unquoting change, when a path containing a newline or an ESC byte arrives, then it cannot reach the gate's own output as unescaped bytes — mutation-tested in that direction, because the mechanism being changed is the one that currently makes forgery unreachable.
+- [x] Given the type and encoding checks, when an ordinary project's test paths are run through them, then no new refusal appears — and if one does, that check is DECLINED with its measurement rather than shipped.
 
 #### Implementation Notes
 - Sites: `_existing` (~line 605) and `_has_real_tests` (~line 636) in `scripts/verify_checkpoint.py`; `_existing`'s output is consumed by `verify_implement_red` (~903), `verify_implement_test` (~1279) and the hollow check at ~1897, so decide and record the effect on each of the three rather than on the RED gate alone.
@@ -7632,10 +7632,34 @@ A branch whose genuinely failing test lives at a path containing whitespace cert
 - ISSUE-048's docstring states the phantom-path purpose `.exists()` was chosen for; keep that purpose satisfied while narrowing the predicate — the fix is a stricter test, not a different one.
 
 #### Tests
-- [ ] Directory and symlink-to-directory exclusion pins against `_existing` itself.
-- [ ] Independence pin: containment holds with `_has_real_tests` softened to allow unreadable files.
-- [ ] Real-consumer non-ASCII-path construction with its pre-fix control.
-- [ ] Newline/ESC forgery-preservation pin on the decoded path.
+- [x] Directory and symlink-to-directory exclusion pins against `_existing` itself.
+- [x] Independence pin: containment holds with `_has_real_tests` softened to allow unreadable files.
+- [x] Real-consumer non-ASCII-path construction with its pre-fix control.
+- [x] Newline/ESC forgery-preservation pin on the decoded path.
+
+#### Delivered
+
+- PR #233. The four git readings of the branch's delta run with
+  `core.quotePath=false` (through `GIT_CONFIG_*` in the environment), so a
+  test file with a non-ASCII name arrives as itself and is found. Before,
+  git printed it C-quoted and RED answered "no test files found".
+- `_existing` returns regular files only. A directory named like a test
+  file, a symlink to one, a dangling link and a symlink loop are out. A
+  link to a file outside the worktree stays in, because pytest collects
+  it and the hollow-test check has to read it.
+- git still C-quotes a name holding a control character, a double quote
+  or a backslash. The kit escapes what git leaves alone: C1 controls, line
+  separators, lone surrogates, and format characters other than U+200C,
+  U+200D and U+00AD. An escaped name is not found.
+- Added in review: the delta is split on newline only (U+2028 in a name
+  used to cut it into two paths); it is decoded as `os.fsdecode` does;
+  `_run` replaces bytes the locale cannot decode; the CLI prints its
+  verdict on a stdout that cannot encode the name.
+- Not changed: under a non-UTF-8 locale a UTF-8 name is still not found
+  (README says so). A name with a double quote or a backslash is still
+  not found.
+- `tests/test_existing_scope_paths.py`, 41 tests against real git. 16
+  mutations, all killed. Suite with jest, vitest and mocha: 6624 passed.
 
 #### Rollback
 `git revert` — reverting returns leg 1 to incidental containment and leg 2 to a false `no test files found`, so prefer narrowing the added checks over reverting them.
