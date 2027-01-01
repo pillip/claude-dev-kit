@@ -1,0 +1,486 @@
+"""ISSUE-097 — `trace_query.py` reads workspace files, and until this issue
+it read them with none of the defences their writer has.
+
+What a workspace writer could do before: hang `summary` with a FIFO at a
+trace path, crash it with a directory, a byte that is not UTF-8, a `ts` that
+is not a string, or a list where a name belongs — and events written from a
+worktree were missing from a summary run on main, with nothing saying so.
+
+Every hang direction runs in a child process with a timeout: the defect is
+a stall, and a stall in-process would take the suite with it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import kit_telemetry as kt  # noqa: E402
+import trace_query as tq  # noqa: E402
+
+CLI = SCRIPTS_DIR / "trace_query.py"
+TIMEOUT_RC = 124
+PROBE_TIMEOUT = float(os.environ.get("KIT_TELEMETRY_PROBE_TIMEOUT", "") or 20)
+
+GOOD = {"ts": "2026-01-01T00:00:00+00:00", "event_type": "gate_ran",
+        "skill_or_script": "s", "payload": {}}
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_env(monkeypatch):
+    for name in (tq.MAX_BYTES_ENV, kt.PROJECT_DIR_ENV, kt.RUN_ID_ENV,
+                 "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _lines(*records) -> str:
+    return "".join(json.dumps(r) + "\n" for r in records)
+
+
+def _runs(root: Path) -> Path:
+    runs = root / ".claude" / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    return runs
+
+
+def _summary(cwd: Path, *args: str, env: dict | None = None):
+    """`summary --json` in a child process: (rc, parsed stdout or None, stderr).
+    A run that does not return is rc 124, apart from every other outcome."""
+    full = {k: v for k, v in os.environ.items()
+            if k not in (tq.MAX_BYTES_ENV, "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    full.update(env or {})
+    try:
+        done = subprocess.run(
+            [sys.executable, str(CLI), "summary", "--json", *args],
+            capture_output=True, text=True, cwd=str(cwd), env=full,
+            timeout=PROBE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return TIMEOUT_RC, None, ""
+    parsed = json.loads(done.stdout) if done.stdout.strip() else None
+    return done.returncode, parsed, done.stderr
+
+
+def _count(parsed: dict | None, event_type: str = "gate_ran") -> int:
+    return sum(s["script_events"].get(event_type, 0) for s in (parsed or {}).values())
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", "-c", "user.email=kit@example.invalid", "-c",
+                    "user.name=kit", *args], cwd=str(cwd), check=True,
+                   capture_output=True, text=True, timeout=60)
+
+
+def _repo_with_worktree(tmp_path: Path, wt_at: Path | None = None):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "f.txt").write_text("x", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "init", "--no-verify")
+    wt = wt_at or repo / ".worktrees" / "feat"
+    _git(repo, "worktree", "add", "-q", "-b", "feat", str(wt))
+    return repo.resolve(), wt.resolve()
+
+
+# ── nothing placed at a trace path can make the command wait ──────────
+
+
+class TestAPlantedNodeIsSkippedNotWaitedOn:
+    def test_a_fifo_among_the_default_runs(self, tmp_path):
+        runs = _runs(tmp_path)
+        (runs / "good.jsonl").write_text(_lines(GOOD, GOOD))
+        os.mkfifo(runs / "planted.jsonl")
+        rc, parsed, err = _summary(tmp_path)
+        assert rc != TIMEOUT_RC, f"HANG: summary did not return in {PROBE_TIMEOUT}s"
+        assert rc == 0, err
+        assert _count(parsed) == 2
+        assert err.count("trace_query: ") == 1, err
+        assert "planted.jsonl is not a regular file" in err, err
+
+    def test_a_fifo_given_as_a_path(self, tmp_path):
+        os.mkfifo(tmp_path / "pipe.jsonl")
+        (tmp_path / "good.jsonl").write_text(_lines(GOOD))
+        rc, parsed, err = _summary(tmp_path, "pipe.jsonl", "good.jsonl")
+        assert rc != TIMEOUT_RC, f"HANG: summary did not return in {PROBE_TIMEOUT}s"
+        assert rc == 0 and _count(parsed) == 1, err
+        assert "not read: pipe.jsonl is not a regular file" in err, err
+
+    def test_a_fifo_at_the_hook_trace(self, tmp_path):
+        _runs(tmp_path).joinpath("good.jsonl").write_text(_lines(GOOD))
+        (tmp_path / ".claude" / "run").mkdir()
+        os.mkfifo(tmp_path / ".claude" / "run" / "events.jsonl")
+        rc, parsed, err = _summary(tmp_path)
+        assert rc != TIMEOUT_RC
+        assert rc == 0 and _count(parsed) == 1, err
+        assert "events.jsonl is not a regular file" in err, err
+
+    def test_a_fifo_where_git_records_a_worktree(self, tmp_path):
+        repo, _wt = _repo_with_worktree(tmp_path)
+        _runs(repo).joinpath("good.jsonl").write_text(_lines(GOOD))
+        record = repo / ".git" / "worktrees" / "planted"
+        record.mkdir()
+        os.mkfifo(record / "gitdir")
+        rc, parsed, err = _summary(repo)
+        assert rc != TIMEOUT_RC, "HANG: the worktree record was read by name"
+        assert rc == 0 and _count(parsed) == 1, err
+
+    @pytest.mark.parametrize("kind", ["directory", "socket"])
+    def test_other_nodes(self, kind, tmp_path):
+        runs = _runs(tmp_path)
+        (runs / "good.jsonl").write_text(_lines(GOOD))
+        node = runs / "planted.jsonl"
+        if kind == "directory":
+            node.mkdir()
+        else:
+            held = socket.socket(socket.AF_UNIX)
+            here = os.getcwd()
+            os.chdir(runs)  # a socket path is short; the tmp path is not
+            try:
+                held.bind("planted.jsonl")
+            finally:
+                os.chdir(here)
+        rc, parsed, err = _summary(tmp_path)
+        assert rc == 0 and _count(parsed) == 1, err
+        assert "Traceback" not in err
+        assert "not read: " in err and "planted.jsonl" in err, err
+
+
+# ── the emitter's rules, on the files the emitter writes ──────────────
+
+
+class TestTheWritersRulesOnTheDefaultPath:
+    def test_a_file_the_emitter_wrote_is_read(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv(kt.RUN_ID_ENV, "run-1")
+        assert kt.emit_event("gate_ran", {}, script_name="s", project_path=tmp_path)
+        rc, parsed, err = _summary(tmp_path)
+        assert (rc, _count(parsed), err) == (0, 1, "")
+
+    def test_a_symlinked_run_file_is_not_followed(self, tmp_path):
+        runs = _runs(tmp_path)
+        (runs / "good.jsonl").write_text(_lines(GOOD))
+        elsewhere = tmp_path / "elsewhere.jsonl"
+        elsewhere.write_text(_lines(GOOD, GOOD, GOOD))
+        (runs / "linked.jsonl").symlink_to(elsewhere)
+        rc, parsed, err = _summary(tmp_path)
+        assert rc == 0 and _count(parsed) == 1, err
+        assert "linked.jsonl could not be opened" in err, err
+
+    def test_a_multiply_linked_run_file_is_not_read(self, tmp_path):
+        runs = _runs(tmp_path)
+        (runs / "good.jsonl").write_text(_lines(GOOD))
+        elsewhere = tmp_path / "elsewhere.jsonl"
+        elsewhere.write_text(_lines(GOOD, GOOD, GOOD))
+        os.link(elsewhere, runs / "linked.jsonl")
+        rc, parsed, err = _summary(tmp_path)
+        assert rc == 0 and _count(parsed) == 1, err
+        assert "linked.jsonl has 2 links" in err, err
+
+    def test_a_name_that_is_not_a_run_id_is_not_read(self, tmp_path):
+        runs = _runs(tmp_path)
+        (runs / "good.jsonl").write_text(_lines(GOOD))
+        (runs / "not a run id.jsonl").write_text(_lines(GOOD, GOOD))
+        (runs / ("x" * 65 + ".jsonl")).write_text(_lines(GOOD, GOOD))
+        rc, parsed, err = _summary(tmp_path)
+        assert rc == 0 and _count(parsed) == 1, err
+        assert err.count("is not named for a run id") == 2, err
+
+    def test_a_runs_directory_linked_outside_is_not_read(self, tmp_path):
+        project = tmp_path / "project"
+        (project / ".claude").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "good.jsonl").write_text(_lines(GOOD))
+        (project / ".claude" / "runs").symlink_to(outside, target_is_directory=True)
+        (project / ".claude" / "run").mkdir()
+        (project / ".claude" / "run" / "events.jsonl").write_text(
+            _lines({"ts": "2026-01-01T00:00:00", "event": "UserPromptSubmit",
+                    "session_id": "s1"}))
+        rc, parsed, err = _summary(project)
+        assert rc == 0 and _count(parsed) == 0 and parsed["s1"]["turns"] == 1, err
+        assert "runs resolves outside" in err, err
+
+    def test_paths_given_by_the_caller_are_read_where_they_are(self, tmp_path):
+        """The caller's choice is not the workspace's: a link, a second
+        link and any name are all read when named on the command line."""
+        real = tmp_path / "real.jsonl"
+        real.write_text(_lines(GOOD))
+        (tmp_path / "a link.jsonl").symlink_to(real)
+        os.link(real, tmp_path / "second.jsonl")
+        rc, parsed, err = _summary(tmp_path, "a link.jsonl", "second.jsonl")
+        assert (rc, _count(parsed), err) == (0, 2, "")
+
+    def test_absent_default_files_are_not_worth_a_line(self, tmp_path):
+        rc, parsed, err = _summary(tmp_path)
+        assert (rc, parsed, err) == (1, None, "no events found\n")
+
+    def test_an_absent_path_given_by_the_caller_is_named(self, tmp_path):
+        rc, _parsed, err = _summary(tmp_path, "nope.jsonl")
+        assert rc == 1
+        assert "trace_query: not read: nope.jsonl could not be opened" in err, err
+
+    def test_a_note_is_one_line_whatever_the_name(self, tmp_path):
+        odd = tmp_path / "a\ntrace_query: forged.jsonl"
+        odd.mkdir()
+        _events, notes = tq.read_traces([odd])
+        assert len(notes) == 1 and "\n" not in notes[0], notes
+
+
+# ── a record cannot crash the summary ─────────────────────────────────
+
+
+BAD_TS = [12345, None, ["2026-01-01T00:00:00"], {"a": 1}, "", "yesterday",
+          "2026-13-01T00:00:00", "2026-01-01", "2026-01-01 00:00:00",
+          "2026-01-01T00:00:00" + "0" * 5000, "2026-01-01T00:00:00+0000junk",
+          "٢٠٢٦-٠١-٠١T٠٠:٠٠:٠٠", True, 1e400,
+          # Read by `fromisoformat`, and still not what either stream writes:
+          # the pattern is the rule, not whatever the parser tolerates.
+          "2026-01-01T00:00:00.1234567", "2026-01-01T00:00:00+00:00:30"]
+
+
+class TestTimestamps:
+    @pytest.mark.parametrize("value", BAD_TS, ids=[repr(v)[:30] for v in BAD_TS])
+    def test_a_malformed_timestamp_is_none_not_an_exception(self, value):
+        assert tq._parse_ts(value) is None
+
+    @pytest.mark.parametrize("text,utc", [
+        ("2026-01-01T09:00:00+0900", "2026-01-01T00:00:00+00:00"),
+        ("2026-01-01T09:00:00+09:00", "2026-01-01T00:00:00+00:00"),
+        ("2026-01-01T00:00:00", "2026-01-01T00:00:00+00:00"),
+        ("2026-01-01T00:00:00Z", "2026-01-01T00:00:00+00:00"),
+        ("2026-01-01T00:00:00.123456+00:00", "2026-01-01T00:00:00.123456+00:00"),
+        ("2026-01-01T00:00:00.5-0130", "2026-01-01T01:30:00.500000+00:00"),
+    ])
+    def test_both_streams_timestamps_are_read(self, text, utc):
+        from datetime import timezone
+        assert tq._parse_ts(text).astimezone(timezone.utc).isoformat() == utc
+
+    def test_the_emitters_own_stamp_is_read(self):
+        from datetime import datetime, timezone
+        assert tq._parse_ts(datetime.now(timezone.utc).isoformat()) is not None
+
+    def test_the_record_is_skipped_with_a_reason_and_the_rest_counted(self, tmp_path):
+        trace = tmp_path / "t.jsonl"
+        bad = [dict(GOOD, ts=v) for v in BAD_TS if v == v and v != 1e400]
+        trace.write_text(_lines(GOOD, *bad, GOOD, {"event_type": "gate_ran"}))
+        rc, parsed, err = _summary(tmp_path, "t.jsonl")
+        assert rc == 0 and "Traceback" not in err, err
+        assert _count(parsed) == 3, "two stamped records and the one with no ts"
+        assert err == (f"trace_query: skipped {len(bad)} record(s) in t.jsonl "
+                       "whose ts is not a timestamp (first at line 2)\n"), err
+
+    def test_a_stamp_with_and_without_an_offset_compare(self):
+        """`aware < naive` raises TypeError; before ISSUE-097 one session
+        mixing the hook trace's stamp with a bare one crashed the summary."""
+        out = tq.summarize([
+            {"ts": "2026-01-01T00:00:00", "session_id": "s", "event": "UserPromptSubmit"},
+            {"ts": "2026-01-01T00:01:00+00:00", "session_id": "s", "event": "PreToolUse"},
+        ])
+        assert out["s"]["duration_seconds"] == 60
+
+
+class TestARecordCannotCrashTheSummary:
+    @pytest.mark.parametrize("record", [
+        {"session_id": ["a", "b"], "event": "UserPromptSubmit"},
+        {"session_id": {"a": 1}, "event": "UserPromptSubmit"},
+        {"event": "SubagentStart", "agent_type": ["x"]},
+        {"event_type": ["x"]},
+        {"event_type": {"x": 1}, "run_id_fallback": "y"},
+        {"event": "PostToolUse", "checkpoint": "not a mapping"},
+        {"event": "PostToolUse", "checkpoint": ["x"]},
+        {"event": "PostToolUse", "checkpoint": {"phase": ["x"]}, "checkpoint_ok": False},
+        {"event": ["x"]},
+        {"ts": 5},
+    ], ids=lambda r: json.dumps(r)[:50])
+    def test_summarize_and_print(self, record, capsys):
+        out = tq.summarize([record, dict(GOOD)])
+        tq.print_summary(out)
+        json.dumps(out)
+        assert sum(s["script_events"].get("gate_ran", 0) for s in out.values()) == 1
+
+    def test_labels_are_bounded(self):
+        out = tq.summarize([{"session_id": "s" * 5000, "event_type": "e" * 5000}])
+        (sid, s), = out.items()
+        assert len(sid) == 200 and [len(k) for k in s["script_events"]] == [200]
+
+    def test_ordinary_keys_are_unchanged(self):
+        out = tq.summarize([{"session_id": "abc", "event": "SubagentStart",
+                             "agent_type": "developer"},
+                            {"event_type": "gate_ran"}])
+        assert out["abc"]["subagent_spawns"] == {"developer": 1}
+        assert out["(no-session)"]["script_events"] == {"gate_ran": 1}
+
+    def test_a_line_nested_past_the_parser_is_a_torn_line(self, tmp_path):
+        trace = tmp_path / "t.jsonl"
+        trace.write_text("[" * 200000 + "\n" + _lines(GOOD))
+        rc, parsed, err = _summary(tmp_path, "t.jsonl")
+        assert (rc, _count(parsed), err) == (0, 1, "")
+
+    def test_bytes_that_are_not_utf8_do_not_stop_the_read(self, tmp_path):
+        trace = tmp_path / "t.jsonl"
+        trace.write_bytes(b"\xff\xfe\x00 not text\n" + _lines(GOOD).encode()
+                          + b'{"event_type": "\xff"}\n')
+        rc, parsed, err = _summary(tmp_path, "t.jsonl")
+        assert rc == 0 and "Traceback" not in err, err
+        assert _count(parsed) == 1
+        assert sum(sum(s["script_events"].values()) for s in parsed.values()) == 2
+
+    def test_an_unreadable_file_is_named(self, tmp_path):
+        if os.geteuid() == 0:
+            pytest.skip("root reads anything")
+        trace = tmp_path / "t.jsonl"
+        trace.write_text(_lines(GOOD))
+        trace.chmod(0)
+        try:
+            rc, _parsed, err = _summary(tmp_path, "t.jsonl")
+        finally:
+            trace.chmod(0o644)
+        assert rc == 1 and "Traceback" not in err
+        assert "not read: t.jsonl could not be opened (Permission denied)" in err, err
+
+
+# ── the bound ─────────────────────────────────────────────────────────
+
+
+class TestTheReadIsBounded:
+    def test_a_long_file_is_read_to_the_cap_and_says_so(self, tmp_path):
+        trace = tmp_path / "t.jsonl"
+        one = _lines(GOOD)
+        trace.write_text(one * 50)
+        cap = len(one) * 10 + 7  # cuts the eleventh line
+        rc, parsed, err = _summary(tmp_path, "t.jsonl",
+                                   env={tq.MAX_BYTES_ENV: str(cap)})
+        assert rc == 0 and _count(parsed) == 10, err
+        assert err == (f"trace_query: cut short: t.jsonl is longer than {cap} "
+                       f"bytes; only the first {len(one) * 10} were read (set "
+                       f"{tq.MAX_BYTES_ENV} to read more)\n"), err
+
+    def test_a_file_of_exactly_the_cap_is_whole(self, tmp_path):
+        trace = tmp_path / "t.jsonl"
+        trace.write_text(_lines(GOOD) * 3)
+        rc, parsed, err = _summary(
+            tmp_path, "t.jsonl",
+            env={tq.MAX_BYTES_ENV: str(trace.stat().st_size)})
+        assert (rc, _count(parsed), err) == (0, 3, "")
+
+    def test_one_endless_line_is_not_read_past_the_cap(self, tmp_path):
+        trace = tmp_path / "t.jsonl"
+        trace.write_text("x" * 100000)
+        data, note = tq._read_regular(trace, 1000)
+        assert data == b"" and "only the first 0 were read" in note
+
+    def test_no_more_than_the_cap_is_asked_of_the_file(self, tmp_path, monkeypatch):
+        """The cap bounds the READ, not just what is kept of it."""
+        trace = tmp_path / "t.jsonl"
+        trace.write_bytes(b"x" * (8 << 20))
+        asked = []
+        real_read = os.read
+
+        def counting_read(fd, n):
+            chunk = real_read(fd, n)
+            asked.append(len(chunk))
+            return chunk
+
+        monkeypatch.setattr(tq.os, "read", counting_read)
+        tq._read_regular(trace, 1000)
+        assert sum(asked) == 1001, asked
+
+    @pytest.mark.parametrize("raw", ["", "0", "-5", "abc", "1e9", "9" * 40, " 12 x"])
+    def test_a_value_that_is_not_a_count_means_the_default(self, raw, monkeypatch):
+        monkeypatch.setenv(tq.MAX_BYTES_ENV, raw)
+        assert tq._max_bytes() == tq.DEFAULT_MAX_BYTES
+
+    def test_a_count_is_taken(self, monkeypatch):
+        monkeypatch.setenv(tq.MAX_BYTES_ENV, " 4096 ")
+        assert tq._max_bytes() == 4096
+
+    def test_the_knob_is_documented_where_a_user_looks(self):
+        root = SCRIPTS_DIR.parent
+        assert tq.MAX_BYTES_ENV in tq.__doc__
+        assert tq.MAX_BYTES_ENV in (root / "README.md").read_text(encoding="utf-8")
+
+
+# ── events written from a worktree ────────────────────────────────────
+
+
+class TestEventsFromEveryCheckout:
+    def _emit(self, where: Path, run_id: str) -> None:
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("GIT_") and k != kt.PROJECT_DIR_ENV}
+        env[kt.RUN_ID_ENV] = run_id
+        done = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "kit_telemetry.py"), "--script",
+             "s", "--event", "gate_ran"], cwd=str(where), env=env,
+            capture_output=True, text=True, timeout=60)
+        assert (done.returncode, done.stdout) == (0, ""), done.stdout + done.stderr
+
+    def test_a_summary_on_main_includes_what_a_worktree_wrote(self, tmp_path):
+        repo, wt = _repo_with_worktree(tmp_path)
+        self._emit(wt, "from-worktree")
+        self._emit(repo, "from-main")
+        assert (wt / ".claude" / "runs" / "from-worktree.jsonl").is_file()
+        rc, parsed, err = _summary(repo)
+        assert (rc, _count(parsed), err) == (0, 2, "")
+
+    def test_a_summary_in_a_worktree_includes_main_and_its_siblings(self, tmp_path):
+        repo, wt = _repo_with_worktree(tmp_path)
+        other = repo / ".worktrees" / "other"
+        _git(repo, "worktree", "add", "-q", "-b", "other", str(other))
+        for where, run in ((wt, "a"), (repo, "b"), (other, "c")):
+            self._emit(where, run)
+        rc, parsed, err = _summary(wt)
+        assert (rc, _count(parsed), err) == (0, 3, "")
+
+    def test_no_file_is_counted_twice(self, tmp_path):
+        repo, wt = _repo_with_worktree(tmp_path)
+        self._emit(repo, "only")
+        roots, notes = tq.checkout_roots(repo)
+        assert (roots, notes) == ([repo, wt], [])
+        rc, parsed, _err = _summary(repo)
+        assert _count(parsed) == 1
+
+    def test_a_worktree_outside_the_project_is_named_not_read(self, tmp_path):
+        repo, wt = _repo_with_worktree(tmp_path, wt_at=tmp_path / "elsewhere")
+        self._emit(repo, "from-main")
+        _runs(wt).joinpath("planted.jsonl").write_text(_lines(GOOD, GOOD))
+        rc, parsed, err = _summary(repo)
+        assert rc == 0 and _count(parsed) == 1, err
+        assert err == (f"trace_query: not read: checkout {wt} is outside the "
+                       f"project root {repo}\n"), err
+
+    def test_a_worktree_record_pointing_outside_is_named_not_read(self, tmp_path):
+        """The record is a file in `.git`, which a workspace writer can
+        also write: it cannot send the reader out of the project."""
+        repo, _wt = _repo_with_worktree(tmp_path)
+        outside = tmp_path / "outside"
+        _runs(outside).joinpath("planted.jsonl").write_text(_lines(GOOD, GOOD))
+        record = repo / ".git" / "worktrees" / "planted"
+        record.mkdir()
+        (record / "gitdir").write_text(f"{outside / '.git'}\n")
+        self._emit(repo, "from-main")
+        rc, parsed, err = _summary(repo)
+        assert rc == 0 and _count(parsed) == 1, err
+        assert f"not read: checkout {outside} is outside the project root" in err, err
+
+    def test_a_worktree_that_is_gone_is_nothing_to_read(self, tmp_path):
+        repo, wt = _repo_with_worktree(tmp_path)
+        self._emit(repo, "from-main")
+        import shutil
+        shutil.rmtree(wt)
+        rc, parsed, err = _summary(repo)
+        assert (rc, _count(parsed), err) == (0, 1, "")
+
+    def test_outside_a_repository_only_the_directory_is_read(self, tmp_path):
+        _runs(tmp_path).joinpath("good.jsonl").write_text(_lines(GOOD))
+        assert tq.checkout_roots(tmp_path) == ([tmp_path.resolve()], [])
+        rc, parsed, err = _summary(tmp_path)
+        assert (rc, _count(parsed), err) == (0, 1, "")

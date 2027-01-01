@@ -31,15 +31,42 @@ Usage:
 
 Token usage is not hook-visible; record it alongside the baseline from
 `claude -p --output-format json` (headless) or /cost (interactive).
+
+Reading (ISSUE-097). Both streams are workspace files: anything with write
+access to the checkout can put anything there. So:
+
+- A trace is opened without blocking and must be a regular file. A FIFO,
+  socket, device or directory at a trace path is skipped, not waited on.
+- With no paths given, the tool reads the current directory, the main
+  checkout and every linked worktree git knows of (the emitter writes under
+  whichever of them the caller stood in). A checkout outside the main
+  checkout's tree is named and not read. Under each, ``.claude/runs`` must
+  resolve inside that checkout, a run file's name must be a run id the
+  emitter would have written, and it must be a plain, singly linked file —
+  the emitter's own rules, imported from ``kit_telemetry``.
+- Paths given on the command line are the caller's choice and are read
+  wherever they are; they still must be regular files.
+- A record whose ``ts`` is present but is not a timestamp is left out of
+  the summary. A record with no ``ts`` is counted, as before.
+- Everything skipped is reported on stderr, one ``trace_query:`` line each.
+  The summary on stdout is what was read; stderr says what was not.
+
+Env knobs:
+    KIT_TRACE_QUERY_MAX_BYTES — most bytes read from one trace file
+        (default 67108864, 64 MiB). A longer file is read up to the cap,
+        the line the cap cuts through is dropped, and stderr says so.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
+import stat
 import sys
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -60,60 +87,220 @@ def default_trace_paths(root: str | Path = Path(".")) -> list[Path]:
     return [base / DEFAULT_TRACE, *sorted((base / DEFAULT_RUNS_DIR).glob("*.jsonl"))]
 
 
-def _parse_ts(ts: str):
-    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S"):
-        try:
-            return datetime.strptime(ts, fmt)
-        except ValueError:
-            continue
-    try:
-        # The emitter stream stamps datetime.now(timezone.utc).isoformat(),
-        # which carries microseconds and so matches neither format above.
-        return datetime.fromisoformat(ts)
-    except ValueError:
+MAX_BYTES_ENV = "KIT_TRACE_QUERY_MAX_BYTES"
+DEFAULT_MAX_BYTES = 64 * 1024 * 1024
+
+#: What a timestamp looks like, before anything tries to parse it: the hook
+#: trace's ``2026-01-01T00:00:00`` with an optional offset, and the
+#: emitter's ``datetime.isoformat()`` with microseconds. Bounded on purpose.
+_TS_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})?",
+    re.ASCII,
+)
+
+
+def _max_bytes() -> int:
+    raw = os.environ.get(MAX_BYTES_ENV, "").strip()
+    if re.fullmatch(r"[0-9]{1,15}", raw) and int(raw) > 0:
+        return int(raw)
+    return DEFAULT_MAX_BYTES
+
+
+def _parse_ts(ts: object):
+    """A timezone-aware datetime, or None for anything that is not one.
+
+    Never raises: the value comes from a file. A timestamp with no offset
+    is read as UTC, so one session's events compare with each other
+    whichever stream they came from.
+    """
+    if not isinstance(ts, str) or not _TS_RE.fullmatch(ts):
         return None
+    # `Z` and `+0900` are spelled out for Python 3.10 and older, whose
+    # `fromisoformat` reads neither; 3.11 reads both as they are.
+    text = ts[:-1] + "+00:00" if ts.endswith("Z") else ts
+    if re.search(r"[+-]\d{4}$", text):
+        text = text[:-2] + ":" + text[-2:]
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None  # shaped like a timestamp, not a date: month 13
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def load_events(paths: list[Path]) -> list[dict]:
-    events = []
-    for path in paths:
-        if not path.exists():
-            print(f"trace not found: {path}", file=sys.stderr)
+def _read_regular(path: Path, cap: int, plain: bool = False):
+    """``(data, note)`` — the first ``cap`` bytes of a regular file.
+
+    ``data`` is None when the file was not read, and ``note`` says why; a
+    file cut at the cap returns its data AND a note. The open never waits:
+    ``O_NONBLOCK`` returns at once on a FIFO with no writer, and the
+    ``fstat`` that follows asks the descriptor, not the name. ``plain`` adds
+    the emitter's rules for a file it wrote: not a symlink, one link.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    if plain:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        return None, f"could not be opened ({exc.strerror or exc.__class__.__name__})"
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None, "is not a regular file"
+        if plain and info.st_nlink != 1:
+            return None, f"has {info.st_nlink} links"
+        chunks, left = [], cap + 1
+        while left > 0:
+            chunk = os.read(fd, min(left, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+    except OSError as exc:
+        return None, f"could not be read ({exc.strerror or exc.__class__.__name__})"
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if len(data) > cap:
+        cut = data.rfind(b"\n", 0, cap)
+        return data[:cut + 1], (
+            f"is longer than {cap} bytes; only the first {cut + 1} were read "
+            f"(set {MAX_BYTES_ENV} to read more)")
+    return data, None
+
+
+def checkout_roots(start: str | Path = Path(".")):
+    """``(roots, notes)`` — every checkout whose traces a bare ``summary``
+    reads: ``start``, the main checkout, and each linked worktree recorded
+    under the main checkout's ``.git/worktrees``. No subprocess runs.
+
+    A worktree outside the main checkout's tree is not read, and is named
+    in ``notes``: the emitter would not have written there either.
+    """
+    base = Path(start).resolve()
+    roots, notes = [base], []
+    main = kit_telemetry._main_repo_root(base)
+    if main is None:
+        return roots, notes
+    main = main.resolve()
+    candidates = [main]
+    for record in sorted((main / ".git" / "worktrees").glob("*/gitdir")):
+        data, _note = _read_regular(record, 4096)
+        first = (data or b"").decode("utf-8", "replace").strip().splitlines()[:1]
+        if first and first[0]:
+            candidates.append(Path(first[0]).parent)
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+        except (OSError, RuntimeError):
             continue
-        for line in path.read_text(encoding="utf-8").splitlines():
+        if resolved in roots:
+            continue
+        if not resolved.is_relative_to(main):
+            notes.append(f"not read: checkout {_safe(candidate)} is outside "
+                         f"the project root {_safe(main)}")
+        elif resolved.is_dir():
+            roots.append(resolved)
+    return roots, notes
+
+
+def default_sources(start: str | Path = Path(".")):
+    """``(paths, notes)`` for a bare ``summary``: the two streams of every
+    checkout, with the emitter's containment and run-id rules applied."""
+    roots, notes = checkout_roots(start)
+    paths: list[Path] = []
+    for root in roots:
+        paths.append(root / DEFAULT_TRACE)
+        runs = root / DEFAULT_RUNS_DIR
+        try:
+            contained = runs.resolve().is_relative_to(root)
+        except (OSError, RuntimeError):
+            contained = False
+        if not contained:
+            notes.append(f"not read: {_safe(runs)} resolves outside {_safe(root)}")
+            continue
+        for path in sorted(runs.glob("*.jsonl")):
+            if kit_telemetry._RUN_ID_RE.fullmatch(path.name[:-len(".jsonl")]):
+                paths.append(path)
+            else:
+                notes.append(f"not read: {_safe(path)} is not named for a run id")
+    return paths, notes
+
+
+def read_traces(paths: list[Path], default: bool = False):
+    """``(events, notes)``. ``default`` marks paths this tool chose itself:
+    a missing one is not worth a line, and each must be a plain file."""
+    events: list[dict] = []
+    notes: list[str] = []
+    cap = _max_bytes()
+    for path in paths:
+        if default and not os.path.lexists(path):
+            continue
+        data, note = _read_regular(path, cap, plain=default)
+        if note is not None:
+            notes.append(f"{'not read' if data is None else 'cut short'}: "
+                         f"{_safe(path)} {note}")
+        if data is None:
+            continue
+        bad_ts: list[int] = []
+        for number, line in enumerate(
+                data.decode("utf-8", "replace").split("\n"), 1):
             line = line.strip()
             if not line:
                 continue
             try:
                 obj = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 continue  # tolerate a torn line; telemetry must never hard-fail
             # Review fix (PR #143): a line can be VALID JSON and still not be
-            # an event — `123`, `"x"`, `null`, `[]` all parse, and `summarize`
-            # then calls `.get` on them and dies with an AttributeError. These
-            # files are workspace state anyone with write access to the
-            # checkout can plant (review lesson 5: validate on read), and
-            # ISSUE-071 just put them on this tool's DEFAULT path via a glob,
-            # so one planted byte would make the whole record unreadable —
-            # including the `unattributed events` count that this issue
-            # substituted for the removed per-emit announcement.
-            if isinstance(obj, dict):
-                events.append(obj)
+            # an event — `123`, `"x"`, `null`, `[]` all parse. These files
+            # are workspace state anyone with write access to the checkout
+            # can plant (validate on read).
+            if not isinstance(obj, dict):
+                continue
+            if "ts" in obj and _parse_ts(obj["ts"]) is None:
+                bad_ts.append(number)
+                continue
+            events.append(obj)
+        if bad_ts:
+            notes.append(
+                f"skipped {len(bad_ts)} record(s) in {_safe(path)} whose ts is "
+                f"not a timestamp (first at line {bad_ts[0]})")
+    return events, notes
+
+
+def _report(notes: list[str]) -> None:
+    for note in notes:
+        print(f"trace_query: {note}", file=sys.stderr)
+
+
+def load_events(paths: list[Path]) -> list[dict]:
+    """The events of the given traces; what was skipped goes to stderr."""
+    events, notes = read_traces(paths)
+    _report(notes)
     return events
+
+
+def _label(value: object, default: str) -> str:
+    """A grouping key read from a trace: always a bounded string, so a list
+    where a name belongs cannot raise, and no key is unbounded."""
+    if value is None:
+        return default
+    return (value if isinstance(value, str) else repr(value))[:200]
 
 
 def summarize(events: list[dict]) -> dict:
     """Group by session_id and compute baseline metrics."""
     sessions: dict[str, dict] = {}
     for ev in events:
-        sid = ev.get("session_id", "(no-session)")
+        sid = _label(ev.get("session_id"), "(no-session)")
         s = sessions.setdefault(sid, {
             "turns": 0, "tool_calls": 0, "tool_failures": 0,
             "subagents": Counter(), "checkpoints": Counter(),
             "checkpoint_failures": Counter(), "first_ts": None, "last_ts": None,
             "script_events": Counter(), "unattributed": 0,
         })
-        ts = _parse_ts(ev.get("ts", ""))
+        ts = _parse_ts(ev.get("ts"))
         if ts is not None:
             if s["first_ts"] is None or ts < s["first_ts"]:
                 s["first_ts"] = ts
@@ -128,19 +315,19 @@ def summarize(events: list[dict]) -> dict:
         elif event == "PostToolUseFailure":
             s["tool_failures"] += 1
         elif event == "SubagentStart":
-            s["subagents"][ev.get("agent_type", "unknown")] += 1
+            s["subagents"][_label(ev.get("agent_type"), "unknown")] += 1
 
         # Emitter-stream shape (scripts/kit_telemetry.py): keyed by
         # `event_type`, not `event`, so the two schemas never collide.
         event_type = ev.get("event_type")
         if event_type is not None:
-            s["script_events"][event_type] += 1
+            s["script_events"][_label(event_type, "unknown")] += 1
             if ev.get("run_id_fallback"):
                 s["unattributed"] += 1
 
         cp = ev.get("checkpoint")
-        if cp is not None and event in ("PostToolUse", "PostToolUseFailure"):
-            phase = cp.get("phase", "unknown")
+        if isinstance(cp, dict) and event in ("PostToolUse", "PostToolUseFailure"):
+            phase = _label(cp.get("phase"), "unknown")
             s["checkpoints"][phase] += 1
             if ev.get("checkpoint_ok") is False:
                 s["checkpoint_failures"][phase] += 1
@@ -228,8 +415,14 @@ def main() -> None:
     p_sum.add_argument("--json", action="store_true", help="Machine-readable output.")
     args = parser.parse_args()
 
-    paths = args.traces or [p for p in default_trace_paths() if p.exists()]
-    summary = summarize(load_events(paths))
+    if args.traces:
+        events, notes = read_traces(args.traces)
+    else:
+        paths, notes = default_sources()
+        events, more = read_traces(paths, default=True)
+        notes += more
+    _report(notes)
+    summary = summarize(events)
     if not summary:
         print("no events found", file=sys.stderr)
         sys.exit(1)
