@@ -161,6 +161,10 @@ It is the only option that closes the measured false passes while refusing
    - A failed file is one the branch changed but the kit does not scope
      (`.test.mjs`), or loads one. The comparison is against every changed
      file, not the scope alone.
+   Round 3: a vitest `Test Files` line with a `skipped` count is treated
+   as a run that did not run everything; a changed file's name counts in a
+   failed file's source only as a whole word, and a dotfile has none; a
+   failed file is read only from inside the worktree, up to 1 MB.
    The check runs whenever a failed suite or file is counted, not only
    when a failed test is: a suite that fails to load elsewhere prints
    `Test Suites: 1 failed` beside `Tests: 1 passed`.

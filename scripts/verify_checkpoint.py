@@ -2669,7 +2669,9 @@ def _npm_failed_files(output: str) -> list[str] | None:
     if _JEST_PARTIAL_RUN_RE.search(text):
         return None
     for counts, total in _VITEST_FILES_LINE_RE.findall(text):
-        if sum(int(n) for n in re.findall(r"[0-9]+", counts)) != int(total):
+        # A skipped FILE may be one `--bail` cancelled in flight.
+        if "skipped" in counts or sum(
+                int(n) for n in re.findall(r"[0-9]+", counts)) != int(total):
             return None
     if len(set(_NPM_FAILED_WORKSPACE_RE.findall(text))) > len(suites) + len(files):
         return None
@@ -2684,25 +2686,45 @@ def _in_scope(failed: list[str], scope) -> list[str]:
     package directory, or the compiled file (SPEC-135). A failed entry may
     carry a jest display name before the path, so a scoped name that ENDS
     the entry after a space or `/` counts too."""
-    wanted = {_stem(path) for path in scope}
+    wanted = {_stem(path) for path in scope} - {""}
     return [path for path in failed
             if any(re.search(r"(?:^|[ \t/\\])" + re.escape(name) + r"$",
                              path.rsplit(".", 1)[0])
                    for name in wanted)]
 
 
+#: The most of a failed file `_refers_to_scope` reads.
+_FAILED_SOURCE_READ_LIMIT = 1_000_000
+
+
 def _refers_to_scope(wt: Path, failed: list[str], scope) -> bool | None:
     """Whether a failed file's own source names a scoped file — a suite that
     imports the shared spec file the branch changed fails under ITS name
-    (PR #229 review). None when a failed file cannot be opened from `wt`
-    (a package-relative path, a display name): it could not be checked."""
-    names = {_stem(path) for path in scope}
+    (PR #229 review). None when a failed file cannot be read whole from
+    inside `wt` (a package-relative path, a display name, a path leading
+    out of the worktree, a file past the read limit): it could not be
+    checked."""
+    # A dotfile has no stem (`.gitignore`), and an empty name is "in" every
+    # source. A name counts as a whole word of a path, so `s` (from
+    # `src/s.js`) is not found in `describe` (PR #229 review round 3).
+    names = [re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])")
+             for name in {_stem(path) for path in scope} if name]
+    try:
+        root = wt.resolve()
+    except OSError:
+        return None
     for path in failed:
         try:
-            source = (wt / path).read_text(encoding="utf-8", errors="replace")
+            target = (root / path).resolve()
+            if not target.is_relative_to(root):
+                return None      # the output named a file outside the worktree
+            with open(target, encoding="utf-8", errors="replace") as handle:
+                source = handle.read(_FAILED_SOURCE_READ_LIMIT + 1)
         except (OSError, ValueError):
             return None
-        if any(name in source for name in names):
+        if len(source) > _FAILED_SOURCE_READ_LIMIT:
+            return None          # too large to have been checked whole
+        if any(name.search(source) for name in names):
             return True
     return False
 

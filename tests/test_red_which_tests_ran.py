@@ -164,11 +164,51 @@ def test_a_run_that_stopped_early_is_not_a_complete_set(output):
     assert vc._npm_red_refusal(output, SCOPE) is None
 
 
-def test_a_vitest_summary_with_skipped_files_still_adds_up():
+def test_a_vitest_summary_with_a_skipped_file_is_not_a_complete_set():
+    """PR #229 round 3: a skipped file may be one `--bail` cancelled."""
     output = (" FAIL  tests/standing.test.js > s\n"
-              " Test Files  1 failed | 1 passed | 1 skipped (3)\n"
-              "      Tests  1 failed | 1 passed | 1 skipped (3)\n")
-    assert vc._npm_failed_files(output) == ["tests/standing.test.js"]
+              " Test Files  1 failed | {} (4)\n      Tests  1 failed (1)\n")
+    assert vc._npm_failed_files(output.format("3 skipped")) is None
+    assert vc._npm_failed_files(output.format("3 passed")) == ["tests/standing.test.js"]
+
+
+def _standing(tmp_path, source="test('standing', () => { expect(describe).toBe(2) })\n"):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "standing.test.js").write_text(source)
+    return tmp_path
+
+
+@pytest.mark.parametrize("changed", [[".gitignore"], [".eslintrc", "src/s.js"],
+                                     ["src/x.y/.env"], ["be.js"]])
+def test_a_changed_file_with_no_name_or_a_short_one_does_not_keep_the_verdict(tmp_path, changed):
+    """PR #229 round 3: `.gitignore` has no stem, and an empty name is in
+    every source; `s` and `be` are inside `describe`."""
+    assert vc._npm_red_refusal(JEST_ELSEWHERE, SCOPE, _standing(tmp_path),
+                               changed=changed) == (
+        "failed-elsewhere", "tests/standing.test.js")
+    assert vc._in_scope(["tests/standing.test.js", "tests/"], changed) == []
+
+
+def test_a_short_name_as_a_whole_word_of_a_path_still_counts(tmp_path):
+    wt = _standing(tmp_path, "require('../src/s')\n")
+    assert vc._npm_red_refusal(JEST_ELSEWHERE, SCOPE, wt, changed=["src/s.js"]) is None
+
+
+def test_a_named_file_outside_the_worktree_is_not_read(tmp_path):
+    """PR #229 round 3: the path comes from the runner's output."""
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (tmp_path / "outside.test.js").write_text("nothing about the scope\n")
+    for named in ("../outside.test.js", str(tmp_path / "outside.test.js")):
+        output = JEST_ELSEWHERE.replace("tests/standing.test.js", named)
+        assert vc._refers_to_scope(wt, [named], SCOPE) is None
+        assert vc._npm_red_refusal(output, SCOPE, wt) is None
+
+
+def test_a_named_file_past_the_read_limit_keeps_the_verdict(tmp_path, monkeypatch):
+    wt = _standing(tmp_path)
+    monkeypatch.setattr(vc, "_FAILED_SOURCE_READ_LIMIT", 10)
+    assert vc._refers_to_scope(wt, ["tests/standing.test.js"], SCOPE) is None
 
 
 @pytest.mark.parametrize("scope", [
