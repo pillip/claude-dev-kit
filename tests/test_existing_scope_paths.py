@@ -113,7 +113,9 @@ def test_the_pre_fix_control_git_quotes_a_non_ascii_path_by_default(repo):
     """Recorded, so the fix below is not vacuous: without the setting the
     path arrives C-quoted and names nothing on disk."""
     wt = _branch(repo, {UNI: PY_FAIL})
-    raw = _git(wt, "diff", "--name-only", "main").strip()
+    # Stated, not inherited: a developer's global `core.quotePath=false`
+    # would otherwise fail this control on correct code.
+    raw = _git(wt, "-c", "core.quotePath=true", "diff", "--name-only", "main").strip()
     assert raw.startswith('"tests/test_uni_\\') and raw.endswith('.py"')
     assert not (wt / raw).exists()
 
@@ -166,7 +168,9 @@ def test_a_unicode_line_separator_in_a_name_does_not_split_it(repo, sep):
 
 
 @pytest.mark.parametrize("ch", ["\u009b", "\u202e", "\u2066", "\u200f", "\u061c",
-                                "\u2028", "\x7f"])
+                                "\u2028", "\x7f",
+                                # Round 3: invisible format characters.
+                                "\u200b", "\u2060", "\ufeff", "\U000e0041"])
 def test_a_control_or_format_character_git_does_not_quote_is_escaped(repo, ch):
     """PR #233 review: git quotes bytes below 0x20, 0x7f, `"` and `\\`
     only. U+009B is a one-character CSI and U+202E reverses the text after
@@ -212,7 +216,17 @@ def test_a_name_that_is_not_utf8_is_read_not_raised(repo):
     assert len(others) == 1 and next(iter(others)).isascii()
 
 
-def test_the_delta_is_decoded_as_utf8_whatever_the_locale(repo):
+def test_run_replaces_what_the_locale_cannot_decode(tmp_path):
+    """Round 3: a runner printing UTF-8 under a euc-kr locale raised an
+    uncaught UnicodeDecodeError out of the gate."""
+    result = vc._run([sys.executable, "-c",
+                      "import sys; sys.stdout.buffer.write(b'ok \\xff\\xfe end')"],
+                     encoding="ascii")
+    assert result.returncode == 0 and result.stdout.startswith("ok ")
+    assert result.stdout.endswith(" end")
+
+
+def test_the_delta_is_decoded_with_the_filesystem_encoding(repo):
     wt = _branch(repo, {UNI: PY_FAIL})
     seen, real = [], vc._run
 
@@ -222,7 +236,8 @@ def test_the_delta_is_decoded_as_utf8_whatever_the_locale(repo):
 
     with patch.object(vc, "_run", side_effect=run):
         assert UNI in vc._changed_files_vs_base(str(wt), "main")
-    assert seen[-4:] == [("utf-8", "surrogateescape")] * 4
+    # `os.fsdecode`'s pair, so the name encodes back to the bytes on disk.
+    assert seen[-4:] == [(sys.getfilesystemencoding(), sys.getfilesystemencodeerrors())] * 4
 
 
 def test_a_symlink_loop_is_not_a_file(tmp_path):

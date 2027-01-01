@@ -885,7 +885,8 @@ so a test file with a non-ASCII name (`tests/test_한글.py`) is found; before,
 git printed it C-quoted and RED answered "no test files found". A name
 holding a control character, a double quote or a backslash is still
 C-quoted by git and is not found, and the kit escapes the few that git
-leaves alone (C1 controls, bidirectional controls, line separators). Only
+leaves alone (C1 controls, line separators, and format characters other
+than the joiners and the soft hyphen). Only
 regular files count as changed test files: a directory, or a symlink that
 leads to one or to nothing, does not (ISSUE-121;
 `tests/test_existing_scope_paths.py`).

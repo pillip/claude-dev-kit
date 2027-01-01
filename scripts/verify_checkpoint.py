@@ -80,6 +80,10 @@ def _run(cmd: list[str], timeout: int = 30, **kwargs) -> subprocess.CompletedPro
         cmd: Command and arguments to run.
         timeout: Maximum seconds to wait (default 30). 0 means no timeout.
     """
+    # A byte the locale cannot decode becomes U+FFFD instead of an uncaught
+    # UnicodeDecodeError out of the gate (a runner printing UTF-8 under a
+    # euc-kr locale). Lossy only where the call used to die.
+    kwargs.setdefault("errors", "replace")
     try:
         t = timeout if timeout > 0 else None
         return subprocess.run(cmd, capture_output=True, text=True, timeout=t, **kwargs)
@@ -1587,25 +1591,28 @@ def _unquoted_paths_env() -> dict[str, str]:
 
 #: What a path may not carry into a gate's output as itself: controls (C0
 #: and C1 — U+009B is a one-character CSI), line and paragraph separators,
-#: lone surrogates (an undecodable byte), and the bidirectional controls,
-#: which reorder the text printed after them. Named, not "every format
-#: character": U+200C and U+200D are `Cf` too and are ordinary spelling in
-#: Persian, Indic scripts and emoji sequences. Unassigned and private-use
-#: code points are left alone, so the answer does not depend on how new
-#: the interpreter's Unicode tables are (PR #233 review round 2).
-_UNPRINTABLE_CATEGORIES = frozenset({"Cc", "Zl", "Zp", "Cs"})
-_BIDI_CONTROLS = frozenset(
-    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+#: lone surrogates (an undecodable byte) and format characters — the
+#: bidirectional controls reorder the text printed after them, and the tag
+#: block, U+200B, U+2060 and U+FEFF are invisible, so a name can carry
+#: text nobody sees or print exactly like a sibling file. git octal-quoted
+#: every one of these before ISSUE-121.
+#: Unassigned and private-use code points are left alone, so the answer
+#: does not depend on how new the interpreter's Unicode tables are.
+_UNPRINTABLE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
+#: The format characters that are ordinary spelling: the zero-width
+#: non-joiner and joiner (Persian, Indic scripts, emoji sequences) and the
+#: soft hyphen.
+_SPELLING_FORMAT = frozenset("\u200c\u200d\u00ad")
 
 
 def _printable_path(path: str) -> str:
     """`path`, or its JSON-escaped form when it holds a character of
-    `_UNPRINTABLE_CATEGORIES` or `_BIDI_CONTROLS`. git quotes only bytes below 0x20, 0x7f, `"`
+    `_UNPRINTABLE_CATEGORIES` that is not in `_SPELLING_FORMAT`. git quotes only bytes below 0x20, 0x7f, `"`
     and `\\`; the rest of that class arrives raw with `quotePath=false`.
     The escaped form names nothing on disk and prints as ASCII, which is
     what git's own octal quoting gave such a name before ISSUE-121."""
-    if any(ch in _BIDI_CONTROLS or unicodedata.category(ch) in _UNPRINTABLE_CATEGORIES
-           for ch in path):
+    if any(ch not in _SPELLING_FORMAT
+           and unicodedata.category(ch) in _UNPRINTABLE_CATEGORIES for ch in path):
         return json.dumps(path)
     return path
 
@@ -1623,11 +1630,14 @@ def _changed_files_vs_base(wt_path: str, base: str) -> set[str]:
     Returns committed + staged + unstaged + untracked paths as a set.
     """
     diff_base = _merge_base(wt_path, base) or base
-    # Raw path bytes now arrive, so the decoding is stated: UTF-8, and a
-    # byte that is not UTF-8 becomes a lone surrogate (escaped below)
-    # instead of a UnicodeDecodeError under a non-UTF-8 locale.
+    # Raw path bytes now arrive, so the decoding is stated: the FILESYSTEM
+    # encoding and its error handler, i.e. `os.fsdecode`. A name decoded
+    # this way encodes back to the same bytes when it is looked up on
+    # disk, whatever the locale; a byte outside the encoding becomes a
+    # lone surrogate (escaped below) instead of a UnicodeDecodeError.
     read = {"cwd": wt_path, "env": _unquoted_paths_env(),
-            "encoding": "utf-8", "errors": "surrogateescape"}
+            "encoding": sys.getfilesystemencoding(),
+            "errors": sys.getfilesystemencodeerrors()}
 
     # Committed changes vs the branch's fork point (its own delta only)
     diff_committed = _run(["git", "diff", "--name-only", diff_base], **read)
