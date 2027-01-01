@@ -186,6 +186,12 @@ def _quote_child_stderr(stderr: str) -> str:
     return quoted
 
 
+def _last_stderr_lines(stderr: str, keep: int = 3) -> str:
+    """The last ``keep`` non-blank lines of child stderr, joined by newlines."""
+    lines = [ln for ln in (stderr or "").splitlines() if ln.strip()]
+    return "\n".join(lines[-keep:])
+
+
 _DEFAULT_TEST_TIMEOUT = 600  # seconds — default for test-phase subprocess runs
 
 
@@ -3347,6 +3353,14 @@ def verify_implement_red(issue_id: str, **_) -> bool:
             f"inconclusive, cannot verify genuine RED"
         )
         print(f"  Scope requested: {', '.join(scoped)}")
+        # ISSUE-140: a usage error names its cause on stderr (an option no
+        # installed plugin registers, for one), and without this line the
+        # refusal read the same for "the scope matched nothing" and "the
+        # environment cannot run this command". The tail, because pytest
+        # prints its usage synopsis first and the error after it.
+        said = _last_stderr_lines(result.stderr)
+        if said:
+            print(f"  The runner said: {_quote_child_stderr(said)}")
         return False
     if result.returncode == 0:
         print("FAIL: RED phase — tests passed but should fail before implementation.")

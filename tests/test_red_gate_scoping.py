@@ -343,6 +343,12 @@ def probe_repo(tmp_path_factory):
         ("polyglot", "910", green_base, fails, None,
          {"package.json": '{"name": "p", "version": "1.0.0", '
                           '"scripts": {"test": "vitest run"}}'}),
+        # ISSUE-140: the project's addopts carry an option no installed plugin
+        # registers — the shape `--cov` has in an environment without
+        # pytest-cov. pytest exits 4 and names the option on stderr.
+        ("badopt", "989", green_base, fails,
+         '[tool.pytest.ini_options]\naddopts = "--kit-140-no-such-option"\n',
+         None),
     )
     for name, num, base, test_src, pyproject, extra in configs:
         wt = root / f"issue-{num}-{name}"
@@ -667,6 +673,26 @@ class TestRedScopeLegacyRoutes:
         assert "exit 5" in out, out
         assert "inconclusive" in out, out
         assert BRANCH_TEST in out, out
+        # Nothing on stderr for this route, so no empty quote is printed.
+        assert "The runner said" not in out, out
+
+    def test_a_usage_error_refusal_quotes_what_the_runner_said(self, probe_repo):
+        """ISSUE-140: exit 4 from an option the environment does not know.
+
+        Before this, the refusal printed its two lines and dropped the child's
+        stderr, so "the scope matched nothing" and "this environment cannot run
+        the command" read the same — and the pytest-cov detector in
+        `test_nothing_blamed_coverage_threshold_real_consumer`, which looks for
+        `unrecognized arguments` in this output, could never fire.
+        """
+        r = _run_red_checkpoint(probe_repo["badopt"], "ISSUE-989")
+        out = r.stdout + r.stderr
+
+        assert r.returncode != 0, f"expected refusal, got 0:\n{out}"
+        assert "exit 4" in out, out
+        said = [ln for ln in out.splitlines() if "The runner said:" in ln]
+        assert len(said) == 1, out
+        assert "unrecognized arguments: --kit-140-no-such-option" in said[0], out
 
     def test_uncomputable_delta_is_distinct_from_an_empty_delta(
         self, tmp_path, capsys

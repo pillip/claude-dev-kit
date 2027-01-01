@@ -93,11 +93,13 @@ becomes a *tracked* obligation instead of silent rot. Every marker must carry a
 
 ## Running Tests
 
-Install the dev extras first so optional test dependencies (e.g. PyYAML) are
-present — otherwise the tests that need them **skip** with a reason:
+Install the dev extras first. `tests/conftest.py` checks them before
+collection: when one is missing the run stops with exit 4, names the package,
+and runs no test. A fresh worktree needs this too — its `.venv` is created by
+the first `uv run`, which installs no extras (ISSUE-140).
 
 ```bash
-pip install -e '.[dev]'        # or: uv sync
+uv sync --all-extras           # or: pip install -e '.[dev]'
 ```
 
 ```bash
