@@ -44,6 +44,14 @@ TAUTOLOGICAL = {
         "it('todo', () => {});\nit('a', () => { expect(0).toBe(0); });\n",
     "comments do not count": "// expect(add(1, 2)).toBe(3)\nit('a', () => { /* real soon */ expect(2).toBe(2); });\n",
     "vitest import": "import { expect, test } from 'vitest';\n\ntest('placeholder test', () => {\n  expect(2).toBe(2);\n});\n",
+    # PR #235 review: the same tautology in its other common forms
+    "a concise arrow body": "describe('chat', () => { it('works', () => expect(true).toBe(true)); });\n",
+    "an async concise arrow, with a timeout": "test('a', async () => expect(1).toBe(1), 5000)\n",
+    "a returned expectation": "it('a', () => { return expect(true).toBe(true); });\n",
+    "a comparison of literals as the actual": "it('a', () => { expect(1 === 1).toBe(true); expect(2 > 1).toBe(true) });\n",
+    "a negated literal": "it('a', () => { expect(!false).toBe(true); expect(!!1).toBeTruthy(); });\n",
+    "decimals and exponents": "it('a', () => { expect(1.5).toBeCloseTo(1.5); expect(-2e3).toBe(-2000); expect(.5).toBe(0.5) });\n",
+    "assert.strict": "const assert = require('assert');\nit('a', () => { assert.strict.equal(1, 1); });\n",
     "undefined, NaN, bigint, hex": "it('a', () => { expect(undefined).toBe(undefined); expect(NaN).toBeNaN(); expect(10n).toBe(0xa); });\n",
 }
 
@@ -67,6 +75,21 @@ REAL = {
         "test('x', async ({ page }) => { await expect(page).toHaveTitle(/App/); });\n",
     "an identifier that starts like a keyword": "it('a', () => { expect(trueValue).toBe(true); });\n",
     "a literal argument to a helper": "it('a', () => { expectToast('saved'); expect(1).toBe(1); });\n",
+    # PR #235 review: a matcher this does not know may be the subject, or
+    # may read the world; a number is not a run of word characters.
+    "a custom matcher on literals":
+        "it('a', () => { expect(100).toBeWithinRange(90, 110); expect(101).not.toBeWithinRange(0, 100); })\n",
+    "a chai plugin that reads the filesystem":
+        "const { expect } = require('chai');\nit('a', () => { expect('dist/index.js').to.be.a.file(); });\n",
+    "a chai-assert plugin method":
+        "const { assert } = require('chai');\nit('a', () => { assert.isFile('dist/index.js'); });\n",
+    "a property of a number": "it('a', () => { expect(1.5.constructor.name).toBe('Number'); })\n",
+    "a prototype extension on a number": "it('a', () => { expect(5..isEven).toBe(false); })\n",
+    "a promise matcher": "it('a', () => { return expect(1).resolves.toBe(1); });\n",
+    "a snapshot": "it('a', () => { expect('x').toMatchSnapshot(); });\n",
+    "a concise arrow with a call": "it('a', () => expect(f()).toBe(1));\n",
+    "a concise arrow with a custom matcher": "it('a', () => expect(1).toBeOdd());\n",
+    "a chai property called as a plugin": "it('a', () => { expect('x').to.be.ok.and.valid; });\n",
     # The accepted boundary: a literal behind a name is not seen.
     "a literal behind a name": "it('a', () => { const t = true; expect(t).toBe(true); });\n",
     "typed expectation": "it('a', () => { expect<number>(1).toBe(1); });\n",

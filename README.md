@@ -678,9 +678,10 @@ definition of "a Maestro flow":
 - The same refusal covers a test whose body holds only expectations over
   literals: `expect(true).toBe(true)`, `expect(1 + 1).toBe(2)`,
   `expect([]).toEqual([])`, `assert.equal(1, 1)`. A literal is a keyword
-  constant, a number, a string, an array of those, or arithmetic between
-  them. One identifier, call or regex anywhere in the statement and the
-  file keeps its verdict, so a literal behind a name
+  constant, a number, a string, an array of those, or arithmetic,
+  comparison or logic between them, and the matcher must be one of jest's,
+  vitest's or chai's built-in comparisons. One identifier, call, regex or
+  unknown matcher anywhere in the statement and the file keeps its verdict, so a literal behind a name
   (`const t = true; expect(t).toBe(true)`) is not refused. Measured on 6673
   JS/TS test files: 29 refused, all copies of 3 placeholder files, none in
   a project's own source (ISSUE-149, `docs/specs/SPEC-149.md`).

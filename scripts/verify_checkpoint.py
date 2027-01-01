@@ -1883,24 +1883,53 @@ _JS_CLOSE_RE = re.compile(r"\}\s*(?:,\s*(?:\d{1,9}\s*,?\s*)?)?\)\s*;?")
 #: `expect(1 + 1).toBe(2)`, `expect([]).toEqual([])`, `assert.equal(1, 1)`.
 #: A grammar, not a list of known tautologies: a literal is a keyword
 #: constant, a number, a string or template without `${}`, or an array of
-#: those, joined by arithmetic. One identifier anywhere (`expect(x)`,
-#: `toBe(y)`, a call, a regex) and the statement is not on the whitelist,
-#: so the read ends and the word search's verdict stands.
-_JS_LIT_ATOM = (r"(?:true|false|null|undefined|NaN|Infinity|-?\d[\w.]{0,40}|"
-                + _JS_T.replace(r"|\$\{[\w$. ]{0,100}\}", "") + r")")
-_JS_LIT_SUM = _JS_LIT_ATOM + r"(?:\s*[-+*/%]\s*" + _JS_LIT_ATOM + r"){0,8}"
+#: those, joined by arithmetic, comparison or logic. One identifier anywhere
+#: (`expect(x)`, `toBe(y)`, a call, a regex, a property of a literal) and
+#: the statement is not on the whitelist, so the read ends and the word
+#: search's verdict stands.
+#: The MATCHER is a closed list too (PR #235 review): a matcher this does
+#: not know may be the subject (`expect(100).toBeWithinRange(90, 110)`) or
+#: may read the world (`expect('dist/a.js').to.be.a.file()`).
+_JS_NUM = (r"(?:0[xX][\da-fA-F_]{1,40}|0[oO][0-7_]{1,40}|0[bB][01_]{1,80}"
+           r"|(?:\d[\d_]{0,40}(?:\.[\d_]{0,40})?|\.\d[\d_]{0,40})(?:[eE][-+]?\d{1,5})?)n?")
+_JS_LIT_ATOM = (r"(?:!\s*){0,3}(?:(?:true|false|null|undefined|NaN|Infinity|-?" + _JS_NUM
+                + r")(?![\w$])|" + _JS_T.replace(r"|\$\{[\w$. ]{0,100}\}", "") + r")")
+_JS_LIT_SUM = (_JS_LIT_ATOM + r"(?:\s*(?:[!=]==?|[<>]=?|&&|\|\||\?\?|[-+*/%])\s*"
+               + _JS_LIT_ATOM + r"){0,8}")
 _JS_LIT = (r"(?:" + _JS_LIT_SUM + r"|\[\s*(?:" + _JS_LIT_SUM + r"(?:\s*,\s*" + _JS_LIT_SUM
            + r"){0,20})?\s*,?\s*\]|\{\s*\})")
 _JS_LIT_ARGS = r"\(\s*(?:" + _JS_LIT + r"(?:\s*,\s*" + _JS_LIT + r"){0,3})?\s*\)"
-_JS_LITERAL_EXPECTATION_RE = re.compile(
+#: chai's language chains and flags, and jest's `not`: words that carry no
+#: comparison of their own.
+_JS_CHAIN_WORD = (r"(?:not|to|be|been|is|that|which|and|has|have|with|at|of|same|but"
+                  r"|does|still|also|deep|nested|own|ordered|any|all)")
+#: Built-in comparisons of jest/vitest and chai, called with literals.
+_JS_COMPARISON = (
+    r"(?:toBe|toEqual|toStrictEqual|toBeTruthy|toBeFalsy|toBeNull|toBeUndefined"
+    r"|toBeDefined|toBeNaN|toBeGreaterThan|toBeGreaterThanOrEqual|toBeLessThan"
+    r"|toBeLessThanOrEqual|toBeCloseTo|toContain|toContainEqual|toHaveLength|toMatch"
+    r"|equal|equals|eq|eql|eqls|above|below|least|most|gt|gte|lt|lte|within"
+    r"|lengthOf|length|include|includes|contain|contains|string|a|an|oneOf|members)")
+#: chai's property assertions (no call).
+_JS_COMPARISON_PROPERTY = r"(?:true|false|null|undefined|NaN|ok|exist|empty)"
+_JS_ASSERT_METHOD = (
+    r"(?:ok|equal|notEqual|strictEqual|notStrictEqual|deepEqual|deepStrictEqual"
+    r"|notDeepEqual|notDeepStrictEqual|isTrue|isFalse|isOk|isNotOk|isNull|isNotNull"
+    r"|isUndefined|isDefined|isNaN|isNotNaN|isAbove|isBelow|isAtLeast|isAtMost"
+    r"|lengthOf|include|notInclude|exists|notExists|typeOf)")
+_JS_LITERAL_EXPECTATION = (
     r"(?:await\s+)?(?:"
-    # expect(<literal>) then a chain of words, the last optionally called
-    # with literals: `.toBe(true)`, `.not.toEqual([])`, `.to.be.true`.
-    r"expect\s*\(\s*" + _JS_LIT + r"\s*\)(?:\s*\.\s*[A-Za-z_$][\w$]{0,60}){1,6}(?:\s*"
-    + _JS_LIT_ARGS + r")?"
-    # assert(<literal>), assert.equal(<literal>, <literal>)
-    r"|assert(?:\s*\.\s*[A-Za-z_$][\w$]{0,60}){0,2}\s*" + _JS_LIT_ARGS
-    + r")\s*;?")
+    r"expect\s*\(\s*" + _JS_LIT + r"\s*\)(?:\s*\.\s*" + _JS_CHAIN_WORD + r"(?![\w$])){0,6}\s*\.\s*(?:"
+    + _JS_COMPARISON + r"\s*" + _JS_LIT_ARGS + r"|" + _JS_COMPARISON_PROPERTY + r")"
+    r"|assert(?:\s*\.\s*strict(?![\w$]))?(?:\s*\.\s*" + _JS_ASSERT_METHOD + r")?\s*" + _JS_LIT_ARGS
+    + r")")
+_JS_LITERAL_EXPECTATION_RE = re.compile(r"(?:return\s+)?" + _JS_LITERAL_EXPECTATION + r"\s*;?")
+#: A test whose whole function is one literal expectation, with no braces:
+#: `it('works', () => expect(true).toBe(true))`.
+_JS_LITERAL_ARROW_TEST_RE = re.compile(
+    r"(?:[fx]?it|test|specify)(?:\s*\.\s*(?:only|skip|concurrent)){0,2}"
+    r"\s*\(\s*" + _JS_T + r"\s*,\s*(?:async\s*)?(?:\([^()]{0,300}\)|[\w$]{1,100})\s*=>\s*"
+    + _JS_LITERAL_EXPECTATION + r"\s*(?:,\s*(?:\d{1,9}\s*,?\s*)?)?\)\s*;?")
 _JS_BLANK_RE = re.compile(r"\s+")
 
 
@@ -1943,6 +1972,10 @@ def _js_nothing_asserted(content: str) -> str | None:
         if stack and m:
             tests += stack.pop() == "test"
             pos = m.end()
+            continue
+        m = _JS_LITERAL_ARROW_TEST_RE.match(text, pos)
+        if m and not (stack and stack[-1] == "test"):
+            pos, tests, literals = m.end(), tests + 1, literals + 1
             continue
         if stack and stack[-1] == "test":
             m = _JS_LITERAL_EXPECTATION_RE.match(text, pos)

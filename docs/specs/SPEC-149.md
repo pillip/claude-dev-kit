@@ -61,9 +61,17 @@ shape of every real assertion and of every empty one.
 ### Option A: Extend the whitelist with expectations over literals
 
 - **Approach**: A test body may hold, besides nothing, statements of the
-  form `expect(<literal>)…` or `assert…(<literal>, …)`. A literal is a
-  keyword constant, a number, a string or a template without `${}`, an
-  array of those, or arithmetic between them. A file made only of such
+  form `expect(<literal>).<comparison>(<literal>)` or
+  `assert.<method>(<literal>, …)`. A literal is a keyword constant, a
+  number, a string or a template without `${}`, an array of those, or
+  arithmetic, comparison or logic between them. The comparison is one of
+  the built-in matchers of jest, vitest and chai, and the method one of
+  node's and chai's `assert` methods: a closed list, because a matcher the
+  kit does not know may be the subject
+  (`expect(100).toBeWithinRange(90, 110)`) or may read the world
+  (`expect('dist/a.js').to.be.a.file()`). A test written as one arrow
+  expression (`it('works', () => expect(true).toBe(true))`) is read the
+  same way. A file made only of such
   tests (and empty ones) is refused. One identifier, call, regex or keyed
   object anywhere in a statement ends the read, as any unlisted statement
   does today.
@@ -128,8 +136,10 @@ The line states the fact and gives no advice on what to write instead.
   branch's only content in that file. None exists in the 3131 own-source
   files; the closest (`6duck/tests/unit/smoke.test.ts`) also checks a typed
   constant and passes.
-- A keyed object literal (`expect({a: 1}).toEqual({a: 1})`) and a regex
-  argument are not in the grammar, so such a file passes.
+- A keyed object literal (`expect({a: 1}).toEqual({a: 1})`), a regex
+  argument, and a matcher outside the closed list (`toMatchSnapshot`,
+  `resolves`, any custom one) are not in the grammar, so such a file
+  passes.
 - `expect(1).toBe(2)`, a deliberately failing literal, is refused at RED
   too. It fails whatever the code does, so it certifies nothing.
 
