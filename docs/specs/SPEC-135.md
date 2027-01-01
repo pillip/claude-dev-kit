@@ -150,6 +150,17 @@ It is the only option that closes the measured false passes while refusing
      sits in a shared file a suite loads, and the runner names the suite.
    - A failed file cannot be opened from the worktree (a package-relative
      path), so that could not be checked.
+   Round 2 of the same review added four more, each again a genuine RED:
+   - The run stopped early (`--bail`): jest's `N of M total`, or a vitest
+     `Test Files` line whose counts do not add up to the bracketed total.
+     The branch's own test never ran.
+   - A scoped file is not one the runner runs as an entry by default
+     (`.test.` / `.spec.` with a js/ts extension): a helper or
+     `cases/index.js` is loaded by directory, glob or alias under the
+     suite's name, which the source check cannot see.
+   - A failed file is one the branch changed but the kit does not scope
+     (`.test.mjs`), or loads one. The comparison is against every changed
+     file, not the scope alone.
    The check runs whenever a failed suite or file is counted, not only
    when a failed test is: a suite that fails to load elsewhere prints
    `Test Suites: 1 failed` beside `Tests: 1 passed`.
@@ -160,7 +171,11 @@ It is the only option that closes the measured false passes while refusing
    keeps that claim and the second quotes the file.
 4. **Mocha markers.** `Error: No test files found` and `✖ ERROR: … Could
    not load reporter` join SPEC-179's no-run markers and its workspace
-   count. No other `✖ ERROR:` line is read (see Trade-offs).
+   count. No other `✖ ERROR:` line is read (see Trade-offs). Both are read
+   only when `scripts.test` is one mocha command — beside another command
+   that one may have failed the branch's test unread — and the first only
+   without a stack line after it (an uncaught error can carry the same
+   words).
 5. **Flag form.** When nothing identified the runner, the flag is sent as
    `--passWithNoTests=true`. An identified jest or vitest gets the bare
    flag, unchanged.
@@ -193,6 +208,13 @@ This layers over ISSUE-122's per-runner injection; it does not replace it.
   that reaches the changed shared file through a second file is refused.
 - In a monorepo whose runner prints package-relative paths the failed files
   cannot be opened, so `jest #` there keeps the exit-code verdict.
+- `jest #` keeps the exit-code verdict whenever the branch's scope holds a
+  file without a `.test.`/`.spec.` name, the run used `--bail`, or a failed
+  suite mentions any changed file's name (a changed `index.js` matches
+  almost any source). The refusal is the narrow case; the PASS line says
+  which files were named.
+- `nyc mocha` or `cross-env … mocha` is not "one mocha command" to this
+  reading, so mocha's no-run lines there keep 0.13.8's verdict.
 - An unparsable `.mocharc` prints no mocha line and stays certified.
 - A standing failure in a file with the same name as a scoped file, in
   another directory, still certifies RED.

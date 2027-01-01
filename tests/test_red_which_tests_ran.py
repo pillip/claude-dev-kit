@@ -148,6 +148,86 @@ def test_a_failed_file_that_cannot_be_opened_keeps_the_verdict(tmp_path):
     assert vc._npm_red_refusal(JEST_ELSEWHERE, SCOPE, tmp_path) is None
 
 
+@pytest.mark.parametrize("output", [
+    # Measured, jest 30.5.2 `--bail`: the run stopped before the other files.
+    "FAIL tests/standing.test.js\nTest Suites: 1 failed, 1 of 4 total\n"
+    "Tests:       1 failed, 1 total\n",
+    "FAIL tests/standing.test.js\nTest Suites: 1 failed, 1 passed, 2 of 4 total\n"
+    "Tests:       1 failed, 1 passed, 2 total\n",
+    # Measured, vitest 4.1.10 `--bail 1`: 1 counted of 4 files.
+    " FAIL  tests/standing.test.js > s\n Test Files  1 failed (4)\n"
+    "      Tests  1 failed (1)\n",
+])
+def test_a_run_that_stopped_early_is_not_a_complete_set(output):
+    """PR #229 round 2: the branch's own test never ran."""
+    assert vc._npm_failed_files(output) is None
+    assert vc._npm_red_refusal(output, SCOPE) is None
+
+
+def test_a_vitest_summary_with_skipped_files_still_adds_up():
+    output = (" FAIL  tests/standing.test.js > s\n"
+              " Test Files  1 failed | 1 passed | 1 skipped (3)\n"
+              "      Tests  1 failed | 1 passed | 1 skipped (3)\n")
+    assert vc._npm_failed_files(output) == ["tests/standing.test.js"]
+
+
+@pytest.mark.parametrize("scope", [
+    ["tests/cases/index.js"],                  # loaded as `require('./cases')`
+    ["tests/helpers/shared.js"],
+    ["tests/feature.test.js", "tests/cases/index.js"],
+])
+def test_a_scoped_file_the_runner_does_not_run_as_an_entry_keeps_the_verdict(tmp_path, scope):
+    """PR #229 round 2: a suite loads it by directory, glob or alias, and
+    the runner names the suite."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "standing.test.js").write_text("require('./cases')\n")
+    assert vc._npm_red_refusal(JEST_ELSEWHERE, scope, tmp_path) is None
+
+
+@pytest.mark.parametrize("name", ["tests/feature.spec.mts", "a.test.cjs", "x/y.test.tsx"])
+def test_default_entry_names_decide(name):
+    assert vc._npm_red_refusal(JEST_ELSEWHERE, [name]) == (
+        "failed-elsewhere", "tests/standing.test.js")
+
+
+def test_a_failed_file_the_branch_changed_is_the_branchs_own(tmp_path):
+    """PR #229 round 2: `tests/b.test.mjs` is not a file the kit scopes,
+    and it is still the branch's failing test."""
+    output = JEST_ELSEWHERE.replace("standing.test.js", "b.test.mjs")
+    assert vc._npm_red_refusal(output, SCOPE) == ("failed-elsewhere", "tests/b.test.mjs")
+    assert vc._npm_red_refusal(output, SCOPE, changed=["tests/b.test.mjs", "src/x.js"]) is None
+    # A changed file the failed suite loads counts too.
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "standing.test.js").write_text("require('../src/widget')\n")
+    assert vc._npm_red_refusal(JEST_ELSEWHERE, SCOPE, tmp_path,
+                               changed=["src/widget.js"]) is None
+    assert vc._npm_red_refusal(JEST_ELSEWHERE, SCOPE, tmp_path,
+                               changed=["src/other.js"]) == (
+        "failed-elsewhere", "tests/standing.test.js")
+
+
+def test_mocha_lines_are_unread_when_the_run_is_not_one_mocha_command():
+    """PR #229 round 2: `mocha 'unit/**'; playwright test` — the glob
+    matched nothing and playwright failed the branch's test."""
+    output = 'Error: No test files found: "test/unit"\n\n  1 failed\n'
+    assert vc._npm_red_refusal(output) == ("no-run", 'Error: No test files found: "test/unit"')
+    assert vc._npm_red_refusal(output, mocha=False) is None
+    assert vc._npm_red_refusal(MOCHA_BAD_REPORTER, mocha=False) is None
+    # jest's own statement is still read.
+    assert vc._npm_red_refusal("No tests found, exiting with code 1\n" + output,
+                               mocha=False) == ("no-run", "No tests found, exiting with code")
+
+
+@pytest.mark.parametrize("output", [
+    "Error: No test files found\n    at Object.<anonymous> (src/load.js:3:9)\n",
+    "  Error: No test files found\n      at load (src/load.js:3:9)\n",
+    "Error: No test files found here either\n",
+])
+def test_an_uncaught_error_with_mochas_words_is_not_mochas_statement(output):
+    """PR #229 round 2: mocha prints its line with no stack."""
+    assert vc._npm_no_test_ran(output) is None
+
+
 def test_without_a_scope_the_failed_set_is_not_read():
     assert vc._npm_red_refusal(JEST_ELSEWHERE) is None
 
@@ -179,9 +259,9 @@ MOCHA_MISSING_MODULE = ("\n Exception during run: Error: Cannot find module '../
 
 
 @pytest.mark.parametrize("output,marker", [
-    (MOCHA_NO_FILES, "Error: No test files found:"),
+    (MOCHA_NO_FILES, 'Error: No test files found: "test"'),
     (MOCHA_NO_FILES_BARE, "Error: No test files found"),
-    (f"{E}[31m{MOCHA_NO_FILES.strip()}{E}[39m\n", "Error: No test files found:"),
+    (f"{E}[31m{MOCHA_NO_FILES.strip()}{E}[39m\n", 'Error: No test files found: "test"'),
     (MOCHA_BAD_REPORTER, "\u2716 ERROR: TypeError: Could not load reporter"),
     (MOCHA_BAD_REPORTER_COLOUR, "\u2716 ERROR: TypeError: Could not load reporter"),
 ])
@@ -208,7 +288,7 @@ def test_mocha_output_that_may_be_red_is_not_refused(output):
 
 def test_the_marker_counts_as_a_failed_run_in_a_workspace():
     text = MOCHA_NO_FILES + "npm error workspace a@1.0.0\n"
-    assert vc._npm_no_test_ran(text) == "Error: No test files found:"
+    assert vc._npm_no_test_ran(text) == 'Error: No test files found: "test"'
     two = text + "npm error workspace b@1.0.0\n"
     assert vc._npm_no_test_ran(two) is None
 
@@ -383,6 +463,19 @@ def test_beside_another_runner_the_named_files_do_not_decide(tmp_path, capsys, s
     assert "could not be read" not in out
 
 
+@needs_npm
+def test_mocha_no_run_beside_another_command_is_certified(tmp_path, capsys):
+    out_text = 'Error: No test files found: "test/unit"\n\n  1 failed\n'
+    wt = _project(tmp_path, {"scripts": {"test": "./run.sh"},
+                             "devDependencies": {"mocha": "^10"}},
+                  {OWN: J_FAIL, "out.txt": out_text})
+    (wt / "run.sh").write_text(f'#!/bin/sh\ncat "{wt}/out.txt" >&2\nexit 1\n')
+    (wt / "run.sh").chmod(0o755)
+    ok, out, _ = _red(wt, capsys)
+    assert ok is True, out
+    assert "says no test ran" not in out
+
+
 # ── real runners ─────────────────────────────────────────────────────────
 
 
@@ -477,6 +570,31 @@ def test_real_jest_suite_that_imports_the_changed_shared_spec_is_red(tmp_path, c
     ok, out, _ = _red(wt, capsys, scope=(shared,))
     assert ok is True, out
     assert "The output names as failed: 'tests/suite.test.js'" in out
+
+
+@needs_jest
+def test_real_jest_bail_on_a_standing_failure_is_certified(tmp_path, capsys):
+    """PR #229 round 2: `bail` stopped the run on a standing failure; which
+    of the branch's tests would have failed is not known."""
+    wt = _project(tmp_path, {"scripts": {"test": "jest -i --bail #"}},
+                  {"tests/a_standing.test.js": J_FAIL, OWN: J_FAIL,
+                   "tests/z.test.js": J_PASS}, node_modules=_JEST_NM)
+    ok, out, _ = _red(wt, capsys)
+    assert "names as failed are outside" not in out, out
+    assert ok is True, out
+
+
+@needs_jest
+def test_real_jest_changed_mjs_test_is_the_branchs_own(tmp_path, capsys):
+    mjs = "tests/b.test.mjs"
+    wt = _project(tmp_path, {"scripts": {"test": "jest #"},
+                             "jest": {"testMatch": ["**/*.test.js", "**/*.test.mjs"],
+                                      "transform": {}}},
+                  {OWN: J_PASS, mjs: "test('b', () => { expect(1).toBe(2) })\n"},
+                  node_modules=_JEST_NM)
+    ok, out, _ = _red(wt, capsys, scope=(OWN, mjs))
+    assert ok is True, out
+    assert "names as failed are outside" not in out
 
 
 @needs_mocha

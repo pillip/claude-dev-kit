@@ -2466,8 +2466,25 @@ _SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
 #: ambiguity ISSUE-187 carries for vitest). A test file that fails to LOAD
 #: prints ` Exception during run:` instead and stays RED, as on jest and
 #: vitest.
-_MOCHA_NO_RUN = (r"Error: No test files found(?::|$)"
+#: Both are read only when `scripts.test` is ONE mocha command: beside
+#: another command (`mocha 'unit/**'; playwright test`) the other one may
+#: have failed the branch's test without a line the kit reads. And mocha
+#: prints the first with no stack: the same words followed by an `    at`
+#: line are an uncaught error from the code under test (PR #229 round 2).
+_MOCHA_NO_RUN = (r"Error: No test files found(?::[^\n]*)?$(?!\n[ \t]+at )"
                  r"|\u2716 ERROR:[^\n]*Could not load reporter")
+_MOCHA_NO_RUN_LINE_RE = re.compile(
+    r"^[ \t]*(?:" + _MOCHA_NO_RUN + r")[^\n]*$", re.MULTILINE)
+#: A file jest and vitest both run as an ENTRY by default, so a failure in
+#: it is printed under its own name.
+_RUNNER_ENTRY_RE = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")
+#: Summaries of a run that did not run every file (`--bail`): jest's `N of
+#: M total`, and a vitest `Test Files` line whose counts do not add up to
+#: the total in brackets (measured, jest 30.5.2 and vitest 4.1.10).
+_JEST_PARTIAL_RUN_RE = re.compile(
+    r"\bTest Suites:[^\n]*\b[0-9]+ of [0-9]+ total\b")
+_VITEST_FILES_LINE_RE = re.compile(
+    r"\bTest Files[ \t]+([^\n(]*)\(([0-9]+)\)")
 _NO_TEST_RAN_RE = re.compile(
     r"^[ \t]*(?:Tests:[ \t]+0 total"
     r"|\u25cf[ \t]+Validation Error"
@@ -2634,8 +2651,9 @@ def _npm_failed_files(output: str) -> list[str] | None:
     Complete means: jest's `Test Suites: N failed` and vitest's `Test Files
     N failed` counts add up to the number of distinct files named, no
     failure evidence of a kind that names no file is present (mocha, TAP,
-    node:test, ava, vitest type errors or unhandled errors), and npm named
-    no more failed workspace packages than there are failing summaries.
+    node:test, ava, vitest type errors or unhandled errors), every summary
+    is of a run that ran all its files (no `--bail`), and npm named no more
+    failed workspace packages than there are failing summaries.
     Anything else — a custom reporter, a monorepo prefix, the same relative
     path failing in two packages — is None, and the caller keeps its
     verdict."""
@@ -2647,6 +2665,12 @@ def _npm_failed_files(output: str) -> list[str] | None:
         return None
     if _UNNAMED_FAILURE_RE.search(text) or _VITEST_ERRORS_RE.search(text):
         return None
+    # A run stopped early never reached the branch's own test.
+    if _JEST_PARTIAL_RUN_RE.search(text):
+        return None
+    for counts, total in _VITEST_FILES_LINE_RE.findall(text):
+        if sum(int(n) for n in re.findall(r"[0-9]+", counts)) != int(total):
+            return None
     if len(set(_NPM_FAILED_WORKSPACE_RE.findall(text))) > len(suites) + len(files):
         return None
     named = sorted(set(_JEST_FAILED_FILE_RE.findall(text))
@@ -2683,7 +2707,8 @@ def _refers_to_scope(wt: Path, failed: list[str], scope) -> bool | None:
     return False
 
 
-def _npm_red_refusal(output: str, scope=(), wt: Path | None = None
+def _npm_red_refusal(output: str, scope=(), wt: Path | None = None,
+                     changed=(), mocha: bool = True
                      ) -> tuple[str, str] | None:
     """Why a non-zero npm run is not RED, or None: (`no-run` | `all-pass` |
     `all-skipped` | `failed-elsewhere`, the line or the files that said so).
@@ -2693,15 +2718,25 @@ def _npm_red_refusal(output: str, scope=(), wt: Path | None = None
     names every failed test file and none is in `scope`; two failed npm
     workspace packages keep it, as does any output these patterns do not
     read. `scope` is passed only when the run is one jest or vitest command
-    (another runner's failure would not be named); with `wt`, a failed file
-    whose source names a scoped file, or that cannot be opened, keeps the
-    verdict too."""
+    (another runner's failure would not be named), and it decides only when
+    every scoped file is one the runner runs as an entry — a scoped helper
+    or `cases/index.js` is loaded by a suite under the SUITE's name. The
+    failed files are compared with `changed` too (every file the branch
+    changed: a `.test.mjs` is not in the scope and is still the branch's);
+    with `wt`, a failed file whose source names one of them, or that cannot
+    be opened, keeps the verdict. `mocha=False` (the run is not one mocha
+    command) leaves mocha's no-run lines unread."""
     text = _SGR_RE.sub("", output)
+    if not mocha:
+        text = _MOCHA_NO_RUN_LINE_RE.sub("", text)
     # Before the failed-TEST check: a suite that failed to load elsewhere
     # prints `Test Suites: 1 failed` beside `Tests: 1 passed` (PR #229).
-    failed = _npm_failed_files(text) if scope else None
-    if failed and not _in_scope(failed, scope) and (
-            wt is None or _refers_to_scope(wt, failed, scope) is False):
+    own = [*scope, *changed]
+    failed = None
+    if scope and all(_RUNNER_ENTRY_RE.search(path) for path in scope):
+        failed = _npm_failed_files(text)
+    if failed and not _in_scope(failed, own) and (
+            wt is None or _refers_to_scope(wt, failed, own) is False):
         return "failed-elsewhere", ", ".join(failed)
     if _A_TEST_FAILED_RE.search(text):
         return None
@@ -3203,6 +3238,7 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # still go to npm and are never fed to pytest.
     run_env: dict[str, str] | None = None
     names_files = False
+    mocha_alone = False
     js_scoped = [f for f in all_test_files if f.endswith((".ts", ".tsx", ".js", ".jsx"))]
     if has_js and js_scoped:
         runner = "npm test"
@@ -3340,8 +3376,10 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         # the run IS one jest or vitest command. Beside another runner
         # (`run-p test:unit test:e2e`, a wrapper) a failure the kit cannot
         # read may be the branch's own (PR #229 review).
-        names_files = (binary if direct else _sole_test_binary(wt)) in (
-            "jest", "vitest")
+        sole = binary if direct else _sole_test_binary(wt)
+        names_files = sole in ("jest", "vitest")
+        # mocha's no-run lines are read on the same condition.
+        mocha_alone = sole == "mocha"
     else:
         runner = "pytest"
         scoped = [f for f in all_test_files if f.endswith(".py")]
@@ -3590,7 +3628,8 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # exits 1 like a failing test.
     output = (result.stdout or "") + "\n" + (result.stderr or "")
     refusal = _npm_red_refusal(output, scoped if names_files else (),
-                               Path(wt_path))
+                               Path(wt_path), changed=all_files,
+                               mocha=mocha_alone)
     if refusal is not None and refusal[0] == "failed-elsewhere":
         print(
             f"FAIL: RED phase — {runner} exited {result.returncode} but the test "
