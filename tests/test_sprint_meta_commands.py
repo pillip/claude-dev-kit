@@ -210,6 +210,33 @@ class TestSetMeta:
         assert (code, out["status"]) == (0, "running")
         assert sprint.read() == doc(meta + ["- Status: running"] + below)
 
+    @pytest.mark.parametrize("order", ["above", "below"])
+    def test_a_pause_beside_a_leftover_running_line_stops_the_loop(
+        self, tmp_path, capsys, order
+    ):
+        """`meta-restore` already read this block as a pause; the stop
+        decision read it as running, and the next phase was dispatched."""
+        pair = ("- Status: paused\n- Status: running\n" if order == "above"
+                else "- Status: running\n- Status: paused\n")
+        sprint = Sprint(tmp_path, doc().replace("- Status: running\n", pair, 1))
+        _code, out = sprint.run(capsys, "set-meta", "--iteration", "2 / 20")
+        assert out["status"] == "terminal"
+        code, out = sprint.run(capsys, "meta-save")
+        assert code == sq.META_REFUSED_EXIT and not sprint.snap.exists()
+
+    @pytest.mark.parametrize("line", ["- [Status]: running", "1. Status: running",
+                                      "Status: running", "> - **Status**: running"])
+    def test_a_status_line_the_boundary_check_reads_is_one_set_meta_edits(
+        self, tmp_path, capsys, line
+    ):
+        """Not "stranded" with advice to move it where it already is."""
+        sprint = Sprint(tmp_path, doc([line if m.startswith("- Status") else m for m in META]))
+        code, out = sprint.run(capsys, "set-meta", "--iteration", "2 / 20")
+        assert (code, out["status"]) == (0, "running")
+        code, out = sprint.run(capsys, "set-meta", "--status", "paused")
+        assert (code, out["status"]) == (0, "terminal")
+        assert sprint.read().count("tatus") == doc().count("tatus")
+
     @pytest.mark.skipif(os.name == "nt", reason="POSIX modes and symlinks")
     def test_a_write_keeps_the_files_mode_and_follows_a_symlink(self, tmp_path, capsys):
         sprint = Sprint(tmp_path)
@@ -707,7 +734,8 @@ class TestTheSavedBlockIsUntrustedInput:
         code, out = sprint.run(capsys, "meta-restore")
         assert code == sq.META_REFUSED_EXIT
         assert "cannot be used" in out["error"]
-        assert "Run meta-save before dispatching" in out["error"]
+        assert out["error"].endswith(sq._NOT_RESTORED_ADVICE)
+        assert "Do NOT run meta-save now" in sq._NOT_RESTORED_ADVICE
         assert sprint.read() == before
 
     def test_the_refusal_is_cleared_by_what_it_says(self, tmp_path, capsys):
@@ -909,6 +937,63 @@ class TestTheSavedBlockIsUntrustedInput:
             ["removed 1 extra ## Meta block(s)"]
             + [f"removed with it: '- Extra {NAMES[n]}: v'" for n in range(5)]
             + ["removed with it: and 3 more line(s)"])
+
+    @pytest.mark.parametrize("line", [
+        "- Max iterations (cap): 20", "- Budget 2027, Q1: small", "- [Status note]: none",
+        "1. Owner: someone", "Status: running", "**Iteration**: 1 / 20",
+    ])
+    def test_a_field_below_an_unusual_field_line_is_still_restored(
+        self, tmp_path, capsys, line
+    ):
+        """The block stopped at `- Max iterations (cap): 20`, so a changed
+        watermark below it was neither saved nor put back — and the restore
+        reported a clean block."""
+        meta = [m for m in META if not (m.startswith("- Status") and "Status: running" == line)]
+        meta = [m for m in meta if not (m.startswith("- Iteration") and "Iteration" in line)]
+        at = meta.index("- Roster-Watermark: ISSUE-011")
+        meta = meta[:at] + [line] + meta[at:]
+        sprint = Sprint(tmp_path, doc(meta))
+        pristine = sprint.read()
+        assert sprint.run(capsys, "meta-save")[0] == 0
+        assert sprint.snap.read_text(encoding="utf-8") == "\n".join(meta) + "\n"
+        sprint.write(pristine.replace("ISSUE-011\n- Scope", "ISSUE-040\n- Scope"))
+        code, out = sprint.run(capsys, "meta-restore")
+        assert code == 0 and out["restored"] is True
+        assert sprint.read() == pristine
+
+    def test_a_sentence_under_the_fields_is_not_a_field(self, tmp_path, capsys):
+        sprint = Sprint(tmp_path)
+        sprint.run(capsys, "meta-save")
+        notes = ["", "Note: ISSUE-011 needs a human look before ship", "Summary: done"]
+        noted = doc(META + notes)
+        sprint.write(noted)
+        assert sprint.run(capsys, "meta-restore")[1] == {
+            "restored": False, "changes": [], "error": None}
+        assert sprint.read() == noted
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks")
+    def test_a_symlink_where_the_block_is_saved_is_replaced_not_followed(
+        self, tmp_path, capsys
+    ):
+        sprint = Sprint(tmp_path)
+        victim = tmp_path / "victim.md"
+        victim.write_text("keep me\n", encoding="utf-8")
+        sprint.snap.parent.mkdir(parents=True, exist_ok=True)
+        sprint.snap.symlink_to(victim)
+        assert sprint.run(capsys, "meta-save")[0] == 0
+        assert victim.read_text(encoding="utf-8") == "keep me\n"
+        assert sprint.snap.is_file() and not sprint.snap.is_symlink()
+        sprint.write(_drop("Roster-Watermark")(sprint.read()))
+        assert sprint.run(capsys, "meta-restore")[1]["restored"] is True
+
+    def test_following_a_refused_restore_does_not_certify_the_damage(self, tmp_path, capsys):
+        """The refusal used to say "Run meta-save". After the executor has
+        run, that saves the damaged block and the next restore says clean."""
+        sprint = Sprint(tmp_path)
+        code, out = sprint.run(capsys, "meta-restore")
+        assert code == sq.META_REFUSED_EXIT
+        assert "Run meta-save" not in out["error"]
+        assert out["error"].endswith(sq._NOT_RESTORED_ADVICE)
 
     def test_a_refused_save_does_not_leave_an_older_block_to_be_restored(
         self, tmp_path, capsys

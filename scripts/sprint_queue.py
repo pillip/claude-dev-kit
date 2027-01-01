@@ -2871,7 +2871,7 @@ def _read_exact(path: Path) -> str:
         return handle.read()
 
 
-def _write_atomic(path: Path, text: str) -> None:
+def _write_atomic(path: Path, text: str, *, follow: bool = True) -> None:
     """Replace ``path`` with ``text``: a temporary file beside it, then a
     rename, so a reader sees the old content or the new and never half."""
     import stat
@@ -2880,7 +2880,8 @@ def _write_atomic(path: Path, text: str) -> None:
     # Through a symlink to the file it names, and with that file's mode:
     # `mkstemp` creates 0600, and a rename over the link would leave the
     # real file untouched and a private copy in its place.
-    path = Path(os.path.realpath(path))
+    if follow:
+        path = Path(os.path.realpath(path))
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
@@ -2951,6 +2952,10 @@ def _managed_status(lines: list[str]) -> str:
     if start == end:
         return SPRINT_UNKNOWN
     block = lines[start - 1:_meta_block_end(lines, start - 1)]
+    # A stop beside a leftover `running` line is a stop: `sprint_status`
+    # alone lets any running line win, which is the arming direction.
+    if _terminal_status_line(_block_body(block)) is not None:
+        return SPRINT_TERMINAL
     return sprint_status("".join(block), meta_only=True)[0]
 
 
@@ -3001,17 +3006,30 @@ def cmd_set_meta(args: argparse.Namespace) -> int:
     return 0
 
 
-#: A `## Meta` field line: `- Name: value`, the name letters, spaces and
-#: hyphens only. `- ISSUE-004: 3 consecutive failures`, a table row, a
-#: heading, a fence and a sentence without a colon are not field lines.
-_META_FIELD_LINE_RE = re.compile(
-    r"^[\s\u00a0\u200b>+*\-_~`]*[A-Za-z][A-Za-z \-]{0,40}[*_~`\s\u00a0]*:"
+#: A list item `- name: value`. The name is anything without a colon, so `- Max iterations (cap): 20` is one.
+_META_BULLET_FIELD_RE = re.compile(
+    r"^[\s\u00a0\u200b>]*(?:[-*+]|[0-9]{1,3}[.)])[ \t]+(?P<name>[^:\n]{1,60}):"
 )
+
+
+def _is_meta_field(line: str) -> bool:
+    """Whether ``line`` is a `## Meta` field line: a list item
+    ``- name: value`` whose name does not carry an issue id, or any line the
+    Status / Iteration / Roster-Watermark readers accept (so the block never
+    stops short of a field those readers act on). ``- ISSUE-004: 3
+    consecutive failures``, ``- [iteration 1] ISSUE-050: found``, a sentence
+    (``Note: …`` without a list marker), a table row, a heading and a fence
+    are not field lines."""
+    if (_SPRINT_STATUS_FIELD_RE.match(line) or _ITERATION_FIELD_RE.match(line)
+            or _WATERMARK_FIELD_RE.match(line)):
+        return True
+    hit = _META_BULLET_FIELD_RE.match(line)
+    return bool(hit) and not _ROSTER_ID_RE.search(hit.group("name"))
 
 
 def _meta_block_end(lines: list[str], heading: int) -> int:
     """The end of the MANAGED block that starts at ``heading``: the heading
-    and the field lines (`_META_FIELD_LINE_RE`) under it, with any blank
+    and the field lines (`_is_meta_field`) under it, with any blank
     lines between them. It ends before the first line that is neither.
 
     Three earlier extents each lost something (ISSUE-189 review): up to the
@@ -3025,7 +3043,7 @@ def _meta_block_end(lines: list[str], heading: int) -> int:
     end = index = heading + 1
     while index < len(lines):
         line = lines[index]
-        if _META_FIELD_LINE_RE.match(line):
+        if _is_meta_field(line):
             index += 1
             end = index
         elif not line.strip():
@@ -3168,11 +3186,22 @@ def cmd_meta_save(args: argparse.Namespace) -> int:
         return refuse(f"## Meta was not saved: {problem_text}. Fix that in "
                       "## Meta, then run this again")
     snapshot.parent.mkdir(parents=True, exist_ok=True)
-    _write_atomic(snapshot, block)
+    # The saved block is the kit's own file: a link there is replaced, not
+    # followed, so the save cannot overwrite what the link names — and the
+    # restore, which refuses a link, can read what was saved.
+    _write_atomic(snapshot, block, follow=False)
     out["saved"] = True
     out["lines"] = block.count("\n")
     print(json.dumps(out))
     return 0
+
+
+#: What a refused restore says next. It must not send the reader to
+#: `meta-save`: after a phase executor has run, saving stores the block as
+#: the executor left it, and the restore that follows then reports it clean.
+_NOT_RESTORED_ADVICE = (
+    "Nothing was restored. Do NOT run meta-save now — it would save the "
+    "block as it is. Go on to validate, which checks ## Meta")
 
 
 @_meta_command
@@ -3195,13 +3224,13 @@ def cmd_meta_restore(args: argparse.Namespace) -> int:
         return _meta_refusal(
             out, f"the saved ## Meta block at {snapshot} cannot be used "
                  f"({_truncate_value(str(exc))}); sprint_state was not changed. "
-                 "Run meta-save before dispatching a phase executor")
+                 + _NOT_RESTORED_ADVICE)
     problem = _saved_block_problem(saved_text)
     if problem is not None:
         return _meta_refusal(
             out, f"the saved ## Meta block at {snapshot} cannot be used "
-                 f"({problem}); sprint_state was not changed. Run meta-save "
-                 "before dispatching a phase executor")
+                 f"({problem}); sprint_state was not changed. "
+                 + _NOT_RESTORED_ADVICE)
     saved = _block_body(saved_text.splitlines())
 
     text = _read_exact(path)
