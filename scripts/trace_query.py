@@ -39,7 +39,8 @@ access to the checkout can put anything there. So:
   regular file. A FIFO, socket, device or directory there is skipped, not
   waited on. A path the caller NAMED is the caller's choice: a pipe or
   `/dev/stdin` is read to its end, under the same byte cap. A named pipe
-  nobody has open for writing is not waited on either.
+  is given two seconds to gain a writer (`summary p & cat events > p`
+  starts the reader first) and is then reported as holding nothing.
 - With no paths given, the tool reads the current directory, the main
   checkout and every linked worktree git knows of (the emitter writes under
   whichever of them the caller stood in). A checkout outside the main
@@ -78,6 +79,7 @@ import os
 import re
 import stat
 import sys
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -155,8 +157,9 @@ def _read_regular(path: Path, cap: int, plain: bool = False,
 
     ``named`` is a path the caller gave on the command line. It may also be
     a pipe or a character device (``/dev/stdin``, ``<(…)``). The open still
-    never waits; the READ then waits for a writer that is there, and a pipe
-    nobody is writing to ends at once and is reported as holding nothing.
+    never waits; a pipe is given ``PIPE_WAIT_SECONDS`` for its first byte,
+    and the READ then waits for a writer that is there. A pipe nobody
+    writes to is reported as holding nothing.
     """
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     if plain:
@@ -173,6 +176,8 @@ def _read_regular(path: Path, cap: int, plain: bool = False,
         if not (stat.S_ISREG(info.st_mode) or stream):
             return None, "is not a regular file"
         if stream:
+            if stat.S_ISFIFO(info.st_mode):
+                _await_writer(fd)
             os.set_blocking(fd, True)
         if plain and info.st_nlink != 1:
             return None, f"has {info.st_nlink} links"
@@ -201,6 +206,32 @@ def _read_regular(path: Path, cap: int, plain: bool = False,
             f"is longer than {cap} bytes; only the first {cut + 1} were read "
             f"(set {MAX_BYTES_ENV} to read more)")
     return data, None
+
+
+#: How long a pipe the caller named is given to gain a writer. `mkfifo p;
+#: summary p & cat events > p` starts the reader first; waiting for ever is
+#: what a planted FIFO would exploit.
+PIPE_WAIT_SECONDS = 2.0
+
+
+def _await_writer(fd: int) -> None:
+    """Return when the pipe holds a byte, or the wait is over. What the
+    blocking read after it then does is right either way: it waits for a
+    writer that is there, and ends at once when there is none."""
+    try:
+        import fcntl
+        import termios
+    except ImportError:
+        return
+    deadline = time.monotonic() + PIPE_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            waiting = fcntl.ioctl(fd, termios.FIONREAD, b"\0\0\0\0")
+        except OSError:
+            return
+        if any(waiting):
+            return
+        time.sleep(0.02)
 
 
 def checkout_roots(start: str | Path = Path(".")):
@@ -301,13 +332,11 @@ def default_sources(start: str | Path = Path(".")):
     roots, notes = checkout_roots(start)
     paths: list[Path] = []
     for root in roots:
-        # Both streams' directories, not only the emitter's: a `.claude/run`
-        # linked elsewhere would bring that place's events into the summary.
-        hook_dir = (root / DEFAULT_TRACE).parent
-        if _inside(hook_dir, root):
-            paths.append(root / DEFAULT_TRACE)
-        else:
-            notes.append(f"not read: {_safe(hook_dir)} resolves outside {_safe(root)}")
+        # The hook trace has another writer (`agent_state.py`), which
+        # appends through whatever `.claude/run` is, links included. The
+        # reader holds a file to its WRITER's rules, and that writer has
+        # none: the trace is read where it is, as it always was.
+        paths.append(root / DEFAULT_TRACE)
         runs = root / DEFAULT_RUNS_DIR
         if not _inside(runs, root):
             notes.append(f"not read: {_safe(runs)} resolves outside {_safe(root)}")
@@ -330,6 +359,12 @@ def default_sources(start: str | Path = Path(".")):
     return paths, notes
 
 
+def _emitter_wrote(path: Path) -> bool:
+    """Whether a default path is a run file (``.claude/runs/<id>.jsonl``),
+    as against the hook trace."""
+    return path.parent.name == DEFAULT_RUNS_DIR.name
+
+
 def read_traces(paths: list[Path], default: bool = False):
     """``(events, notes)``. ``default`` marks paths this tool chose itself:
     a missing one is not worth a line, and each must be a plain file."""
@@ -340,8 +375,8 @@ def read_traces(paths: list[Path], default: bool = False):
     for path in paths:
         if default and not os.path.lexists(path):
             continue
-        data, note = _read_regular(path, cap, plain=default, seen=seen,
-                                   named=not default)
+        data, note = _read_regular(path, cap, seen=seen, named=not default,
+                                   plain=default and _emitter_wrote(path))
         if note is not None:
             notes.append(f"{'not read' if data is None else 'cut short'}: "
                          f"{_safe(path)} {note}")

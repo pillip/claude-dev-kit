@@ -17,6 +17,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -209,9 +210,12 @@ class TestTheWritersRulesOnTheDefaultPath:
         assert rc == 0 and _count(parsed) == 0 and parsed["s1"]["turns"] == 1, err
         assert "runs resolves outside" in err, err
 
-    def test_a_hook_trace_directory_linked_outside_is_not_read(self, tmp_path):
-        """PR #238 review: only `.claude/runs` was checked, so a linked
-        `.claude/run` brought another place's events into the summary."""
+    def test_a_hook_trace_directory_linked_outside_is_read_as_before(self, tmp_path):
+        """The hook (`agent_state.py`) appends through whatever `.claude/run`
+        is. Its trace is held to its writer's rules, and that writer has no
+        containment rule: a project that links `.claude/run` elsewhere had
+        a summary on main and has one now. (An earlier round of PR #238
+        refused it; that was a regression, and is withdrawn.)"""
         project = tmp_path / "project"
         _runs(project).joinpath("good.jsonl").write_text(_lines(GOOD))
         outside = tmp_path / "outside"
@@ -219,8 +223,17 @@ class TestTheWritersRulesOnTheDefaultPath:
         (outside / "events.jsonl").write_text(_lines(GOOD, GOOD, GOOD))
         (project / ".claude" / "run").symlink_to(outside, target_is_directory=True)
         rc, parsed, err = _summary(project)
-        assert rc == 0 and _count(parsed) == 1, err
-        assert err.count("trace_query: ") == 1 and "run resolves outside" in err, err
+        assert rc == 0 and _count(parsed) == 4, err
+        assert err == ""
+
+    def test_a_hook_trace_that_is_a_link_is_read_as_before(self, tmp_path):
+        project = tmp_path / "project"
+        (project / ".claude" / "run").mkdir(parents=True)
+        real = tmp_path / "real.jsonl"
+        real.write_text(_lines(GOOD, GOOD))
+        (project / ".claude" / "run" / "events.jsonl").symlink_to(real)
+        rc, parsed, err = _summary(project)
+        assert rc == 0 and _count(parsed) == 2 and err == "", err
 
     def test_one_file_under_two_default_names_is_read_once(self, tmp_path):
         runs = _runs(tmp_path)
@@ -702,6 +715,36 @@ class TestANamedPathMayBeAPipe:
         writer.stdout.close()
         writer.wait(timeout=PROBE_TIMEOUT)
         assert done.returncode == 0 and _count(json.loads(done.stdout)) == 2, done.stderr
+
+    def test_a_named_fifo_is_given_time_to_gain_its_writer(self, tmp_path):
+        """PR #238 review: `mkfifo p; summary p & cat events > p`. The
+        reader is started first and the writer opens only after it."""
+        fifo = tmp_path / "events"
+        os.mkfifo(fifo)
+        reader = subprocess.Popen(
+            [sys.executable, str(CLI), "summary", "--json", str(fifo)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            # Blocks until the reader has the pipe open, so the writer can
+            # never be the one that arrives first.
+            with open(fifo, "w") as handle:
+                handle.write(_lines(GOOD, GOOD))
+            out, err = reader.communicate(timeout=PROBE_TIMEOUT)
+        finally:
+            reader.kill()
+        assert reader.returncode == 0 and _count(json.loads(out)) == 2, err
+
+    def test_the_wait_for_a_writer_is_bounded(self, tmp_path):
+        assert 0 < tq.PIPE_WAIT_SECONDS <= 5
+        fifo = self._fifo(tmp_path)
+        began = time.monotonic()
+        done = self._run([str(fifo)], None)
+        waited = time.monotonic() - began
+        assert done.returncode == 1
+        assert "is a pipe with nothing to read" in done.stderr
+        # A lower bound only: a reader that did not wait returns at once,
+        # and no machine is too fast for this.
+        assert waited >= tq.PIPE_WAIT_SECONDS * 0.9, waited
 
     def test_a_pipe_is_held_to_the_byte_cap(self):
         done = self._run(["/dev/stdin"], _lines(*[GOOD] * 50),
