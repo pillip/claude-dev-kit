@@ -158,6 +158,7 @@
 - [x] ISSUE-185: A Latin word carrying a Korean particle (`Gemini가`) is matched with the particle attached, so a correct test cannot cover the AC _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on none)_
 - [x] ISSUE-186: RED certifies a vitest run that exited non-zero for a non-test reason (missed coverage threshold, config that does not load), and a jest or vitest run whose tests were all skipped beside a missed threshold _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on none)_
 - [x] ISSUE-187: RED certifies a vitest run whose config did not load (a package that is not installed), but the same line can mean the implementation is not written yet _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on none)_
+- [ ] ISSUE-188: Residuals disclosed in the reviews of ISSUE-077, ISSUE-080 and ISSUE-097 _(track: platform, P2, 1.5d; depends on none)_
 
 ### Doing
 
@@ -14563,6 +14564,78 @@ The refusal applies only when all of these hold: the output has vitest's three-l
 Kept as in 0.13.8: an undeclared package, a `workspace:`/`file:` dependency, a package the branch is adding or removing, an unwritten file, `vite build` failing on its own config, a delta that cannot be computed. Five review rounds each narrowed the rule; the last residual (a stray untracked JSON file keeps the false RED) is recorded in the SPEC and declined.
 
 Checked with real vitest 4.1.10 (9 gate rows); 37 mutations, 33 killed and 4 equivalent behind a second guard.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-188: Residuals disclosed in the reviews of ISSUE-077, ISSUE-080 and ISSUE-097
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; PR #238, #239, #240 reviews)
+- References: none
+- Priority: P2
+- Estimate: 1.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+Each residual below was stated in a PR body and is not closed by that PR.
+This issue is their carrier: close each one, or measure it and record why it
+stays.
+
+#### Context
+
+Three PRs merged with known gaps that were no worse than main. A PR body is
+not a durable record, so they are listed here.
+
+#### Scope
+
+- In, from ISSUE-077 (PR #239, `scripts/sprint_queue.py`, `scripts/verify_checkpoint.py`):
+  1. A PR reference of the form `https://github.com/<other>/<repo>/pull/N` is bound by branch name only; the repository is not compared.
+  2. The Board `Branch:` field is as writable as `PR:`, and a PR whose head equals it is accepted as the issue's own.
+  3. A row with no `Branch:` passes the checkpoint for a PR from a branch that names no issue (`fix/…`), and crash recovery of such a row stops for a person.
+  4. A branch slug that starts with a number as wide as the issue id reads as a second issue.
+  5. An unreadable registry is treated as a row with no `Branch:`.
+  6. The other `gh pr view` call sites in `verify_checkpoint.py` do not apply the rule.
+- In, from ISSUE-080 (PR #240, `scripts/sprint_queue.py`):
+  7. With two `## Meta` sections, `next-action` pins the boundary from the first while `validate` refuses the same file as `indeterminate`. `parse_sprint_scope` reads the first section too.
+  8. `status-unknown` does not refuse. A sprint loop whose `Status` line was reworded keeps dispatching on exit 0 with a stderr warning.
+  9. A real `Roster-Watermark` beside a fenced copy is refused as a duplicate (ISSUE-080 AC-5's mirror case asked for it to be accepted).
+  10. A finished sprint whose status carries an annotation (`completed — all shipped`) gets the `status-unknown` warning.
+  11. The roster scan and the `## Meta` locator read code fences by different rules.
+- In, from ISSUE-097 (PR #238, `scripts/trace_query.py`):
+  12. A directory can be swapped between the containment check and the open.
+  13. From a worktree outside the tree, or a worktree of a `--separate-git-dir` checkout, only that worktree's traces are read, with no note.
+  14. There is no cap on the number of run files read.
+- Out: anything these PRs already closed.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given the 14 items above, when this issue is closed, then each one is either closed with a test that fails on today's main, or recorded in this issue's `Delivered` note with the measurement that shows it is not reachable or not worth closing.
+- [ ] Given a file or PR that main accepts today, when a fix for any item runs on it, then it is still accepted, unless that case is measured and named in the PR.
+- [ ] Given items 7 and 8, when work on them starts, then a person has decided the behaviour first, because both change what `next-action` or the sprint loop does on files that pass today.
+
+#### Implementation Notes
+
+- Items 1–6 share `pr_is_issues_own`; items 7–11 share `check_roster_boundary` and `_meta_section_bounds`; items 12–14 share `trace_query.py`'s read path. Three separate PRs are reasonable.
+- Item 9 conflicts with `parse_roster_watermark`'s documented fence-blind duplicate count. Changing it needs the argument in that docstring answered.
+
+#### Tests
+
+- [ ] One test per closed item, in the existing module for that script.
 
 #### Rollback
 
