@@ -2729,8 +2729,103 @@ def _refers_to_scope(wt: Path, failed: list[str], scope) -> bool | None:
     return False
 
 
+#: vitest's three lines for a config that imports a package node cannot
+#: find (measured, 4.1.10; SPEC-187): the config path, the `Startup Error`
+#: rule, and node's error naming the PACKAGE. Only blank lines between. An
+#: unwritten file prints `Could not resolve` or `Cannot find module`, and
+#: `vite build` prints no rule.
+_STARTUP_ERROR_RULE = r"[ \t]*\u23af+ Startup Error \u23af+[ \t]*"
+_STARTUP_ERROR_RE = re.compile(r"^" + _STARTUP_ERROR_RULE + r"$", re.MULTILINE)
+_VITEST_CONFIG_PACKAGE_RE = re.compile(
+    r"^[ \t]*failed to load config from ([^\n]+?)[ \t]*\n(?:[ \t]*\n)*"
+    + _STARTUP_ERROR_RULE + r"\n(?:[ \t]*\n)*"
+    r"[ \t]*Error(?: \[ERR_MODULE_NOT_FOUND\])?: Cannot find package '([^'\n]+)'",
+    re.MULTILINE)
+_DEPENDENCY_TABLES = ("dependencies", "devDependencies", "peerDependencies",
+                      "optionalDependencies")
+#: A declared value that points at the tree, not at a registry.
+#: `~2.1` is a range; `~/plugin` is a path.
+_LOCAL_DEPENDENCY_RE = re.compile(r"(?:workspace|file|link|portal):|\.{0,2}/|~/")
+#: Directories `_is_local_package` visits before giving up.
+_LOCAL_PACKAGE_WALK_LIMIT = 5000
+
+
+def _package_json(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig", errors="replace"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _is_local_package(root: Path, name: str) -> bool | None:
+    """Whether a `package.json` under `root` (outside `node_modules` and
+    `.git`) is named `name`. None when the walk passes its limit."""
+    seen = 0
+    for directory, subdirs, files in os.walk(root):
+        seen += 1
+        if seen > _LOCAL_PACKAGE_WALK_LIMIT:
+            return None
+        subdirs[:] = [d for d in subdirs if d not in ("node_modules", ".git")]
+        if "package.json" in files:
+            data = _package_json(Path(directory, "package.json"))
+            if data is not None and data.get("name") == name:
+                return True
+    return False
+
+
+def _vitest_config_not_installed(text: str, wt: Path) -> list[str] | None:
+    """One line per vitest config that did not load because a package its
+    `package.json` DECLARES is not installed, or None unless every `Startup
+    Error` in `text` is such a block (SPEC-187).
+
+    Declared with a registry range, named by no package in the worktree,
+    and absent from every `node_modules` between the config and the
+    worktree root. A package the branch is adding, an unwritten file and a
+    config outside the worktree all fail one of those and keep the
+    verdict."""
+    blocks = _VITEST_CONFIG_PACKAGE_RE.findall(text)
+    if not blocks or len(blocks) != len(_STARTUP_ERROR_RE.findall(text)):
+        return None
+    try:
+        root = wt.resolve()
+    except OSError:
+        return None
+    lines = []
+    for config, name in blocks:
+        try:
+            directory = Path(config).resolve().parent
+        except (OSError, ValueError):
+            return None
+        if not Path(config).is_absolute() or not directory.is_relative_to(root):
+            return None
+        declared = None
+        for parent in (directory, *directory.parents):
+            if (parent / "node_modules" / name / "package.json").exists():
+                return None          # present: node failed for another reason
+            if declared is None and (parent / "package.json").exists():
+                data = _package_json(parent / "package.json")
+                if data is None:
+                    return None
+                declared = [table[name] for key in _DEPENDENCY_TABLES
+                            if isinstance(table := data.get(key), dict) and name in table]
+                if not declared:
+                    return None      # not declared: the branch may be adding it
+            if parent == root:
+                break
+        if not declared or not all(
+                isinstance(spec, str) and spec.strip()
+                and not _LOCAL_DEPENDENCY_RE.match(spec.strip()) for spec in declared):
+            return None
+        if _is_local_package(root, name) is not False:
+            return None
+        lines.append(f"failed to load config from {config} \u2014 "
+                     f"Cannot find package '{name}'")
+    return lines
+
+
 def _npm_red_refusal(output: str, scope=(), wt: Path | None = None,
-                     changed=(), mocha: bool = True
+                     changed=(), mocha: bool = True, config_load: bool = False
                      ) -> tuple[str, str] | None:
     """Why a non-zero npm run is not RED, or None: (`no-run` | `all-pass` |
     `all-skipped` | `failed-elsewhere`, the line or the files that said so).
@@ -2747,7 +2842,9 @@ def _npm_red_refusal(output: str, scope=(), wt: Path | None = None,
     changed: a `.test.mjs` is not in the scope and is still the branch's);
     with `wt`, a failed file whose source names one of them, or that cannot
     be opened, keeps the verdict. `mocha=False` (the run is not one mocha
-    command) leaves mocha's no-run lines unread."""
+    command) leaves mocha's no-run lines unread. `config_load=True` (the
+    run is one vitest command) reads a config that did not load because a
+    declared dependency is not installed (SPEC-187)."""
     text = _SGR_RE.sub("", output)
     if not mocha:
         text = _MOCHA_NO_RUN_LINE_RE.sub("", text)
@@ -2763,6 +2860,12 @@ def _npm_red_refusal(output: str, scope=(), wt: Path | None = None,
     if _A_TEST_FAILED_RE.search(text):
         return None
     refusal = _npm_refusal_kind(text)
+    # SPEC-187: read only for one vitest command, and only with a worktree
+    # to consult.
+    configs = (_vitest_config_not_installed(text, wt)
+               if config_load and wt is not None else None) or []
+    if refusal is None and configs:
+        refusal = ("no-run", configs[0])
     failed_packages = len(set(_NPM_FAILED_WORKSPACE_RE.findall(text)))
     if refusal is not None and failed_packages >= 1:
         # One per failed run a marker explains. A run that prints two
@@ -2773,7 +2876,8 @@ def _npm_red_refusal(output: str, scope=(), wt: Path | None = None,
         explained = (len(_FAILED_NO_RUN_RE.findall(text))
                      + len(_JEST_FAILED_SUITES_RE.findall(text))
                      + len(_JEST_COVERAGE_MISSED_RE.findall(text))
-                     + len(_VITEST_COVERAGE_MISSED_RE.findall(text)))
+                     + len(_VITEST_COVERAGE_MISSED_RE.findall(text))
+                     + len(configs))
         if failed_packages > explained:
             return None
     return refusal
@@ -3261,6 +3365,7 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     run_env: dict[str, str] | None = None
     names_files = False
     mocha_alone = False
+    sole = None
     js_scoped = [f for f in all_test_files if f.endswith((".ts", ".tsx", ".js", ".jsx"))]
     if has_js and js_scoped:
         runner = "npm test"
@@ -3651,7 +3756,8 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     output = (result.stdout or "") + "\n" + (result.stderr or "")
     refusal = _npm_red_refusal(output, scoped if names_files else (),
                                Path(wt_path), changed=all_files,
-                               mocha=mocha_alone)
+                               mocha=mocha_alone,
+                               config_load=sole == "vitest")
     if refusal is not None and refusal[0] == "failed-elsewhere":
         print(
             f"FAIL: RED phase — {runner} exited {result.returncode} but the test "

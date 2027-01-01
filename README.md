@@ -867,6 +867,17 @@ reads a bare unknown flag as taking the scope for its value. Tests:
 `tests/test_red_which_tests_ran.py` (set `KIT_MOCHA_NODE_MODULES` beside
 the jest and vitest variables to run the real-mocha rows).
 
+A vitest config that does not load ran no test. `implement/red` refuses it
+as such in one case: the config imports a package that the nearest
+`package.json` declares with a registry range, no package in the worktree
+carries that name, and no `node_modules` between the config and the
+worktree root holds it — a dependency that is not installed (`npm ci`).
+An undeclared package, a `workspace:`/`file:` dependency, a package the
+branch is adding, an unwritten file (`Could not resolve './src/plugin.js'`)
+and `vite build` failing on its own config all keep the previous verdict,
+as does any `scripts.test` that is not one vitest command. Decision:
+`docs/specs/SPEC-187.md`. Tests: `tests/test_red_vitest_config_load.py`.
+
 `implement/red` and `implement/tests-written` both read the branch's own
 test files against the default branch, or against `origin/<base>` when the
 clone has no local copy of it (a fresh clone of a `develop`-default repo).

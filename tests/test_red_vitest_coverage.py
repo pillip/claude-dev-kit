@@ -34,7 +34,8 @@ JEST_SKIP_COVERAGE = (
     "Test Suites: 1 skipped, 0 of 1 total\n"
     "Tests:       1 skipped, 1 total\n")
 #: vitest 4.1.10's output for a config importing a package not installed,
-#: measured; kept to pin that it is NOT refused (ISSUE-187).
+#: measured; kept to pin that the OUTPUT ALONE is not refused. SPEC-187
+#: refuses it only after consulting the project (test_red_vitest_config_load).
 VITEST_CONFIG_FAIL = (
     "\n> x@1.0.0 test\n> vitest run\n\n"
     "failed to load config from /w/vitest.config.js\n\n"
