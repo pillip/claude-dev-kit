@@ -133,7 +133,9 @@ Env knobs (documented here and in README's environment-variable list):
         runtime; the kit never sets it). It is a fallback, not an override:
         the git work-tree root wins, because from inside a linked worktree
         only the git answer is the main root. When neither is available the
-        root is the process CWD.
+        root is the process CWD. When the CWD itself has been removed, this
+        variable is the only root there is: set, the emit goes ahead under
+        it; unset, the emit is skipped with a line saying so.
 """
 
 from __future__ import annotations
@@ -305,7 +307,16 @@ def _main_repo_root(start: Path) -> Path | None:
     return None
 
 
-def _containment_root() -> Path:
+def _cwd() -> Path | None:
+    """The process CWD, or None when it has been removed under the process
+    (``os.getcwd`` raises there — GAP-070f)."""
+    try:
+        return Path.cwd()
+    except OSError:
+        return None
+
+
+def _containment_root() -> Path | None:
     """The one directory tree this emitter may write under.
 
     Derived WITHOUT consulting the caller's ``project_path`` — that is the
@@ -318,6 +329,11 @@ def _containment_root() -> Path:
     2. ``CLAUDE_PROJECT_DIR``, when it names an existing directory;
     3. the process CWD.
 
+    A CWD that no longer exists drops out of 1 and 3, leaving
+    ``CLAUDE_PROJECT_DIR`` as it stands (not raised to its git root: that
+    step belongs to the CWD). With neither, there is no root and the
+    answer is None — the caller refuses, and says so.
+
     Under a plugin install this is the USER's project — the git root of the
     CWD the runtime launched the command in — never the kit's install
     directory, so events keep landing exactly where ISSUE-067 put them.
@@ -325,10 +341,12 @@ def _containment_root() -> Path:
     project the process runs in, so it does not defend a project root that
     is itself ``$HOME``.
     """
-    cwd = Path.cwd().resolve()
-    root = _main_repo_root(cwd)
-    if root is not None:
-        return root.resolve()
+    cwd = _cwd()
+    if cwd is not None:
+        cwd = cwd.resolve()
+        root = _main_repo_root(cwd)
+        if root is not None:
+            return root.resolve()
     raw = os.environ.get(PROJECT_DIR_ENV, "").strip()
     if raw:
         candidate = Path(raw)
@@ -463,6 +481,14 @@ def emit_event(
     (the skip is always announced). Never raises.
     """
     try:
+        cwd_gone = _cwd() is None
+        if cwd_gone and (project_path is None or not Path(project_path).is_absolute()):
+            _announce(
+                "skipped: the working directory no longer exists and the "
+                f"project path ({_quote(project_path)}) is not absolute; "
+                f"event {_quote(event_type)} NOT written"
+            )
+            return False
         project = Path(project_path) if project_path is not None else Path.cwd()
         run_id, fallback_reason, announce_fallback = _resolve_run_id()
 
@@ -475,6 +501,13 @@ def emit_event(
         # caller's path first also means a symlink inside the root that
         # points out of it cannot launder the destination.
         root = _containment_root()
+        if root is None:
+            _announce(
+                "skipped: no containment root — the working directory no "
+                f"longer exists and {PROJECT_DIR_ENV} does not name an "
+                f"existing directory; event {_quote(event_type)} NOT written"
+            )
+            return False
         resolved_project = project.resolve()
         if not resolved_project.is_relative_to(root):
             _announce(

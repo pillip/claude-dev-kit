@@ -1761,6 +1761,76 @@ class TestFifoAtADirectoryComponent:
         assert stat.S_ISFIFO(os.lstat(node).st_mode)
 
 
+class TestDeletedWorkingDirectory:
+    """GAP-070f — `Path.cwd()` raises once the CWD is removed, and before
+    ISSUE-095 that disabled every emit, rooted or not, behind
+    `skipped: emit failed ([Errno 2] No such file or directory)`."""
+
+    PROBE = (
+        "import os, sys, tempfile\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import kit_telemetry as kt\n"
+        "gone = tempfile.mkdtemp()\n"
+        "os.chdir(gone); os.rmdir(gone)\n"
+        "assert kt._cwd() is None\n"
+        "target = None if sys.argv[2] == '-' else sys.argv[2]\n"
+        "ok = kt.emit_event('test_event', {}, script_name='kit_test', project_path=target)\n"
+        "print('RESULT', ok)\n"
+    )
+
+    def _run(self, target: str, env: dict, cwd: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-c", self.PROBE, str(SCRIPTS_DIR), target],
+            capture_output=True, text=True, env=env, cwd=str(cwd),
+            timeout=_probe_timeout(),
+        )
+
+    def test_an_explicitly_rooted_emit_goes_ahead(self, kit_root, project):
+        result = self._run(str(project), _cli_env("testrun", kit_root), kit_root)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "RESULT True\n"
+        assert len(_events(project, "testrun")) == 1
+
+    def test_with_no_root_at_all_the_skip_names_its_reason(self, kit_root, project):
+        result = self._run(str(project), _cli_env("testrun"), kit_root)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "[kit-telemetry] skipped: no containment root — the working "
+            "directory no longer exists and CLAUDE_PROJECT_DIR does not name "
+            "an existing directory; event 'test_event' NOT written\n"
+            "RESULT False\n"
+        )
+        assert list(project.iterdir()) == []
+
+    def test_the_root_still_contains(self, kit_root, project, tmp_path):
+        """The env root is a root, not a pass: a path outside it is refused."""
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        result = self._run(str(outside), _cli_env("testrun", kit_root), kit_root)
+        assert "containment violation" in result.stdout
+        assert result.stdout.endswith("RESULT False\n")
+        assert list(outside.iterdir()) == []
+
+    @pytest.mark.parametrize("target", ["-", "proj"])
+    def test_a_path_that_needs_the_working_directory_is_named(
+        self, target, kit_root, project
+    ):
+        result = self._run(target, _cli_env("testrun", kit_root), kit_root)
+        assert result.returncode == 0, result.stderr
+        shown = "'None'" if target == "-" else "'proj'"
+        assert result.stdout == (
+            "[kit-telemetry] skipped: the working directory no longer exists "
+            f"and the project path ({shown}) is not absolute; event "
+            "'test_event' NOT written\nRESULT False\n"
+        )
+
+    def test_the_root_is_none_only_when_there_is_nothing(self, kit_root, monkeypatch):
+        monkeypatch.setattr(kt, "_cwd", lambda: None)
+        assert kt._containment_root() == kit_root.resolve()
+        monkeypatch.delenv(kt.PROJECT_DIR_ENV)
+        assert kt._containment_root() is None
+
+
 class TestNeverRaisesContract:
     """AC-3 — the CHOSEN contract is the docstring's "NEVER raises": the
     catch set was widened rather than the docstring narrowed, so no call
