@@ -5076,9 +5076,18 @@ def _node_options_reject_the_flag(words: list[str]) -> bool:
 #: so the flag is sent — 0.13.3's behaviour, and the safe side of a gap
 #: here (PR #218 review round 4: scanning every word for a runner name took
 #: `yarn workspace mocha test` and `pnpm -F mocha test` for mocha).
+#: npm configuration options that take a value in the next word, accepted
+#: by `npx` and `npm exec` alike (ISSUE-176: `npx --registry <url> mocha`
+#: read the URL as the command). Written out, not generated from each
+#: tool's `--help`: that would spawn the tool on every decision and vary
+#: with the installed version. A gap only ever SENDS the flag.
+_NPM_VALUE_OPTIONS = ("--prefix", "--registry", "--loglevel",
+                      "--node-options", "--script-shell")
+
 _GREEN_LAUNCHERS: dict[str, tuple[frozenset, frozenset | None, int]] = {
     "npx": (frozenset({"-p", "--package", "-c", "--call", "--cache",
-                       "--userconfig", "-w", "--workspace"}), None, 0),
+                       "--userconfig", "-w", "--workspace", *_NPM_VALUE_OPTIONS}),
+            None, 0),
     "exec": (frozenset({"-a"}), None, 0),
     "env": (frozenset({"-u", "--unset", "-C", "--chdir"}), None, 0),
     "cross-env": (frozenset(), None, 0),
@@ -5100,9 +5109,12 @@ _GREEN_LAUNCHERS: dict[str, tuple[frozenset, frozenset | None, int]] = {
     "xvfb-run": (frozenset({"-n", "--server-num", "-s", "--server-args", "-f",
                             "--auth-file", "-e", "--error-file", "-p",
                             "--xauth-protocol", "-w", "--wait"}), None, 0),
-    "npm": (frozenset({"-w", "--workspace", "--prefix", "-p", "--package",
-                       "-c", "--call"}), frozenset({"exec", "x"}), 0),
-    "pnpm": (frozenset({"-F", "--filter", "-C", "--dir", "--package"}),
+    "npm": (frozenset({"-w", "--workspace", "-p", "--package", "-c", "--call",
+                       "--cache", "--userconfig", *_NPM_VALUE_OPTIONS}),
+            frozenset({"exec", "x"}), 0),
+    "pnpm": (frozenset({"-F", "--filter", "-C", "--dir", "--package",
+                        "--reporter", "--workspace-concurrency", "--loglevel",
+                        "--registry"}),
              frozenset({"exec", "dlx"}), 0),
     "yarn": (frozenset({"--cwd"}), frozenset({"exec", "run", "dlx"}), 0),
 }
@@ -5150,26 +5162,110 @@ def _green_withholding_runner(words: list[str]) -> str | None:
     return None
 
 
+def _paren_count_end(text: str, start: int) -> int | None:
+    """The close of the `$(` whose body starts at `start`, by counting
+    parentheses alone — how every substitution was matched before
+    ISSUE-176. None when it is not closed."""
+    depth, j = 1, start
+    while j < len(text) and depth:
+        depth += {"(": 1, ")": -1}.get(text[j], 0)
+        j += 1
+    return None if depth else j
+
+
+def _substitution_end(text: str, start: int, nesting: int = 0) -> int | None:
+    """The index just past the `)` that closes the `$(` whose body starts at
+    `start`; None when it is not closed. Quotes are read (ISSUE-176): a
+    parenthesis inside `'…'` or `"…"`, or after a backslash, is text —
+    `$(ls | grep -v "(")` is one closed substitution. None too for a quote
+    with no partner (`$'\\''`, which this does not read) and past 30 levels
+    of `"$(`; the caller then counts parentheses, as before."""
+    if nesting > 30:
+        return None
+    depth, j = 1, start
+    while j < len(text) and depth:
+        ch = text[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if ch == "'":
+            close = text.find("'", j + 1)
+            if close < 0:
+                return None
+            j = close + 1
+            continue
+        if ch == '"':
+            j += 1
+            while j < len(text) and text[j] != '"':
+                if text[j] == "\\":
+                    j += 2
+                elif text.startswith("$(", j):
+                    # A substitution inside the quotes has quotes of its
+                    # own: `$(echo "$(echo ")")")`.
+                    inner = _substitution_end(text, j + 2, nesting + 1)
+                    if inner is None:
+                        return None
+                    j = inner
+                else:
+                    j += 1
+            if j >= len(text):
+                return None
+            j += 1
+            continue
+        depth += {"(": 1, ")": -1}.get(ch, 0)
+        j += 1
+    return None if depth else j
+
+
 def _drop_substitutions(text: str) -> str | None:
     """`text` with each `$(…)` — nested, or arithmetic `$((…))` — and each
     backtick span replaced by a placeholder word; None when a `$(` is not
     closed (PR #218 review round 5: a flat pattern left `$((1+2))`'s
-    parentheses behind, read as a subshell)."""
-    out, i = [], 0
+    parentheses behind, read as a subshell).
+
+    A `$(` inside single quotes is text, not a substitution (ISSUE-176:
+    `--test-name-pattern '$('`); inside double quotes it still is one. A
+    backslash before a quote, a backtick or a backslash keeps that
+    character from opening or closing anything (`it\\'s`, `"a \\" b"`).
+    A backtick span is dropped in the same pass, so a quote inside one is
+    never paired with a quote outside it. A quote with no partner is text,
+    and the scan goes on: it never hides the substitutions after it."""
+    out, i, double = [], 0, False
     while i < len(text):
-        if text.startswith("$(", i):
-            depth, j = 1, i + 2
-            while j < len(text) and depth:
-                depth += {"(": 1, ")": -1}.get(text[j], 0)
-                j += 1
-            if depth:
+        ch = text[i]
+        if ch == "\\" and text[i + 1:i + 2] in ('"', "'", "`", "\\"):
+            out.append(text[i:i + 2])
+            i += 2
+        elif text.startswith("$'", i) and not double:
+            # bash's `$'…'`: a backslash escapes inside it, so `$'it\\'s'`
+            # is one span (PR #234 review round 3).
+            j = i + 2
+            while j < len(text) and text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            j = min(j + 1, len(text)) if j < len(text) else i + 1
+            out.append(text[i:j])
+            i = j
+        elif ch == "'" and not double and "'" in text[i + 1:]:
+            close = text.index("'", i + 1)
+            out.append(text[i:close + 1])
+            i = close + 1
+        elif ch == "`" and "`" in text[i + 1:]:
+            out.append(" __subst__ ")
+            i = text.index("`", i + 1) + 1
+        elif text.startswith("$(", i):
+            # Where the quote-reading match gives no answer, the plain count
+            # decides, so no script is read worse than it was (PR #234
+            # review round 2).
+            end = _substitution_end(text, i + 2) or _paren_count_end(text, i + 2)
+            if end is None:
                 return None
             out.append(" __subst__ ")
-            i = j
+            i = end
         else:
-            out.append(text[i])
+            double ^= ch == '"'
+            out.append(ch)
             i += 1
-    return re.sub(r"`[^`]*`", " __subst__ ", "".join(out))
+    return "".join(out)
 
 
 def _unreadable_last_command_words(script: str) -> list[str] | None:

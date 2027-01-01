@@ -781,7 +781,11 @@ bare word is node's script. A script the parser cannot read, such as one
 with command substitution (`node --test $(find test …)`), is decided from
 its last command with the substitutions replaced by a placeholder word,
 and one that ends in a separator or a subshell is withheld the flag
-(ISSUE-173). A script ending in `;`, `&` or a newline is withheld the flag
+(ISSUE-173). Quotes are read while a substitution is matched, so
+`node --test $(ls | grep -v "(")` is one closed substitution, and a `$(`
+inside single quotes is text; the launchers' tables hold npm's and pnpm's
+common value options (`npx --registry <url> mocha`,
+`pnpm --reporter silent exec mocha`) (ISSUE-176). A script ending in `;`, `&` or a newline is withheld the flag
 too, since npm would run the flag as a command of its own. Every other
 shape gets the flag, as before. It is one run, decided from the script
 alone (ISSUE-136). Tests: `tests/test_pass_with_no_tests_green.py`.
