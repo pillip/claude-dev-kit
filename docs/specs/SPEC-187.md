@@ -63,7 +63,7 @@ is a genuine RED when the config imports what the branch has not written.
   - Reads `package.json` files under the worktree (bounded walk).
   - An undeclared missing import keeps the false RED.
 - **Trade-off**: +1 of 1 false RED refused when declared, +3 of 3
-  genuine-RED causes certified, +1 bounded directory walk (<= 5000
+  genuine-RED causes certified, +1 bounded directory walk (<= 20000
   directories) on runs that print the block, 0 on every other run
 
 ### Option C: Keep 0.13.8's verdict and document it
@@ -98,10 +98,10 @@ The rule, each clause pinned by a test in
    directory, inside the worktree, lists `<name>` in `dependencies`,
    `devDependencies`, `peerDependencies` or `optionalDependencies` with a
    value that is not a `workspace:`/`file:`/`link:`/`portal:` protocol or a
-   path.
+   path, and the branch did not change that `package.json`.
 4. **Not local.** No `package.json` under the worktree (outside
-   `node_modules` and `.git`) has `"name": "<name>"`. A walk that passes
-   5000 directories gives up and keeps the verdict.
+   `node_modules` and dot-directories) has `"name": "<name>"`. A walk that
+   passes 20000 directories gives up and keeps the verdict.
 5. **Absent.** No `node_modules/<name>/package.json` from the config's
    directory up to the worktree root.
 6. **One vitest command.** `scripts.test` (or ISSUE-137's direct run) is
@@ -118,9 +118,13 @@ explained failed run in SPEC-179's workspace count.
 
 - An import of a package that is **not declared** keeps 0.13.8's false RED.
   It cannot be told from a package the branch is about to add.
-- A declared dependency that the branch itself added to `package.json`
-  after the worktree's install is refused. No test ran; the message names
-  the package.
+- When the branch changed the declaring `package.json`, the verdict is
+  kept (PR #231 review): the declared package may be a workspace package
+  the branch has not written yet. So a dependency the branch added and did
+  not install keeps the false RED.
+- The local-package walk skips `node_modules` and dot-directories and
+  gives up past 20000 directories, keeping the verdict without a line
+  saying so.
 - A config outside the worktree, a `.ts` config whose failure prints a
   different third line, and vitest behind a wrapper (`cross-env … vitest`,
   `npm run unit`) keep 0.13.8's verdict.

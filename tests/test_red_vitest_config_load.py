@@ -111,6 +111,28 @@ def test_a_workspace_package_of_that_name_keeps_the_verdict(tmp_path):
     assert refusal(wt, block(wt / "vitest.config.js")) is None
 
 
+@pytest.mark.parametrize("changed,kept", [
+    (["package.json"], True), (["./package.json", "tests/a.test.js"], True),
+    (["packages/app/package.json"], False), (["tests/a.test.js"], False), ([], False),
+])
+def test_a_declaration_the_branch_touched_keeps_the_verdict(tmp_path, changed, kept):
+    """PR #231 review: the branch declared `left-out` and has not written
+    `packages/left-out` yet — a genuine RED."""
+    wt = project(tmp_path)
+    found = refusal(wt, block(wt / "vitest.config.js"), changed=changed)
+    assert (found is None) is kept
+
+
+def test_dot_directories_are_not_walked(tmp_path, monkeypatch):
+    """PR #231 review: `.venv` and `.next` spent the limit and the check
+    gave up without a word."""
+    wt = project(tmp_path, files={
+        **{f".venv/lib/d{i}/x.txt": "" for i in range(8)},
+        ".cache/pkg/package.json": json.dumps({"name": "left-out"})})
+    monkeypatch.setattr(vc, "_LOCAL_PACKAGE_WALK_LIMIT", 3)
+    assert refusal(wt, block(wt / "vitest.config.js")) is not None
+
+
 def test_a_package_json_under_node_modules_is_not_a_local_package(tmp_path):
     wt = project(tmp_path, files={
         "node_modules/other/node_modules/x/package.json": json.dumps({"name": "left-out"}),
@@ -287,14 +309,14 @@ def _real(tmp_path: Path, pkg: dict, files: dict) -> Path:
     return wt
 
 
-def _red(wt: Path, capsys) -> tuple[bool, str]:
+def _red(wt: Path, capsys, delta=(OWN,)) -> tuple[bool, str]:
     real_run = vc._run
 
     def run(cmd, **kw):
         if cmd[:2] == ["git", "worktree"]:
             return subprocess.CompletedProcess(cmd, 0, f"worktree {wt}\n", "")
         if cmd[:2] == ["git", "diff"]:
-            return subprocess.CompletedProcess(cmd, 0, OWN + "\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "\n".join(delta) + "\n", "")
         if cmd[:1] == ["git"]:
             return subprocess.CompletedProcess(cmd, 0, "", "")
         return real_run(cmd, **kw)
@@ -339,6 +361,15 @@ def test_real_workspace_package_the_branch_is_adding_is_red(tmp_path, capsys):
                 "packages/plugin/package.json": json.dumps(
                     {"name": "left-out", "version": "1.0.0"})})
     ok, out = _red(wt, capsys)
+    assert ok is True, out
+
+
+@needs_vitest
+def test_real_declaration_added_by_the_branch_is_red(tmp_path, capsys):
+    wt = _real(tmp_path, {"scripts": {"test": "vitest run"},
+                          "devDependencies": {"left-out": "^1.0.0"}},
+               {"vitest.config.js": IMPORTS_PACKAGE})
+    ok, out = _red(wt, capsys, delta=(OWN, "package.json"))
     assert ok is True, out
 
 
