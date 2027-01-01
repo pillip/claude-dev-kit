@@ -234,7 +234,10 @@ def test_the_smoke_passes_a_strict_argv_runner(tmp_path, capsys):
     ("mocha --grep '$(' test", False), ("mocha -g 'a $( b'", False),
     ('jest $(ls | grep -v "(")', True), ("jest -t '$('", True),
     ('jest -t "it\'s $(x)"', True), ('node --test "it\'s $(ls)"', False),
-    ("node --test $(echo 'unclosed)", True), ('node --test $(echo "unclosed)', True),
+    # A quote with no partner: the plain parenthesis count decides, as before.
+    ("node --test $(echo 'unclosed)", False), ('node --test $(echo "unclosed)', False),
+    (r"node --test $(echo $'\'') x", False), (r"jest $(echo $'\'') x", True),
+    ("node --test $(echo 'a(b)", True), ("mocha $(echo \"x) && jest", True),
     ('node --test "$(ls)"', False), ("jest '$(' && node --test", False),
     # an apostrophe inside double quotes does not open a single-quoted span
     ('node --test "a\'b" $(ls | grep -v "(") "c\'d"', False),
@@ -263,6 +266,18 @@ def test_the_smoke_passes_a_strict_argv_runner(tmp_path, capsys):
 def test_which_last_commands_get_the_flag(tmp_path, script, sent):
     root = _project(tmp_path, script)
     assert vc._green_sends_pass_with_no_tests(root)[0] is sent
+
+
+def test_deep_nesting_is_answered_not_raised(tmp_path):
+    """PR #234 review round 2: one call per `"$(` level raised
+    RecursionError at about a thousand."""
+    for levels in (25, 40, 3000):
+        script = "mocha " + '$("' * levels
+        assert vc._drop_substitutions(script) is None
+        assert vc._green_sends_pass_with_no_tests(_project(tmp_path, script))[0] is True
+    closed = "node --test " + '$(echo "' * 25 + "x" + '")' * 25
+    assert vc._drop_substitutions(closed) == "node --test  __subst__ "
+    assert vc._green_sends_pass_with_no_tests(_project(tmp_path, closed))[0] is False
 
 
 def test_an_unreadable_package_json_sends_the_flag(tmp_path):

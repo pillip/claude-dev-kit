@@ -5162,11 +5162,26 @@ def _green_withholding_runner(words: list[str]) -> str | None:
     return None
 
 
-def _substitution_end(text: str, start: int) -> int | None:
+def _paren_count_end(text: str, start: int) -> int | None:
+    """The close of the `$(` whose body starts at `start`, by counting
+    parentheses alone — how every substitution was matched before
+    ISSUE-176. None when it is not closed."""
+    depth, j = 1, start
+    while j < len(text) and depth:
+        depth += {"(": 1, ")": -1}.get(text[j], 0)
+        j += 1
+    return None if depth else j
+
+
+def _substitution_end(text: str, start: int, nesting: int = 0) -> int | None:
     """The index just past the `)` that closes the `$(` whose body starts at
     `start`; None when it is not closed. Quotes are read (ISSUE-176): a
     parenthesis inside `'…'` or `"…"`, or after a backslash, is text —
-    `$(ls | grep -v "(")` is one closed substitution."""
+    `$(ls | grep -v "(")` is one closed substitution. None too for a quote
+    with no partner (`$'\\''`, which this does not read) and past 30 levels
+    of `"$(`; the caller then counts parentheses, as before."""
+    if nesting > 30:
+        return None
     depth, j = 1, start
     while j < len(text) and depth:
         ch = text[j]
@@ -5187,7 +5202,7 @@ def _substitution_end(text: str, start: int) -> int | None:
                 elif text.startswith("$(", j):
                     # A substitution inside the quotes has quotes of its
                     # own: `$(echo "$(echo ")")")`.
-                    inner = _substitution_end(text, j + 2)
+                    inner = _substitution_end(text, j + 2, nesting + 1)
                     if inner is None:
                         return None
                     j = inner
@@ -5229,7 +5244,10 @@ def _drop_substitutions(text: str) -> str | None:
             out.append(" __subst__ ")
             i = text.index("`", i + 1) + 1
         elif text.startswith("$(", i):
-            end = _substitution_end(text, i + 2)
+            # Where the quote-reading match gives no answer, the plain count
+            # decides, so no script is read worse than it was (PR #234
+            # review round 2).
+            end = _substitution_end(text, i + 2) or _paren_count_end(text, i + 2)
             if end is None:
                 return None
             out.append(" __subst__ ")
