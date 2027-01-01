@@ -93,6 +93,13 @@ GIT_QUERY_TIMEOUT = 10
 #: the emitted reasons. The /implement skill's step 0c reads it.
 INCOMPLETE_MARKER = "checkout enumeration INCOMPLETE"
 
+#: The result key that carries the same fact as a boolean (ISSUE-111). This
+#: is what a consumer reads: the marker above is a sentence for a person,
+#: and it sits in ``reasons`` beside text quoted from the issue's own
+#: ``Spec:`` field. ``skills/implement`` step 0c names this key, and a test
+#: holds the two together.
+INCOMPLETE_KEY = "enumeration_incomplete"
+
 #: What a copy of ``INCOMPLETE_MARKER`` inside an UNTRUSTED value is replaced
 #: with. The ``Spec:`` value comes from a markdown registry (review lesson 5),
 #: and the marker above is a control signal step 0c substring-matches, so a
@@ -507,6 +514,8 @@ def decide(
         "signals": [{signal, evidence}, ...],
         "spec_path": str,
         "sprint_mode": bool,
+        "issue_id": str,
+        "enumeration_incomplete": bool,
       }
     """
     reasons: list[str] = []
@@ -540,11 +549,13 @@ def decide(
             # asserts a SPEC exists, so it is the only one with a claim to
             # bound.
             reasons.append(PRESENCE_ONLY_NOTICE)
-            return _result("proceed", reasons, signals, issue, sprint_mode)
+            return _result("proceed", reasons, signals, issue, sprint_mode,
+                           incomplete=lookup["incomplete"] is not None)
 
         reasons.extend(_spec_missing_reasons(lookup, sprint_mode))
         decision = "auto_spec" if sprint_mode else "hold"
-        return _result(decision, reasons, signals, issue, sprint_mode)
+        return _result(decision, reasons, signals, issue, sprint_mode,
+                       incomplete=lookup["incomplete"] is not None)
 
     # Spec NOT required, but signals fired.
     if signals:
@@ -573,6 +584,7 @@ def _result(
     signals: list[dict],
     issue: dict,
     sprint_mode: bool,
+    incomplete: bool = False,
 ) -> dict:
     return {
         "decision": decision,
@@ -581,6 +593,9 @@ def _result(
         "spec_path": issue["spec_path"],
         "sprint_mode": sprint_mode,
         "issue_id": issue["id"],
+        # True only when the checkouts were enumerated and the enumeration
+        # could not be completed. Never derived from the issue's text.
+        INCOMPLETE_KEY: incomplete,
     }
 
 

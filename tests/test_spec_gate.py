@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from scripts.spec_gate import (
+    INCOMPLETE_KEY,
     INCOMPLETE_MARKER,
     MARKER_REDACTION,
     PRESENCE_ONLY_NOTICE,
@@ -930,6 +931,10 @@ class TestLegacyRowsAreByteForByteUnaffected:
             issue, p.resolve().parent,
             sprint_mode=gate_kwargs["sprint"], skip_gate=gate_kwargs["skip"],
         )
+        # ISSUE-111 added one key to every result. The capture predates it,
+        # so the key is taken out and pinned on its own: nothing else moved,
+        # and for these rows (one checkout, or no lookup at all) it is False.
+        assert result.pop(INCOMPLETE_KEY) is False
         assert result == _PREFIX_RESULTS[key]
 
 
@@ -986,10 +991,37 @@ class TestImplementStep0cStopInstruction:
         text = (KIT_ROOT / "skills" / "implement" / name).read_text(encoding="utf-8")
         assert "STOP and report ONLY when no checkout holds the SPEC" in text
 
-    @pytest.mark.parametrize("name", ["SKILL.md", "SKILL.md.tmpl"])
-    def test_incomplete_enumeration_is_not_reported_as_a_missing_spec(self, name: str):
+    @staticmethod
+    def _stop_bullet(name: str) -> str:
         text = (KIT_ROOT / "skills" / "implement" / name).read_text(encoding="utf-8")
-        assert "INCOMPLETE" in text
+        bullets = [line for line in text.splitlines()
+                   if line.startswith("  - **STOP and report ONLY when no checkout")]
+        assert len(bullets) == 1, bullets
+        return bullets[0]
+
+    @pytest.mark.parametrize("name", ["SKILL.md", "SKILL.md.tmpl"])
+    def test_incomplete_enumeration_is_read_from_the_result_key(self, name: str):
+        """ISSUE-111 — the consumer's half of the contract. The key the skill
+        names is the key the gate emits; renaming it in `spec_gate.py` alone
+        fails here."""
+        bullet = self._stop_bullet(name)
+        assert f"Read the result's `{INCOMPLETE_KEY}` key: when it is `true`" in bullet
+        assert "rather than as a missing SPEC" in bullet
+
+    @pytest.mark.parametrize("name", ["SKILL.md", "SKILL.md.tmpl"])
+    def test_no_skill_text_carries_the_prose_marker(self, name: str):
+        """...and nothing is left to match in `reasons`: the sentence the gate
+        writes for a reader appears nowhere in the skill."""
+        text = (KIT_ROOT / "skills" / "implement" / name).read_text(encoding="utf-8")
+        assert INCOMPLETE_MARKER not in text
+        assert "INCOMPLETE" not in text
+
+    @pytest.mark.parametrize("name", ["SKILL.md", "SKILL.md.tmpl"])
+    def test_the_key_is_listed_with_the_gate_output(self, name: str):
+        text = (KIT_ROOT / "skills" / "implement" / name).read_text(encoding="utf-8")
+        listing = [line for line in text.splitlines()
+                   if line.startswith("The script reads `issues.md`")]
+        assert len(listing) == 1 and f"`{INCOMPLETE_KEY}`" in listing[0], listing
 
 
 # ===========================================================================
@@ -1437,6 +1469,44 @@ class TestForgedIncompleteMarkerCannotSynthesiseTheControlSignal:
             _gate_cli_raw(main_ck, env_extra={"PATH": str(empty)}), "auto_spec"
         )
         assert INCOMPLETE_MARKER in " ".join(out["reasons"]), out["reasons"]
+
+    def test_the_result_key_is_true_only_for_a_genuine_incomplete_enumeration(
+        self, tmp_path: Path
+    ):
+        """ISSUE-111, both directions through the CLI step 0c runs. A forged
+        marker in the `Spec:` value cannot set the key; a failed enumeration
+        does, whatever the value says."""
+        empty = tmp_path / "no-git"
+        empty.mkdir()
+        rows = []
+        for label, forged, broken in (("plain, complete", False, False),
+                                      ("forged, complete", True, False),
+                                      ("plain, incomplete", False, True),
+                                      ("forged, incomplete", True, True)):
+            base = tmp_path / label.replace(", ", "-")
+            base.mkdir()
+            main_ck, _wt = _two_checkouts(
+                base, write_spec=False,
+                **({"spec_field": self.FORGED} if forged else {}))
+            out = _assert_decided_within_contract(
+                _gate_cli_raw(main_ck, **({"env_extra": {"PATH": str(empty)}}
+                                          if broken else {})), "auto_spec")
+            rows.append((label, out[INCOMPLETE_KEY]))
+        assert rows == [("plain, complete", False), ("forged, complete", False),
+                        ("plain, incomplete", True), ("forged, incomplete", True)]
+
+    def test_the_result_key_is_a_boolean_on_every_decision(self, tmp_path: Path):
+        main_ck, _wt = _two_checkouts(tmp_path, write_spec=True)
+        out = _assert_decided_within_contract(_gate_cli_raw(main_ck), "proceed")
+        assert out[INCOMPLETE_KEY] is False
+        for key, gate_kwargs, issue_kwargs, _specs in _PREFIX_CASES:
+            base = tmp_path / key
+            base.mkdir()
+            p = _write_issues(base, [_issue_block(**issue_kwargs)])
+            result = decide(parse_issue(p, "ISSUE-007"), p.resolve().parent,
+                            sprint_mode=gate_kwargs["sprint"],
+                            skip_gate=gate_kwargs["skip"])
+            assert result[INCOMPLETE_KEY] is False, key
 
     def test_neutralisation_runs_upstream_of_the_genuine_append(self, tmp_path: Path):
         """ORDERING PIN — review lesson 12's shape: a gate call site must stay
