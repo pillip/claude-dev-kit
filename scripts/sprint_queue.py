@@ -1405,7 +1405,7 @@ _STATUS_OUTSIDE_PREFIX = "the only Status line"
 SPRINT_RUNNING, SPRINT_TERMINAL, SPRINT_UNKNOWN = "running", "terminal", "unknown"
 
 
-def sprint_status(sprint_text: str) -> tuple[str, str | None]:
+def sprint_status(sprint_text: str, *, meta_only: bool = False) -> tuple[str, str | None]:
     """``(kind, why)`` — what sprint_state says the sprint is doing, read
     ANYWHERE in the document.
 
@@ -1431,6 +1431,12 @@ def sprint_status(sprint_text: str) -> tuple[str, str | None]:
     the window moves; a status scoped the same way failed OPEN, and both
     failures come from the same rewrite of the same block.
 
+    ``meta_only`` reads nothing outside ``## Meta`` (ISSUE-189). Arming is
+    document-wide so that a stray ``Status: running`` can only make the
+    boundary check run; the sprint loop's decision to STOP is the other
+    direction, and a ``Status: running`` in somebody's notes must not
+    outvote the ``paused`` a person wrote in ``## Meta``.
+
     Never raises; total for any ``str``.
     """
     terminal = False
@@ -1441,6 +1447,8 @@ def sprint_status(sprint_text: str) -> tuple[str, str | None]:
     outside: str | None = None
     for index, line in enumerate(lines):
         in_meta = meta_start <= index < meta_end
+        if meta_only and not in_meta:
+            continue
         # The broad shapes are a field's shapes, so they are read where the
         # fields are. Outside `## Meta` a notes line such as `**State:** PR
         # stays a draft` or `- 12:00 state: running review` is prose, and
@@ -2828,6 +2836,500 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return 0 if result["valid"] else 1
 
 
+# ── ISSUE-189: `## Meta` is written by this script ──────────────────
+#
+# Every detector above (ISSUE-069/078/080/188) catches what a phase
+# executor's rewrite of sprint_state.md got wrong in `## Meta` AFTER it was
+# written. These three commands stop it at the source: the orchestrator
+# changes `Status` / `Iteration` with `set-meta`, saves the block before it
+# dispatches an executor, and puts it back afterwards.
+
+#: Exit class for "refused, nothing written". Distinct from 2 (missing file).
+META_REFUSED_EXIT = 1
+
+#: The values `set-meta --status` writes: the one that arms the boundary
+#: check, and the terminal vocabulary `sprint_status` recognises.
+META_STATUS_VALUES = tuple(sorted({"running"} | _SPRINT_TERMINAL_VALUES))
+
+_ITERATION_VALUE_RE = re.compile(r"[0-9]{1,6} / [0-9]{1,6}\Z")
+_ITERATION_FIELD_RE = re.compile(
+    r"^[\s\u00a0\u200b>+*\-_~`]*iteration[*_~`\s\u00a0]*:", re.IGNORECASE
+)
+
+#: Bounds on a saved block. A real `## Meta` is under ten short lines.
+_META_SAVE_MAX_BYTES = 16 * 1024
+_META_SAVE_MAX_LINES = 64
+
+#: A heading a rewrite turned `## Meta` into: renamed, re-levelled,
+#: mis-cased, indented, or with its space dropped.
+_META_LOOKALIKE_RE = re.compile(r"^\s*#{1,6}\s*(?:[^\W\d_]+\s+)?meta\s*$", re.IGNORECASE)
+
+
+def _read_exact(path: Path) -> str:
+    """The file's text with its line endings untouched."""
+    with open(path, encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
+def _write_atomic(path: Path, text: str, *, follow: bool = True) -> None:
+    """Replace ``path`` with ``text``: a temporary file beside it, then a
+    rename, so a reader sees the old content or the new and never half."""
+    import stat
+    import tempfile
+
+    # Through a symlink to the file it names, and with that file's mode:
+    # `mkstemp` creates 0600, and a rename over the link would leave the
+    # real file untouched and a private copy in its place.
+    if follow:
+        path = Path(os.path.realpath(path))
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+        if path.exists():
+            os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _line_ending(line: str) -> str:
+    return line[len(line.rstrip("\r\n")):]
+
+
+def _meta_refusal(payload: dict, message: str) -> int:
+    payload["error"] = message
+    print(json.dumps(payload))
+    print(f"Error: {message}", file=sys.stderr)
+    return META_REFUSED_EXIT
+
+
+def _set_meta_field(lines: list[str], start: int, end: int, fenced: list[bool],
+                    field_re: re.Pattern, name: str, value: str) -> str | None:
+    """Set one field inside ``lines[start:end]`` in place. Returns an error
+    string, or None. ``lines`` keep their endings."""
+    block_end = _meta_block_end(lines, start - 1)
+    hits = [i for i in range(start, block_end) if field_re.match(lines[i])]
+    stranded = [i for i in range(block_end, end)
+                if not fenced[i] and field_re.match(lines[i])]
+    if not hits and stranded:
+        # Rewriting it would set the status on a line `meta-save` does not
+        # cover; adding a second one would leave two.
+        return (f"the {name} line in ## Meta ({_truncate_value(lines[stranded[0]].strip())!r}) "
+                "is not among the field lines directly under the heading — "
+                "MOVE it up to directly under `## Meta`, or reword it if it "
+                "is a note, then run this again")
+    if len(hits) > 1:
+        return (f"{len(hits)} {name} lines found in ## Meta, expected one — "
+                f"DELETE the extra {name} line(s), then run this again")
+    if hits:
+        index = hits[0]
+        line = lines[index]
+        head = line[:field_re.match(line).end()]
+        lines[index] = f"{head} {value}{_line_ending(line) or chr(10)}"
+        return None
+    # No such line: add one at the end of the managed block, so that
+    # `meta-save` covers it. (The end of the SECTION can be under a
+    # sub-heading, which the saved block stops short of.)
+    at = block_end
+    ending = _line_ending(lines[start - 1]) or "\n"
+    if at > 0 and not _line_ending(lines[at - 1]):
+        lines[at - 1] += ending
+    lines.insert(at, f"- {name}: {value}{ending}")
+    return None
+
+
+def _managed_status(lines: list[str]) -> str:
+    """What the field lines directly under `## Meta` say the sprint's status
+    is. The loop's decision to go on reads this and nothing else: not a
+    `Status: running` in the notes, under a sub-heading, or in a fenced
+    example — none of which `set-meta` writes or `meta-save` covers."""
+    start, end = _meta_section_bounds(lines)
+    if start == end:
+        return SPRINT_UNKNOWN
+    block = lines[start - 1:_meta_block_end(lines, start - 1)]
+    # A stop beside a leftover `running` line is a stop: `sprint_status`
+    # alone lets any running line win, which is the arming direction.
+    if _terminal_status_line(_block_body(block)) is not None:
+        return SPRINT_TERMINAL
+    return sprint_status("".join(block), meta_only=True)[0]
+
+
+def cmd_set_meta(args: argparse.Namespace) -> int:
+    """Handler for 'set-meta' — change `Status` and/or `Iteration` in the one
+    `## Meta` block, and nothing else in the file."""
+    out: dict = {"written": False, "changed": [], "status": None, "error": None}
+    path = Path(args.sprint_state)
+    if not path.is_file():
+        print(f"Error: {path} not found", file=sys.stderr)
+        return 2
+    if args.status is None and args.iteration is None:
+        return _meta_refusal(out, "nothing to set: give --status and/or --iteration")
+    if args.iteration is not None and not _ITERATION_VALUE_RE.match(args.iteration):
+        return _meta_refusal(
+            out, "--iteration must look like '3 / 20' (digits, space, slash, "
+                 "space, digits)")
+    text = _read_exact(path)
+    problem = meta_structure_problem(text)
+    if problem is not None:
+        return _meta_refusal(
+            out, f"## Meta cannot be edited ({problem[0]}). {problem[1]}, "
+                 "then run this again")
+    lines = text.splitlines(keepends=True)
+    original = list(lines)
+    for name, field_re, value in (
+        ("Status", _SPRINT_STATUS_FIELD_RE, args.status),
+        ("Iteration", _ITERATION_FIELD_RE, args.iteration),
+    ):
+        if value is None:
+            continue
+        start, end = _meta_section_bounds(lines)
+        error = _set_meta_field(lines, start, end, _meta_fenced(lines),
+                                field_re, name, value)
+        if error is not None:
+            return _meta_refusal(out, error)
+        out["changed"].append(name)
+    # What the sprint's status reads as AFTER this call — the loop stops
+    # on anything but `running`, so a person's `paused` is honoured.
+    out["status"] = _managed_status(lines)
+    if lines == original:
+        out["changed"] = []
+        print(json.dumps(out))
+        return 0
+    _write_atomic(path, "".join(lines))
+    out["written"] = True
+    print(json.dumps(out))
+    return 0
+
+
+#: A list item `- name: value`. The name is anything without a colon, so `- Max iterations (cap): 20` is one.
+_META_BULLET_FIELD_RE = re.compile(
+    r"^[\s\u00a0\u200b>]*(?:[-*+]|[0-9]{1,3}[.)])[ \t]+(?P<name>[^:\n]{1,60}):"
+)
+
+
+def _is_meta_field(line: str) -> bool:
+    """Whether ``line`` is a `## Meta` field line: a list item
+    ``- name: value`` whose name does not carry an issue id, or any line the
+    Status / Iteration / Roster-Watermark readers accept (so the block never
+    stops short of a field those readers act on). ``- ISSUE-004: 3
+    consecutive failures``, ``- [iteration 1] ISSUE-050: found``, a sentence
+    (``Note: …`` without a list marker), a table row, a heading and a fence
+    are not field lines."""
+    if (_SPRINT_STATUS_FIELD_RE.match(line) or _ITERATION_FIELD_RE.match(line)
+            or _WATERMARK_FIELD_RE.match(line)):
+        return True
+    hit = _META_BULLET_FIELD_RE.match(line)
+    return bool(hit) and not _ROSTER_ID_RE.search(hit.group("name"))
+
+
+def _meta_block_end(lines: list[str], heading: int) -> int:
+    """The end of the MANAGED block that starts at ``heading``: the heading
+    and the field lines (`_is_meta_field`) under it, with any blank
+    lines between them. It ends before the first line that is neither.
+
+    Three earlier extents each lost something (ISSUE-189 review): up to the
+    next ``## `` deleted the roster when the following heading was
+    re-levelled; up to the first blank line duplicated every field when an
+    executor put a blank line under the heading; "every line directly
+    under" swallowed a table whose heading and blank line had been dropped.
+    Nothing outside this run of lines is written or removed by
+    `meta-restore`.
+    """
+    end = index = heading + 1
+    while index < len(lines):
+        line = lines[index]
+        if _is_meta_field(line):
+            index += 1
+            end = index
+        elif not line.strip():
+            index += 1
+        else:
+            break
+    return end
+
+
+def _meta_blocks(lines: list[str]) -> list[tuple[int, int]]:
+    """``(heading_index, end)`` of the managed block under every ``## Meta``
+    heading that is outside a code fence."""
+    return [(heading, _meta_block_end(lines, heading))
+            for heading in _meta_heading_lines(lines)]
+
+
+def _block_body(lines: list[str]) -> list[str]:
+    """The block's lines without endings and without blank lines. Blank
+    lines inside the block are layout: they are neither saved nor restored,
+    and a block that differs only in them is not a changed block."""
+    return [line.rstrip("\r\n") for line in lines if line.strip()]
+
+
+def _saved_block_problem(text: str) -> str | None:
+    """Why ``text`` is not one managed ``## Meta`` block, or None.
+
+    The saved block is workspace state read back later, so it is validated
+    as input: being stored where the save step writes does not make it a
+    `## Meta` block.
+    """
+    if len(text.encode("utf-8", errors="replace")) > _META_SAVE_MAX_BYTES:
+        return f"it is larger than {_META_SAVE_MAX_BYTES} bytes"
+    if any(sep in text for sep in _AMBIGUOUS_LINE_SEPARATORS):
+        return "it contains a non-newline line separator"
+    raw = text.splitlines()
+    while raw and not raw[-1].strip():
+        raw.pop()
+    body = _block_body(raw)
+    if not raw or raw[0].rstrip() != "## Meta":
+        return "its first line is not `## Meta`"
+    if len(raw) != len(body):
+        return "it contains a blank line"
+    if len(body) > _META_SAVE_MAX_LINES:
+        return f"it has more than {_META_SAVE_MAX_LINES} lines"
+    if len(body) < 2:
+        return "it has no `Name: value` line under the heading"
+    if _meta_block_end(body, 0) != len(body):
+        return ("it is more than a `## Meta` heading and the `Name: value` "
+                "lines under it")
+    return None
+
+
+def _status_lines(body: list[str]) -> list[int]:
+    return [i for i, line in enumerate(body) if _SPRINT_STATUS_FIELD_RE.match(line)]
+
+
+def _terminal_status_line(body: list[str]) -> str | None:
+    """The block's first ``Status`` line that says the sprint is stopped
+    (a person who adds ``Status: paused`` above the old line has paused it):
+    its value starts with a terminal word and does not mention ``running``
+    (`status_is_annotated_terminal`'s rule — ``paused (until Monday)`` is a
+    pause). Else None."""
+    for index in _status_lines(body):
+        line = body[index]
+        value = line[_SPRINT_STATUS_FIELD_RE.match(line).end():].lower()
+        head = _PHASE_HEAD_RE.match(value)
+        if head and head.group(1) in _SPRINT_TERMINAL_VALUES and "running" not in value:
+            return line
+    return None
+
+
+def _consume(snapshot: Path) -> None:
+    """Delete the saved block once it has been applied. A saved block that
+    is still on disk then means exactly one thing — a phase was dispatched
+    and its restore never ran — which is what lets a resume restore from
+    it without undoing edits a person made after the loop stopped."""
+    try:
+        snapshot.unlink()
+    except OSError:
+        pass
+
+
+def _meta_command(handler):
+    """Turn an I/O failure inside a meta command into its documented
+    refusal: JSON with ``error`` on stdout, the same text on stderr, exit
+    `META_REFUSED_EXIT`. A traceback exits 1 too, and reads as a refusal
+    with nothing to follow."""
+    def wrapped(args: argparse.Namespace) -> int:
+        try:
+            return handler(args)
+        except (OSError, UnicodeError) as exc:
+            return _meta_refusal(
+                {"error": None},
+                f"{type(exc).__name__} while reading or writing: "
+                f"{_truncate_value(str(exc))}. Nothing was changed by this "
+                "command beyond what it already reported")
+    wrapped.__doc__ = handler.__doc__
+    return wrapped
+
+
+@_meta_command
+def cmd_meta_save(args: argparse.Namespace) -> int:
+    """Handler for 'meta-save' — copy the managed `## Meta` block to a file
+    the orchestrator restores from after a phase executor has run."""
+    out: dict = {"saved": False, "lines": 0, "error": None}
+    path = Path(args.sprint_state)
+    snapshot = Path(args.snapshot)
+    if not path.is_file():
+        print(f"Error: {path} not found", file=sys.stderr)
+        return 2
+
+    def refuse(message: str) -> int:
+        # A refused save must not leave an OLDER block behind as the one
+        # the next restore trusts.
+        try:
+            if snapshot.is_file() or snapshot.is_symlink():
+                snapshot.unlink()
+        except OSError:
+            pass
+        return _meta_refusal(out, message)
+
+    text = _read_exact(path)
+    problem = meta_structure_problem(text)
+    if problem is not None:
+        return refuse(f"## Meta was not saved ({problem[0]}). {problem[1]}, "
+                      "then run this again")
+    lines = text.splitlines(keepends=True)
+    status = _managed_status(lines)
+    if status != SPRINT_RUNNING:
+        # A block is saved for a dispatch, and a dispatch needs a running
+        # sprint. Saving a stopped one would leave a block on disk that a
+        # later resume restores over whatever a person edits meanwhile.
+        return refuse(f"## Meta was not saved: its Status reads {status}, "
+                      "not running. A block is saved only right before a "
+                      "phase executor is dispatched — do not dispatch")
+    heading, end = _meta_blocks(lines)[0]
+    block = "\n".join(_block_body(lines[heading:end])) + "\n"
+    problem_text = _saved_block_problem(block)
+    if problem_text is not None:
+        return refuse(f"## Meta was not saved: {problem_text}. Fix that in "
+                      "## Meta, then run this again")
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    # The saved block is the kit's own file: a link there is replaced, not
+    # followed, so the save cannot overwrite what the link names — and the
+    # restore, which refuses a link, can read what was saved.
+    _write_atomic(snapshot, block, follow=False)
+    out["saved"] = True
+    out["lines"] = block.count("\n")
+    print(json.dumps(out))
+    return 0
+
+
+#: What a refused restore says next. It must not send the reader to
+#: `meta-save`: after a phase executor has run, saving stores the block as
+#: the executor left it, and the restore that follows then reports it clean.
+_NOT_RESTORED_ADVICE = (
+    "Nothing was restored. Do NOT run meta-save now — it would save the "
+    "block as it is. Go on to validate, which checks ## Meta")
+
+
+@_meta_command
+def cmd_meta_restore(args: argparse.Namespace) -> int:
+    """Handler for 'meta-restore' — make the sprint_state's managed `## Meta`
+    block the saved one again, and the only one."""
+    out: dict = {"restored": False, "changes": [], "error": None}
+    path = Path(args.sprint_state)
+    snapshot = Path(args.snapshot)
+    if not path.is_file():
+        print(f"Error: {path} not found", file=sys.stderr)
+        return 2
+    try:
+        if not snapshot.is_file() or snapshot.is_symlink():
+            raise OSError("not a regular file")
+        if snapshot.stat().st_size > _META_SAVE_MAX_BYTES:
+            raise ValueError(f"it is larger than {_META_SAVE_MAX_BYTES} bytes")
+        saved_text = _read_exact(snapshot)
+    except (OSError, ValueError) as exc:
+        return _meta_refusal(
+            out, f"the saved ## Meta block at {snapshot} cannot be used "
+                 f"({_truncate_value(str(exc))}); sprint_state was not changed. "
+                 + _NOT_RESTORED_ADVICE)
+    problem = _saved_block_problem(saved_text)
+    if problem is not None:
+        return _meta_refusal(
+            out, f"the saved ## Meta block at {snapshot} cannot be used "
+                 f"({problem}); sprint_state was not changed. "
+                 + _NOT_RESTORED_ADVICE)
+    saved = _block_body(saved_text.splitlines())
+
+    text = _read_exact(path)
+    lines = text.splitlines(keepends=True)
+    ending = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    blocks = _meta_blocks(lines)
+    fenced = _meta_fenced(lines)
+
+    if not blocks:
+        # The heading itself was rewritten. A heading that still looks like
+        # it is taken for it only when it is the ONLY one and the lines
+        # under it include one of the saved field lines — `### PR Meta`
+        # over somebody's notes is not the sprint's Meta.
+        fields = set(saved[1:])
+        lookalikes = []
+        for index, line in enumerate(lines):
+            if fenced[index] or not _META_LOOKALIKE_RE.match(line):
+                continue
+            end = _meta_block_end(lines, index)
+            if fields & set(_block_body(lines[index + 1:end])):
+                lookalikes.append((index, end))
+        if len(lookalikes) == 1:
+            blocks = lookalikes
+            out["changes"].append(
+                "restored the heading `## Meta` (found "
+                f"{_truncate_value(lines[blocks[0][0]].strip())!r})")
+
+    if blocks:
+        heading, end = blocks[0]
+        current = _block_body(lines[heading:end])
+        # A terminal Status that appeared while the saved one says running
+        # is a person (or the executor) stopping the sprint. Undoing it
+        # would restart dispatch against their word, so it is kept: the
+        # direction that stops.
+        kept = _terminal_status_line(current)
+        saved_status = _status_lines(saved)
+        if kept is not None and len(saved_status) == 1 and kept != saved[saved_status[0]] \
+                and _terminal_status_line(saved) is None:
+            saved = list(saved)
+            saved[saved_status[0]] = kept
+            out["changes"].append(
+                f"kept: {_truncate_value(kept)!r} (a Status that stops the "
+                "sprint is not undone)")
+        if len(blocks) == 1 and current == saved:
+            # Nothing to write. (A look-alike heading never gets here: its
+            # first line is not `## Meta`.)
+            _consume(snapshot)
+            print(json.dumps(out))
+            return 0
+        block = [line + ending for line in saved]
+        dropped = [line for line in saved if line not in current]
+        added = [line for line in current if line not in saved]
+        for label, group in (("put back", dropped), ("removed", added)):
+            for line in group[:5]:
+                out["changes"].append(f"{label}: {_truncate_value(line)!r}")
+            if len(group) > 5:
+                out["changes"].append(f"{label}: and {len(group) - 5} more line(s)")
+        if not dropped and not added and current != saved:
+            out["changes"].append("restored the order of the ## Meta lines")
+        new = lines[:heading] + block + lines[end:]
+        # Later `## Meta` blocks go, last first so indexes stay valid.
+        offset = len(block) - (end - heading)
+        lost = [line for extra_heading, extra_end in blocks[1:]
+                for line in _block_body(lines[extra_heading + 1:extra_end])
+                if line not in saved]
+        for extra_heading, extra_end in reversed(blocks[1:]):
+            first, last = extra_heading + offset, extra_end + offset
+            # Take the blank line before it too when one would otherwise be
+            # left doubled, or dangling at the end of the file.
+            if (first > 0 and not new[first - 1].strip()
+                    and (last >= len(new) or not new[last].strip())):
+                first -= 1
+            del new[first:last]
+        if len(blocks) > 1:
+            out["changes"].append(
+                f"removed {len(blocks) - 1} extra ## Meta block(s)")
+            for line in lost[:5]:
+                out["changes"].append(
+                    f"removed with it: {_truncate_value(line)!r}")
+            if len(lost) > 5:
+                out["changes"].append(
+                    f"removed with it: and {len(lost) - 5} more line(s)")
+    else:
+        # Nothing to replace: put the block under the title line.
+        block = [line + ending for line in saved]
+        at = 1 if lines and lines[0].startswith("# ") else 0
+        follows_blank = at < len(lines) and not lines[at].strip()
+        new = (lines[:at] + ([ending] if at else []) + block
+               + ([] if follows_blank else [ending]) + lines[at:])
+        out["changes"].append(
+            "inserted the ## Meta block — none was found, so if an old block "
+            "remains under another heading, delete it")
+    _write_atomic(path, "".join(new))
+    _consume(snapshot)
+    out["restored"] = True
+    print(json.dumps(out))
+    return 0
+
+
 def cmd_ship_merge_decision(args: argparse.Namespace) -> int:
     """Handler for 'ship-merge-decision' — idempotent merge guard (ISSUE-052).
 
@@ -2983,6 +3485,27 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     # ship-merge-decision subcommand (ISSUE-052 idempotent merge guard)
+    sm = subparsers.add_parser(
+        "set-meta",
+        help="Set Status and/or Iteration in the one ## Meta block",
+    )
+    sm.add_argument("--sprint-state", required=True,
+                    help="Path to docs/sprint_state.md")
+    sm.add_argument("--status", choices=META_STATUS_VALUES, default=None,
+                    help="The sprint's status, one recognised word")
+    sm.add_argument("--iteration", default=None,
+                    help="Iteration as 'N / MAX', e.g. '3 / 20'")
+    for name, text in (
+        ("meta-save", "Save the ## Meta block before dispatching a phase executor"),
+        ("meta-restore", "Put the saved ## Meta block back, as the only one"),
+    ):
+        mp = subparsers.add_parser(name, help=text)
+        mp.add_argument("--sprint-state", required=True,
+                        help="Path to docs/sprint_state.md")
+        mp.add_argument("--snapshot", required=True,
+                        help="Path of the saved block, e.g. "
+                             ".claude/run/sprint_meta.md")
+
     smd = subparsers.add_parser(
         "ship-merge-decision",
         help="Emit skip/merge for a PR so ship recovery never re-merges",
@@ -3021,6 +3544,12 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_next_action(args)
     elif args.command == "validate":
         return cmd_validate(args)
+    elif args.command == "set-meta":
+        return _meta_command(cmd_set_meta)(args)
+    elif args.command == "meta-save":
+        return cmd_meta_save(args)
+    elif args.command == "meta-restore":
+        return cmd_meta_restore(args)
     elif args.command == "ship-merge-decision":
         return cmd_ship_merge_decision(args)
 

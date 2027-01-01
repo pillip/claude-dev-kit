@@ -107,9 +107,25 @@ Never commit these files to feature branches.
    - Check for planning docs (architecture.md, requirements.md) — warn if missing but continue.
 
 2) Check for existing sprint state:
-   - If `docs/sprint_state.md` exists with Status=running, ask user: resume or start fresh?
-   - If resuming, load existing state.
-   - If fresh, delete old sprint_state.md and create a new one from `templates/sprint_state.md`.
+   - If `docs/sprint_state.md` exists, ask user: resume or start fresh? Ask **whatever its
+     `Status` says** — running, paused, completed or unreadable — and name the `Status` and the
+     number of rows not yet `shipped` in the question. Never delete the file without asking.
+   - If resuming, load existing state, then run these two in order. The first undoes a `## Meta`
+     rewrite left behind by a phase that was interrupted before step 4e. A saved block exists
+     only in that case — step 4c2 saves one only right before a dispatch and step 4e deletes it
+     — so a non-zero exit means no phase was in flight and nothing a person edited since is
+     touched: go on. The second re-arms the sprint:
+     ```bash
+     python3 scripts/sprint_queue.py meta-restore --sprint-state docs/sprint_state.md --snapshot .claude/run/sprint_meta.md
+     python3 scripts/sprint_queue.py set-meta --sprint-state docs/sprint_state.md --status running
+     ```
+   - If fresh, delete old sprint_state.md and create a new one from `templates/sprint_state.md`,
+     pin the roster boundary (next bullet), then discard any saved block an earlier sprint left
+     behind and set the status with the script:
+     ```bash
+     rm -f .claude/run/sprint_meta.md
+     python3 scripts/sprint_queue.py set-meta --sprint-state docs/sprint_state.md --status running --iteration "0 / {MAX_ITERATIONS}"
+     ```
    - **Pin the roster boundary**: in the new file's `## Meta` block, replace the
      `- Roster-Watermark: ISSUE-NNN` placeholder with `ISSUE-<the highest ISSUE-NNN you just
      wrote into the Issue Progress table>` — the max rostered ID **at sprint start**. Never
@@ -251,6 +267,28 @@ Never commit these files to feature branches.
         This fails closed by design — keep the bare keyword in the field and put qualifiers in the
         issue body.
 
+   **c2) Set the iteration and save `## Meta` (deterministic — do NOT skip):**
+
+      `## Meta` is written by these commands, never by hand and never by the team-lead. Run
+      them one at a time, in this order.
+
+      ```bash
+      python3 scripts/sprint_queue.py set-meta --sprint-state docs/sprint_state.md --iteration "{N} / {MAX_ITERATIONS}"
+      ```
+      - Read `status` in its JSON. It does **not** set the status — it reports what the `Status`
+        line in `## Meta` says. Only `running` goes on. `terminal` or `unknown` → a person (or a
+        phase executor) changed the line to stop or annotate the sprint: do **not** dispatch, do
+        **not** write `running`, and do **not** run the next command. Leave the loop, skip step
+        5's return to step 4, and tell the user what the `Status` line says.
+
+      ```bash
+      python3 scripts/sprint_queue.py meta-save --sprint-state docs/sprint_state.md --snapshot .claude/run/sprint_meta.md
+      ```
+      - Run this only when the dispatch in 4d is the very next thing. It refuses a sprint that
+        is not running.
+      - If either command exits non-zero, nothing was written: follow the `error` it prints, run
+        it again, and do not dispatch until both have exited 0.
+
    **d) Invoke team-lead agent via Task tool** with this exact prompt structure:
       ```
       You are the team-lead agent. Execute the {action} phase for these issues.
@@ -278,19 +316,14 @@ Never commit these files to feature branches.
       Do NOT loop.
       ```
 
-      **Preserve `## Meta` verbatim**: require the team-lead to copy the `## Meta` block —
-      including `Roster-Watermark` — unchanged when it rewrites `docs/sprint_state.md`, editing only
-      `Iteration` and `Status`. Every phase executor rewrites that file, and a dropped
-      `Roster-Watermark` reverts the sprint to the old re-derived boundary **and re-opens
-      autonomous dispatch of above-boundary work** (the absent state is the one state the dispatch
-      gate does not close — see **Discovered-issue visibility** above). The revert is announced as
-      `[roster-watermark: absent …]`, not silent, but it is a real widening of autonomous scope:
-      treat the `## Meta` block as copy-only.
-
-      The loss is now **detected**, not merely discouraged: step 4f's `validate` runs AFTER this
-      rewrite and BEFORE the next iteration's `next-action`, so a field dropped here is refused
-      (`roster_boundary.state` = `absent`, exit **3**) before anything is dispatched on it — as
-      long as you actually run 4f. Fix the `## Meta` block rather than continuing the loop.
+      **`## Meta` is not the team-lead's to edit**: require the team-lead to leave the `## Meta`
+      block alone when it rewrites `docs/sprint_state.md`. Step 4e puts the block saved in 4c2
+      back after the team-lead returns, so a dropped `Roster-Watermark`, a reworded `Status`, a
+      second `## Meta` block or a renamed heading is undone before 4f reads the file. A dropped
+      `Roster-Watermark` would otherwise revert the sprint to the old re-derived boundary **and
+      re-open autonomous dispatch of above-boundary work** (see **Discovered-issue visibility**
+      above). Step 4f's `validate` still runs after the restore and refuses a boundary that is
+      absent or unreadable (exit **3**) — it is the backstop if 4c2 or 4e was skipped.
 
       **Unrostered targets**: for any target that appeared in `unrostered`, say so in the prompt and
       require the team-lead to **add its Issue Progress row** when it records progress. The queue
@@ -305,6 +338,18 @@ Never commit these files to feature branches.
       - **FINALIZE** (crash recovery, ISSUE-052): a `reviewed` issue whose PR is already merged. Route it to the team-lead **ship** executor — its merge step is idempotent (`python3 scripts/sprint_queue.py ship-merge-decision --pr <n> --issue <ISSUE-ID>` returns `skip`), so it skips the already-done merge and completes only the post-merge smoke checkpoint + registry finalization. Never re-merge. Validate in step 4f with `--action FINALIZE` (expected end phase `shipped`).
 
    **e) After team-lead returns**:
+      - Put `## Meta` back (deterministic — do NOT skip, and run it BEFORE 4f):
+        ```bash
+        python3 scripts/sprint_queue.py meta-restore --sprint-state docs/sprint_state.md --snapshot .claude/run/sprint_meta.md
+        ```
+        `restored: true` means the team-lead's rewrite changed `## Meta` and the change was
+        undone; report the `changes` list in the iteration log. Only the `## Meta` heading and
+        the `Name: value` lines under it are ever replaced. A `kept: …` entry means `Status` became a
+        line that stops the sprint (`paused`, `completed — all shipped`) during the iteration and
+        was left that way — step 4c2 of the next iteration stops the loop on it. The saved block
+        is deleted once it has been applied. A non-zero exit means the saved
+        block could not be used and the file was left as the team-lead wrote it — go on to 4f,
+        which checks it.
       - Re-read `docs/sprint_state.md` to confirm phase transitions happened
       - Log: `=== Iteration {N} complete: {action} phase for {count} issues ===`
       - Increment iteration
@@ -345,11 +390,23 @@ Never commit these files to feature branches.
 
    **Continue loop from step 4a** — unless step 4f exited **3** (boundary refused): STOP and report.
 
+   **When the loop ends**, do not record it yet: step 5 may return to the loop, and step 4c2
+   goes on only while the status reads `running`. The status is written at the end of step 5.
+
 5) **Pipeline completion gate** (before exiting):
    - Read final `docs/sprint_state.md`
    - Count issues still in `implemented` or `reviewed` (not shipped)
-   - If count > 0 AND iteration < max-iterations: **return to step 4** to drain the pipeline
+   - If count > 0 AND iteration < max-iterations: **return to step 4** to drain the pipeline —
+     **unless** the loop ended because step 4c2 reported a `status` other than `running`, or
+     step 4f exited **3**. Then do not return: report those issues as **INCOMPLETE PIPELINE**.
    - If count > 0 AND iterations exhausted: report as **INCOMPLETE PIPELINE** items
+   - **Then, and only when not returning to step 4**, record the end with the script, never by
+     editing `## Meta`:
+     `python3 scripts/sprint_queue.py set-meta --sprint-state docs/sprint_state.md --status completed`
+     when every rostered issue shipped or was escalated, and `--status paused` when iterations
+     ran out or the user interrupted. **After an exit 3 at 4f, or when 4c2 reported a status
+     other than `running`, leave `Status` exactly as it is**: writing `paused` over a refused
+     boundary would make the next `validate` pass without the boundary having been fixed.
 
 6) Report sprint results to user:
    - Issues shipped (completed)
