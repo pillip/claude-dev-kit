@@ -1402,6 +1402,17 @@ class TestVerifyShipMerge:
             assert out.startswith("PASS: PR #42 is merged\n"), out
             assert "does not name ISSUE-001" in out and "not checked" in out, out
 
+    def test_a_row_with_no_branch_and_another_issues_pr_fails(self, repo_root, capsys):
+        """PR #239 review: `fix/…` names nobody; `issue/ISSUE-002-…` names
+        somebody else, and that is not a thing the gate could not check."""
+        for line in ("", "- Branch:\n"):
+            self._board(repo_root, branch_line=line)
+            with patch.object(vc, "_run",
+                              return_value=self._answer(head="issue/ISSUE-002-other")):
+                assert vc.verify_ship_merge("ISSUE-001") is False
+            out = capsys.readouterr().out
+            assert "names another issue" in out and "PASS" not in out
+
     def test_an_echoed_branch_is_bounded(self, repo_root, capsys):
         long = "x" * 5000
         self._board(repo_root, branch_line=f"- Branch: {long}\n")

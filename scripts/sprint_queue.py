@@ -522,6 +522,14 @@ def pr_is_issues_own(head, issue_id, board_branch="") -> bool:
     own = _ROSTER_ID_RE.fullmatch(issue_id) if isinstance(issue_id, str) else None
     return bool(named and own and own.group(1) in named.group(1).split("-"))
 
+
+def pr_is_another_issues(head, issue_id, board_branch="") -> bool:
+    """Whether ``head`` is positively somebody else's: a branch the kit cut
+    for other issue(s), ``issue/ISSUE-002-…``, that is not this issue's own.
+    A ``fix/…`` branch names nobody and is not."""
+    return (isinstance(head, str) and bool(_ISSUE_BRANCH_RE.match(head))
+            and not pr_is_issues_own(head, issue_id, board_branch))
+
 #: Longest echo of a refused value. ``repr`` of a non-printable is 4x or
 #: more, so the cut is taken after it.
 _ECHO_CHARS = 120
@@ -551,17 +559,16 @@ def _gh_pr_merge_state(pr_ref, expected_branch=None, *, issue_id=None,
 
     Never ``"merged"`` without the binding:
 
-    - ``"other-branch"`` — the Board records a ``Branch:``, and the PR is
-      from neither that branch nor one that names the issue, merged or
-      not. The two fields disagree, and the caller must not merge it: an
-      open one is somebody else's work, and ``gh pr merge --delete-branch``
-      on a merged one deletes its branch.
-    - ``"unattributed"`` — merged, the Board records no ``Branch:``, and
-      the PR's branch does not name the issue: nothing says whose it is.
-      (The same PR still open is ``"open"``: that is the ordinary ship of a
-      hand-made row.)
-    - ``None`` — neither ``issue_id`` nor ``expected_branch`` was given,
-      before ``gh`` is run at all.
+    - ``"other-branch"`` — the PR is positively somebody else's, merged or
+      not: the Board records a ``Branch:`` and the PR is from neither that
+      branch nor one that names the issue, or the PR's branch names other
+      issue(s). The caller must not merge it: an open one is somebody
+      else's work, and ``gh pr merge --delete-branch`` on a merged one
+      deletes its branch.
+    - ``"unattributed"`` — merged, no ``Branch:`` is known, and the PR's
+      branch names nobody (``fix/…``): nothing says whose it is. Also a
+      merged PR asked about without naming the issue. (The same PR still
+      open is ``"open"``: the ordinary ship of a hand-made row.)
 
     Not closed: a ``https://github.com/<other>/<repo>/pull/N`` ref. The
     branch name carries no owner, so a merged PR in another repository from
@@ -585,14 +592,6 @@ def _gh_pr_merge_state(pr_ref, expected_branch=None, *, issue_id=None,
             f"Warning: refusing PR ref {_echo(pr_ref)} read from the issues.md `PR:` "
             "field (or `ship-merge-decision --pr`) — not one of the accepted forms "
             "`123`, `#123`, `https://github.com/<owner>/<repo>/pull/123`; "
-            "falling back to phase-only decision",
-            file=sys.stderr,
-        )
-        return None
-    if not expected_branch and not issue_id:
-        print(
-            f"Warning: neither the issue nor its `Branch:` was given for PR "
-            f"{pr_ref}, so a merged PR cannot be told from someone else's; "
             "falling back to phase-only decision",
             file=sys.stderr,
         )
@@ -657,22 +656,22 @@ def _gh_pr_merge_state(pr_ref, expected_branch=None, *, issue_id=None,
         return None
     if pr_is_issues_own(head, issue_id, expected_branch):
         return "merged" if merged else "open"
-    if not expected_branch:
+    if not expected_branch and not pr_is_another_issues(head, issue_id):
         if not merged:
             # A row nobody gave a branch, and a `fix/…` PR: the ordinary
             # hand-made ship. Nothing contradicts it.
             return "open"
         print(
             f"Warning: PR {pr_ref} is merged, from branch {_echo(head)}, which "
-            f"does not name {_echo(issue_id)}, and the issue records no "
-            "`Branch:` — nothing says whose PR it is; falling back to "
-            "phase-only decision",
+            f"does not name the issue ({_echo(issue_id or '')}), and no "
+            "`Branch:` is known for it — nothing says whose PR it is; "
+            "falling back to phase-only decision",
             file=sys.stderr,
         )
         return "unattributed"
     print(
         f"Warning: PR {pr_ref} is from branch {_echo(head)}; the issue's "
-        f"`Branch:` is {_echo(expected_branch)} — not this issue's PR; "
+        f"`Branch:` is {_echo(expected_branch or '')} — not this issue's PR; "
         "falling back to phase-only decision",
         file=sys.stderr,
     )
@@ -760,9 +759,10 @@ def ship_merge_decision(pr_ref, expected_branch=None, *, issue_id=None,
         return {
             "action": "stop",
             "reason": f"PR {pr_ref} is already merged, its branch does not "
-                      "name this issue, and the issue records no `Branch:` — "
-                      "nothing says it is this issue's; do not merge it, and "
-                      "do not finalize the issue",
+                      "name this issue, and no `Branch:` is known for the "
+                      "issue — nothing says it is this issue's. Do not merge "
+                      "it and do not finalize the issue; a person has to "
+                      "confirm whose pull request it is",
         }
     if state == "open":
         return {
@@ -2651,7 +2651,7 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "The issue being shipped (ISSUE-NNN). A merged PR counts as this "
             "issue's when its branch names the issue or is the issue's Board "
-            "`Branch:`. Without it the answer is always `merge`."
+            "`Branch:`. Without it a merged PR is never `skip`."
         ),
     )
     smd.add_argument(

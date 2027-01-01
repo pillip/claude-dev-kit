@@ -7126,7 +7126,7 @@ def verify_ship_merge(issue_id: str, **_) -> bool:
     branch shipped by hand) has nothing to be compared with: the gate
     answers as it did before, and says the PR was not checked.
     """
-    from sprint_queue import pr_is_issues_own
+    from sprint_queue import pr_is_another_issues, pr_is_issues_own
 
     pr_num = _extract_pr_number(issue_id)
     if pr_num is None:
@@ -7156,6 +7156,10 @@ def verify_ship_merge(issue_id: str, **_) -> bool:
     if pr_is_issues_own(head, issue_id, branch):
         print(f"PASS: PR #{pr_num} is merged (from {head})")
         return True
+    if not branch and pr_is_another_issues(head, issue_id):
+        print(f"FAIL: PR #{pr_num} is merged, but from branch {repr(head)[:120]}, "
+              f"which names another issue — not {issue_id}'s PR")
+        return False
     if not branch:
         print(f"PASS: PR #{pr_num} is merged")
         print(f"  NOTE: its branch {repr(head)[:120]} does not name {issue_id}, "

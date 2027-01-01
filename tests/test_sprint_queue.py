@@ -1389,6 +1389,15 @@ class TestTheProbeAnswersForItsOwnIssue:
         assert _gh_pr_merge_state("7", BRANCH, issue_id="ISSUE-001",
                                   runner=fake) == "other-branch"
 
+    def test_somebody_elses_is_a_branch_cut_for_other_issues(self):
+        other = sq.pr_is_another_issues
+        assert other("issue/ISSUE-002-x", "ISSUE-001") is True
+        assert other("issue/ISSUE-002-x", None) is True
+        assert other("issue/ISSUE-001-x", "ISSUE-001") is False
+        assert other("issue/ISSUE-002-x", "ISSUE-001", "issue/ISSUE-002-x") is False
+        assert other("fix/login", "ISSUE-001") is False
+        assert other(None, "ISSUE-001") is False and other(5, "ISSUE-001") is False
+
     @pytest.mark.parametrize("head,issue,branch,own", [
         ("chore/release-0.6.0", "ISSUE-006", "chore/release-0.6.0", True),
         ("chore/release-0.6.0", "ISSUE-006", "", False),
@@ -1422,6 +1431,9 @@ class TestTheProbeAnswersForItsOwnIssue:
         assert decided[1]["action"] == "stop"
         assert "already merged" in decided[1]["reason"]
         assert "not merged" not in decided[1]["reason"]
+        # What it asks for is a person, not an edit an agent could make.
+        assert decided[1]["reason"].endswith(
+            "a person has to confirm whose pull request it is")
 
     @pytest.mark.parametrize("branch_line", ["", "- Branch:\n"])
     def test_with_no_branch_recorded_an_open_unnamed_pr_is_an_ordinary_ship(
@@ -1436,12 +1448,34 @@ class TestTheProbeAnswersForItsOwnIssue:
         assert decided[1] == {"action": "merge",
                               "reason": "PR #7 not merged (state=open) — perform the merge"}
 
-    def test_with_neither_issue_nor_branch_gh_is_not_asked(self, capsys):
-        fake = _runner(state="MERGED")
+    @pytest.mark.parametrize("head,merged,open_", [
+        ("fix/login-crash", "unattributed", "open"),
+        # A branch the kit cut for an issue, asked about for nobody.
+        (BRANCH, "other-branch", "other-branch"),
+    ])
+    def test_with_neither_issue_nor_branch_a_merged_pr_is_never_merged(
+            self, head, merged, open_):
+        """PR #239 review: this returned None before `gh` was asked, and the
+        decision for an already merged PR was `merge`."""
         for branch, issue in ((None, None), ("", ""), ("", None)):
-            assert _gh_pr_merge_state("7", branch, issue_id=issue, runner=fake) is None
-        assert fake.calls == []
-        assert capsys.readouterr().err.count("neither the issue nor its `Branch:`") == 3
+            fake = _runner(state="MERGED", head_ref_name=head)
+            assert _gh_pr_merge_state("7", branch, issue_id=issue, runner=fake) == merged
+            fake = _runner(state="OPEN", head_ref_name=head)
+            assert _gh_pr_merge_state("7", branch, issue_id=issue, runner=fake) == open_
+
+    @pytest.mark.parametrize("state,action", [("MERGED", "stop"), ("OPEN", "stop")])
+    def test_a_branchless_row_and_another_issues_pr(
+            self, state, action, tmp_path, capsys, monkeypatch):
+        """PR #239 review: with no `Branch:` recorded, ISSUE-002's open PR
+        was an ordinary ship for ISSUE-001. A `fix/…` branch names nobody;
+        `issue/ISSUE-002-…` names somebody else."""
+        fake = _runner(state=state, head_ref_name="issue/ISSUE-002-other")
+        code, out, _err, issues = _next_action(
+            tmp_path, capsys, monkeypatch, fake, "#240", branch_line="")
+        assert json.loads(out)["action"] == "SHIP"
+        decided = _cli_decision(capsys, monkeypatch, fake, "#240", issues)
+        assert decided[1]["action"] == action
+        assert "fields disagree" in decided[1]["reason"]
 
     @pytest.mark.parametrize("head", [None, 5, ["x"], "", {"a": 1}, True])
     def test_a_merged_answer_that_names_no_branch_is_not_merged(self, head, capsys):
@@ -1526,12 +1560,19 @@ class TestShipMergeDecisionIdentityArgument:
     def _issues(self, tmp_path):
         return _write_reviewed_issue(tmp_path, "121")[1]
 
-    def test_without_the_issue_the_answer_is_merge(self, tmp_path, capsys, monkeypatch):
-        fake = _runner(state="MERGED")
+    @pytest.mark.parametrize("head", [BRANCH, "fix/login-crash"])
+    def test_without_the_issue_a_merged_pr_is_stop_and_an_open_one_merge(
+            self, head, capsys, monkeypatch):
+        """Not `skip` (nothing says whose PR it is), and not `merge`: that
+        is the re-merge of a merged PR this guard exists to prevent."""
+        fake = _runner(state="MERGED", head_ref_name=head)
+        _real_probe_with_seam(monkeypatch, fake)
+        assert main(["ship-merge-decision", "--pr", "121"]) == 0
+        assert json.loads(capsys.readouterr().out)["action"] == "stop"
+        fake = _runner(state="OPEN", head_ref_name="fix/login-crash")
         _real_probe_with_seam(monkeypatch, fake)
         assert main(["ship-merge-decision", "--pr", "121"]) == 0
         assert json.loads(capsys.readouterr().out)["action"] == "merge"
-        assert fake.calls == []
 
     @pytest.mark.parametrize("issue", ["ISSUE-999", "issue-001", "ISSUE-１", "--repo x",
                                        "ISSUE-001 x", ""])
@@ -1545,8 +1586,7 @@ class TestShipMergeDecisionIdentityArgument:
         # Anything else is said to be no id, once, before the registry is
         # read or `gh` is run.
         known = issue == "ISSUE-999"
-        assert (code, out["action"]) == (0, "stop" if known else "merge")
-        assert len(fake.calls) == (1 if known else 0)
+        assert (code, out["action"], len(fake.calls)) == (0, "stop", 1)
         assert ("ISSUE-999 has no row in" in err) == known, err
         assert ("is not an issue id" in err) == (issue not in ("ISSUE-999", "")), err
 
