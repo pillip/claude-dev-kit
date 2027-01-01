@@ -848,15 +848,18 @@ none of them is one of the branch's own test files, RED is refused: the
 failures are elsewhere. That is what a script such as `"test": "jest #"`
 produces, where npm appends the scope after the `#` and the whole suite
 runs. Files are compared by name without the last extension, so a
-package-relative or compiled path still matches. When a scoped file is
+package-relative or compiled path still matches. The refusal applies only
+when `scripts.test` is one jest or vitest command, when every named file
+can be opened, and when none of them names a scoped file in its source (a
+suite that loads the shared spec file the branch changed). When a scoped file is
 named, the PASS quotes it. When the files cannot be read — mocha, TAP,
 node:test and ava name none; a custom reporter or a monorepo prefix hides
 jest's and vitest's — the verdict is the exit code's, as before, and the
 PASS now says so: it does not show that the branch's own tests are the
 ones that failed. mocha's own statements that it ran nothing (`Error: No
-test files found`, and `✖ ERROR:` unless it reports a module that cannot be
-found) are refused as a run in which no test ran; a test file that fails
-to load stays RED. When nothing in `package.json` identifies the runner,
+test files found`, and `✖ ERROR: … Could not load reporter`) are refused as
+a run in which no test ran; a test file or a `--require`d setup file that
+fails to load stays RED. When nothing in `package.json` identifies the runner,
 the flag is sent as `--passWithNoTests=true`, because mocha up to 10.8.2
 reads a bare unknown flag as taking the scope for its value. Tests:
 `tests/test_red_which_tests_ran.py` (set `KIT_MOCHA_NODE_MODULES` beside

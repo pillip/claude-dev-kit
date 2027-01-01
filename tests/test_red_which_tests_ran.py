@@ -62,9 +62,17 @@ VITEST_OWN_LOAD = (" FAIL  tests/feature.test.js [ tests/feature.test.js ]\n"
     ("FAIL tests/a.test.js\nSummary of all failing tests\nFAIL tests/a.test.js\n"
      "Test Suites: 1 failed, 21 passed, 22 total\nTests:       1 failed, 40 passed, 41 total\n",
      "tests/a.test.js"),
-    # A project's display name before the path.
+    # A project's display name before the path is kept in what is quoted.
     ("FAIL  client  tests/standing.test.js\n"
      "Test Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\n",
+     "client  tests/standing.test.js"),
+    # The failure elsewhere is a suite that failed to LOAD: no test failed,
+    # a suite did (PR #229 review).
+    ("FAIL tests/standing.test.js\n  \u25cf Test suite failed to run\n"
+     "Test Suites: 1 failed, 1 passed, 2 total\nTests:       1 passed, 1 total\n",
+     "tests/standing.test.js"),
+    (" FAIL  tests/standing.test.js [ tests/standing.test.js ]\n"
+     " Test Files  1 failed | 1 passed (2)\n      Tests  1 passed (1)\n",
      "tests/standing.test.js"),
     (" FAIL  |unit| tests/standing.test.js > s\n"
      " Test Files  1 failed (1)\n      Tests  1 failed (1)\n", "tests/standing.test.js"),
@@ -78,6 +86,12 @@ def test_failures_all_named_outside_the_scope_are_refused(output, named):
     # The runner printed a path relative to its package, or the compiled
     # file: the same test file, by name without extension.
     "FAIL dist/tests/feature.test.cjs\n"
+    "Test Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\n",
+    # A display name before a scoped file, and a path with a space in it
+    # (PR #229 review: the tail alone was captured and read as elsewhere).
+    "FAIL  client  tests/feature.test.js\n"
+    "Test Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\n",
+    "FAIL  client  feature.test.js\n"
     "Test Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\n",
     # More failed suites counted than named: the set is not complete.
     "FAIL tests/standing.test.js\n"
@@ -107,6 +121,33 @@ def test_an_incomplete_or_in_scope_failed_set_keeps_the_verdict(output):
     assert vc._npm_red_refusal(output, SCOPE) is None
 
 
+def test_a_scoped_path_with_a_space_is_in_scope():
+    output = ("FAIL tests/my feature.test.js\n"
+              "Test Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\n")
+    assert vc._npm_failed_files(output) == ["tests/my feature.test.js"]
+    assert vc._npm_red_refusal(output, ["tests/my feature.test.js"]) is None
+    # And a different file that merely ends in the same words is elsewhere.
+    assert vc._npm_red_refusal(output, ["tests/feature.test.js"]) is None
+    assert vc._npm_red_refusal(output, ["tests/other.test.js"]) == (
+        "failed-elsewhere", "tests/my feature.test.js")
+
+
+@pytest.mark.parametrize("source,expected", [
+    # The failed suite imports the shared spec file the branch changed.
+    ("require('./cases/feature.test')\n", None),
+    ("test('s', () => { expect(1).toBe(2) })\n", ("failed-elsewhere", "tests/standing.test.js")),
+])
+def test_a_failed_file_that_names_a_scoped_file_keeps_the_verdict(tmp_path, source, expected):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "standing.test.js").write_text(source)
+    assert vc._npm_red_refusal(JEST_ELSEWHERE, SCOPE, tmp_path) == expected
+
+
+def test_a_failed_file_that_cannot_be_opened_keeps_the_verdict(tmp_path):
+    """A package-relative path: it could not be checked, so nothing is refused."""
+    assert vc._npm_red_refusal(JEST_ELSEWHERE, SCOPE, tmp_path) is None
+
+
 def test_without_a_scope_the_failed_set_is_not_read():
     assert vc._npm_red_refusal(JEST_ELSEWHERE) is None
 
@@ -127,6 +168,8 @@ MOCHA_BAD_REPORTER = ('\n\u2716 ERROR: TypeError: Could not load reporter "nope"
                       " Error: Cannot find module '/p/nope'\n")
 MOCHA_BAD_REPORTER_COLOUR = (f'\n{E}[31m\u2716{E}[39m {E}[31mERROR:{E}[39m TypeError: '
                              'Could not load reporter "nope":\n')
+MOCHA_SETUP_EXPORT = ("\n\u2716 ERROR: SyntaxError: The requested module '../src/x.js' does "
+                      "not provide an export named 'y'\n")
 MOCHA_MISSING_REQUIRE = "\n\u2716 ERROR: Error: Cannot find module 'ts-node/register'\nRequire stack:\n"
 MOCHA_MISSING_PACKAGE = ("\n\u2716 ERROR: Error [ERR_MODULE_NOT_FOUND]: Cannot find package "
                          "'nope' imported from /p/node_modules/mocha/lib/x.js\n")
@@ -139,17 +182,18 @@ MOCHA_MISSING_MODULE = ("\n Exception during run: Error: Cannot find module '../
     (MOCHA_NO_FILES, "Error: No test files found:"),
     (MOCHA_NO_FILES_BARE, "Error: No test files found"),
     (f"{E}[31m{MOCHA_NO_FILES.strip()}{E}[39m\n", "Error: No test files found:"),
-    (MOCHA_BAD_REPORTER, "\u2716 ERROR:"),
-    (MOCHA_BAD_REPORTER_COLOUR, "\u2716 ERROR:"),
+    (MOCHA_BAD_REPORTER, "\u2716 ERROR: TypeError: Could not load reporter"),
+    (MOCHA_BAD_REPORTER_COLOUR, "\u2716 ERROR: TypeError: Could not load reporter"),
 ])
 def test_mocha_saying_it_ran_nothing_is_named(output, marker):
     assert vc._npm_no_test_ran(output) == marker
 
 
 @pytest.mark.parametrize("output", [
-    # A start-up error about a module that cannot be found may be a file the
-    # branch has not written yet (`--require ./src/setup`): not read.
-    MOCHA_MISSING_REQUIRE, MOCHA_MISSING_PACKAGE,
+    # Any other start-up error may come from a `--require`d setup file that
+    # fails on code the branch has not written yet: not read.
+    MOCHA_MISSING_REQUIRE, MOCHA_MISSING_PACKAGE, MOCHA_SETUP_EXPORT,
+    "\n\u2716 ERROR: TSError: \u2a2f Unable to compile TypeScript:\n",
     # A test file that fails to load is RED, as on jest and vitest.
     MOCHA_LOAD_FAIL, MOCHA_MISSING_MODULE,
     # A failure beside the marker keeps the verdict.
@@ -254,12 +298,14 @@ def _hermetic_npm(tmp_path_factory, monkeypatch):
 
 
 JEST_PKG = {"scripts": {"test": "jest"}}
+STANDING_J = "tests/standing.test.js"
 
 
 @needs_npm
 @pytest.mark.parametrize("stderr", [JEST_ELSEWHERE, JEST_ELSEWHERE_COLOUR])
 def test_red_refuses_failures_named_outside_the_scope(tmp_path, capsys, stderr):
-    wt = _project(tmp_path, JEST_PKG, {OWN: J_PASS}, replay=("", stderr, 1))
+    wt = _project(tmp_path, JEST_PKG, {OWN: J_PASS, STANDING_J: J_FAIL},
+                  replay=("", stderr, 1))
     ok, out, _ = _red(wt, capsys)
     assert ok is False, out
     assert "names as failed are outside the branch's own delta" in out
@@ -311,9 +357,33 @@ def test_an_identified_jest_gets_the_bare_flag_as_before(tmp_path, capsys):
     assert "--passWithNoTests: sent — scripts.test runs jest last" in out
 
 
-# ── real runners ─────────────────────────────────────────────────────────
+@needs_npm
+@pytest.mark.parametrize("script", ["run-p test:unit test:e2e", "./run.sh",
+                                    "playwright test && jest"])
+def test_beside_another_runner_the_named_files_do_not_decide(tmp_path, capsys, script):
+    """PR #229 review: jest names a standing failure and the branch's own
+    test fails under a runner the kit does not read. Certified, as before,
+    and the PASS says what it read."""
+    wt = _project(tmp_path, {"scripts": {"test": script}},
+                  {OWN: J_FAIL, STANDING_J: J_FAIL,
+                   "out.txt": JEST_ELSEWHERE + "  1 failed\n"})
+    replay = f'#!/bin/sh\ncat "{wt}/out.txt" >&2\nexit 1\n'
+    (wt / "run.sh").write_text(replay)
+    (wt / "run.sh").chmod(0o755)
+    bins = wt / "node_modules" / ".bin"
+    bins.mkdir(parents=True)
+    for name in ("run-p", "jest", "playwright"):
+        (bins / name).write_text(replay)
+        (bins / name).chmod(0o755)
+    ok, out, _ = _red(wt, capsys)
+    assert ok is True, out
+    assert "names as failed are outside" not in out
+    assert "The output names as failed: 'tests/standing.test.js'" in out
+    assert "Certified on the exit code, not refused" in out
+    assert "could not be read" not in out
 
-STANDING_J = "tests/standing.test.js"
+
+# ── real runners ─────────────────────────────────────────────────────────
 
 
 @needs_jest
@@ -380,6 +450,33 @@ def test_real_mocha_that_cannot_start_is_refused(tmp_path, capsys):
     ok, out, _ = _red(wt, capsys)
     assert ok is False, out
     assert "but its output says no test ran" in out
+
+
+@needs_jest
+def test_real_jest_standing_suite_that_fails_to_load_is_not_red(tmp_path, capsys):
+    """PR #229 review: the failure elsewhere is a load failure, so jest
+    counts a failed SUITE and no failed test."""
+    wt = _project(tmp_path, {"scripts": {"test": "jest #"}},
+                  {STANDING_J: "const { gone } = require('../src/gone')\n"
+                               "test('s', () => { expect(gone()).toBe(1) })\n",
+                   OWN: J_PASS}, node_modules=_JEST_NM)
+    ok, out, _ = _red(wt, capsys)
+    assert ok is False, out
+    assert "Named as failed: 'tests/standing.test.js'" in out
+
+
+@needs_jest
+def test_real_jest_suite_that_imports_the_changed_shared_spec_is_red(tmp_path, capsys):
+    """PR #229 review: the branch's failing case lives in a file another
+    suite loads, and jest names the suite."""
+    shared = "tests/cases/login.cases.js"
+    wt = _project(tmp_path, {"scripts": {"test": "jest #"}},
+                  {shared: "test('login', () => { expect(1).toBe(2) })\n",
+                   "tests/suite.test.js": "require('./cases/login.cases')\n"},
+                  node_modules=_JEST_NM)
+    ok, out, _ = _red(wt, capsys, scope=(shared,))
+    assert ok is True, out
+    assert "The output names as failed: 'tests/suite.test.js'" in out
 
 
 @needs_mocha

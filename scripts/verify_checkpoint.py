@@ -2458,15 +2458,16 @@ _SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
 #: are excused by the failed-suite count below.
 #: mocha's own two statements that it ran no test (measured, 10.8.2 and
 #: 12.0.3; ISSUE-135): `Error: No test files found` (optionally `: "<spec>"`)
-#: when no spec matched, and `✖ ERROR: …` when it could not start — a
-#: reporter that does not load, for one. A start-up error that says a module
-#: or package cannot be found is not read: a `--require` of a file the branch
-#: has not written yet prints the same line as a dependency that is not
-#: installed (the ambiguity ISSUE-187 carries for vitest). A test file that
-#: fails to LOAD prints ` Exception during run:` instead and stays RED, as on
-#: jest and vitest.
+#: when no spec matched, and `✖ ERROR: … Could not load reporter` when the
+#: configured reporter does not load. No other `✖ ERROR:` start-up line is
+#: read: a `--require`d setup file that fails on code the branch has not
+#: written yet prints one too (`Cannot find module`, `does not provide an
+#: export named`, a ts-node `TSError`), and that is RED (PR #229 review; the
+#: ambiguity ISSUE-187 carries for vitest). A test file that fails to LOAD
+#: prints ` Exception during run:` instead and stays RED, as on jest and
+#: vitest.
 _MOCHA_NO_RUN = (r"Error: No test files found(?::|$)"
-                 r"|\u2716 ERROR:(?![^\n]*Cannot find (?:module|package))")
+                 r"|\u2716 ERROR:[^\n]*Could not load reporter")
 _NO_TEST_RAN_RE = re.compile(
     r"^[ \t]*(?:Tests:[ \t]+0 total"
     r"|\u25cf[ \t]+Validation Error"
@@ -2594,13 +2595,16 @@ _NPM_FAILED_WORKSPACE_RE = re.compile(
 
 #: The test files jest and vitest name as failed (SPEC-135; measured, jest
 #: 30.5.2 and vitest 4.1.10, colour on and off). jest: `FAIL tests/a.test.js`
-#: on a line of its own, optionally after a project's display name and
-#: before a `(1.2 s)` duration. vitest: ` FAIL  tests/a.test.js > name`, or
+#: on a line of its own, optionally after a project's display name (kept
+#: in what is captured) and before a `(1.2 s)` duration. vitest: ` FAIL  tests/a.test.js > name`, or
 #: `… [ tests/a.test.js ]` for a file that failed to load, optionally after
 #: a `|project|` label. Neither runner prints a line for a file that PASSED
 #: in a multi-file run, so only the failed set can be read.
 _JEST_FAILED_FILE_RE = re.compile(
-    r"^[ \t]*FAIL[ \t]+(?:\S+[ \t]+)?(\S+\.[A-Za-z0-9]+)"
+    # The rest of the line, display name and spaces in the path included
+    # (PR #229 review: `FAIL tests/my feature.test.js`). ` > ` and ` [ `
+    # mark vitest's line, which the next pattern reads.
+    r"^[ \t]*FAIL[ \t]+((?:(?! > | \[ )[^\n])+?\.[A-Za-z0-9]+)"
     r"(?:[ \t]+\([^)\n]*\))?[ \t]*$", re.MULTILINE)
 _VITEST_FAILED_FILE_RE = re.compile(
     r"^[ \t]*FAIL[ \t]+(?:\|[^|\n]*\|[ \t]+)?(\S+\.[A-Za-z0-9]+)[ \t]+(?:>|\[)",
@@ -2653,12 +2657,34 @@ def _npm_failed_files(output: str) -> list[str] | None:
 def _in_scope(failed: list[str], scope) -> list[str]:
     """The failed files that are one of the scoped files, compared by file
     name without extension: the runner may print a path relative to a
-    package directory, or the compiled file (SPEC-135)."""
+    package directory, or the compiled file (SPEC-135). A failed entry may
+    carry a jest display name before the path, so a scoped name that ENDS
+    the entry after a space or `/` counts too."""
     wanted = {_stem(path) for path in scope}
-    return [path for path in failed if _stem(path) in wanted]
+    return [path for path in failed
+            if any(re.search(r"(?:^|[ \t/\\])" + re.escape(name) + r"$",
+                             path.rsplit(".", 1)[0])
+                   for name in wanted)]
 
 
-def _npm_red_refusal(output: str, scope=()) -> tuple[str, str] | None:
+def _refers_to_scope(wt: Path, failed: list[str], scope) -> bool | None:
+    """Whether a failed file's own source names a scoped file — a suite that
+    imports the shared spec file the branch changed fails under ITS name
+    (PR #229 review). None when a failed file cannot be opened from `wt`
+    (a package-relative path, a display name): it could not be checked."""
+    names = {_stem(path) for path in scope}
+    for path in failed:
+        try:
+            source = (wt / path).read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            return None
+        if any(name in source for name in names):
+            return True
+    return False
+
+
+def _npm_red_refusal(output: str, scope=(), wt: Path | None = None
+                     ) -> tuple[str, str] | None:
     """Why a non-zero npm run is not RED, or None: (`no-run` | `all-pass` |
     `all-skipped` | `failed-elsewhere`, the line or the files that said so).
 
@@ -2666,12 +2692,18 @@ def _npm_red_refusal(output: str, scope=()) -> tuple[str, str] | None:
     remove a PASS. Failure evidence keeps 0.13.6's verdict unless the output
     names every failed test file and none is in `scope`; two failed npm
     workspace packages keep it, as does any output these patterns do not
-    read."""
+    read. `scope` is passed only when the run is one jest or vitest command
+    (another runner's failure would not be named); with `wt`, a failed file
+    whose source names a scoped file, or that cannot be opened, keeps the
+    verdict too."""
     text = _SGR_RE.sub("", output)
+    # Before the failed-TEST check: a suite that failed to load elsewhere
+    # prints `Test Suites: 1 failed` beside `Tests: 1 passed` (PR #229).
+    failed = _npm_failed_files(text) if scope else None
+    if failed and not _in_scope(failed, scope) and (
+            wt is None or _refers_to_scope(wt, failed, scope) is False):
+        return "failed-elsewhere", ", ".join(failed)
     if _A_TEST_FAILED_RE.search(text):
-        failed = _npm_failed_files(text) if scope else None
-        if failed and not _in_scope(failed, scope):
-            return "failed-elsewhere", ", ".join(failed)
         return None
     refusal = _npm_refusal_kind(text)
     failed_packages = len(set(_NPM_FAILED_WORKSPACE_RE.findall(text)))
@@ -3170,6 +3202,7 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # keeps the mis-run protection it exists for: a real JS repo's `.ts` files
     # still go to npm and are never fed to pytest.
     run_env: dict[str, str] | None = None
+    names_files = False
     js_scoped = [f for f in all_test_files if f.endswith((".ts", ".tsx", ".js", ".jsx"))]
     if has_js and js_scoped:
         runner = "npm test"
@@ -3303,6 +3336,12 @@ def verify_implement_red(issue_id: str, **_) -> bool:
             cmd = ["npm", "test", "--", *flag_args, *(f"./{path}" for path in scoped)]
         no_run_codes: tuple[int, ...] = ()
         attributes_failures = False
+        # SPEC-135: the failed files jest and vitest name decide only when
+        # the run IS one jest or vitest command. Beside another runner
+        # (`run-p test:unit test:e2e`, a wrapper) a failure the kit cannot
+        # read may be the branch's own (PR #229 review).
+        names_files = (binary if direct else _sole_test_binary(wt)) in (
+            "jest", "vitest")
     else:
         runner = "pytest"
         scoped = [f for f in all_test_files if f.endswith(".py")]
@@ -3550,7 +3589,8 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # runner itself said it ran no test (SPEC-179): a broken jest config
     # exits 1 like a failing test.
     output = (result.stdout or "") + "\n" + (result.stderr or "")
-    refusal = _npm_red_refusal(output, scoped)
+    refusal = _npm_red_refusal(output, scoped if names_files else (),
+                               Path(wt_path))
     if refusal is not None and refusal[0] == "failed-elsewhere":
         print(
             f"FAIL: RED phase — {runner} exited {result.returncode} but the test "
@@ -3595,6 +3635,22 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         return False
     failed = _npm_failed_files(output)
     own = _in_scope(failed, scoped) if failed else []
+    if failed and not own:
+        # Read completely and none is the branch's own, yet not refused: the
+        # run is not one jest or vitest command, or a named file refers to a
+        # scoped one, or could not be opened to check.
+        print(
+            f"PASS: RED phase — {runner} failed (exit {result.returncode}) on the "
+            f"run the scope was passed to — scope requested: {', '.join(scoped)} "
+            f"(per-file attribution unavailable from {runner}'s output)"
+        )
+        print(f"  The output names as failed: "
+              f"{_quote_child_stderr(', '.join(failed))} — none of them a scoped "
+              "file by name. Certified on the exit code, not refused: a scoped "
+              "file may be loaded by one of those, or another runner in "
+              "scripts.test may have failed without naming a file "
+              "(docs/specs/SPEC-135.md).")
+        return True
     if own:
         print(
             f"PASS: RED phase — the branch's own tests fail as expected "
@@ -4469,6 +4525,21 @@ def _npm_config_get(wt: Path, key: str) -> str | None:
         return None
     value = r.stdout.strip()
     return "" if value in ("", "null", "undefined") else value
+
+
+def _sole_test_binary(wt: Path) -> str | None:
+    """The binary `scripts.test` runs when it is ONE simple command (a
+    trailing `#` comment is part of that command's words), else None."""
+    try:
+        script = json.loads((wt / "package.json").read_text(
+            encoding="utf-8-sig", errors="replace"))["scripts"]["test"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    split = _split_test_script(script) if isinstance(script, str) else None
+    if split is None or len(split[0]) != 1:
+        return None
+    binary = _command_binary(split[0][0])
+    return binary[0] if binary else None
 
 
 def _red_npm_route(wt: Path) -> tuple[str, list[str] | None, str]:

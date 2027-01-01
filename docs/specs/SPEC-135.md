@@ -140,15 +140,27 @@ It is the only option that closes the measured false passes while refusing
    (without its last extension) with a scoped file: refused as
    `failed-elsewhere`, naming the files. Name-without-extension is used
    because the runner may print a package-relative path or a compiled file.
+   Three conditions keep the verdict instead (PR #229 review, each a
+   genuine RED the first version refused):
+   - `scripts.test` is not ONE jest or vitest command (or ISSUE-137's
+     direct run of one). Beside another runner — `run-p test:unit
+     test:e2e`, a wrapper, `playwright test && jest` — a failure the kit
+     cannot read may be the branch's own.
+   - A failed file's source names a scoped file: the branch's failing case
+     sits in a shared file a suite loads, and the runner names the suite.
+   - A failed file cannot be opened from the worktree (a package-relative
+     path), so that could not be checked.
+   The check runs whenever a failed suite or file is counted, not only
+   when a failed test is: a suite that fails to load elsewhere prints
+   `Test Suites: 1 failed` beside `Tests: 1 passed`.
 3. **Direction when unreadable.** The run is certified, and the output says
    so: `Which test files failed could not be read from this output, so the
    verdict rests on the exit code …`. Its first line no longer says the
    branch's own tests failed. When a scoped file IS named, the first line
    keeps that claim and the second quotes the file.
-4. **Mocha markers.** `Error: No test files found` and `✖ ERROR:` join
-   SPEC-179's no-run markers and its workspace count. A `✖ ERROR:` line
-   that says `Cannot find module` or `Cannot find package` is not read (see
-   Trade-offs).
+4. **Mocha markers.** `Error: No test files found` and `✖ ERROR: … Could
+   not load reporter` join SPEC-179's no-run markers and its workspace
+   count. No other `✖ ERROR:` line is read (see Trade-offs).
 5. **Flag form.** When nothing identified the runner, the flag is sent as
    `--passWithNoTests=true`. An identified jest or vitest gets the bare
    flag, unchanged.
@@ -172,9 +184,15 @@ This layers over ISSUE-122's per-runner injection; it does not replace it.
   standing failure still certifies RED (`mocha #`, a `.mocharc` `spec` that
   mocha merges with the scope). The output now says the verdict rests on
   the exit code.
-- A `✖ ERROR:` start-up failure about a missing module keeps its verdict:
-  a `--require ./src/setup` not written yet prints the same line as a
-  dependency that is not installed (ISSUE-187's ambiguity).
+- A `✖ ERROR:` start-up failure other than a reporter that does not load
+  keeps its verdict. A `--require`d setup file that fails on code the
+  branch has not written yet prints one (`Cannot find module`, `does not
+  provide an export named`, a ts-node `TSError`), and a dependency that is
+  not installed prints the same line (ISSUE-187's ambiguity).
+- A failed file is checked for a scoped file's name one level deep. A suite
+  that reaches the changed shared file through a second file is refused.
+- In a monorepo whose runner prints package-relative paths the failed files
+  cannot be opened, so `jest #` there keeps the exit-code verdict.
 - An unparsable `.mocharc` prints no mocha line and stays certified.
 - A standing failure in a file with the same name as a scoped file, in
   another directory, still certifies RED.
