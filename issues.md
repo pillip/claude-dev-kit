@@ -111,7 +111,7 @@
 - [ ] ISSUE-137: A compound `scripts.test` misdelivers the gate's scope, and a pipeline replaces the runner's exit status _(track: platform, P1, 1d — measured at npm 11.5.2 during ISSUE-122's reviews: npm appends the forwarded argv to the END of the script string, so for `./runner.sh | ./formatter.sh` the formatter receives the scope and **the runner receives nothing**, running its full default suite; and `npm test` exits with the pipeline's last status, so a runner exiting 1 reads as exit 0 and every genuine RED in such a project is REFUSED — the blocking direction. A trailing `&` or `;` exits 127 and a subshell exits 2, both because the appended argv becomes its own command. ISSUE-122 reads the LAST RUNNER NAMED to decide one FLAG — it does not parse the script; nothing acts on the scope being misdelivered. Pre-existing and flag-independent; depends on none)_
 - [ ] ISSUE-142: `/uiux`, `/mobile-uiux` and `/desktop-uiux` list `docs/requirements.md` and `docs/architecture.md` as REQUIRED Phase 1 reading, and `/kickoff --issues-only` does not produce them _(track: platform, P2, 0.5d — measured 2026-12-27 during ISSUE-134's review: all three skills' Phase 1 says "Read kickoff outputs (required)" and names `docs/ux_spec.md`, `docs/requirements.md` and `docs/architecture.md`, while their hard stop keys on `ux_spec.md` ALONE — so nothing blocks, and the skills run with two of three "required" inputs permanently absent with no instruction saying they are absent by design. Their remedy for missing kickoff outputs is "guide the user to run /kickoff", whose default re-run overwrites everything and resets issue Status/GH-Issue/PR. Changing those skills was stated Out of ISSUE-134's scope, which licenses the gap but not the silence; depends on ISSUE-134)_
 - [x] ISSUE-140: A fresh worktree's `.venv` lacks the dev extras, so three tests fail for environmental reasons and read as a regression _(track: platform, P2, 0.5d — measured 2026-12-27 while writing SPEC-133/134: a worktree created by `scripts/worktree.sh create` got a `.venv` WITHOUT `pytest-cov`, and `tests/test_red_gate_scoping.py` reported 3 failures whose messages name coverage behaviour, while the same three passed on `main`. `uv sync --all-extras` in the worktree took it to 243 passed. `worktree.sh` contains zero `uv sync` calls, so every fresh worktree starts in this state and the first full-suite run of any new issue looks like it broke something. This repo already has a lesson that numbers must be generated from the canonical dev-extras environment; this is the same hazard one step earlier, at attribution rather than at measurement; depends on none)_
-- [ ] ISSUE-143: A squash merge from a branch behind `main` silently REVERTS `issues.md` registry work, and nothing detects it _(track: platform, P1, 1d — observed THREE times in one merge sequence on 2026-12-27. PR #183's rebase dropped its own `issues.md` changes, so ISSUE-140 was never filed; PR #181's squash reverted `d811118`'s ISSUE-133/134 `Spec:` fields; PR #184's squash reverted `a4b2dde` wholesale — ISSUE-131 back to `backlog`, ISSUE-140 gone again, ISSUE-134's Goal and Scope amendments gone. Each time the branch did not contain the registry commit, so its diff against the merge base legitimately removed those lines. CI was green every time: `validate_issues.py` checks each issue's SHAPE and cannot know that ISSUE-131 was `done` an hour ago. All three were found by grepping `main` after the merge, never by reading a diff; depends on none)_
+- [x] ISSUE-143: A squash merge from a branch behind `main` silently REVERTS `issues.md` registry work, and nothing detects it _(track: platform, P1, 1d — observed THREE times in one merge sequence on 2026-12-27. PR #183's rebase dropped its own `issues.md` changes, so ISSUE-140 was never filed; PR #181's squash reverted `d811118`'s ISSUE-133/134 `Spec:` fields; PR #184's squash reverted `a4b2dde` wholesale — ISSUE-131 back to `backlog`, ISSUE-140 gone again, ISSUE-134's Goal and Scope amendments gone. Each time the branch did not contain the registry commit, so its diff against the merge base legitimately removed those lines. CI was green every time: `validate_issues.py` checks each issue's SHAPE and cannot know that ISSUE-131 was `done` an hour ago. All three were found by grepping `main` after the merge, never by reading a diff; depends on none)_
 - [ ] ISSUE-144: `_numeric_key` reads only dot-separated numbers, so a PRD that numbers subsections with hyphens cannot be cited by number _(track: platform, P1, 1d — measured 2026-12-27 on a 9-chapter × 5-subsection fixture: 9 of 54 short refs resolve (the chapters), all 45 subsection refs fail, every full slug resolves. `validate_issues.py` then exits 1 and `implement/prd-refs` blocks. Reported from a real 878-line PRD where 17 of 59 short refs resolved; depends on none)_
 - [ ] ISSUE-145: `References:` has five consumers and no producer: `agents/planner.md`'s output format omits it _(track: platform, P1, 1d — measured 2026-12-27: the template's detail block has Spec-Required, Spec and References; `agents/planner.md` omits all three, and neither `skills/kickoff/SKILL.md` nor `skills/issue/SKILL.md` mentions References at all. So every UI issue from `/kickoff` ships without design references and ISSUE-133's delivery path is unused unless a person edits `issues.md` by hand; depends on ISSUE-133)_
 - [ ] ISSUE-146: `tests-written` rejects the Maestro flow its own failure message recommends, so the cheapest way past a blocking gate is a hollow `.test.ts` _(track: platform, P1, 1d — measured 2026-12-27 on an Expo project: `e2e/chat.yaml` with an `assertVisible` FAILS, `e2e/chat.test.ts` containing only `expect(true).toBe(true)` PASSES. The checkpoint picks test files by name (`_TEST_NAME_RE`, no yaml) while `verify_gates.py`'s `_detect_mobile_framework` reads `e2e/*.yaml` as Maestro — the two disagree about what a mobile e2e test is, and no shared helper exists; depends on none)_
@@ -10329,13 +10329,13 @@ is the current state.
 
 ### ISSUE-143: A squash merge from a branch behind `main` silently reverts registry work
 
-- Status: todo
+- Status: done
 - Track: platform
 - Priority: P1
 - Estimate: 1d
 - Depends-On: none
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-143.md
 - References: none
 - PRD-Ref: none (kit self-development; observed three times on 2026-12-27)
 
@@ -10384,9 +10384,19 @@ reading a diff, which is the one habit that worked.
 - The three recoveries themselves, which are already applied.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a branch whose `issues.md` lacks a `Status: done` that the merge target has, when the pipeline runs, then the merge is refused or flagged, naming the issue and both values — asserted by constructing that pair of files, not by reasoning about git.
-- [ ] Given a branch that legitimately changes a Status forward (`backlog` → `doing` → `done`), when the pipeline runs, then it passes — the check must not block ordinary work.
-- [ ] Given a branch that files a NEW issue while the target filed a different one, when the pipeline runs, then both survive the merge.
+- [x] Given a branch whose `issues.md` lacks a `Status: done` that the merge target has, when the pipeline runs, then the merge is refused or flagged, naming the issue and both values — asserted by constructing that pair of files, not by reasoning about git.
+- [x] Given a branch that legitimately changes a Status forward (`backlog` → `doing` → `done`), when the pipeline runs, then it passes — the check must not block ordinary work.
+- [x] Given a branch that files a NEW issue while the target filed a different one, when the pipeline runs, then both survive the merge.
+
+#### Delivered
+
+PR #230. `scripts/registry_regression.py` compares the target branch's `issues.md` with the merge result and CI refuses the PR (exit 1) when a record moved backwards: an issue missing, a Status leaving `done`/`drop`, a Board box `[x]`→`[ ]` or a Board entry gone, or `Spec`/`PR`/`Branch`/`GH-Issue` emptied. Exit 2 when a file cannot be read or compared (unclosed code fence, an issue id with two sections, a merge conflict marker) or the target holds no issue section. The CI step runs on pull requests only and reads the target from `HEAD^1`.
+
+Replayed over 187 first-parent commits that touch `issues.md`: 4 flagged, all real reverts (`d3e2c9f` PR #184, `cd4475d`, `f8f3b11`, `eb4ad85`); 0 of the other 183.
+
+Three review rounds changed the parser: fields are read from the metadata block only, Board entries from the `## Board` section only, nothing from a fenced code block, and a decorated terminal status (`done.`, `**done**`) is terminal. CONTRIBUTING's local command builds the merge result with `git merge-tree` first.
+
+Not covered: a title or body edit, a Status moving between non-terminal states, and an edit made directly on main (no pull request, so the step does not run).
 
 #### Rollback
 
