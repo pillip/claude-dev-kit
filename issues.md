@@ -47,7 +47,7 @@
 - [x] ISSUE-074: Reconcile the registry-lock contract so the actor instructed to take the `issues.md` lock can actually invoke it _(track: platform, P1, 0.5d — iter-1 review triage: team-lead is forbidden to write issues.md and planner is told to use flock_edit.sh but has no Bash, so the contract resolves as a silently unlocked write that still succeeds; mirror of ISSUE-072; depends on none)_
 - [ ] ISSUE-075: Migrate review_context.py's private telemetry appender onto the shared kit_telemetry emit seam _(track: platform, P2, 0.5d — ISSUE-066 ship-time deferral: SPEC-066 pre-committed to adopting ISSUE-067's shared emitter, deferred because `emit_event`'s "NEVER raises" contract was false before ISSUE-070 (shipped 2026-10-25, PR #141 — the contract is now true and test-pinned, so the remaining blocker is only that two existing ISSUE-066 tests pin the opposite silent-skip contract); duplication debt, not a hardening regression; depends on 066, 067)_
 - [x] ISSUE-076: Scope parse_sprint_table to the Issue Progress table only — h3 subsection tables are parsed as roster rows _(track: platform, P1, 0.5d — observed 2026-10-11 by the sprint orchestrator: validate reported all three shipped issues as stuck)_
-- [ ] ISSUE-077: Bind the `gh` merge-state probe to the issue's own PR — a whitelist-conforming wrong-target `PR:` ref still forges a MERGED verdict _(track: platform, P1, 1d — ISSUE-073 / PR #127 review triage, unresolved High (GAP-073a): `#93` passes ISSUE-073's shape guard and finalizes ANY reviewed issue as `shipped`; 3 same-function Low folded in; depends on 073)_
+- [x] ISSUE-077: Bind the `gh` merge-state probe to the issue's own PR — a whitelist-conforming wrong-target `PR:` ref still forges a MERGED verdict _(track: platform, P1, 1d — ISSUE-073 / PR #127 review triage, unresolved High (GAP-073a): `#93` passes ISSUE-073's shape guard and finalizes ANY reviewed issue as `shipped`; 3 same-function Low folded in; depends on 073)_
 - [x] ISSUE-078: Make the sprint roster boundary mechanically enforced — a running sprint_state must carry an accepted `Roster-Watermark` _(track: platform, P1, 0.5d — ISSUE-069 / PR #129 review residual: the ABSENT field is a deliberate fail-OPEN, so deleting one line from a file every executor rewrites re-opens autonomous dispatch of above-boundary work; depends on 069)_
 - [ ] ISSUE-079: Give the prior-sprint carry-forward diagnosis its own acceptance criteria, or remove it _(track: platform, P2, 0.5d — ISSUE-069 / PR #129 review: unrequested surface, ~22% of the engine diff named by no AC and no test, and where both engine defects were found; depends on 069)_
 - [ ] ISSUE-080: Close the remaining fail-open classes in the sprint boundary's arming predicate — value vocabulary, structural ambiguity, and the fence-blind `## Meta` locator _(track: platform, P1, 1d — ISSUE-078 / PR #133 review (degraded path, both dimensions): two reviewers measured the new guard failing open on 22 of 23 inputs that literally contain `- Status: running`; 13 were fixed in review, the remaining 9 value/line-shape variants plus three structural holes (no indeterminate state, the U+2028 defence unreachable on the absent-field path, the fence-blind `## Meta` locator) need surface no ISSUE-078 AC names; depends on 078)_
@@ -4448,11 +4448,11 @@ Whichever actor the contract instructs to write `issues.md` under the lock can a
 - PRD-Ref: none (kit self-development; ISSUE-073 / PR #127 review triage, unresolved High recorded in `docs/review_notes/ISSUE-073.md` and as GAP-073a in `docs/test_plan.md`; review lesson "Delegation handoff artifacts are forgeable attestations: shape validation is not provenance" — native memory review-lessons.md)
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-077-bind-merge-probe
 - GH-Issue:
-- PR:
+- PR: 239
 - Depends-On: ISSUE-073
 
 #### Goal
@@ -4478,15 +4478,15 @@ The merge-state probe answers for the issue it was asked about: a ref that resol
   - Hardening `gh pr merge` itself in the ship skill, and any new `gh` invocation that costs an extra subprocess.
 
 #### Acceptance Criteria (DoD)
-- [ ] **Wrong-target pin (the headline harm).** Given a rostered `reviewed` issue whose Board `Branch:` is `issue/ISSUE-0XX-<slug>` and whose Board `PR:` is `#93` — local, owner-correct, fully `_PR_REF_RE`-conforming — when `next-action` runs with a `runner=` fake answering the live gh 2.76.2 payload for `#93` (`{"state":"MERGED","mergedAt":"2026-09-01T17:37:21Z","headRefName":"chore/release-0.6.0"}`), then the probe returns a non-`merged` verdict, the emitted action is `SHIP`, the emitted JSON contains **zero** occurrences of `FINALIZE`, and the warning names the expected branch and the returned `headRefName`.
-- [ ] **Foreign-repo-URL pin.** Given `PR: https://github.com/cli/cli/pull/1` on the same issue, when the probe runs with a `runner=` fake answering `{"state":"MERGED","headRefName":"<foreign-branch>"}` (the live response for that URL is `{"state":"MERGED"}`), then the Board path emits `SHIP` with zero `FINALIZE` occurrences, and `sprint_queue.py ship-merge-decision --pr 'https://github.com/cli/cli/pull/1' --issue ISSUE-0XX` returns `{"action": "merge", ...}`.
-- [ ] **Positive control — the binding is not vacuous.** Given ISSUE-073's own Board row (`PR: https://github.com/pillip/claude-dev-kit/pull/127`, `Branch: issue/ISSUE-073-pr-ref-validation`), when the `runner=` fake answers the verified payload `{"state":"MERGED","mergedAt":"<ts>","headRefName":"issue/ISSUE-073-pr-ref-validation"}`, then the verdict is `merged`, `classify_ship_ready` emits `FINALIZE`, and `ship-merge-decision --pr 127 --issue ISSUE-073` returns `{"action": "skip", ...}` — a correctly-matching PR still reaches FINALIZE exactly as on ISSUE-073's branch.
-- [ ] **Degradation pin, fail-safe direction.** Given a correctly-matching ref but a `Branch:` field that is (a) absent entirely, (b) present-but-empty, (c) garbage (`Branch: --repo attacker/evil`), and separately a response whose `headRefName` key is (d) absent or (e) a non-string, when the probe runs on each of the five, then every case lands on `SHIP` / `{"action": "merge"}` with a named reason and **no case** yields `FINALIZE` / `skip`.
-- [ ] **ISSUE-052 never-raises contract unchanged.** Given each of the six degradation modes — empty ref, non-zero `gh` exit, `OSError` from the runner, `subprocess.TimeoutExpired`, unparseable JSON, and valid-but-non-object JSON (`null` / list / scalar) — when `_gh_pr_merge_state` runs, then each returns `None` without raising and with the existing `Warning:` diagnostic on stderr, so the identity binding adds no new raising path.
-- [ ] **Mutation requirement — the binding is load-bearing.** Given the identity comparison deleted, short-circuited (`or True`), or relocated after the `merged` determination, when the wrong-target pin re-runs, then it **fails** with `FINALIZE` recorded on the Board path and `{"action": "skip"}` on the CLI path; run the matrix with `PYTHONDONTWRITEBYTECODE=1` and validate the harness with one known-killing mutant before trusting any SURVIVED verdict.
-- [ ] **`verify_checkpoint.verify_ship_merge` leg.** Given an issue whose Board `PR:` is `93` and whose `Branch:` is `issue/ISSUE-0XX-<slug>`, when `verify_ship_merge` runs with its `gh` seam answering the `#93` payload, then it returns `False` and prints a message naming the branch mismatch; given the same function with a payload whose `headRefName` matches, then it returns `True` — both asserted through the module's own subprocess seam, and the mismatch case fails if the comparison is deleted.
-- [ ] **Anchored pattern (folded Low 1).** Given `_PR_REF_RE` rewritten as `\A(?:...)\Z`, when `.match()` and `.search()` are each applied to `121 --repo=x` and `--repo=attacker/evil 121`, then all four combinations reject, and the hazard previously documented by `test_pattern_rejects_an_embedded_ref_under_fullmatch` is still documented by a replacement test that names the anchors as the reason a future second caller is safe.
-- [ ] **ASCII classes and bounded echo (folded Lows 2-3).** Given the refs `١٢٣`, `１２３`, `https://github.com/öwner/répo/pull/1` and `https://github.com/../../pull/1`, when the whitelist runs, then each is refused; and given a refused ref of 10 000 characters containing non-printables, when the Board path warns and when `ship-merge-decision` emits its JSON, then the stderr echo is at most ~120 characters plus an elision marker and the stdout `reason` no longer presents the refused value as a ref (today it does: `{"action": "merge", "reason": "PR --repo attacker/evil not merged (state=None) — perform the merge"}`).
+- [x] **Wrong-target pin (the headline harm).** Given a rostered `reviewed` issue whose Board `Branch:` is `issue/ISSUE-0XX-<slug>` and whose Board `PR:` is `#93` — local, owner-correct, fully `_PR_REF_RE`-conforming — when `next-action` runs with a `runner=` fake answering the live gh 2.76.2 payload for `#93` (`{"state":"MERGED","mergedAt":"2026-09-01T17:37:21Z","headRefName":"chore/release-0.6.0"}`), then the probe returns a non-`merged` verdict, the emitted action is `SHIP`, the emitted JSON contains **zero** occurrences of `FINALIZE`, and the warning names the expected branch and the returned `headRefName`.
+- [x] **Foreign-repo-URL pin.** Given `PR: https://github.com/cli/cli/pull/1` on the same issue, when the probe runs with a `runner=` fake answering `{"state":"MERGED","headRefName":"<foreign-branch>"}` (the live response for that URL is `{"state":"MERGED"}`), then the Board path emits `SHIP` with zero `FINALIZE` occurrences, and `sprint_queue.py ship-merge-decision --pr 'https://github.com/cli/cli/pull/1' --issue ISSUE-0XX` returns `{"action": "merge", ...}`.
+- [x] **Positive control — the binding is not vacuous.** Given ISSUE-073's own Board row (`PR: https://github.com/pillip/claude-dev-kit/pull/127`, `Branch: issue/ISSUE-073-pr-ref-validation`), when the `runner=` fake answers the verified payload `{"state":"MERGED","mergedAt":"<ts>","headRefName":"issue/ISSUE-073-pr-ref-validation"}`, then the verdict is `merged`, `classify_ship_ready` emits `FINALIZE`, and `ship-merge-decision --pr 127 --issue ISSUE-073` returns `{"action": "skip", ...}` — a correctly-matching PR still reaches FINALIZE exactly as on ISSUE-073's branch.
+- [x] **Degradation pin, fail-safe direction.** Given a correctly-matching ref but a `Branch:` field that is (a) absent entirely, (b) present-but-empty, (c) garbage (`Branch: --repo attacker/evil`), and separately a response whose `headRefName` key is (d) absent or (e) a non-string, when the probe runs on each of the five, then every case lands on `SHIP` / `{"action": "merge"}` with a named reason and **no case** yields `FINALIZE` / `skip`.
+- [x] **ISSUE-052 never-raises contract unchanged.** Given each of the six degradation modes — empty ref, non-zero `gh` exit, `OSError` from the runner, `subprocess.TimeoutExpired`, unparseable JSON, and valid-but-non-object JSON (`null` / list / scalar) — when `_gh_pr_merge_state` runs, then each returns `None` without raising and with the existing `Warning:` diagnostic on stderr, so the identity binding adds no new raising path.
+- [x] **Mutation requirement — the binding is load-bearing.** Given the identity comparison deleted, short-circuited (`or True`), or relocated after the `merged` determination, when the wrong-target pin re-runs, then it **fails** with `FINALIZE` recorded on the Board path and `{"action": "skip"}` on the CLI path; run the matrix with `PYTHONDONTWRITEBYTECODE=1` and validate the harness with one known-killing mutant before trusting any SURVIVED verdict.
+- [x] **`verify_checkpoint.verify_ship_merge` leg.** Given an issue whose Board `PR:` is `93` and whose `Branch:` is `issue/ISSUE-0XX-<slug>`, when `verify_ship_merge` runs with its `gh` seam answering the `#93` payload, then it returns `False` and prints a message naming the branch mismatch; given the same function with a payload whose `headRefName` matches, then it returns `True` — both asserted through the module's own subprocess seam, and the mismatch case fails if the comparison is deleted.
+- [x] **Anchored pattern (folded Low 1).** Given `_PR_REF_RE` rewritten as `\A(?:...)\Z`, when `.match()` and `.search()` are each applied to `121 --repo=x` and `--repo=attacker/evil 121`, then all four combinations reject, and the hazard previously documented by `test_pattern_rejects_an_embedded_ref_under_fullmatch` is still documented by a replacement test that names the anchors as the reason a future second caller is safe.
+- [x] **ASCII classes and bounded echo (folded Lows 2-3).** Given the refs `١٢٣`, `１２３`, `https://github.com/öwner/répo/pull/1` and `https://github.com/../../pull/1`, when the whitelist runs, then each is refused; and given a refused ref of 10 000 characters containing non-printables, when the Board path warns and when `ship-merge-decision` emits its JSON, then the stderr echo is at most ~120 characters plus an elision marker and the stdout `reason` no longer presents the refused value as a ref (today it does: `{"action": "merge", "reason": "PR --repo attacker/evil not merged (state=None) — perform the merge"}`).
 
 #### Implementation Notes
 - Provenance: `docs/test_plan.md` GAP-073a (names ISSUE-077 as its tracker) and `docs/review_notes/ISSUE-073.md` (branch file, not yet on main at filing time — cite by content: one unresolved High "the whitelist is shape validation, not provenance; a conforming but wrong-target ref still forges MERGED", plus the three Lows folded in above). Every `gh` result quoted in this issue was reproduced against `gh version 2.76.2`; re-record the version in the PR if the environment has moved.
@@ -4502,20 +4502,46 @@ The merge-state probe answers for the issue it was asked about: a ref that resol
 - Deflation check (PR #92 precedent): if the honest conclusion during implementation is that `headRefName` cannot be bound for some live row class (e.g. rows whose `Branch:` was deleted post-merge), the correct outcome is to record that class and have it degrade to SHIP, not to weaken the binding for everyone.
 
 #### Tests
-- [ ] Wrong-target pin (Board path): `PR: #93` + mismatched `headRefName` -> `SHIP`, zero `FINALIZE` occurrences, warning naming both branches.
-- [ ] Wrong-target pin (CLI path): `ship-merge-decision --pr '#93' --issue ISSUE-0XX` -> `{"action": "merge"}`.
-- [ ] Foreign-repo-URL pin, both paths.
-- [ ] Positive control: ISSUE-073's own ref + matching `headRefName` -> `merged`, `FINALIZE`, `skip`.
-- [ ] Degradation matrix (5 cases): `Branch:` absent / empty / garbage, `headRefName` absent / non-string -> SHIP / `merge` each, never FINALIZE / `skip`.
-- [ ] Never-raises matrix (6 ISSUE-052 modes) unchanged, with the `Warning:` diagnostic still on stderr.
-- [ ] Mutation pairs: binding deleted / `or True` / relocated after the merged determination -> the wrong-target pin fails with `FINALIZE` and `skip` recorded; harness validated with one known-killing mutant under `PYTHONDONTWRITEBYTECODE=1`.
-- [ ] Cache-identity pin: two issues sharing one `PR:` ref with different `Branch:` values -> the matching issue reaches FINALIZE and the non-matching one does not.
-- [ ] Argv pin updated: `["gh", "pr", "view", "--json", "state,mergedAt,headRefName", "--", "<ref>"]` — flags before `--`, ref last, `headRefName` present.
-- [ ] `verify_ship_merge` pair: mismatched `headRefName` -> `False` naming the mismatch; matching -> `True`; comparison deleted -> the mismatch case fails.
-- [ ] Anchored-pattern matrix: `.match()` and `.search()` both reject `121 --repo=x` and `--repo=attacker/evil 121`; the replacement hazard-documentation test exists and names the anchors.
-- [ ] ASCII-class matrix: `١٢٣`, `１２３`, `öwner/répo` URL, `../../` URL each refused; `_ROSTER_ID_RE` decision asserted as recorded.
-- [ ] Echo bound: 10 000-char refused ref with non-printables -> stderr echo <= ~120 chars + elision; `reason` no longer presents the refused value as a ref.
-- [ ] Call-site parity: `skills/ship/SKILL.md` / `skills/sprint/SKILL.md` match their `.tmpl` after `gen_skills.py`, and every `ship-merge-decision` invocation in skills/agents text supplies the identity argument.
+- [x] Wrong-target pin (Board path): `PR: #93` + mismatched `headRefName` -> `SHIP`, zero `FINALIZE` occurrences, warning naming both branches.
+- [x] Wrong-target pin (CLI path): `ship-merge-decision --pr '#93' --issue ISSUE-0XX` -> `{"action": "merge"}`.
+- [x] Foreign-repo-URL pin, both paths.
+- [x] Positive control: ISSUE-073's own ref + matching `headRefName` -> `merged`, `FINALIZE`, `skip`.
+- [x] Degradation matrix (5 cases): `Branch:` absent / empty / garbage, `headRefName` absent / non-string -> SHIP / `merge` each, never FINALIZE / `skip`.
+- [x] Never-raises matrix (6 ISSUE-052 modes) unchanged, with the `Warning:` diagnostic still on stderr.
+- [x] Mutation pairs: binding deleted / `or True` / relocated after the merged determination -> the wrong-target pin fails with `FINALIZE` and `skip` recorded; harness validated with one known-killing mutant under `PYTHONDONTWRITEBYTECODE=1`.
+- [x] Cache-identity pin: two issues sharing one `PR:` ref with different `Branch:` values -> the matching issue reaches FINALIZE and the non-matching one does not.
+- [x] Argv pin updated: `["gh", "pr", "view", "--json", "state,mergedAt,headRefName", "--", "<ref>"]` — flags before `--`, ref last, `headRefName` present.
+- [x] `verify_ship_merge` pair: mismatched `headRefName` -> `False` naming the mismatch; matching -> `True`; comparison deleted -> the mismatch case fails.
+- [x] Anchored-pattern matrix: `.match()` and `.search()` both reject `121 --repo=x` and `--repo=attacker/evil 121`; the replacement hazard-documentation test exists and names the anchors.
+- [x] ASCII-class matrix: `١٢٣`, `１２３`, `öwner/répo` URL, `../../` URL each refused; `_ROSTER_ID_RE` decision asserted as recorded.
+- [x] Echo bound: 10 000-char refused ref with non-printables -> stderr echo <= ~120 chars + elision; `reason` no longer presents the refused value as a ref.
+- [x] Call-site parity: `skills/ship/SKILL.md` / `skills/sprint/SKILL.md` match their `.tmpl` after `gen_skills.py`, and every `ship-merge-decision` invocation in skills/agents text supplies the identity argument.
+
+#### Delivered
+
+- PR #239. The merge-state probe asks `gh` for `headRefName` in the one
+  call it already made. A PR is the issue's own when its branch names the
+  issue (`issue/ISSUE-007-…`, `issue/ISSUE-133-134-specs`) or is the
+  Board's `Branch:`; one function, `sprint_queue.pr_is_issues_own`, serves
+  the probe and the ship `merge` checkpoint.
+- The rule was measured on this repository's Board: equality with
+  `Branch:` alone accepts 111 of 115 rows with a PR, the shipped rule 115.
+- `ship-merge-decision` takes `--issue` and has a third action, `stop`:
+  another issue's PR (open or merged), or a merged PR nothing ties to the
+  issue. `skills/ship`, `skills/sprint` and `agents/team-lead.md` pass
+  `--issue`; a test holds every documented invocation to that form.
+- `_PR_REF_RE` carries its own anchors and ASCII classes; a refused value
+  is echoed in at most 120 characters.
+- **Differences from the issue text.** The binding is not equality with
+  `Branch:` alone (see the measurement). The `closingIssuesReferences` leg
+  was not shipped. `_ROSTER_ID_RE` was already ASCII.
+- **Not closed.** A URL ref to another repository (the branch name carries
+  no owner). A row with no `Branch:` passes the checkpoint for a `fix/…`
+  PR, and crash recovery of such a row stops for a person where it used to
+  finalize. `Branch:` is as writable as `PR:`. A slug that starts with a
+  number as wide as the id reads as a second issue.
+- 69 mutations, 65 killed, 4 equivalent. Four review rounds; the fourth
+  round's changes were not re-reviewed.
 
 #### Rollback
 `git revert` — the change is the `--json` widening plus one comparison inside `_gh_pr_merge_state`, an additive `branch` key in `parse_issues_metadata`, one new CLI argument, the same comparison in `verify_ship_merge`, and three call-site text edits. There is no schema, output-key, or phase-semantics surface, and both ISSUE-073 controls survive a revert untouched. Note that a revert **restores a live forged-FINALIZE path** (`#93` re-accepted for any issue), so pair it with `next-action --no-check-merged` — which forces a phase-only SHIP — until the binding is re-landed; and revert the skill/agent text together with the CLI argument so no documented invocation names a flag the script no longer accepts (regenerate with `python3 scripts/gen_skills.py` after the revert).
