@@ -190,6 +190,16 @@ allowed-tools: Task, Read, Glob, Grep, Write, Edit, Bash(bash scripts/checkpoint
         This fails closed by design — keep the bare keyword in the field and put qualifiers in the
         issue body.
 
+   **c2) Set the iteration and save `## Meta` (deterministic — do NOT skip):**
+
+      ```bash
+      python3 scripts/sprint_queue.py set-meta --sprint-state docs/sprint_state.md --status running --iteration "{N} / {MAX_ITERATIONS}"
+      python3 scripts/sprint_queue.py meta-save --sprint-state docs/sprint_state.md --snapshot .claude/run/sprint_meta.md
+      ```
+      `## Meta` is written by these commands, never by hand and never by the team-lead. If either
+      exits non-zero, nothing was written: follow the `error` it prints, run both again, and do
+      not dispatch until both exit 0.
+
    **d) Invoke team-lead agent via Task tool** with this exact prompt structure:
       ```
       You are the team-lead agent. Execute the {action} phase for these issues.
@@ -217,19 +227,14 @@ allowed-tools: Task, Read, Glob, Grep, Write, Edit, Bash(bash scripts/checkpoint
       Do NOT loop.
       ```
 
-      **Preserve `## Meta` verbatim**: require the team-lead to copy the `## Meta` block —
-      including `Roster-Watermark` — unchanged when it rewrites `docs/sprint_state.md`, editing only
-      `Iteration` and `Status`. Every phase executor rewrites that file, and a dropped
-      `Roster-Watermark` reverts the sprint to the old re-derived boundary **and re-opens
-      autonomous dispatch of above-boundary work** (the absent state is the one state the dispatch
-      gate does not close — see **Discovered-issue visibility** above). The revert is announced as
-      `[roster-watermark: absent …]`, not silent, but it is a real widening of autonomous scope:
-      treat the `## Meta` block as copy-only.
-
-      The loss is now **detected**, not merely discouraged: step 4f's `validate` runs AFTER this
-      rewrite and BEFORE the next iteration's `next-action`, so a field dropped here is refused
-      (`roster_boundary.state` = `absent`, exit **3**) before anything is dispatched on it — as
-      long as you actually run 4f. Fix the `## Meta` block rather than continuing the loop.
+      **`## Meta` is not the team-lead's to edit**: require the team-lead to leave the `## Meta`
+      block alone when it rewrites `docs/sprint_state.md`. Step 4e puts the block saved in 4c2
+      back after the team-lead returns, so a dropped `Roster-Watermark`, a reworded `Status`, a
+      second `## Meta` block or a renamed heading is undone before 4f reads the file. A dropped
+      `Roster-Watermark` would otherwise revert the sprint to the old re-derived boundary **and
+      re-open autonomous dispatch of above-boundary work** (see **Discovered-issue visibility**
+      above). Step 4f's `validate` still runs after the restore and refuses a boundary that is
+      absent or unreadable (exit **3**) — it is the backstop if 4c2 or 4e was skipped.
 
       **Unrostered targets**: for any target that appeared in `unrostered`, say so in the prompt and
       require the team-lead to **add its Issue Progress row** when it records progress. The queue
@@ -244,6 +249,14 @@ allowed-tools: Task, Read, Glob, Grep, Write, Edit, Bash(bash scripts/checkpoint
       - **FINALIZE** (crash recovery, ISSUE-052): a `reviewed` issue whose PR is already merged. Route it to the team-lead **ship** executor — its merge step is idempotent (`python3 scripts/sprint_queue.py ship-merge-decision --pr <n> --issue <ISSUE-ID>` returns `skip`), so it skips the already-done merge and completes only the post-merge smoke checkpoint + registry finalization. Never re-merge. Validate in step 4f with `--action FINALIZE` (expected end phase `shipped`).
 
    **e) After team-lead returns**:
+      - Put `## Meta` back (deterministic — do NOT skip, and run it BEFORE 4f):
+        ```bash
+        python3 scripts/sprint_queue.py meta-restore --sprint-state docs/sprint_state.md --snapshot .claude/run/sprint_meta.md
+        ```
+        `restored: true` means the team-lead's rewrite changed `## Meta` and the change was
+        undone; report the `changes` list in the iteration log. A non-zero exit means the saved
+        block could not be used and the file was left as the team-lead wrote it — go on to 4f,
+        which checks it.
       - Re-read `docs/sprint_state.md` to confirm phase transitions happened
       - Log: `=== Iteration {N} complete: {action} phase for {count} issues ===`
       - Increment iteration
@@ -283,6 +296,11 @@ allowed-tools: Task, Read, Glob, Grep, Write, Edit, Bash(bash scripts/checkpoint
         just read was computed without the Board-range rule; fix the path and re-run 4f.
 
    **Continue loop from step 4a** — unless step 4f exited **3** (boundary refused): STOP and report.
+
+   **When the loop ends**, record it with the script, never by editing `## Meta`:
+   `python3 scripts/sprint_queue.py set-meta --sprint-state docs/sprint_state.md --status completed`
+   when every rostered issue shipped or was escalated, and `--status paused` when the loop
+   stopped early (exit **3** at 4f, iterations exhausted, or the user interrupted).
 
 5) **Pipeline completion gate** (before exiting):
    - Read final `docs/sprint_state.md`

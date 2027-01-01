@@ -589,6 +589,15 @@ All cases are in `tests/test_sprint_queue_watermark.py`, on the harm-can-fire fi
 - TC-080f (`TestAC5BoundarySignalHasAConsumer::test_step_4f_has_one_table_row_for_every_state`): step 4f's table and the engine's state vocabulary are the same set, with the same exit class per state.
 - TC-188a (`TestIssue188TheLoopRefusesAnUnreadableStatus`, ISSUE-188 item 8): `validate --dispatching` exits 3 on `status-unknown` with advice that is replayed; without the flag it stays a warning; no other state changes with the flag. Step 4f's command carries the flag (`test_step_4f_tells_validate_it_is_dispatching`).
 
+## ISSUE-189 — `## Meta` is written by the script
+
+All cases are in `tests/test_sprint_meta_commands.py` and drive the real CLI.
+
+- TC-189a (`TestSetMeta`): `set-meta` changes only the `Status` / `Iteration` value inside the one `## Meta`; refuses a status outside the vocabulary, a malformed iteration, an unlocatable `## Meta` and a duplicated field, without writing; writes by rename.
+- TC-189b (`TestMetaRestore`): one case per kind of damage a rewrite does to `## Meta`; after `meta-restore` the file equals the pre-damage file and `validate --dispatching` reports `accepted`. The executor's changes to other sections are kept.
+- TC-189c (`TestTheSavedBlockIsUntrustedInput`): a saved block that is not one plain `## Meta` section, or cannot be read, is refused and the sprint_state is untouched; `meta-save` refuses what `meta-restore` would refuse.
+- TC-189d (`TestTheSprintSkillRunsTheCommands`): the skill's commands are run as written; save precedes dispatch, restore precedes `validate`.
+
 ## ISSUE-072 — sub-agent skill invocation verified in the feature matrix, then granted on the review path (PR #135)
 
 SPEC-066 landed a ~360-line review-context module dormant on the categorical claim that "no mechanism can make the primary path execute from the sub-task review context on today's runtime". ISSUE-072 probed that empirically on CC **2.1.224** (evidence: `docs/sprint_state.md` → `## ISSUE-072 Capability Probe Evidence`, 3-row table + 7 findings) and **refuted** it: an unrestricted `general-purpose` Task sub-agent receives a real `Skill` tool whose listing names `code-review` / `security-review` **bare, not namespaced**, so the capability exists at the runtime level and was absent from kit review sub-tasks only because the kit's own agent `tools:` allowlists omitted it. Two further measurements shape the test surface: a sub-agent's `tools:` **wins over** the invoked skill's `allowed-tools` (so the skill-level grant never reached a sub-task), and **a grant does not imply provisioning** — `Glob`/`Grep` are granted in both kit review agents and provisioned in neither across 3+ observations, two of which contradict each other for the same agent type in the same session. The deliverable order is fixed by the ISSUE-014 rule: the matrix row comes **first**, because it survives even if the grant turns out impossible.

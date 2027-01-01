@@ -244,7 +244,7 @@ Bold phases = pipeline bottleneck. Must be cleared before new implements.
 - ISSUE-004: 3 consecutive failures — needs human intervention. Last error: ...
 ```
 
-**`## Meta` is copy-only.** When rewriting `docs/sprint_state.md`, copy the whole `## Meta` block through unchanged — including `Roster-Watermark`, the roster boundary pinned at sprint start — and edit only `Iteration` and `Status`. Dropping the `Roster-Watermark` line reverts the sprint to a boundary re-derived from the roster **and re-opens autonomous dispatch of Board issues above it**, i.e. work the sprint was never scoped for. Never recompute or "refresh" that value.
+**Do not edit `## Meta`.** The sprint orchestrator writes that block with `scripts/sprint_queue.py set-meta` and puts its saved copy back after you return, so anything you change there — `Status`, `Iteration`, `Roster-Watermark`, the heading — is discarded. When rewriting `docs/sprint_state.md`, leave the block exactly as you found it and never add a second `## Meta`. Record what you did in the Issue Progress table and the sections below it.
 
 ## Output
 - `docs/sprint_state.md` — checkpoint file, updated each iteration
