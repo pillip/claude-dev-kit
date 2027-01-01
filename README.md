@@ -1228,6 +1228,19 @@ optional — the defaults are safe for local and CI runs:
   count is the aggregate the per-emit line used to report.
   `.claude/runs/` is run-scoped scratch: add it to your project's
   `.gitignore` so event files are never committed.
+- `KIT_TRACE_QUERY_MAX_BYTES` — the most bytes
+  `python3 scripts/trace_query.py summary` reads from one trace file
+  (default 67108864, 64 MiB). A longer file is read up to the cap and
+  stderr says how much was read. With no paths given, `summary` reads the
+  current directory and, when that is the root of a checkout, the main
+  checkout and every linked worktree inside it, so events written from a
+  worktree are in a summary run on main.
+  Run from a worktree created outside the project, it reads that worktree
+  only. A path you name may be a pipe (`summary /dev/stdin`).
+  Anything it does not read (a FIFO or directory at a trace path, a
+  worktree outside the project) is reported on stderr in a `trace_query:`
+  line, as is a `ts` that is not a timestamp: that record is counted and
+  left out of the wall-clock.
 - `CLAUDE_PROJECT_DIR` — set by the Claude Code runtime, never by the kit.
   The shared telemetry emitter reads it (ISSUE-070) as the **fallback**
   containment root: an emit may only write inside the main git work-tree

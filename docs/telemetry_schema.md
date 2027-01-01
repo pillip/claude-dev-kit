@@ -126,6 +126,13 @@ trace on its default path and reports a `script events` breakdown plus an
 `unattributed events` count — the aggregate that replaces the per-emit
 line. A write-only artifact is not an instrument.
 
+The reader applies the writer's rules to the files the writer creates
+(ISSUE-097): on the default path a run file must be a plain, singly linked
+regular file named for a run id, under a `.claude/runs` that resolves inside
+its checkout. It reads the main checkout and every linked worktree inside
+it. What it skips, it names on stderr; see `KIT_TRACE_QUERY_MAX_BYTES` in
+README's environment-variable list for the read bound.
+
 **Containment (ISSUE-070).** The caller-supplied `project_path` is NOT its
 own containment root. The root is derived independently of the caller — the
 main git work-tree root of the process's current directory, else
