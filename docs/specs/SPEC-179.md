@@ -203,3 +203,8 @@ config. No reading of the output separated those causes from an
 environment problem without consulting the project's dependencies, so the
 marker was taken out and the run keeps 0.13.7's verdict. Carried by
 ISSUE-187.
+
+**2027-01-01:** decided in `docs/specs/SPEC-187.md`, which consults the
+project's dependencies: the run is refused only when the missing package is
+declared with a registry range, is no package of the worktree, and is
+absent from `node_modules`.
