@@ -2760,11 +2760,24 @@ def _package_json(path: Path) -> dict | None:
 
 def _is_local_package(root: Path, name: str) -> bool | None:
     """Whether a `package.json` under `root` (outside `node_modules` and
-    dot-directories) is named `name`. None when the walk passes its limit."""
+    dot-directories) is named `name`. None when that cannot be told: the
+    walk passed its limit, a directory or a `package.json` could not be
+    read (a package half written), or the root's `workspaces` reach into a
+    dot-directory the walk does not enter."""
+    root_data = _package_json(root / "package.json") or {}
+    spaces = root_data.get("workspaces")
+    if isinstance(spaces, dict):
+        spaces = spaces.get("packages")
+    for pattern in spaces if isinstance(spaces, list) else []:
+        if not isinstance(pattern, str) or any(
+                part.startswith(".") and part not in (".", "..")
+                for part in pattern.replace("\\", "/").split("/")):
+            return None
+    failed: list[OSError] = []
     seen = 0
-    for directory, subdirs, files in os.walk(root):
+    for directory, subdirs, files in os.walk(root, onerror=failed.append):
         seen += 1
-        if seen > _LOCAL_PACKAGE_WALK_LIMIT:
+        if failed or seen > _LOCAL_PACKAGE_WALK_LIMIT:
             return None
         # Dot-directories are caches and environments (`.venv`, `.next`,
         # `.turbo`), not workspace packages; unpruned they spent the limit
@@ -2773,21 +2786,29 @@ def _is_local_package(root: Path, name: str) -> bool | None:
                       if d != "node_modules" and not d.startswith(".")]
         if "package.json" in files:
             data = _package_json(Path(directory, "package.json"))
-            if data is not None and data.get("name") == name:
+            if data is None:
+                return None
+            if data.get("name") == name:
                 return True
-    return False
+    return None if failed else False
 
 
-def _vitest_config_not_installed(text: str, wt: Path, changed=()) -> list[str] | None:
+_JS_PROJECT_FILE_RE = re.compile(r"\.(?:[cm]?[jt]sx?|json)$")
+
+
+def _vitest_config_not_installed(text: str, wt: Path, changed=(), scope=()
+                                 ) -> list[str] | None:
     """One line per vitest config that did not load because a package its
     `package.json` DECLARES is not installed, or None unless every `Startup
     Error` in `text` is such a block (SPEC-187).
 
-    Declared with a registry range in a `package.json` the branch did not
-    change (`changed`), named by no package in the worktree, and absent
-    from every `node_modules` between the config and the worktree root. A
-    package the branch is adding, an unwritten file and a config outside
-    the worktree all fail one of those and keep the verdict."""
+    Declared with a registry range, named by no package in the worktree,
+    and absent from every `node_modules` between the config and the
+    worktree root — and the branch changed no JavaScript, TypeScript or
+    JSON file other than its scoped tests (`changed`, `scope`). With the
+    config, the manifest and everything they load as the base branch has
+    them, the failure is the environment's. A branch that touched any of
+    them may be adding the package, and keeps the verdict."""
     blocks = _VITEST_CONFIG_PACKAGE_RE.findall(text)
     if not blocks or len(blocks) != len(_STARTUP_ERROR_RE.findall(text)):
         return None
@@ -2795,7 +2816,10 @@ def _vitest_config_not_installed(text: str, wt: Path, changed=()) -> list[str] |
         root = wt.resolve()
     except OSError:
         return None
-    touched = {os.path.normpath(path) for path in changed}
+    tests = {os.path.normpath(path) for path in scope}
+    if any(_JS_PROJECT_FILE_RE.search(path) and os.path.normpath(path) not in tests
+           for path in changed):
+        return None
     lines = []
     for config, name in blocks:
         try:
@@ -2816,10 +2840,6 @@ def _vitest_config_not_installed(text: str, wt: Path, changed=()) -> list[str] |
                             if isinstance(table := data.get(key), dict) and name in table]
                 if not declared:
                     return None      # not declared: the branch may be adding it
-                # Declared by the branch itself: the package may be one it
-                # has not written yet (PR #231 review).
-                if os.path.normpath(str((parent / "package.json").relative_to(root))) in touched:
-                    return None
             if parent == root:
                 break
         if not declared or not all(
@@ -2871,7 +2891,7 @@ def _npm_red_refusal(output: str, scope=(), wt: Path | None = None,
     refusal = _npm_refusal_kind(text)
     # SPEC-187: read only for one vitest command, and only with a worktree
     # to consult.
-    configs = (_vitest_config_not_installed(text, wt, changed)
+    configs = (_vitest_config_not_installed(text, wt, changed, scope)
                if config_load and wt is not None else None) or []
     if refusal is None and configs:
         refusal = ("no-run", configs[0])

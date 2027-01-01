@@ -869,8 +869,9 @@ the jest and vitest variables to run the real-mocha rows).
 
 A vitest config that does not load ran no test. `implement/red` refuses it
 as such in one case: the config imports a package that the nearest
-`package.json` declares with a registry range and the branch did not
-change, no package in the worktree
+`package.json` declares with a registry range, the branch changed no
+JavaScript, TypeScript or JSON file besides its scoped tests, no package in
+the worktree
 carries that name, and no `node_modules` between the config and the
 worktree root holds it — a dependency that is not installed (`npm ci`).
 An undeclared package, a `workspace:`/`file:` dependency, a package the

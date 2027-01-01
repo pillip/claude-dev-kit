@@ -98,7 +98,7 @@ The rule, each clause pinned by a test in
    directory, inside the worktree, lists `<name>` in `dependencies`,
    `devDependencies`, `peerDependencies` or `optionalDependencies` with a
    value that is not a `workspace:`/`file:`/`link:`/`portal:` protocol or a
-   path, and the branch did not change that `package.json`.
+   path.
 4. **Not local.** No `package.json` under the worktree (outside
    `node_modules` and dot-directories) has `"name": "<name>"`. A walk that
    passes 20000 directories gives up and keeps the verdict.
@@ -107,7 +107,14 @@ The rule, each clause pinned by a test in
 6. **One vitest command.** `scripts.test` (or ISSUE-137's direct run) is
    one vitest command. Beside another command, that one may have failed
    the branch's test without a line the kit reads (SPEC-135).
-7. **No failure evidence.** As for every SPEC-179 marker, a counted failed
+7. **The branch changed only its tests.** No JavaScript, TypeScript or
+   JSON file other than the scoped test files is in the branch's delta
+   (PR #231 review, rounds 1-2). With the config, the manifest and whatever
+   they load as the base branch has them, a config that cannot load is the
+   environment's failure. A branch that touched any of them may be adding
+   the package it imports — declared by it or by an earlier change,
+   written or not — and keeps the verdict.
+8. **No failure evidence.** As for every SPEC-179 marker, a counted failed
    test or file keeps the verdict.
 
 A qualifying run is refused as `no-run`, quoting `failed to load config
@@ -118,13 +125,15 @@ explained failed run in SPEC-179's workspace count.
 
 - An import of a package that is **not declared** keeps 0.13.8's false RED.
   It cannot be told from a package the branch is about to add.
-- When the branch changed the declaring `package.json`, the verdict is
-  kept (PR #231 review): the declared package may be a workspace package
-  the branch has not written yet. So a dependency the branch added and did
-  not install keeps the false RED.
-- The local-package walk skips `node_modules` and dot-directories and
-  gives up past 20000 directories, keeping the verdict without a line
-  saying so.
+- A branch that changed any JavaScript, TypeScript or JSON file besides
+  its scoped tests keeps 0.13.8's verdict, so a dependency the branch
+  itself added and did not install is still a false RED. The refusal is
+  for the worktree whose install is stale or missing.
+- The local-package walk skips `node_modules` and dot-directories, does
+  not follow symlinked directories, and keeps the verdict — without a line
+  saying so — past 20000 directories, on a directory or `package.json` it
+  cannot read, and when the root's `workspaces` reach into a
+  dot-directory.
 - A config outside the worktree, a `.ts` config whose failure prints a
   different third line, and vitest behind a wrapper (`cross-env … vitest`,
   `npm run unit`) keep 0.13.8's verdict.

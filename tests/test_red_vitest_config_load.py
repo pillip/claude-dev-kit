@@ -112,15 +112,63 @@ def test_a_workspace_package_of_that_name_keeps_the_verdict(tmp_path):
 
 
 @pytest.mark.parametrize("changed,kept", [
-    (["package.json"], True), (["./package.json", "tests/a.test.js"], True),
-    (["packages/app/package.json"], False), (["tests/a.test.js"], False), ([], False),
+    (["package.json"], True),                    # the branch declared it
+    (["vitest.config.js"], True),                # the branch added the import
+    (["vite/plugins.mts"], True),                # something the config may load
+    (["packages/left-out/index.js"], True),
+    (["tsconfig.json", "tests/feature.test.js"], True),
+    (["tests/feature.test.js"], False),          # only its scoped test
+    (["tests/feature.test.js", "docs/specs/SPEC-1.md", "README.md"], False),
+    ([], False),
 ])
-def test_a_declaration_the_branch_touched_keeps_the_verdict(tmp_path, changed, kept):
-    """PR #231 review: the branch declared `left-out` and has not written
-    `packages/left-out` yet — a genuine RED."""
+def test_a_branch_that_changed_more_than_its_tests_keeps_the_verdict(tmp_path, changed, kept):
+    """PR #231 review rounds 1-2: the branch may be adding the package it
+    imports — declared now or earlier, written or not. Only when the config,
+    the manifest and what they load are the base branch's is the failure
+    the environment's."""
     wt = project(tmp_path)
-    found = refusal(wt, block(wt / "vitest.config.js"), changed=changed)
+    found = vc._npm_red_refusal(block(wt / "vitest.config.js"), [OWN], wt,
+                                changed=changed, config_load=True)
     assert (found is None) is kept
+
+
+def test_a_test_file_outside_the_scope_counts_as_a_change(tmp_path):
+    wt = project(tmp_path)
+    assert vc._npm_red_refusal(block(wt / "vitest.config.js"), (), wt,
+                               changed=[OWN], config_load=True) is None
+
+
+@pytest.mark.parametrize("text", ['{"name": "left-out",', "[]"])
+def test_a_package_json_the_walk_cannot_read_keeps_the_verdict(tmp_path, text):
+    """PR #231 round 2: a package half written may be the one imported."""
+    wt = project(tmp_path, files={"packages/left-out/package.json": text})
+    assert refusal(wt, block(wt / "vitest.config.js")) is None
+
+
+def test_a_directory_the_walk_cannot_enter_keeps_the_verdict(tmp_path):
+    wt = project(tmp_path, files={"packages/locked/x.txt": ""})
+    locked = wt / "packages" / "locked"
+    locked.chmod(0)
+    try:
+        if os.access(locked, os.R_OK):
+            pytest.skip("this user reads a mode-0 directory")
+        assert refusal(wt, block(wt / "vitest.config.js")) is None
+    finally:
+        locked.chmod(0o755)
+
+
+@pytest.mark.parametrize("workspaces,kept", [
+    ([".config/*"], True), ({"packages": ["packages/*", "tools/.internal/*"]}, True),
+    ([1], True),
+    (["packages/*", "./apps/*", "../shared"], False), ({"packages": ["packages/*"]}, False),
+    ("not a list", False),
+])
+def test_workspaces_inside_a_dot_directory_keep_the_verdict(tmp_path, workspaces, kept):
+    """PR #231 round 2: the walk does not enter dot-directories, so it
+    cannot say no package there carries the name."""
+    wt = project(tmp_path, {"name": "p", "workspaces": workspaces,
+                            "devDependencies": {"left-out": "^1"}})
+    assert (refusal(wt, block(wt / "vitest.config.js")) is None) is kept
 
 
 def test_dot_directories_are_not_walked(tmp_path, monkeypatch):
