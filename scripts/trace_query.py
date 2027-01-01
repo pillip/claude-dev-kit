@@ -251,12 +251,6 @@ def checkout_roots(start: str | Path = Path(".")):
         # worktree). There is nowhere to read from, and that is an answer.
         return [], ["not read: the working directory no longer exists"]
     roots, notes = [base], []
-    if not os.path.lexists(base / ".git"):
-        # Not a checkout's root: a directory that merely sits under some
-        # repository (a project in a home directory that is a dotfiles
-        # repository) reads itself, as it always did. The other checkouts
-        # are somebody else's project.
-        return roots, notes
     main = kit_telemetry._main_repo_root(base)
     if main is None:
         return roots, notes
@@ -265,8 +259,8 @@ def checkout_roots(start: str | Path = Path(".")):
     records_dir = _git_dir(main) / "worktrees"
     try:
         names = sorted(entry.name for entry in os.scandir(records_dir))
-    except FileNotFoundError:
-        names = []  # no worktree was ever added
+    except (FileNotFoundError, NotADirectoryError):
+        names = []  # no worktree was ever added, or `.git` is no repository
     except OSError as exc:
         names = []
         notes.append(f"not read: worktrees under {_safe(records_dir)} could not "
@@ -288,7 +282,9 @@ def checkout_roots(start: str | Path = Path(".")):
     # One directory, one root, however it is spelled: on a case-insensitive
     # filesystem `.worktrees/feat` and `.WORKTREES/FEAT` resolve to two
     # paths and are one place.
-    seen = {_identity(base)}
+    own = _identity(base)
+    seen = {own}
+    known = False  # whether `main` counts `base` among its checkouts
     for candidate in candidates:
         try:
             resolved = candidate.resolve()
@@ -302,6 +298,7 @@ def checkout_roots(start: str | Path = Path(".")):
                          f"the project root {_safe(main)}")
             continue
         identity = _identity(resolved)
+        known = known or (identity is not None and identity == own)
         if identity is None or identity in seen:
             # Already a root; or gone — a worktree removed without
             # `git worktree prune` leaves its record behind and holds
@@ -309,6 +306,13 @@ def checkout_roots(start: str | Path = Path(".")):
             continue
         seen.add(identity)
         roots.append(resolved)
+    if not known:
+        # `main` was reached by walking UP: this directory has no `.git`,
+        # or one that names no repository (a dangling link, a FIFO, a file
+        # of anything). The repository found is the one it merely sits
+        # under (a project in a home directory that is a dotfiles
+        # repository), so it reads itself, as it always did.
+        return [base], []
     return roots, notes
 
 

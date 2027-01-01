@@ -686,6 +686,31 @@ class TestEventsFromEveryCheckout:
         roots, notes = tq.checkout_roots(project.resolve())
         assert (roots, notes) == ([project.resolve()], [])
 
+    @pytest.mark.parametrize("kind", ["dangling link", "fifo", "garbage file",
+                                      "empty directory"])
+    def test_a_git_entry_that_names_no_repository_does_not_reach_the_one_above(
+            self, kind, tmp_path):
+        """PR #238 review: any `.git` entry made the directory a checkout
+        root, and the walk then went up past it to the enclosing repository."""
+        repo, wt = _repo_with_worktree(tmp_path)
+        self._emit(repo, "theirs")
+        self._emit(wt, "theirs-too")
+        project = repo / "scratch" / "proj"
+        project.mkdir(parents=True)
+        _runs(project).joinpath("mine.jsonl").write_text(_lines(GOOD))
+        entry = project / ".git"
+        if kind == "dangling link":
+            entry.symlink_to(tmp_path / "nowhere")
+        elif kind == "fifo":
+            os.mkfifo(entry)
+        elif kind == "garbage file":
+            entry.write_text("not a gitdir line\n")
+        else:
+            entry.mkdir()
+        rc, parsed, err = _summary(project)
+        assert rc != TIMEOUT_RC
+        assert rc == 0 and _count(parsed) == 1 and err == "", err
+
     @pytest.mark.parametrize("content", [b"", b"\n\n", b"x" * 5000])
     def test_a_record_that_is_empty_or_overlong_is_named(self, content, tmp_path):
         repo, wt = _repo_with_worktree(tmp_path)
