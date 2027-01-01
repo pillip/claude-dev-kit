@@ -123,12 +123,81 @@ def test_a_board_entry_that_is_gone_is_reported():
         "does not"]
 
 
-def test_an_issue_header_inside_a_body_fence_is_one_issue_not_two():
-    """The parser's split is the same as `validate_issues`': a `### ISSUE-`
-    line starts a section wherever it is. Both files are read the same way,
-    so an unchanged file never reports."""
-    text = registry(issue(1, "done") + "```\n### ISSUE-999: quoted\n- Status: backlog\n```\n")
-    assert rr.regressions(text, text) == []
+FENCED_EXAMPLE = ("```markdown\n### ISSUE-002: an example in a fence\n\n"
+                  "- Status: backlog\n- [x] ISSUE-002: not a Board line\n```\n")
+
+
+def test_registry_syntax_quoted_in_a_fence_is_not_read():
+    """ISSUE-001's body documents the format above the real ISSUE-002. The
+    quoted header must not become ISSUE-002's section (PR #230 review)."""
+    body = issue(1, "doing").replace("Text.\n", "Text.\n\n" + FENCED_EXAMPLE)
+    issues, board = rr.parse(registry(body, issue(2, "done")))
+    assert sorted(issues) == ["ISSUE-001", "ISSUE-002"]
+    assert issues["ISSUE-002"]["Status"] == "done"
+    assert board == {}
+
+
+def test_a_revert_below_a_fenced_example_of_the_same_id_is_still_reported():
+    body = issue(1, "doing").replace("Text.\n", "Text.\n\n" + FENCED_EXAMPLE)
+    base = registry(body, issue(2, "done"))
+    merged = registry(body, issue(2, "backlog"))
+    assert rr.regressions(base, merged) == [
+        "ISSUE-002: Status went from 'done' on the target to 'backlog' in the "
+        "merged file"]
+
+
+def test_deleting_a_fenced_example_from_a_body_is_a_body_edit():
+    body = issue(1, "doing").replace(
+        "Text.\n", "Text.\n\n" + FENCED_EXAMPLE.replace("ISSUE-002", "ISSUE-999"))
+    assert rr.regressions(registry(body), registry(issue(1, "doing"))) == []
+
+
+def test_a_longer_fence_holds_a_shorter_one():
+    nested = ("````markdown\n```\n### ISSUE-002: nested\n```\n"
+              "### ISSUE-003: still fenced\n````\n")
+    body = issue(1).replace("Text.\n", "Text.\n\n" + nested)
+    assert sorted(rr.parse(registry(body))[0]) == ["ISSUE-001"]
+
+
+@pytest.mark.parametrize("was", ["done.", "done, PR #5", "**done**", "`done`", "DONE"])
+def test_a_decorated_terminal_status_is_terminal(was):
+    found = rr.regressions(registry(issue(1, was)), registry(issue(1, "backlog")))
+    assert len(found) == 1 and "Status went from" in found[0], found
+    # And decorating a terminal status is not leaving it.
+    assert rr.regressions(registry(issue(1, "done")), registry(issue(1, was))) == []
+
+
+def test_a_checklist_line_in_a_body_is_not_a_board_entry():
+    body = issue(1).replace("Text.\n", "Text.\n\n- [x] ISSUE-007: a sub-task\n")
+    reworded = issue(1).replace("Text.\n", "Text.\n\n- a sub-task, reworded\n")
+    assert rr.parse(registry(body))[1] == {}
+    assert rr.regressions(registry(body), registry(reworded)) == []
+
+
+def test_an_annotated_none_shortened_to_none_is_not_an_emptied_field():
+    base = registry(issue(106, Spec="none (a measurement is not a design)"))
+    assert rr.regressions(base, registry(issue(106, Spec="none"))) == []
+
+
+def test_a_field_is_read_from_the_metadata_block_not_the_body():
+    """The merge dropped `- PR: #5`; a `- PR:` bullet in the body's notes
+    must not stand in for it."""
+    notes = "#### Notes\n\n- PR: see #5 for the history\n\n---\n\n"
+    base = registry(issue(1, "doing", PR="#5").replace("---\n\n", notes))
+    merged = registry(issue(1, "doing").replace("---\n\n", notes))
+    assert rr.parse(merged)[0]["ISSUE-001"]["PR"] == ""
+    assert rr.regressions(base, merged) == [
+        "ISSUE-001: PR went from '#5' on the target to '(empty)' in the "
+        "merged file"]
+
+
+def test_this_repositorys_registry_parses_to_one_record_per_header():
+    """Every `### ISSUE-N:` header in the real file yields a record with a
+    Status — the parser is not silently reading a subset."""
+    text = (REPO / "issues.md").read_text(encoding="utf-8")
+    issues, board = rr.parse(text)
+    assert len(issues) > 100 and len(board) > 100
+    assert [k for k, v in issues.items() if not v["Status"]] == []
 
 
 # ── the command line ─────────────────────────────────────────────────────

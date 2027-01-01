@@ -39,11 +39,16 @@ naming the issue and both values, when an issue is gone, a `Status` left
 `done` or `drop`, a Board box went from `[x]` to `[ ]`, or a `Spec`, `PR`,
 `Branch` or `GH-Issue` that was set is empty. That is what a branch with an
 older copy of the file does when it is squash-merged. Fix it by taking the
-target's lines into the branch. Run it locally with:
+target's lines into the branch. To run it locally, build the merge result
+first (git 2.38 or newer); comparing `origin/main` with a branch that is
+merely behind it reports records the merge would not touch:
 
 ```bash
+git fetch origin main
+tree=$(git merge-tree --write-tree origin/main HEAD)
 git show origin/main:issues.md > /tmp/issues.target.md
-python3 scripts/registry_regression.py /tmp/issues.target.md issues.md
+git show "$tree:issues.md" > /tmp/issues.merged.md
+python3 scripts/registry_regression.py /tmp/issues.target.md /tmp/issues.merged.md
 ```
 
 ## Code Style

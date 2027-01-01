@@ -13,7 +13,8 @@ target recorded since. Each issue's shape stays valid, so
 Reported, per issue, naming both values:
   - an issue the base has and the merged file lacks;
   - a `Status` that left `done` or `drop`;
-  - a Board box that went from `[x]` to `[ ]`, or a Board entry that is gone;
+  - a Board box that went from `[x]` to `[ ]`, or a Board entry that is gone
+    (entries are read from the `## Board` section);
   - a `Spec`, `PR`, `Branch` or `GH-Issue` the base had set and the merged
     file has empty (or `none`).
 
@@ -36,42 +37,87 @@ TERMINAL = ("done", "drop")
 #: merge is the `Spec:` revert PR #181 made.
 IDENTITY_FIELDS = ("Spec", "PR", "Branch", "GH-Issue")
 
-_SECTION_RE = re.compile(r"(?=^### ISSUE-\d+:)", re.MULTILINE)
 _HEADER_RE = re.compile(r"^### (ISSUE-\d+):")
-_BOARD_RE = re.compile(r"^- \[([ xX])\] (ISSUE-\d+):", re.MULTILINE)
+_BOARD_RE = re.compile(r"^- \[([ xX])\] (ISSUE-\d+):")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
-def _field(section: str, name: str) -> str:
-    match = re.search(rf"^- {re.escape(name)}:[ \t]*(.*)$", section, re.MULTILINE)
-    return match.group(1).strip() if match else ""
+def _unfenced(text: str):
+    """Yield `(line, fenced)` for each line. A fenced code block quotes
+    registry syntax without being registry content: an issue that documents
+    the format in its body must not be read as two issues. A fence closes on
+    a line of the same character at least as long as the one that opened
+    it, so a longer fence can hold a shorter one."""
+    opened = ""
+    for line in text.splitlines():
+        fence = _FENCE_RE.match(line)
+        if opened:
+            closing = fence and fence.group(1)[0] == opened[0] \
+                and len(fence.group(1)) >= len(opened) \
+                and not line.strip().strip(opened[0])
+            yield line, True
+            if closing:
+                opened = ""
+        elif fence:
+            opened = fence.group(1)
+            yield line, True
+        else:
+            yield line, False
 
 
 def _state(status: str) -> str:
-    """The first word of a Status value, lowercased: `drop (superseded …)`
-    is `drop`."""
-    words = status.lower().split()
-    return words[0] if words else ""
+    """The first word of a Status value, lowercased and without markdown
+    decoration: `drop (superseded …)` is `drop`, `**done**` and `done.` are
+    `done`."""
+    match = re.match(r"[^a-z]*([a-z]+)", status.lower())
+    return match.group(1) if match else ""
 
 
 def _unset(value: str) -> bool:
-    return value.strip().lower() in ("", "none")
+    """Empty, or `none` with or without a reason after it."""
+    return re.match(r"(?:none\b.*)?$", value.strip().lower(), re.DOTALL) is not None
 
 
 def parse(text: str) -> tuple[dict[str, dict[str, str]], dict[str, bool]]:
     """`(issues, board)`: each issue's Status and identity fields by id, and
-    each Board entry's checked state by id."""
+    each Board entry's checked state by id.
+
+    A field is read from the issue's metadata block only — the lines between
+    its `### ISSUE-N:` header and its first `####` sub-heading — so a `- PR:`
+    bullet in the body is not the field. Board entries are read from the
+    `## Board` section only, so a checklist line in a body is not one.
+    Nothing inside a fenced code block is read."""
+    wanted = ("Status", *IDENTITY_FIELDS)
     issues: dict[str, dict[str, str]] = {}
-    for section in _SECTION_RE.split(text):
-        header = _HEADER_RE.match(section)
-        if not header:
-            continue
-        fields = {name: _field(section, name) for name in IDENTITY_FIELDS}
-        fields["Status"] = _field(section, "Status")
-        # A duplicated id keeps its first section, as `validate_issues` reads it.
-        issues.setdefault(header.group(1), fields)
     board: dict[str, bool] = {}
-    for box, issue_id in _BOARD_RE.findall(text):
-        board.setdefault(issue_id, box.lower() == "x")
+    current: dict[str, str] | None = None   # the issue whose metadata is open
+    in_board = False
+    for line, fenced in _unfenced(text):
+        if fenced:
+            continue
+        header = _HEADER_RE.match(line)
+        if header:
+            in_board = False
+            # A duplicated id keeps its first section, as `validate_issues`
+            # reads it; the later one's fields go nowhere.
+            current = {name: "" for name in wanted}
+            issues.setdefault(header.group(1), current)
+            continue
+        if line.startswith("## "):
+            in_board = line.strip().lower() == "## board"
+            current = None
+            continue
+        if line.startswith("#"):
+            current = None          # `####` ends the metadata block
+            continue
+        if current is not None:
+            field = re.match(r"- ([A-Za-z-]+):[ \t]*(.*)$", line)
+            if field and field.group(1) in wanted and not current[field.group(1)]:
+                current[field.group(1)] = field.group(2).strip()
+        elif in_board:
+            entry = _BOARD_RE.match(line)
+            if entry:
+                board.setdefault(entry.group(2), entry.group(1).lower() == "x")
     return issues, board
 
 
