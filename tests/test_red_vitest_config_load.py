@@ -326,7 +326,8 @@ def repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
-    for name in ("vitest.setup.js", "packages/left-out/package.json", "README.md"):
+    for name in ("vitest.setup.js", "packages/left-out/package.json", "README.md",
+                 "packages/\ud50c\ub7ec\uadf8\uc778/package.json"):
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text("{}\n" * 12)
     _git(repo, "add", "-A")
@@ -344,7 +345,11 @@ def test_the_whole_delta_names_deleted_and_renamed_away_files(repo):
     (repo / "tests").mkdir()
     (repo / "tests" / "a.test.js").write_text("x\n")          # untracked
     (repo / "README.md").write_text("changed\n")              # unstaged
+    # Round 5: a non-ASCII path arrives as itself, not C-quoted.
+    (repo / "packages/\ud50c\ub7ec\uadf8\uc778/package.json").write_text('{"name": "x"}\n')
+    (repo / "tests" / "\u00e9 \"q\".test.js").write_text("x\n")
     assert vc._whole_delta(str(repo), "main") == {
+        "packages/\ud50c\ub7ec\uadf8\uc778/package.json", "tests/\u00e9 \"q\".test.js",
         "vitest.setup.js", "vitest.setup.js.bak", "packages/left-out/package.json",
         "tests/a.test.js", "README.md"}
     # The delta the rest of the gate uses sees neither old path.
@@ -466,7 +471,8 @@ def _red(wt: Path, capsys, delta=(OWN,), fork="f0f0f0\n".strip()) -> tuple[bool,
         if cmd[:2] == ["git", "diff"]:
             committed = not cmd[-1].startswith("--")   # the leg that names a ref
             listed = delta if committed else ()
-            return subprocess.CompletedProcess(cmd, 0, "\n".join(listed) + "\n", "")
+            end = "\0" if "-z" in cmd else "\n"
+            return subprocess.CompletedProcess(cmd, 0, "".join(p + end for p in listed), "")
         if cmd[:1] == ["git"]:
             return subprocess.CompletedProcess(cmd, 0, "", "")
         return real_run(cmd, **kw)
@@ -491,6 +497,10 @@ def test_real_declared_and_not_installed_is_refused(tmp_path, capsys, script):
     assert ok is False, out
     assert "says no test ran" in out
     assert "Cannot find package 'left-out'" in out
+    # Round 5: the advice names the cause and the remedy, not "a
+    # configuration error".
+    assert "is not installed in this worktree" in out and "`npm ci`" in out
+    assert "a configuration error" not in out
 
 
 @needs_vitest

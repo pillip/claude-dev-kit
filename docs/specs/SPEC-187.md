@@ -141,6 +141,11 @@ explained failed run in SPEC-179's workspace count.
 - A config outside the worktree, a `.ts` config whose failure prints a
   different third line, and vitest behind a wrapper (`cross-env … vitest`,
   `npm run unit`) keep 0.13.8's verdict.
+- Clause 7 counts untracked and unstaged files too, and a test the kit
+  does not scope (`feature.test.mjs`). A stray `results.json`, or a
+  `package-lock.json` rewritten by an install in the worktree, keeps the
+  false RED with no line saying why (PR #231 review round 5, declined:
+  narrowing the set is what rounds 1-4 showed to be unsafe).
 - pnpm and yarn are out of scope (ISSUE-187): the gate runs npm.
 - The shape was measured on vitest 4.1.10 only in this change; the issue
   records the same three lines on 5.1.2. A release that rewords any of

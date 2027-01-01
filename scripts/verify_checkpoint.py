@@ -1604,14 +1604,16 @@ def _whole_delta(wt_path: str, base: str) -> set[str] | None:
     if fork is None:
         return None
     paths: set[str] = set()
-    for cmd in (["git", "diff", "--name-only", "--no-renames", fork],
-                ["git", "diff", "--name-only", "--no-renames", "--cached"],
-                ["git", "diff", "--name-only", "--no-renames"],
-                ["git", "ls-files", "--others", "--exclude-standard"]):
+    # `-z`: without it git C-quotes a non-ASCII path (`"packages/\355…"`)
+    # and no extension pattern matches the result (PR #231 review round 5).
+    for cmd in (["git", "diff", "--name-only", "--no-renames", "-z", fork],
+                ["git", "diff", "--name-only", "--no-renames", "-z", "--cached"],
+                ["git", "diff", "--name-only", "--no-renames", "-z"],
+                ["git", "ls-files", "--others", "--exclude-standard", "-z"]):
         result = _run(cmd, cwd=wt_path)
         if result.returncode != 0:
             return None
-        paths.update(line for line in result.stdout.splitlines() if line.strip())
+        paths.update(path for path in result.stdout.split("\0") if path)
     return paths
 
 
@@ -2817,6 +2819,7 @@ def _is_local_package(root: Path, name: str) -> bool | None:
     return None if failed else False
 
 
+_CONFIG_NOT_LOADED = "failed to load config from"
 _JS_PROJECT_FILE_RE = re.compile(r"\.(?:[cm]?[jt]sx?|json)$")
 
 
@@ -2878,7 +2881,7 @@ def _vitest_config_not_installed(text: str, wt: Path, changed=(), scope=()
             return None
         if _is_local_package(root, name) is not False:
             return None
-        lines.append(f"failed to load config from {config} \u2014 "
+        lines.append(f"{_CONFIG_NOT_LOADED} {config} \u2014 "
                      f"Cannot find package '{name}'")
     return lines
 
@@ -3863,6 +3866,14 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         if no_run.startswith("Your test suite must contain"):
             print("  A scoped test file loaded but defines no test: add the failing "
                   "test it is meant to hold.")
+        elif no_run.startswith(_CONFIG_NOT_LOADED):
+            # SPEC-187. Not the generic line: "a configuration error" sends
+            # the reader to edit a config that is the base branch's.
+            print("  vitest could not load its config: the package named above is "
+                  "declared in package.json and is not installed in this worktree, "
+                  "and the branch changed neither the config nor package.json. "
+                  "Install the worktree's dependencies from its lockfile (`npm ci`) "
+                  "and run the gate again.")
         else:
             print(f"  Re-run `{' '.join(cmd)}` in the worktree: the runner stopped "
                   f"before loading any test file (a configuration error, or no file "
