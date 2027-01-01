@@ -67,7 +67,7 @@
 - [x] ISSUE-094: Stop the hollow-test predicate from failing `tests/conftest.py` — editing it reddens a blocking implement gate _(track: platform, P2, 0.5d — ISSUE-083 implement discovered and review confirmed: `test_dir_pattern` classifies every `tests/*.py` as a test file and `_has_real_tests("tests/conftest.py", wt)` returns False, so the blocking `implement/tests-written` gate goes red on any branch that touches conftest.py — in direct conflict with the standing review lesson that tells implementers to put hermetic env guards there; ISSUE-083 had to route around it and the review accepted that only as narrower-not-tighter, conditional on this fix; depends on none)_ **SHIPPED 2026-12-11 — PR #163.** Reviewed REWORK: a UTF-8 BOM defeated the new `^` anchor, so a genuinely failing test on line 1 of a BOM'd file was dropped and the gate refused with a false reason. Fixed with `utf-8-sig`. The review's Low was bigger than reported — `^\\s*` under MULTILINE measured **70.43 s** on 160 KB of BLANK LINES (a spaces-only fixture let the mutant survive, because that is one line and one anchor); bounded to `[ \\t]*`. Reviewer's verdict on the fail-open direction: no way past either gate with no real test, 12 rows.
 - [x] ISSUE-095: Close the telemetry emitter's remaining containment escape — swapping a directory component still redirects the append outside the root _(track: platform, P1, 1d — ISSUE-070 / PR #141 review residual GAP-070e (Medium), empirically reproduced by the reviewing agent 2026-10-25: `O_NOFOLLOW` binds only the FINAL component and the post-open `fstat` validates the node's TYPE not its LOCATION, so a `.claude` directory-symlink swap inside the check→open window made `emit_event` return **True** and write `<outside>/runs/toc.jsonl`; the last open leg of the containment invariant ISSUE-070 exists to make falsifiable, and ISSUE-075 is sequenced to adopt this module's contract; GAP-070f + GAP-070g folded in; depends on 070)_
 - [x] ISSUE-096: Bind the delegated review to the PR's own diff — both runtime skills auto-collected an empty one on two consecutive PRs _(track: platform, P1, 1d — observed twice in one sprint (ISSUE-083 review / PR #139 and ISSUE-070 review / PR #141, 2026-10-25): `decide` returned `delegated` for both dimensions and the runtime skills then auto-collected their own diff against the MAIN checkout, so `security-review`'s prompt arrived with the literal `DIFF CONTENT: (Bash completed with no output)`; uncorrected, both passes would have returned a clean bill having reviewed nothing — a silent fail-open on a BLOCKING gate, on the primary path ISSUE-072 worked to make reachable; depends on none)_
-- [ ] ISSUE-097: Harden trace_query.py's read path and bound its timestamp coercion — the telemetry READER kept the defences its writer gained _(track: platform, P1, 1d — ISSUE-071 review Mediums without a carrier until now: a planted FIFO at a read target hangs it, `_parse_ts`'s catch is too narrow, and the AC-4 root gap leaves worktree streams unread from main; the write side was hardened by ISSUE-070/058 and the read side was never revisited)_
+- [x] ISSUE-097: Harden trace_query.py's read path and bound its timestamp coercion — the telemetry READER kept the defences its writer gained _(track: platform, P1, 1d — ISSUE-071 review Mediums without a carrier until now: a planted FIFO at a read target hangs it, `_parse_ts`'s catch is too narrow, and the AC-4 root gap leaves worktree streams unread from main; the write side was hardened by ISSUE-070/058 and the read side was never revisited)_
 - [x] ISSUE-098: Retire the stale silent-no-op docstrings in synthesize_gate_results.py _(track: platform, P2, 0.5d — ISSUE-071 review Medium; the module still documents the emit behaviour ISSUE-067 replaced, so the file argues against its own code)_ **DROPPED 2026-12-11 — premise FALSIFIED, and dropped as already-satisfied rather than as declined.** The goal (the module stops arguing against its own code) is already true in `main`. The only two surviving mentions describe the CURRENT behaviour and explicitly contrast it with the old: `synthesize_gate_results.py:76` reads "...announcement naming the knob — **no longer** a silent no-op" and `:393` reads "...`unattributed` run id **instead of** silently dropping the event". No PR, because no edit is owed.
 - [x] ISSUE-099: Make the containment-oracle test location-independent — it fails in every git worktree outside the main repo directory _(track: platform, P1, 0.5d — shipped to main by ISSUE-070 and reproduced on pure main at a scratch path by the 2026-10-25 ISSUE-081 re-review; worktrees are how every sprint phase runs, so a location-sensitive test in the suite the gates execute is a standing false signal)_ **SHIPPED 2026-12-11 — PR #161, squash on main.** The firing condition was established first, as the issue's own amendment demanded: a worktree OUTSIDE the repo directory (the amendment could not reproduce it because `.worktrees/` siblings are IN-tree and do mirror the oracle). The production narrowing was deliberate and documented, so `kit_telemetry.py` is untouched and the TEST's claim was scoped instead. Reviewed independently: PASS. Location-independence measured on the FULL suite, not asserted — 0 failed from both the main checkout and an out-of-tree worktree.
 - [x] ISSUE-100: Decide whether the decidable half of gate-evidence ships on its own — and whether the 15341-insertion retained branch keeps living _(track: platform, P1, 1d — SPEC-088 Open Questions 1 and 7, which named only the role "next sprint planner". Detection-only closure measured at 23 symbols / 268 definition lines (vs 1310 for the full engine), but routing it needs a new review/gate-evidence phase plus four fixtures, and the blocking half was re-derived at 0 of 6. Deciding this is NOT deciding the direction property, which ISSUE-088 declined)_
@@ -6183,11 +6183,11 @@ The delegated review path cannot report a verdict on a diff it never received: t
 - PRD-Ref: none (kit self-development; ISSUE-071 / PR #143 review Mediums; review lessons "Workspace-persisted state consumed by auto-running hooks is untrusted input — validate on read", "The first numeric coercion of externally-authored text needs a bounded pattern, not a try/except", and "A deferred finding is only real if it has a durable carrier")
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-097-trace-query-read-path
 - GH-Issue:
-- PR:
+- PR: 238
 - Depends-On: ISSUE-070
 
 #### Goal
@@ -6204,10 +6204,10 @@ The delegated review path cannot report a verdict on a diff it never received: t
   - `synthesize_gate_results.py`'s stale docstrings (ISSUE-098).
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a FIFO planted at a path `trace_query.py` would read, when the command runs, then it completes with the file skipped and a reason reported — asserted with an execution-bounded test, not a wall-clock-free assertion.
-- [ ] Given a stream containing a malformed timestamp, when the summary runs, then that record is skipped with a stated reason and every well-formed record is still counted — no traceback.
-- [ ] Given events written from inside a worktree, when the summary runs from main, then those events are either included or the output names the root that was not read.
-- [ ] Given each new read-side guard, when its target defect is introduced and then removed, then the verdict flips in both directions — the disarm direction included (review lesson 16).
+- [x] Given a FIFO planted at a path `trace_query.py` would read, when the command runs, then it completes with the file skipped and a reason reported — asserted with an execution-bounded test, not a wall-clock-free assertion.
+- [x] Given a stream containing a malformed timestamp, when the summary runs, then that record is skipped with a stated reason and every well-formed record is still counted — no traceback.
+- [x] Given events written from inside a worktree, when the summary runs from main, then those events are either included or the output names the root that was not read.
+- [x] Given each new read-side guard, when its target defect is introduced and then removed, then the verdict flips in both directions — the disarm direction included (review lesson 16).
 
 #### Implementation Notes
 - Provenance: `docs/review_notes/ISSUE-071.md` (committed on the ISSUE-071 branch) and the Discovered Issues table of `docs/sprint_state.archive-*` for the 2026-10-25 sprint.
@@ -6215,10 +6215,39 @@ The delegated review path cannot report a verdict on a diff it never received: t
 - Any new bound is a timing constant: env-configurable, documented in the module docstring AND a user-facing doc, with the knob named in the failure message it remediates (review lesson 2).
 
 #### Tests
-- [ ] FIFO fixture: bounded completion, file skipped, reason reported.
-- [ ] Malformed-timestamp fixture: record skipped with reason, siblings counted.
-- [ ] Worktree-root fixture: events included, or the unread root named.
-- [ ] Mutation pairs in both directions for each guard.
+- [x] FIFO fixture: bounded completion, file skipped, reason reported.
+- [x] Malformed-timestamp fixture: record skipped with reason, siblings counted.
+- [x] Worktree-root fixture: events included, or the unread root named.
+- [x] Mutation pairs in both directions for each guard.
+
+#### Delivered
+
+- PR #238. `scripts/trace_query.py` opens every trace without blocking.
+  A path the tool chose must be a regular file; a run file must also be
+  plain, singly linked, named for a run id, under a `.claude/runs` that
+  resolves inside its checkout. A path the caller names may be a pipe
+  (`summary /dev/stdin`); a named FIFO is given two seconds for its first
+  byte.
+- `KIT_TRACE_QUERY_MAX_BYTES` (default 64 MiB) bounds one file; README
+  documents it. A `ts` is matched against a bounded pattern before it is
+  parsed; a list or object where a name belongs is labelled by its type.
+- AC-3 decision: include. From a checkout's root a bare `summary` reads the
+  main checkout and every linked worktree inside it, without running git.
+  A directory that merely sits under a repository reads itself only.
+- What is skipped is one `trace_query:` line on stderr.
+- **Differences from the ACs.** AC-2: a record with a malformed `ts` is
+  counted and reported, not left out (dropping it changed counts main
+  reports). AC-1's "FIFO given as a path": it is waited on for two seconds,
+  because refusing named pipes outright broke `summary /dev/stdin`. The
+  hook trace (`.claude/run/events.jsonl`) is read where it is: its writer
+  has no containment rule.
+- **Not closed.** A directory swapped between the containment check and
+  the open. From a worktree outside the project, or of a checkout whose
+  `.git` is a file, only that worktree is read, with no note.
+- 116 tests in `tests/test_trace_query_read_path.py`. 69 mutations, 65
+  killed; 3 survivors are equivalent on Python 3.11 and one is observable
+  on Linux only. Six review rounds; the sixth round's change was not
+  re-reviewed.
 
 #### Rollback
 `git revert` — read-side hardening is additive and the writer is untouched, so reverting restores today's unhardened reader rather than breaking a consumer.
