@@ -136,8 +136,13 @@ itself is never created. See the `CLAUDE_PROJECT_DIR` entry in README's
 environment-variable list for the user-facing rule.
 
 Every remaining skip path in the shared emitter announces its named reason
-on stdout: a containment violation (the project path, or a resolved
-`.claude/runs` that escapes the project root), a project root that is not an
+on stdout: a containment violation (the project path, a resolved
+`.claude/runs` that escapes the project root, or a directory on the way to
+the event file that stopped being a plain directory after those checks —
+the file is opened under directory handles walked from the root, so a
+directory swapped for a symlink cannot move the append), a working
+directory that no longer exists with no `CLAUDE_PROJECT_DIR` to stand in
+as the root, a project root that is not an
 existing directory, a serialized event past the 4 KB cap, a non-regular or
 multiply-linked file planted at the event path (refused by the post-open
 `fstat`; the open also carries `O_NONBLOCK` so a planted FIFO cannot hang

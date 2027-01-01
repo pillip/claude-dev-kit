@@ -108,6 +108,21 @@ def _hermetic_project_dir_env(monkeypatch):
     monkeypatch.delenv(kt.PROJECT_DIR_ENV, raising=False)
 
 
+#: git reads these in place of discovering the repository from the CWD, so
+#: one exported in the developer's shell (a hook, a `git rebase --exec`)
+#: points every `git` and `worktree.sh root` call in this file at some
+#: other repository.
+GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_git_location_env(monkeypatch):
+    """GAP-070g. A workaround in this file, not the preferred placement:
+    the same `delenv` belongs in `tests/conftest.py` once ISSUE-094 lands."""
+    for name in GIT_LOCATION_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture()
 def kit_root(tmp_path: Path, monkeypatch) -> Path:
     """The independently-derived containment root for a test (ISSUE-070).
@@ -1759,6 +1774,30 @@ class TestFifoAtADirectoryComponent:
         assert out.count("[kit-telemetry]") == 1 and "NOT written" in out, out
         assert f"'{component}' on the way to the event file is not a plain directory" in out, out
         assert stat.S_ISFIFO(os.lstat(node).st_mode)
+
+
+class TestGitLocationEnvIsHermetic:
+    def test_the_oracle_tests_pass_with_git_pointed_elsewhere(self, tmp_path):
+        """GAP-070g, run the way it was found: the derivation tests in a
+        child pytest whose environment names a repository that is not one."""
+        nowhere = tmp_path / "not-a-repo"
+        env = dict(os.environ, GIT_DIR=str(nowhere), GIT_WORK_TREE=str(nowhere),
+                   GIT_INDEX_FILE=str(nowhere / "index"))
+        oracle = subprocess.run(["bash", str(WORKTREE_SH), "root"], env=env,
+                                capture_output=True, text=True,
+                                cwd=str(SCRIPTS_DIR), timeout=_probe_timeout())
+        assert oracle.returncode == 128, "fixture: the exported values must break git"
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+             "-p", "no:xdist", str(Path(__file__)), "-k", "ContainmentRootDerivation"],
+            env=env, capture_output=True, text=True,
+            cwd=str(SCRIPTS_DIR.parent), timeout=300,
+        )
+        assert result.returncode == 0, result.stdout[-1500:]
+        assert " passed" in result.stdout and "error" not in result.stdout.lower()
+
+    def test_the_fixture_clears_every_name(self):
+        assert [n for n in GIT_LOCATION_ENV if n in os.environ] == []
 
 
 class TestDeletedWorkingDirectory:

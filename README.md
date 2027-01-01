@@ -1218,7 +1218,9 @@ optional — the defaults are safe for local and CI runs:
   containment root: an emit may only write inside the main git work-tree
   root of the process's current directory, and when that directory is not
   in a git work tree this knob supplies the root instead (with the current
-  directory as the last resort). A `--project-path` that resolves outside
+  directory as the last resort). When the current directory has been
+  removed, this knob is the only root: unset, the emit is skipped and says
+  so. A `--project-path` that resolves outside
   that root is refused with one `[kit-telemetry]` line and nothing is
   written. A linked worktree **created inside its repo** — the only shape
   `scripts/worktree.sh create` produces — resolves to the MAIN repo root,
