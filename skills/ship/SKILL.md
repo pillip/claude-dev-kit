@@ -99,9 +99,9 @@ Steps:
      straight to worktree cleanup, the smoke checkpoint, and registry finalization.
    - `{"action": "merge", ...}` (un-merged, or `gh` indeterminate) → merge via
      `gh pr merge` (merge/squash per repo rules) and delete the branch as usual.
-   - `{"action": "stop", ...}` (merged, and another issue's PR) → do NOT run `gh pr merge`
-     and do NOT finalize. The issue's `PR:` field names the wrong pull request:
-     report it and stop this ship.
+   - `{"action": "stop", ...}` (the PR is another issue's, or is already merged and nothing
+     ties it to this issue) → do NOT run `gh pr merge` and do NOT finalize. Report the
+     `reason` and stop this ship.
 
    The probe degrades gracefully (an offline/unauthenticated `gh` yields `merge`, so a
    normal ship is never blocked); the merge checkpoint below still confirms the PR is

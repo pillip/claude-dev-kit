@@ -1360,10 +1360,10 @@ class TestVerifyShipMerge:
             assert vc.verify_ship_merge("ISSUE-001") is False
         out = capsys.readouterr().out
         assert "PASS" not in out
-        # The remedy names the field that is wrong, and not the one that
-        # would make the check pass if it were edited.
+        # It states what disagrees. Which field is wrong it cannot know,
+        # and it does not say which one to edit.
         assert out.splitlines()[-1] == (
-            "  The `PR:` field in issues.md names another issue's pull request.")
+            "  The issue's `PR:` and `Branch:` fields in issues.md disagree.")
 
     @pytest.mark.parametrize("branch_line", [
         "", "- Branch:\n", "- Branch: issue/ISSUE-001-spec\n",

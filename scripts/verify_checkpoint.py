@@ -7164,7 +7164,7 @@ def verify_ship_merge(issue_id: str, **_) -> bool:
         return True
     print(f"FAIL: PR #{pr_num} is merged, but from branch {repr(head)[:120]}; "
           f"{issue_id}'s `Branch:` is {repr(branch)[:120]} — not this issue's PR")
-    print("  The `PR:` field in issues.md names another issue's pull request.")
+    print("  The issue's `PR:` and `Branch:` fields in issues.md disagree.")
     return False
 
 

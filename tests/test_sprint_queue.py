@@ -1,5 +1,6 @@
 """Unit tests for scripts/sprint_queue.py."""
 
+import argparse
 import functools
 import json
 import sys
@@ -1334,8 +1335,9 @@ class TestTheProbeAnswersForItsOwnIssue:
         # is merged.
         assert decided[0] == 0 and decided[1] == {
             "action": "stop",
-            "reason": f"PR {pr} is merged but is not from this issue's branch "
-                      "— do not merge it, and do not finalize the issue"}, decided
+            "reason": f"PR {pr} is not from this issue's branch: the issue's "
+                      "`PR:` and `Branch:` fields disagree — do not merge it, "
+                      "and do not finalize the issue"}, decided
 
     def test_the_issues_own_pr_still_finalizes(self, tmp_path, capsys, monkeypatch):
         """The binding is not vacuous: same fixture, the branch matches."""
@@ -1373,8 +1375,10 @@ class TestTheProbeAnswersForItsOwnIssue:
     @pytest.mark.parametrize("head", [
         "issue/ISSUE-0010-x", "issue/ISSUE-1-x", "issue/ISSUE-002-x",
         "issue/ISSUE-002-0010-x", "ISSUE-001-x", "fix/issue/ISSUE-001-x",
-        "issue/issue-001-x", "issue/ISSUE-001x/../y" [:0] or "chore/ISSUE-001",
-        "issue/ISSUE-１-x", "issue/ISSUE--001", "issue/ISSUE-0010000000",
+        "issue/issue-001-x", "chore/ISSUE-001", "issue/ISSUE-001x/../y",
+        "issue/ISSUE-001_x", "issue/ISSUE-001/x", "issue/ISSUE-001.x",
+        "issue/ISSUE-001\n", "issue/ISSUE-１-x", "issue/ISSUE--001",
+        "issue/ISSUE-0010000000",
     ])
     def test_a_branch_that_names_another_issue_is_not(self, head):
         assert sq.pr_is_issues_own(head, "ISSUE-001", "") is False
@@ -1405,8 +1409,9 @@ class TestTheProbeAnswersForItsOwnIssue:
     @pytest.mark.parametrize("branch_line", ["", "- Branch:\n", "- Branch:   \n"])
     def test_with_no_branch_recorded_an_unnamed_pr_is_unattributable(
             self, branch_line, tmp_path, capsys, monkeypatch):
-        """Not `stop`: a `fix/…` PR shipped for a row nobody gave a branch
-        is legitimate, and the real merge says what is true."""
+        """The queue leaves it on SHIP, and the decision is `stop`: merging
+        an already merged PR that may be somebody else's is not an answer
+        (PR #239 review), and the reason does not say it is unmerged."""
         fake = _runner(**PR_93)
         code, out, err, issues = _next_action(
             tmp_path, capsys, monkeypatch, fake, "#93", branch_line=branch_line)
@@ -1414,7 +1419,22 @@ class TestTheProbeAnswersForItsOwnIssue:
         assert json.loads(out)["action"] == "SHIP" and "FINALIZE" not in out
         assert err.count("Warning:") == 1 and "nothing says whose PR it is" in err, err
         decided = _cli_decision(capsys, monkeypatch, fake, "#93", issues)
-        assert decided[1]["action"] == "merge"
+        assert decided[1]["action"] == "stop"
+        assert "already merged" in decided[1]["reason"]
+        assert "not merged" not in decided[1]["reason"]
+
+    @pytest.mark.parametrize("branch_line", ["", "- Branch:\n"])
+    def test_with_no_branch_recorded_an_open_unnamed_pr_is_an_ordinary_ship(
+            self, branch_line, tmp_path, capsys, monkeypatch):
+        """A `fix/…` PR for a row nobody gave a branch. Nothing contradicts
+        it, and stopping here would block a legitimate ship."""
+        fake = _runner(state="OPEN", head_ref_name="fix/login-crash")
+        code, out, err, issues = _next_action(
+            tmp_path, capsys, monkeypatch, fake, "#7", branch_line=branch_line)
+        assert json.loads(out)["action"] == "SHIP" and err == ""
+        decided = _cli_decision(capsys, monkeypatch, fake, "#7", issues)
+        assert decided[1] == {"action": "merge",
+                              "reason": "PR #7 not merged (state=open) — perform the merge"}
 
     def test_with_neither_issue_nor_branch_gh_is_not_asked(self, capsys):
         fake = _runner(state="MERGED")
@@ -1438,9 +1458,24 @@ class TestTheProbeAnswersForItsOwnIssue:
             fake = _runner(state="MERGED", head_ref_name=head)
             assert _gh_pr_merge_state("123", BRANCH, runner=fake) == "other-branch", head
 
-    def test_an_open_pr_is_open_whatever_its_branch(self):
-        fake = _runner(state="OPEN", head_ref_name="another")
-        assert _gh_pr_merge_state("123", BRANCH, runner=fake) == "open"
+    def test_an_open_pr_of_another_issue_is_stopped_before_it_is_merged(
+            self, tmp_path, capsys, monkeypatch):
+        """PR #239 review: the binding ran only for a merged PR, so ship
+        merged ISSUE-002's open PR for ISSUE-001 and was told afterwards."""
+        fake = _runner(state="OPEN", head_ref_name="issue/ISSUE-002-other")
+        assert _gh_pr_merge_state("240", BRANCH, issue_id="ISSUE-001",
+                                  runner=fake) == "other-branch"
+        code, out, _err, issues = _next_action(tmp_path, capsys, monkeypatch, fake, "240")
+        assert json.loads(out)["action"] == "SHIP"
+        decided = _cli_decision(capsys, monkeypatch, fake, "240", issues)
+        assert decided[1]["action"] == "stop", decided
+
+    @pytest.mark.parametrize("head", [BRANCH, "issue/ISSUE-001-other-slug", None, "", 5])
+    def test_an_open_pr_that_is_the_issues_own_or_names_no_branch_is_open(self, head):
+        fake = (_runner(state="OPEN", head_ref_name=head) if head is None or head
+                else _runner(stdout=json.dumps({"state": "OPEN", "headRefName": head})))
+        assert _gh_pr_merge_state("123", BRANCH, issue_id="ISSUE-001",
+                                  runner=fake) == "open"
 
     def test_mergedat_alone_is_bound_too(self):
         fake = _runner(state="CLOSED", merged_at="2026-01-01T00:00:00Z",
@@ -1505,11 +1540,14 @@ class TestShipMergeDecisionIdentityArgument:
         fake = _runner(state="MERGED")
         code, out, err = _cli_decision(capsys, monkeypatch, fake, "121",
                                        self._issues(tmp_path), issue=issue)
-        # A well-formed id with no row is asked about, and the PR (from
-        # ISSUE-001's branch) is not its own. Anything else is said to be no
-        # id, once, before the registry is read or `gh` is run.
-        assert (code, out["action"]) == (0, "merge")
-        assert len(fake.calls) == (1 if issue == "ISSUE-999" else 0)
+        # A well-formed id with no row is asked about: the merged PR (from
+        # ISSUE-001's branch) is not its own, and the missing row is said.
+        # Anything else is said to be no id, once, before the registry is
+        # read or `gh` is run.
+        known = issue == "ISSUE-999"
+        assert (code, out["action"]) == (0, "stop" if known else "merge")
+        assert len(fake.calls) == (1 if known else 0)
+        assert ("ISSUE-999 has no row in" in err) == known, err
         assert ("is not an issue id" in err) == (issue not in ("ISSUE-999", "")), err
 
     @pytest.mark.parametrize("kind", ["missing", "directory", "not utf-8"])
@@ -1522,7 +1560,7 @@ class TestShipMergeDecisionIdentityArgument:
             path.write_bytes(b"\xff\xfe### ISSUE-001: t\n- Branch: x\n")
         # The registry is one of two sources. Without it a PR whose branch
         # names the issue is still the issue's, and any other is not.
-        for head, action in ((BRANCH, "skip"), ("chore/release-0.6.0", "merge")):
+        for head, action in ((BRANCH, "skip"), ("chore/release-0.6.0", "stop")):
             fake = _runner(state="MERGED", head_ref_name=head)
             code, out, err = _cli_decision(capsys, monkeypatch, fake, "121", path)
             assert (code, out["action"]) == (0, action), err
@@ -1568,6 +1606,36 @@ class TestShipMergeDecisionIdentityArgument:
         monkeypatch.chdir(repo)
         assert self._decide_by_board_alone(capsys, monkeypatch) == "skip"
 
+    def test_a_project_in_a_subdirectory_reads_its_own_registry(
+            self, tmp_path, capsys, monkeypatch):
+        """PR #239 review: the default walked up to the git root and read
+        `<root>/issues.md`, which a project under `tools/app/` does not have."""
+        repo = tmp_path / "mono"
+        app = repo / "tools" / "app"
+        app.mkdir(parents=True)
+        def git(*args, cwd=repo):
+            subprocess.run(["git", "-c", "user.email=k@example.invalid", "-c",
+                            "user.name=k", *args], cwd=cwd, check=True,
+                           capture_output=True, timeout=60)
+        git("init", "-q", "-b", "main")
+        _write_reviewed_issue(app, "121", branch_line="")
+        git("add", ".")
+        git("commit", "-qm", "init", "--no-verify")
+        wt = repo / ".worktrees" / "wt"
+        git("worktree", "add", "-q", "-b", "wt", str(wt))
+        _write_reviewed_issue(app, "121", branch_line=f"- Branch: {self.HEAD}\n")
+        for cwd in (app, wt / "tools" / "app"):
+            monkeypatch.chdir(cwd)
+            assert self._decide_by_board_alone(capsys, monkeypatch) == "skip", cwd
+
+    def test_outside_any_repository_the_registry_is_the_working_directorys(
+            self, tmp_path, capsys, monkeypatch):
+        _write_reviewed_issue(tmp_path, "121", branch_line=f"- Branch: {self.HEAD}\n")
+        monkeypatch.chdir(tmp_path)
+        args = argparse.Namespace(issues=None)
+        assert sq._registry_path(args) == Path("issues.md")
+        assert sq._registry_path(argparse.Namespace(issues="x/y.md")) == Path("x/y.md")
+
     @pytest.mark.parametrize("name", ["skills/ship/SKILL.md", "skills/ship/SKILL.md.tmpl",
                                       "skills/sprint/SKILL.md", "skills/sprint/SKILL.md.tmpl",
                                       "agents/team-lead.md"])
@@ -1595,7 +1663,7 @@ class TestARefusedValueIsEchoedShort:
         fake = _runner(state="MERGED", head_ref_name=self.LONG)
         assert _gh_pr_merge_state("1", BRANCH, runner=fake) == "other-branch"
         assert _gh_pr_merge_state("1", self.LONG + "x", runner=fake) == "other-branch"
-        assert _gh_pr_merge_state("1", "", issue_id=self.LONG, runner=fake) is None
+        assert _gh_pr_merge_state("1", "", issue_id=self.LONG, runner=fake) == "unattributed"
         err = capsys.readouterr().err
         assert len(err) < 2200 and err.count("more]") == 5 and "\x07" not in err
 
@@ -1613,6 +1681,15 @@ class TestARefusedValueIsEchoedShort:
             assert out == {"action": "merge",
                            "reason": "the PR reference given was refused (not a PR "
                                      "number or URL) — perform the merge"}
+
+    def test_an_answer_gh_did_not_give_is_not_called_unmerged(
+            self, tmp_path, capsys, monkeypatch):
+        issues = _write_reviewed_issue(tmp_path, "121")[1]
+        fake = _runner(returncode=1, stderr="no auth")
+        _code, out, _err = _cli_decision(capsys, monkeypatch, fake, "121", issues)
+        assert out == {"action": "merge",
+                       "reason": "the merge state of PR 121 could not be "
+                                 "determined — perform the merge"}
 
     def test_the_reason_still_names_a_real_pr(self, tmp_path, capsys, monkeypatch):
         issues = _write_reviewed_issue(tmp_path, "121")[1]

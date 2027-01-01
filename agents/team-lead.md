@@ -146,7 +146,7 @@ For each target issue:
 4. On success: update Phase to `shipped` in sprint_state.md.
 5. On failure: log error, increment Attempts. If Attempts ≥ 2, escalate to human.
 
-If `ship-merge-decision` unexpectedly returns `merge` (the PR is NOT actually merged — stale classification), fall back to the normal **SHIP** handler: perform the merge, then continue. The idempotent guard makes this safe either way. If it returns `stop` (the PR is merged and is another issue's), do NOT merge and do NOT finalize: treat it as a failure of this issue (step 5) and log that its `PR:` field names the wrong pull request.
+If `ship-merge-decision` unexpectedly returns `merge` (the PR is NOT actually merged — stale classification), fall back to the normal **SHIP** handler: perform the merge, then continue. The idempotent guard makes this safe either way. If it returns `stop` (the PR is another issue's, or nothing ties it to this one), do NOT merge and do NOT finalize: treat it as a failure of this issue (step 5) and log the `reason` it gave.
 
 ### After ANY phase completes
 

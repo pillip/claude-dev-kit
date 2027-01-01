@@ -491,7 +491,7 @@ _PR_REF_RE = re.compile(
 # ``issue/ISSUE-<NNN>-<slug>``, and a PR for two issues is
 # ``issue/ISSUE-133-134-specs``. ASCII and bounded, like every pattern here
 # that reads text a model wrote.
-_ISSUE_BRANCH_RE = re.compile(r"\Aissue/ISSUE-([0-9]{1,9}(?:-[0-9]{1,9}){0,15})(?![0-9])")
+_ISSUE_BRANCH_RE = re.compile(r"\Aissue/ISSUE-([0-9]{1,9}(?:-[0-9]{1,9}){0,15})(?=-|\Z)")
 
 
 def pr_is_issues_own(head, issue_id, board_branch="") -> bool:
@@ -508,6 +508,11 @@ def pr_is_issues_own(head, issue_id, board_branch="") -> bool:
 
     Nothing here is passed to a command, so the values are compared and
     never shape-checked: a branch name git accepts is a branch name.
+
+    Not told apart: a slug that starts with a number. ``issue/ISSUE-012-404-page``
+    reads as a PR for ISSUE-012 and ISSUE-404, exactly as
+    ``issue/ISSUE-133-134-specs`` is one for two issues. Counting only the
+    first number refuses the shared PR, and a refusal is what blocks a ship.
     """
     if not isinstance(head, str) or not head:
         return False
@@ -546,13 +551,17 @@ def _gh_pr_merge_state(pr_ref, expected_branch=None, *, issue_id=None,
 
     Never ``"merged"`` without the binding:
 
-    - ``"other-branch"`` — merged, the Board records a ``Branch:``, and the
-      PR is from neither that branch nor one that names the issue. This is
-      somebody else's PR, and the caller must not merge it either.
-    - ``None`` — merged, but the Board records no ``Branch:`` and the PR's
-      branch does not name the issue: nothing says whose it is. Also when
-      neither ``issue_id`` nor ``expected_branch`` was given, before ``gh``
-      is run at all.
+    - ``"other-branch"`` — the Board records a ``Branch:``, and the PR is
+      from neither that branch nor one that names the issue, merged or
+      not. The two fields disagree, and the caller must not merge it: an
+      open one is somebody else's work, and ``gh pr merge --delete-branch``
+      on a merged one deletes its branch.
+    - ``"unattributed"`` — merged, the Board records no ``Branch:``, and
+      the PR's branch does not name the issue: nothing says whose it is.
+      (The same PR still open is ``"open"``: that is the ordinary ship of a
+      hand-made row.)
+    - ``None`` — neither ``issue_id`` nor ``expected_branch`` was given,
+      before ``gh`` is run at all.
 
     Not closed: a ``https://github.com/<other>/<repo>/pull/N`` ref. The
     branch name carries no owner, so a merged PR in another repository from
@@ -632,12 +641,13 @@ def _gh_pr_merge_state(pr_ref, expected_branch=None, *, issue_id=None,
         )
         return None
     state = str(data.get("state") or "").upper()
-    if not (state == "MERGED" or data.get("mergedAt")):
-        return "open"
+    merged = state == "MERGED" or bool(data.get("mergedAt"))
     # The binding sits BEFORE the only `return "merged"`: whose PR this is
     # decides whether its being merged means anything for the issue.
     head = data.get("headRefName")
     if not isinstance(head, str) or not head:
+        if not merged:
+            return "open"
         print(
             f"Warning: `gh pr view` did not say which branch PR {pr_ref} is "
             "from, so it cannot be attributed to the issue; falling back to "
@@ -646,8 +656,12 @@ def _gh_pr_merge_state(pr_ref, expected_branch=None, *, issue_id=None,
         )
         return None
     if pr_is_issues_own(head, issue_id, expected_branch):
-        return "merged"
+        return "merged" if merged else "open"
     if not expected_branch:
+        if not merged:
+            # A row nobody gave a branch, and a `fix/…` PR: the ordinary
+            # hand-made ship. Nothing contradicts it.
+            return "open"
         print(
             f"Warning: PR {pr_ref} is merged, from branch {_echo(head)}, which "
             f"does not name {_echo(issue_id)}, and the issue records no "
@@ -655,10 +669,10 @@ def _gh_pr_merge_state(pr_ref, expected_branch=None, *, issue_id=None,
             "phase-only decision",
             file=sys.stderr,
         )
-        return None
+        return "unattributed"
     print(
-        f"Warning: PR {pr_ref} is merged, but from branch {_echo(head)}; the "
-        f"issue's `Branch:` is {_echo(expected_branch)} — not this issue's PR; "
+        f"Warning: PR {pr_ref} is from branch {_echo(head)}; the issue's "
+        f"`Branch:` is {_echo(expected_branch)} — not this issue's PR; "
         "falling back to phase-only decision",
         file=sys.stderr,
     )
@@ -708,11 +722,11 @@ def ship_merge_decision(pr_ref, expected_branch=None, *, issue_id=None,
     Returns ``{"action": "skip"|"merge"|"stop", "reason": str}``. ``"skip"``
     when the PR is merged AND is the issue's own (ISSUE-077) — the ship
     executor then proceeds straight to smoke + registry without a second
-    merge. ``"stop"`` when it is merged and is somebody else's: merging it
-    is not the answer either (``gh pr merge --delete-branch`` on a merged PR
-    deletes its branch), the ``PR:`` field is wrong. ``"merge"`` otherwise,
-    INCLUDING every indeterminate case (let the real ``gh pr merge`` surface
-    any failure). This guard is the safety net even if the queue's
+    merge. ``"stop"`` when the PR is somebody else's, or is merged and
+    cannot be tied to the issue: merging it is not the answer either
+    (``gh pr merge --delete-branch`` on a merged PR deletes its branch).
+    ``"merge"`` otherwise, INCLUDING every case where ``gh`` gave no answer
+    (let the real ``gh pr merge`` surface any failure). This guard is the safety net even if the queue's
     classification is stale.
     """
     state = (merge_state_fn(pr_ref) if merge_state_fn
@@ -738,12 +752,27 @@ def ship_merge_decision(pr_ref, expected_branch=None, *, issue_id=None,
     if state == "other-branch":
         return {
             "action": "stop",
-            "reason": f"PR {pr_ref} is merged but is not from this issue's "
-                      "branch — do not merge it, and do not finalize the issue",
+            "reason": f"PR {pr_ref} is not from this issue's branch: the "
+                      "issue's `PR:` and `Branch:` fields disagree — do not "
+                      "merge it, and do not finalize the issue",
+        }
+    if state == "unattributed":
+        return {
+            "action": "stop",
+            "reason": f"PR {pr_ref} is already merged, its branch does not "
+                      "name this issue, and the issue records no `Branch:` — "
+                      "nothing says it is this issue's; do not merge it, and "
+                      "do not finalize the issue",
+        }
+    if state == "open":
+        return {
+            "action": "merge",
+            "reason": f"PR {pr_ref} not merged (state=open) — perform the merge",
         }
     return {
         "action": "merge",
-        "reason": f"PR {pr_ref} not merged (state={state}) — perform the merge",
+        "reason": f"the merge state of PR {pr_ref} could not be determined — "
+                  "perform the merge",
     }
 
 
@@ -2474,20 +2503,34 @@ def cmd_ship_merge_decision(args: argparse.Namespace) -> int:
 
 
 def _registry_path(args: argparse.Namespace) -> Path:
-    """``--issues``, or the MAIN checkout's ``issues.md``. The registry is
-    edited on main only, so the copy in an issue worktree is the one as of
-    the branch point: read from there, a row's ``Branch:`` is whatever it
-    was before ``/implement`` filled it in."""
+    """``--issues``, or ``./issues.md`` — read from the MAIN checkout when
+    the working directory is inside a linked worktree. The registry is
+    edited on main only, so a worktree's copy is the one as of its branch
+    point: a row's ``Branch:`` there is whatever it was before
+    ``/implement`` filled it in.
+
+    The same relative place is kept (a project in ``tools/app/`` of a
+    larger repository reads ``<main>/tools/app/issues.md``). A worktree
+    created outside the main checkout's tree resolves to itself, and its
+    own copy is read.
+    """
     given = getattr(args, "issues", None)
     if given:
         return Path(given)
+    here = Path("issues.md")
     try:
+        cwd = Path.cwd().resolve()
+        top = next((d for d in (cwd, *cwd.parents) if (d / ".git").exists()), None)
+        if top is None or (top / ".git").is_dir():
+            return here  # not a linked worktree
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import kit_telemetry
-        root = kit_telemetry._main_repo_root(Path.cwd().resolve())
+        main = kit_telemetry._main_repo_root(cwd)
     except (OSError, RuntimeError, ValueError, ImportError):
-        root = None
-    return (root or Path(".")) / "issues.md"
+        return here
+    if main is None or main == top:
+        return here
+    return main / cwd.relative_to(top) / "issues.md"
 
 
 def _board_issue(args: argparse.Namespace) -> tuple[str, str]:
@@ -2506,7 +2549,12 @@ def _board_issue(args: argparse.Namespace) -> tuple[str, str]:
         print(f"Warning: cannot read {_echo(str(path))}: "
               f"{exc.__class__.__name__}", file=sys.stderr)
         return issue_id, ""
-    return issue_id, parse_issues_metadata(text).get(issue_id, {}).get("branch", "")
+    meta = parse_issues_metadata(text)
+    if issue_id not in meta:
+        # `ISSUE-77` for `ISSUE-077`: well formed, and nobody's.
+        print(f"Warning: {issue_id} has no row in {_echo(str(path))}",
+              file=sys.stderr)
+    return issue_id, meta.get(issue_id, {}).get("branch", "")
 
 
 # ── CLI entry point ─────────────────────────────────────────────────
