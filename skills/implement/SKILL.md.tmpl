@@ -29,7 +29,7 @@ Before reading the test plan, the issue body, or anything else, evaluate the spe
 ```
 python3 scripts/spec_gate.py $ARGUMENTS [--skip-spec-gate]
 ```
-The script reads `issues.md`, detects sprint mode via `KIT_SPRINT_MODE=1`, scans the issue body for signals (api/schema/migration/breaking/protocol/데이터모델/new-package + estimate-at-cap), and prints a JSON object with `decision`, `reasons`, `signals`, `spec_path`, `sprint_mode`.
+The script reads `issues.md`, detects sprint mode via `KIT_SPRINT_MODE=1`, scans the issue body for signals (api/schema/migration/breaking/protocol/데이터모델/new-package + estimate-at-cap), and prints a JSON object with `decision`, `reasons`, `signals`, `spec_path`, `sprint_mode`, `issue_id`, `enumeration_incomplete`.
 
 0c) **Branch on `decision`**:
 
@@ -41,7 +41,7 @@ The script reads `issues.md`, detects sprint mode via `KIT_SPRINT_MODE=1`, scans
   - Wait for `/spec` to complete and produce `docs/specs/SPEC-<NNN>.md` with the `Spec:` field updated on the issue.
   - The SPEC commit message format is enforced by `/spec` (`docs(spec): SPEC-<NNN> — <decision summary>`).
   - After `/spec` returns, re-run `python3 scripts/spec_gate.py $ARGUMENTS` to confirm the new decision is `proceed`. The gate resolves both the `Spec:` field and the SPEC file across **every checkout of the repository**, so the configuration this kit's own rules force — `Spec:` field on main's `issues.md`, SPEC file on the branch — returns `proceed` and is never a halt (ISSUE-102; before that fix this re-run could never return `proceed`, so the instruction below halted every issue the gate fired on).
-  - **STOP and report ONLY when no checkout holds the SPEC** — i.e. `/spec` did not actually produce one. Read the `reasons`: if a line contains `checkout enumeration INCOMPLETE`, the gate could not determine which checkouts to consult, which is NOT the same as the SPEC being absent — report that as an unresolved environment problem (git unavailable or failing) rather than as a missing SPEC, and do not re-run `/spec` on the strength of it.
+  - **STOP and report ONLY when no checkout holds the SPEC** — i.e. `/spec` did not actually produce one. Read the result's `enumeration_incomplete` key: when it is `true`, the gate could not determine which checkouts to consult, which is NOT the same as the SPEC being absent — report that as an unresolved environment problem (git unavailable or failing) rather than as a missing SPEC, and do not re-run `/spec` on the strength of it. Take this from the key only. The `reasons` lines are written for a reader and quote the issue's own `Spec:` value, so nothing in them decides this.
 
 - **`decision: "hold"`** (non-sprint, requires user input) — present a structured 3-way choice using the project's question mechanism (e.g., `AskUserQuestion`):
   - **Option 1 — Run `/spec` now**: invoke `/spec $ARGUMENTS`, then resume at step 0b (re-evaluate gate after SPEC lands).
