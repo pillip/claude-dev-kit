@@ -81,7 +81,7 @@
 - [ ] ISSUE-108: Guard step 3.1's `$WT/` emit anchor, and stop promising a remedy 10 of 25 refusals do not carry _(track: platform, P2, 0.5d — ISSUE-096 review 3, 2026-11-03: `cmd_emit` anchors on `Path.cwd()` while `delegate` anchors on the resolved worktree, so the degradation emit run from the main checkout exits 0 and splits the event from the receipts, invisible to the gate — and `STEP_31_REQUIREMENTS` mutation-tests step 3.1's obligations but carries no entry for the `$WT/` anchor; separately, step 3.1(a)'s "names `reason=` and its remedy" is false for 10 of the 25 reason tokens; depends on 096)_
 - [ ] ISSUE-109: Make the fence detector survive a nested fence — fix it in `sprint_queue`'s shared helper, not in the copy _(track: platform, P2, 0.5d — ISSUE-096 review 3, 2026-11-03: a 4-backtick fence wrapping a 3-backtick fence re-opens the plain toggle in `_FENCE_RE`/`_unfenced`, so the fence-awareness protecting `## Review Subject` detection is defeated by legitimate nested-fence content; deliberately not fixed inside ISSUE-096 because the correct fix is the shared helper both consumers inherit, which no ISSUE-096 AC covers; carried here because the finding lived only in `docs/sprint_state.md`, which is archived and reset at each sprint boundary (review lesson 15); depends on 096)_
 - [ ] ISSUE-110: Define whether `decide`'s `delegated` verdict means independent delegation or self-invocation — two reviewers diverged on the same repo in the same hour _(track: platform, P1, 1d — 2026-11-07, visible only because two concurrent reviews disagreed and not reproducible later; sharpens ISSUE-106's open question)_
-- [ ] ISSUE-111: Give the `INCOMPLETE` signal a structured field so no consumer greps a control signal out of human-readable prose _(track: platform, P1, 1d — SPEC-102 Open Question 1; mutant `S1` (drift the constant while the skill keeps the old phrase) SURVIVES on the shipped tree, so the cross-file marker contract is unpinned; contract change across spec_gate.py, implement SKILL.md.tmpl and gen_skills.py)_
+- [x] ISSUE-111: Give the `INCOMPLETE` signal a structured field so no consumer greps a control signal out of human-readable prose _(track: platform, P1, 1d — SPEC-102 Open Question 1; mutant `S1` (drift the constant while the skill keeps the old phrase) SURVIVES on the shipped tree, so the cross-file marker contract is unpinned; contract change across spec_gate.py, implement SKILL.md.tmpl and gen_skills.py)_
 - [ ] ISSUE-112: Pin step 0c's bullet ORDER, not just its presence — the review-lesson-12 ordering property is unheld _(track: platform, P2, 0.5d — SPEC-102 Open Question 2; mutant `N9`: hoisting the gate re-run above `/spec $ARGUMENTS` leaves the suite green and restores the STOP that ISSUE-102 exists to remove)_
 - [ ] ISSUE-113: Convert the triaged mutation survivors into unexercised-guard pins — `R2 R4 R5 R9 A1 N8 N10` _(track: platform, P2, 1d — SPEC-102 Open Question 4; the triage category "unexercised guard" assumed absence was harmless and R2/R4 proved FATAL on input a widened enumeration newly reached, so a surviving mutant is evidence about the tests, not the guard)_
 - [x] ISSUE-114: Enumerate and close the RED gate's four scope-ENFORCEMENT routes — the gate requests a scope and cannot enforce one _(track: platform, P1, 1.5d — SPEC-103 Open Question 1; four measured routes make the executed set differ from the requested set, including a dash-leading filename consumed by pytest as a flag. )_ **SHIPPED 2026-12-11 — PR #156, squash `0414eae`, attempt 5.** The 2026-11-15 review failure was reworked: the npm second `--` was withdrawn and route (c) closed on BOTH legs by one `./` transform. Re-reviewed independently: PASS, no High/Critical, the no-added-refusal invariant confirmed by execution. Residuals carried by ISSUE-119 (route (e)), ISSUE-120 (whitespace), ISSUE-121 (path type/encoding), ISSUE-122 (`--passWithNoTests` on mocha).
@@ -7110,11 +7110,11 @@ A fenced block stays fenced through a nested fence for both consumers of the kit
 - PRD-Ref: none (kit self-development; SPEC-102 Open Question 1; review lessons "a deferred finding is only real if it has a durable carrier" and "an attestation that can satisfy a gate is forgeable — shape validation is not provenance")
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-111-incomplete-structured-field
 - GH-Issue:
-- PR:
+- PR: 237
 - Depends-On: ISSUE-102
 
 #### Goal
@@ -7125,18 +7125,34 @@ Step 0c reads the incomplete state from an explicit result key rather than grepp
 - Out: re-opening SPEC-102's D1 or D2 declarations; removing `_redact_marker` (defence in depth stays until the grep is gone, and arguably after); ISSUE-104's gate-side content validation.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a `Spec-Required` issue whose SPEC is incomplete, when step 0c runs, then it reads the state from the structured key and never substring-matches prose — asserted at the consumer, not at the helper.
-- [ ] Given the marker constant renamed in `scripts/spec_gate.py` only, when the suite runs, then it FAILS — mutant `S1` dies, measured against an unmutated control copy so copy artifacts are not misread as kills.
-- [ ] Given the regenerated `skills/implement/SKILL.md`, when `gen_skills.py --dry-run` runs, then it reports fresh.
-- [ ] Given an untrusted `Spec:` value containing the marker text, when the gate runs, then no consumer acts on it — the ISSUE-102 behaviour is preserved, pinned in both directions.
+- [x] Given a `Spec-Required` issue whose SPEC is incomplete, when step 0c runs, then it reads the state from the structured key and never substring-matches prose — asserted at the consumer, not at the helper.
+- [x] Given the marker constant renamed in `scripts/spec_gate.py` only, when the suite runs, then it FAILS — mutant `S1` dies, measured against an unmutated control copy so copy artifacts are not misread as kills.
+- [x] Given the regenerated `skills/implement/SKILL.md`, when `gen_skills.py --dry-run` runs, then it reports fresh.
+- [x] Given an untrusted `Spec:` value containing the marker text, when the gate runs, then no consumer acts on it — the ISSUE-102 behaviour is preserved, pinned in both directions.
 
 #### Implementation Notes
 - Provenance: `docs/specs/SPEC-102.md` Open Question 1 and its published mutation battery (25 mutants, 21 killed, 4 survived with reasons).
 - This is the architecturally right fix for the class SPEC-102 only neutralised. Keep the neutralisation: a structured field removes the need to forge, not the possibility of someone re-introducing a prose read.
 
 #### Tests
-- [ ] `S1` mutation pair against an unmutated control.
-- [ ] Consumer-level assertion that step 0c reads the key; mutation-tested in both directions.
+- [x] `S1` mutation pair against an unmutated control.
+- [x] Consumer-level assertion that step 0c reads the key; mutation-tested in both directions.
+
+#### Delivered
+
+- PR #237. `scripts/spec_gate.py` emits `enumeration_incomplete` on every
+  result: a boolean, true only where the marker sentence is written (the
+  SPEC was not found and the checkouts could not all be enumerated), and
+  never derived from the issue's text.
+- `/implement` step 0c reads that key and takes the answer from the key
+  only. The sentence appears nowhere in the skill any more. ISSUE-102's
+  redaction stays.
+- One existing test edited: the legacy-capture comparison removes the new
+  key, pins it `False`, and compares the rest unchanged.
+- 10 mutations with an unmutated control, all killed: the key renamed in
+  `spec_gate.py` only (4 new failures), SPEC-102's `S1` (1, from a
+  gate-side test that already asserted the sentence), the key true on a
+  `proceed`, the skill reading prose again.
 
 #### Rollback
 `git revert` — reverting restores the prose grep plus `_redact_marker`, which is the shipped ISSUE-102 state rather than the pre-102 defect.
