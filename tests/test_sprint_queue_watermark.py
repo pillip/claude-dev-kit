@@ -2430,9 +2430,24 @@ class TestCarryForwardRemediationIsCorrectAdvice:
 #: signal the sprint skill's step 4f branches on.
 _ROSTER_BOUNDARY_KEYS = {"checked", "state", "accepted", "detail", "pinned"}
 
-#: The exact `state` vocabulary. A fifth literal would be unreadable to the doc'd
-#: consumer, so the set is closed here too.
-_ROSTER_BOUNDARY_STATES = {"accepted", "absent", "rejected", "not-running"}
+#: The exact `state` vocabulary. A literal the doc'd consumer does not name
+#: would be unreadable to it, so the set is closed here too. ISSUE-080 added
+#: `indeterminate` (refused) and `status-unknown` (not checked, and said so).
+_ROSTER_BOUNDARY_STATES = {"accepted", "absent", "rejected", "not-running",
+                           "indeterminate", "status-unknown"}
+
+#: The states that refuse (`ROSTER_BOUNDARY_EXIT`).
+_REFUSING_STATES = {"absent", "rejected", "indeterminate"}
+
+#: The decision ISSUE-080 asked for, pinned: a `## Meta` with NO `Status:`
+#: field is not "not running" — nothing was read that says so.
+NO_STATUS_BOUNDARY = {
+    "checked": False,
+    "state": "status-unknown",
+    "accepted": False,
+    "detail": "no Status field found",
+    "pinned": None,
+}
 
 #: The non-running signal, in full. Emitted UNCONDITIONALLY (constraint 6): a key
 #: that appears only when it has something to say is absent exactly in the state
@@ -2517,6 +2532,16 @@ def _boundary_state_fixture(tmp_path, state, *, name):
         return _harm_b_meta_variant(
             tmp_path, name=name, watermark="ISSUE-011", status="planning"
         )
+    if state == "status-unknown":
+        return _harm_b_meta_variant(
+            tmp_path, name=name, watermark=None, status="dispatching"
+        )
+    if state == "indeterminate":
+        replay = _harm_b_replay(tmp_path, watermark=None, name=name)
+        replay.sprint_path.write_text(
+            replay.sprint_path.read_text(encoding="utf-8")
+            + "\n## Meta\n- Status: paused\n", encoding="utf-8")
+        return replay
     raise AssertionError(f"no fixture for state {state!r}")
 
 
@@ -2832,10 +2857,15 @@ class TestAC3NoOverFiringOnNonRunningStates:
             ("REVIEW", AC3_STUCK_VERDICT),
         ):
             exit_code, out = replay.run_validate(capsys, action, "ISSUE-010")
-            assert out["roster_boundary"] == NOT_RUNNING_BOUNDARY, (status, action)
+            # ISSUE-080's recorded mapping: a terminal value is `not-running`;
+            # no `Status:` field at all is `status-unknown`. Exit and verdict
+            # are the same either way, which is what AC-3 is about.
+            expected = NOT_RUNNING_BOUNDARY if status else NO_STATUS_BOUNDARY
+            assert out["roster_boundary"] == expected, (status, action)
             # ISSUE-128: the scope leg is pinned alongside, so stripping it in
             # `_without_boundary` cannot hide a change in its shape.
-            assert out["scope"] == NOT_RUNNING_SCOPE, (status, action)
+            assert out["scope"] == {**NOT_RUNNING_SCOPE, "state": expected["state"]}, (
+                status, action)
             assert _without_boundary(out) == expected_verdict, (status, action)
             assert exit_code == expected_exit, (status, action)
 
@@ -3092,13 +3122,25 @@ class TestAC5BoundarySignalHasAConsumer:
             "rejected": {"checked": True, "state": "rejected", "accepted": False,
                          "detail": _parser_detail(replay), "pinned": None},
             "not-running": NOT_RUNNING_BOUNDARY,
+            "indeterminate": {
+                "checked": True, "state": "indeterminate", "accepted": False,
+                "detail": "2 `## Meta` heading lines found, expected exactly one",
+                "pinned": None},
+            "status-unknown": {
+                "checked": False, "state": "status-unknown", "accepted": False,
+                "detail": "Status value 'dispatching' is not one this check "
+                          "recognises",
+                "pinned": None},
         }[state]
         assert boundary == expected, state
 
         expected_exit = (
-            0 if state in ("accepted", "not-running") else sq.ROSTER_BOUNDARY_EXIT
+            sq.ROSTER_BOUNDARY_EXIT if state in _REFUSING_STATES else 0
         )
         assert exit_code == expected_exit, state
+        # One rule for the refusal, stated once: checked and not accepted.
+        assert (boundary["checked"] and not boundary["accepted"]) is (
+            state in _REFUSING_STATES), state
 
     @pytest.mark.parametrize("state", sorted(_ROSTER_BOUNDARY_STATES))
     def test_ac5_state_mapping_agrees_with_the_parsers_three_way_return(
@@ -3120,9 +3162,16 @@ class TestAC5BoundarySignalHasAConsumer:
         boundary = sq.check_roster_boundary(text, meta)
 
         assert boundary["state"] == state
-        if state == "not-running":
+        if state in ("not-running", "status-unknown"):
             assert boundary["checked"] is False
             assert sq.sprint_status_is_running(text) is False
+            assert sq.sprint_status(text)[0] == (
+                sq.SPRINT_TERMINAL if state == "not-running" else sq.SPRINT_UNKNOWN)
+        elif state == "indeterminate":
+            # Not the parser's verdict: the parser found nothing to refuse.
+            assert boundary["checked"] is True
+            assert detail is None
+            assert boundary["detail"] == sq.meta_structure_problem(text)[0]
         else:
             assert boundary["checked"] is True
             assert sq.sprint_status_is_running(text) is True
@@ -3183,6 +3232,25 @@ class TestAC5BoundarySignalHasAConsumer:
             f"{which}: the operator-facing exit code "
             f"{sq.ROSTER_BOUNDARY_EXIT} is not stated"
         )
+
+    @pytest.mark.parametrize("which", ["tmpl", "generated"])
+    def test_step_4f_has_one_table_row_for_every_state(self, which):
+        """ISSUE-080: a state the owning step does not name has no consumer.
+        The rows are read as a set and compared with the engine's vocabulary,
+        so a state added to either side alone fails; each row's exit class is
+        compared with what the engine does for that state."""
+        path = self.SKILL_TMPL if which == "tmpl" else self.SKILL_MD
+        rows = re.findall(
+            r"^\s*\| `([a-z-]+)` \| ([^|]+) \| [^|]+ \| [^|]+ \|$",
+            path.read_text(encoding="utf-8"), re.MULTILINE)
+        assert rows[0][0] == "state", "the table's header row moved"
+        rows = rows[1:]
+        assert {state for state, _exit in rows} == _ROSTER_BOUNDARY_STATES
+        assert len(rows) == len(_ROSTER_BOUNDARY_STATES), "a state is listed twice"
+        for state, exit_class in rows:
+            refuses = exit_class.strip() == f"**{sq.ROSTER_BOUNDARY_EXIT}**"
+            assert refuses is (state in _REFUSING_STATES), (state, exit_class)
+            assert refuses or exit_class.strip() == "unchanged (0 or 1)", state
 
     def test_ac5_generated_skill_matches_its_template(self):
         """``skills/sprint/SKILL.md`` is GENERATED — never hand-edited.
@@ -3385,7 +3453,11 @@ class TestMetaHeadingMutationsStillArmTheCheck:
         exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
         assert exit_code == sq.ROSTER_BOUNDARY_EXIT, label
         assert out["valid"] is False, label
-        assert out["roster_boundary"]["state"] == "absent", label
+        # ISSUE-080: the refusal now says WHY. A heading that is gone or
+        # doubled is `indeterminate`; only the fenced example, which leaves
+        # exactly one live `## Meta`, is a plain missing field.
+        expected = "absent" if label == "fenced_example_first" else "indeterminate"
+        assert out["roster_boundary"]["state"] == expected, label
         assert out["roster_boundary"]["checked"] is True, label
 
     def test_the_real_shipped_artifacts_are_unaffected(self):
@@ -3717,3 +3789,620 @@ class TestTheHaltInstructionIsNotContradicted:
             "excludes exit 3"
         )
         assert str(sq.ROSTER_BOUNDARY_EXIT) in text
+
+
+# ── ISSUE-080: the arming predicate's remaining fail-open classes ────
+#
+# Premise re-measured on main before any change: 18 line and value shapes an
+# operator reads as "running" were reported `not-running` / `valid: true`
+# with the boundary absent, and a fenced `## Meta` example above the live
+# section supplied the boundary. The heading deviations (no `## Meta`, two of
+# them, an invisible separator) were ALREADY refused, as `absent`, with
+# advice to add a field line.
+
+
+def _status_line_variant(tmp_path, line, *, name, watermark=None):
+    """The harm-can-fire fixture with its `- Status: running` LINE replaced
+    whole, for shapes that are not just another value."""
+    replay = _harm_b_replay(tmp_path, watermark=watermark, name=name)
+    text = replay.sprint_path.read_text(encoding="utf-8")
+    assert text.count("- Status: running\n") == 1, "fixture is stale"
+    replay.sprint_path.write_text(
+        text.replace("- Status: running\n", line + "\n"), encoding="utf-8")
+    return replay
+
+
+def _rewritten(tmp_path, transform, *, name, watermark=None):
+    replay = _harm_b_replay(tmp_path, watermark=watermark, name=name)
+    text = replay.sprint_path.read_text(encoding="utf-8")
+    changed = transform(text)
+    assert changed != text, "the transform did nothing — fixture is stale"
+    replay.sprint_path.write_text(changed, encoding="utf-8")
+    return replay
+
+
+#: The five values the issue measured that this check does not know. None
+#: is `running`, so none arms; each is named on stderr instead of being
+#: certified `not-running`.
+UNRECOGNISED_VALUES = ["active", "in progress", "in-flight", "dispatching",
+                       "2 of 5 running"]
+
+#: The four shapes the issue measured that DO say running.
+RUNNING_SHAPES = ["- Status: [running]", "1. Status: running",
+                  "- [Status]: running", "- Sprint Status: running"]
+
+UNKNOWN_WARNING = "Warning: the roster boundary was NOT checked"
+
+
+class TestIssue080AnUnknownStatusIsNotCertifiedNotRunning:
+    @pytest.mark.parametrize("value", UNRECOGNISED_VALUES)
+    def test_an_unrecognised_value_is_reported_and_warned_once(
+        self, tmp_path, capsys, value
+    ):
+        replay = _harm_b_meta_variant(
+            tmp_path, name=f"i080_val_{UNRECOGNISED_VALUES.index(value)}",
+            watermark=None, status=value)
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        # The exit class and the verdict are what they were (ISSUE-078 AC-3).
+        assert (exit_code, _without_boundary(out)) == AC3_PASSING_VERDICT
+        assert out["roster_boundary"] == {
+            "checked": False, "state": "status-unknown", "accepted": False,
+            "detail": f"Status value {value!r} is not one this check recognises",
+            "pinned": None}
+        assert out["scope"]["state"] == "status-unknown"
+        err = replay.last_stderr
+        assert err.count(UNKNOWN_WARNING) == 1 and repr(value) in err, err
+
+    @pytest.mark.parametrize("line", RUNNING_SHAPES)
+    def test_a_shape_that_says_running_arms_the_refusal(self, tmp_path, capsys, line):
+        replay = _status_line_variant(
+            tmp_path, line, name=f"i080_shape_{RUNNING_SHAPES.index(line)}")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert exit_code == sq.ROSTER_BOUNDARY_EXIT and out["valid"] is False
+        assert out["roster_boundary"]["state"] == "absent"
+        assert UNKNOWN_WARNING not in replay.last_stderr
+
+    @pytest.mark.parametrize("line", [f"- Status: {v}" for v in UNRECOGNISED_VALUES]
+                             + RUNNING_SHAPES)
+    def test_no_variant_is_valid_and_not_running(self, tmp_path, capsys, line):
+        """The property, over all nine measured variants at once."""
+        replay = _status_line_variant(tmp_path, line, name="i080_all")
+        _exit, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert not (out["valid"] and out["roster_boundary"]["state"] == "not-running")
+
+    def test_the_echo_of_a_hostile_value_is_bounded(self, tmp_path, capsys):
+        hostile = "\x1b[31m\x07" + "A\x00" * 5000
+        replay = _harm_b_meta_variant(tmp_path, name="i080_echo", watermark=None,
+                                      status=hostile)
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert exit_code == 0
+        assert len(replay.last_stdout.encode("utf-8")) < 2000
+        assert len(replay.last_stderr) < 700, len(replay.last_stderr)
+        assert "\x07" not in replay.last_stderr and "\x00" not in replay.last_stderr
+        assert "…" in out["roster_boundary"]["detail"]
+
+    @pytest.mark.parametrize("value", sorted(sq._SPRINT_TERMINAL_VALUES)
+                             + ["Completed", "**paused**", "`done`.", "[complete]"])
+    def test_a_terminal_value_is_not_running_and_says_nothing(
+        self, tmp_path, capsys, value
+    ):
+        replay = _harm_b_meta_variant(tmp_path, name="i080_term", watermark=None,
+                                      status=value)
+        for action, verdict in (("SHIP", AC3_PASSING_VERDICT),
+                                ("REVIEW", AC3_STUCK_VERDICT)):
+            exit_code, out = replay.run_validate(capsys, action, "ISSUE-010")
+            assert (exit_code, _without_boundary(out)) == verdict, value
+            assert out["roster_boundary"] == NOT_RUNNING_BOUNDARY, value
+            assert replay.last_stderr == "", value
+
+    @pytest.mark.parametrize("value", [
+        "paused -> running", "completed (except ISSUE-011 still running)",
+        "done planning, now running", "done (all shipped)", "complete-ish",
+    ])
+    def test_a_value_that_only_starts_with_a_terminal_word_is_not_certified(
+        self, tmp_path, capsys, value
+    ):
+        """The whole value must be the word: an annotation after it can say
+        the opposite, and nothing here reads annotations."""
+        replay = _harm_b_meta_variant(tmp_path, name="i080_lead", watermark=None,
+                                      status=value)
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert exit_code == 0
+        assert out["roster_boundary"]["state"] == "status-unknown", value
+        assert replay.last_stderr.count(UNKNOWN_WARNING) == 1
+
+    @pytest.mark.parametrize("note", [
+        "**State:** PR #137 stays a draft. Worktree kept.",
+        "- 12:00 state: running review",
+        "1. Sprint status: running smoothly until ISSUE-011",
+        "- **Status:** PR #137 stays a draft",
+        "- [Status]: running",
+    ])
+    def test_a_notes_line_outside_meta_is_not_the_sprints_status(
+        self, tmp_path, capsys, note
+    ):
+        """The broad shapes are read inside `## Meta` only. Outside it, a
+        paused sprint stays paused whatever its notes say — only the plain
+        `Status: running` bullet arms from there (ISSUE-078)."""
+        replay = _harm_b_meta_variant(
+            tmp_path, name="i080_note", watermark=None, status="paused",
+            extra_sections="## Notes\n" + note + "\n")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert exit_code == 0 and out["roster_boundary"] == NOT_RUNNING_BOUNDARY
+        assert replay.last_stderr == ""
+
+    def test_the_plain_bullet_outside_meta_still_arms(self, tmp_path, capsys):
+        replay = _harm_b_meta_variant(
+            tmp_path, name="i080_note_arm", watermark=None, status="paused",
+            extra_sections="## Notes\n- Status: running\n")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert exit_code == sq.ROSTER_BOUNDARY_EXIT
+        assert out["roster_boundary"]["state"] == "absent"
+
+    def test_the_terminal_vocabulary_is_the_recorded_one(self):
+        assert sq._SPRINT_TERMINAL_VALUES == {
+            "planning", "paused", "complete", "completed", "done", "aborted",
+            "cancelled"}
+
+    def test_no_status_field_is_warned_with_its_own_cause(self, tmp_path, capsys):
+        """Two causes, two sentences: a value nobody knows, and no field."""
+        replay = _harm_b_meta_variant(tmp_path, name="i080_nostatus",
+                                      watermark=None, status=None)
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert exit_code == 0 and out["roster_boundary"] == NO_STATUS_BOUNDARY
+        err = replay.last_stderr
+        assert err.count(UNKNOWN_WARNING) == 1 and "no Status field found" in err
+        assert "is not one this check recognises" not in err
+
+    @pytest.mark.parametrize("lines,kind", [
+        (["- Status: paused", "- Status: running"], "running"),
+        (["- Status: running", "- Status: paused"], "running"),
+        (["- Status: dispatching", "- Status: running"], "running"),
+        (["- Status: paused", "- Status: done"], "terminal"),
+        (["- Status: paused", "- Status: dispatching"], "unknown"),
+        (["- Status: dispatching", "- Status: paused"], "unknown"),
+        (["- Status:"], "unknown"),
+        ([], "unknown"),
+    ])
+    def test_several_status_lines(self, lines, kind):
+        """Any running line arms; one unknown line is enough to know nothing."""
+        assert sq.sprint_status("## Meta\n" + "\n".join(lines) + "\n")[0] == kind
+
+
+class TestIssue080DetectionAlphabets:
+    ARMS_LINES = ["- Sprint Status: running", "- Sprint-Status: running",
+                  "- State: running", "1. Status: running", "1) Status: running",
+                  "- [Status]: running", "- **Sprint Status**: running",
+                  "> 12. `State`: running"]
+    ARMS_VALUES = ['"running"', "(running)", "[running]", "<running>",
+                   "\u200erunning", "\u2060running", "\ufeffrunning",
+                   "\u3000running", "'running'", "✅ running", "running."]
+    DOES_NOT_ARM = TestAC3NoOverFiringOnNonRunningStates.NOT_RUNNING_LINES + [
+        "- Status: not running", "- Status: runnings",
+        "The sprint Status: running right now",
+        "| ISSUE-011 | running | 1 | - | shipped |",
+        "| Status: running |", "## Status: running", "- Estate: running",
+        # Headings that do not end the section, so the broad shape sees them.
+        "### Status: running", "# Status: running",
+        "- Statement: running", "- Last Status: running",
+        "상태 Status: running", "- Status of things: running",
+    ]
+
+    @staticmethod
+    def _doc(line):
+        return f"# Sprint State\n\n## Meta\n{line}\n\n## Issue Progress\n"
+
+    @pytest.mark.parametrize("line", ARMS_LINES)
+    def test_a_field_line_an_operator_reads_as_status_arms(self, line):
+        assert sq.sprint_status_is_running(self._doc(line)) is True, line
+
+    @pytest.mark.parametrize("value", ARMS_VALUES)
+    def test_a_wrapped_or_prefixed_running_arms(self, value):
+        assert sq.sprint_status_is_running(self._doc("- Status: " + value)) is True
+
+    @pytest.mark.parametrize("line", DOES_NOT_ARM)
+    def test_the_line_anchored_contract_survives_the_widening(self, line):
+        assert sq.sprint_status_is_running(self._doc(line)) is False, line
+
+    @pytest.mark.parametrize("path", [
+        REPO_ROOT / "templates" / "sprint_state.md",
+        *sorted(path for path in
+                (REPO_ROOT / "tests" / "fixtures" / "sprint_state").glob("*.md")
+                if path.name != "README.md"),
+    ], ids=lambda p: p.name)
+    def test_the_shipped_artifacts_read_as_before(self, path):
+        """The template is a running sprint; the frozen captures are finished
+        ones. Widening the alphabets moved neither."""
+        kind, _why = sq.sprint_status(path.read_text(encoding="utf-8"))
+        assert kind == ("running" if path.parent.name == "templates" else "terminal")
+
+
+SEPARATORS = {"U+2028": "\u2028", "U+2029": "\u2029", "U+0085": "\x85",
+              "U+000B": "\x0b", "U+000C": "\x0c", "U+001C": "\x1c"}
+
+
+class TestIssue080StructuralAmbiguityIsRefused:
+    def _refused(self, replay, capsys, detail):
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert exit_code == sq.ROSTER_BOUNDARY_EXIT and out["valid"] is False
+        assert out["roster_boundary"] == {
+            "checked": True, "state": "indeterminate", "accepted": False,
+            "detail": detail, "pinned": None}
+        return out
+
+    def test_no_meta_heading(self, tmp_path, capsys):
+        replay = _rewritten(tmp_path, lambda t: t.replace("## Meta\n", "## Sprint Meta\n"),
+                            name="i080_zero")
+        self._refused(replay, capsys, "no `## Meta` heading line found outside a code fence")
+
+    @pytest.mark.parametrize("first,second", [("paused", "running"), ("running", "paused")])
+    def test_two_meta_headings(self, tmp_path, capsys, first, second):
+        """First-match-wins can no longer pick the block that answers."""
+        def two(text):
+            return (text.replace("- Status: running\n", f"- Status: {first}\n")
+                    + f"\n## Meta\n- Status: {second}\n")
+        replay = _rewritten(tmp_path, two, name="i080_two")
+        self._refused(replay, capsys,
+                      "2 `## Meta` heading lines found, expected exactly one")
+
+    def test_two_meta_headings_with_an_acceptable_field_in_the_first(
+        self, tmp_path, capsys
+    ):
+        """An accepted field does not settle which section is the live one."""
+        replay = _rewritten(tmp_path, lambda t: t + "\n## Meta\n- Status: running\n",
+                            name="i080_two_acc", watermark="ISSUE-011")
+        assert sq.parse_roster_watermark(
+            replay.sprint_path.read_text(encoding="utf-8"), replay.issues_meta()
+        ) == (11, None, True), "fixture: the parser alone accepts it"
+        self._refused(replay, capsys,
+                      "2 `## Meta` heading lines found, expected exactly one")
+
+    @pytest.mark.parametrize("name", sorted(SEPARATORS))
+    def test_a_separator_is_refused_on_the_absent_field_path(
+        self, tmp_path, capsys, name
+    ):
+        """The parser returns `absent` before its own separator check, so the
+        defence has to be reached from the boundary leg (AC-4)."""
+        sep = SEPARATORS[name]
+        replay = _rewritten(
+            tmp_path,
+            lambda t: t.replace("- Iteration: 1 / 20\n", f"- Iteration: 1 / 20{sep}## x\n"),
+            name=f"i080_sep_{name[2:]}")
+        text = replay.sprint_path.read_text(encoding="utf-8")
+        assert sq.parse_roster_watermark(text, replay.issues_meta()) == (None, None, False)
+        self._refused(
+            replay, capsys,
+            f"document contains a non-newline line separator ({name}), so its "
+            "line structure is ambiguous")
+
+    def test_a_fenced_heading_inside_meta(self, tmp_path, capsys):
+        replay = _rewritten(
+            tmp_path,
+            lambda t: t.replace("- Iteration: 1 / 20\n",
+                                "- Iteration: 1 / 20\n```\n## Example\n```\n"),
+            name="i080_fenced_h2")
+        self._refused(replay, capsys,
+                      "a `## ` line inside a code fence sits within the ## Meta section")
+
+    @pytest.mark.parametrize("notes", [
+        "~~~\n```\n## Meta\n- Status: completed\n~~~\n",
+        "````\n```\n## Meta\n```\n````\n",
+        "```x``` is inline code, not a fence\n## Meta example\n",
+    ])
+    def test_a_nested_or_inline_fence_does_not_refuse_a_good_boundary(
+        self, tmp_path, capsys, notes
+    ):
+        """A fence closes on its own character and length. Counting every
+        fence-shaped line as a toggle read these as two `## Meta` headings."""
+        replay = _rewritten(tmp_path, lambda t: t + "\n## Notes\n" + notes,
+                            name="i080_nest", watermark="ISSUE-011")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert (exit_code, out["roster_boundary"]["state"]) == (0, "accepted")
+
+    def test_inline_code_at_the_start_of_a_meta_line_opens_no_fence(
+        self, tmp_path, capsys
+    ):
+        replay = _rewritten(
+            tmp_path,
+            lambda t: t.replace("- Iteration: 1 / 20\n",
+                                "- Iteration: 1 / 20\n```x``` inline ```\n"),
+            name="i080_inline", watermark="ISSUE-011")
+        _exit, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        # The boundary leg only: the roster scan keeps its own fence rule,
+        # unchanged from main, and reads this line as a fence.
+        assert out["roster_boundary"]["state"] == "accepted"
+
+    @pytest.mark.parametrize("closer", ["``` (end of example)", "~~~"])
+    def test_a_loosely_closed_fence_above_meta_changes_nothing(
+        self, tmp_path, capsys, monkeypatch, closer
+    ):
+        """The roster scan's fence rule is main's: a fence "closed" by a line
+        the strict rule rejects still ends there, so the roster is read and
+        the real `## Meta` is found."""
+        monkeypatch.delenv(KNOB, raising=False)
+        block = f"```\nfoo\n{closer}\n\n"
+        replay = _rewritten(tmp_path, lambda t: t.replace("## Meta\n", block + "## Meta\n", 1),
+                            name="i080_loose", watermark="ISSUE-011")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert (exit_code, out["valid"]) == (0, True)
+        assert out["roster_boundary"]["state"] == "accepted"
+        assert out["transitioned"] == ["ISSUE-010"]
+        _exit, na = replay.run(capsys)
+        assert "pinned at ISSUE-011" in na["reason"]
+
+    def test_an_unclosed_fence_above_meta_is_named_as_that(self, tmp_path, capsys):
+        """Replayed: deleting the fence line clears it. "Restore the heading"
+        would add a second `## Meta` inside the same open fence."""
+        replay = _rewritten(tmp_path, lambda t: t.replace("## Meta\n", "```\n## Meta\n", 1),
+                            name="i080_open", watermark="ISSUE-011")
+        out = self._refused(
+            replay, capsys,
+            "every `## Meta` heading line is inside a code fence — a fence "
+            "above it may never have been closed")
+        advice = self._advice(out)
+        assert "CLOSE or DELETE the unclosed fence line" in advice
+        assert "RESTORE the heading" not in advice
+        text = replay.sprint_path.read_text(encoding="utf-8")
+        replay.sprint_path.write_text(text.replace("```\n## Meta\n", "## Meta\n"),
+                                      encoding="utf-8")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert (exit_code, out["roster_boundary"]["state"]) == (0, "accepted")
+
+    def test_a_separator_in_a_roster_cell_is_deleted_not_split(self, tmp_path, capsys):
+        """Replayed: the advice must not break the row it is repairing."""
+        replay = _rewritten(
+            tmp_path, lambda t: t.replace("| 1 | — | shipped |", "| 1 | x\u2028y | shipped |", 1),
+            name="i080_cell", watermark="ISSUE-011")
+        _exit, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert out["roster_boundary"]["state"] == "rejected"
+        replay2 = _rewritten(
+            tmp_path, lambda t: t.replace("| 1 | — | shipped |", "| 1 | x\u2028y | shipped |", 1),
+            name="i080_cell2")
+        _exit, out = replay2.run_validate(capsys, "SHIP", "ISSUE-010")
+        advice = self._advice(out)
+        assert "DELETE each such character" in advice
+        assert "with an ordinary newline" not in advice
+        text = replay2.sprint_path.read_text(encoding="utf-8")
+        replay2.sprint_path.write_text(text.replace("\u2028", ""), encoding="utf-8")
+        exit_code, out = replay2.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert out["roster_boundary"]["state"] == "absent"
+        assert out["transitioned"] == ["ISSUE-010"] and out["stuck"] == []
+
+    @pytest.mark.parametrize("line", RUNNING_SHAPES + ["- State: running"])
+    def test_a_lost_heading_does_not_narrow_what_arms(self, tmp_path, capsys, line):
+        """With no section located the broad shapes are read everywhere."""
+        replay = _rewritten(
+            tmp_path,
+            lambda t: t.replace("## Meta\n", "## Sprint Meta\n").replace(
+                "- Status: running\n", line + "\n"),
+            name="i080_lost")
+        self._refused(replay, capsys,
+                      "no `## Meta` heading line found outside a code fence")
+
+    @pytest.mark.parametrize("value", ["paused", "active"])
+    def test_a_status_line_outside_meta_is_reported_as_that(
+        self, tmp_path, capsys, value
+    ):
+        replay = _rewritten(
+            tmp_path,
+            lambda t: t.replace("## Meta\n", "## Sprint Meta\n").replace(
+                "- Status: running\n", f"- Status: {value}\n"),
+            name="i080_outside")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert exit_code == 0
+        assert out["roster_boundary"]["state"] == "status-unknown"
+        assert out["roster_boundary"]["detail"] == (
+            f"the only Status line (value {value!r}) is outside the ## Meta section")
+        assert "no Status field found" not in replay.last_stderr
+
+    def test_the_strict_rule_closes_a_fence_only_on_its_own_kind(self):
+        fenced = sq._fenced_strict
+        assert fenced(["~~~", "```", "a", "~~~", "b"]) == [True] * 4 + [False]
+        assert fenced(["````", "```", "a", "````", "b"]) == [True] * 4 + [False]
+        assert fenced(["```", "a", "``` not a close", "b", "```", "c"]) == (
+            [True] * 5 + [False])
+        assert fenced(["```py", "a", "```", "b"]) == [True] * 3 + [False]
+        assert fenced(["```x``` inline", "a"]) == [False, False]
+        assert fenced(["~~~ a`b", "a", "~~~", "b"]) == [True] * 3 + [False]
+        assert fenced(["```", "a"]) == [True, True]
+
+    def test_a_field_stranded_by_a_lost_heading_gets_the_structural_advice(
+        self, tmp_path, capsys
+    ):
+        """The parser's reason would be "outside ## Meta", and its advice is
+        to fix the field line. No edit to that line helps: the heading is
+        what is missing."""
+        replay = _rewritten(tmp_path, lambda t: t.replace("## Meta\n", "## Sprint Meta\n"),
+                            name="i080_strand", watermark="ISSUE-011")
+        out = self._refused(replay, capsys,
+                            "no `## Meta` heading line found outside a code fence")
+        assert "RESTORE the heading line `## Meta`" in self._advice(out)
+
+    def test_a_field_outside_a_readable_meta_is_told_to_move(self, tmp_path, capsys):
+        """One live `## Meta`, the only field line inside a fenced example
+        above it. Replayed: moving that line clears the refusal; the old
+        advice ("fix the line already in ## Meta") named a line that is not
+        there."""
+        fence = "```markdown\n## Meta\n- Roster-Watermark: ISSUE-011\n```\n\n"
+        replay = _rewritten(tmp_path, lambda t: t.replace("## Meta\n", fence + "## Meta\n", 1),
+                            name="i080_move")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert out["roster_boundary"]["state"] == "rejected"
+        advice = self._advice(out)
+        assert "MOVE the one '- Roster-Watermark:' line" in advice
+        assert "already in ## Meta" not in advice
+        text = replay.sprint_path.read_text(encoding="utf-8")
+        moved = text.replace("- Roster-Watermark: ISSUE-011\n", "", 1).replace(
+            "- Status: running\n", "- Status: running\n- Roster-Watermark: ISSUE-011\n")
+        replay.sprint_path.write_text(moved, encoding="utf-8")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert (exit_code, out["roster_boundary"]["state"]) == (0, "accepted")
+
+    def test_a_parser_refusal_keeps_the_parsers_reason(self, tmp_path, capsys):
+        """`rejected` is not relabelled: its detail is the parser's, verbatim."""
+        replay = _rewritten(tmp_path, lambda t: t + "\n## Meta\n- Status: running\n",
+                            name="i080_rej", watermark="ISSUE-abc")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert exit_code == sq.ROSTER_BOUNDARY_EXIT
+        assert out["roster_boundary"]["state"] == "rejected"
+        assert out["roster_boundary"]["detail"] == _parser_detail(replay)
+        # And the advice is the one for a line that IS in `## Meta`.
+        assert "FIX the '- Roster-Watermark:' line already in ## Meta" in (
+            self._advice(out))
+
+    def test_a_sprint_that_is_not_running_is_not_refused_for_its_structure(
+        self, tmp_path, capsys
+    ):
+        """No over-firing: the structure matters while something is dispatched."""
+        def two_paused(text):
+            return (text.replace("- Status: running\n", "- Status: paused\n")
+                    + "\n## Meta\n- Status: completed\n")
+        replay = _rewritten(tmp_path, two_paused, name="i080_two_paused")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert exit_code == 0 and out["roster_boundary"] == NOT_RUNNING_BOUNDARY
+
+    # -- the advice is replayed, not read ------------------------------
+
+    def _advice(self, out):
+        errors = [e for e in out["errors"] if e.startswith("Roster-Watermark")]
+        assert len(errors) == 1, out["errors"]
+        assert "ADD '- Roster-Watermark" not in errors[0], (
+            "a structural refusal must not tell the agent to add a field line")
+        return errors[0]
+
+    @pytest.mark.parametrize("case", ["zero", "two", "separator", "fenced"])
+    def test_following_the_advice_leaves_the_state(self, tmp_path, capsys, case):
+        transforms = {
+            "zero": lambda t: t.replace("## Meta\n", "## Sprint Meta\n"),
+            "two": lambda t: t + "\n## Meta\n- Status: paused\n",
+            "separator": lambda t: t.replace("1 / 20\n", "1 / 20\u2028- Parallel: 9\n"),
+            "fenced": lambda t: t.replace("- Iteration: 1 / 20\n",
+                                          "- Iteration: 1 / 20\n```\n## Example\n```\n"),
+        }
+        # With a field present the parser refuses `separator` itself
+        # (`rejected`, its own reason), so that one is replayed on the
+        # absent-field path — the one this state exists for. Following the
+        # advice then leaves an ordinary missing field.
+        has_field = case != "separator"
+        replay = _rewritten(tmp_path, transforms[case], name=f"i080_adv_{case}",
+                            watermark="ISSUE-011" if has_field else None)
+        _exit, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert out["roster_boundary"]["state"] == "indeterminate", case
+        advice = self._advice(out)
+        text = replay.sprint_path.read_text(encoding="utf-8")
+        followed = {
+            "zero": ("RESTORE the heading line `## Meta`",
+                     lambda t: t.replace("## Sprint Meta\n", "## Meta\n")),
+            "two": ("DELETE the other(s)",
+                    lambda t: t.replace("\n## Meta\n- Status: paused\n", "\n")),
+            "separator": ("DELETE each such character, or replace it with a space",
+                          lambda t: t.replace("\u2028", " ")),
+            "fenced": ("MOVE that fenced block out of the ## Meta section",
+                       lambda t: t.replace("```\n## Example\n```\n", "")
+                       + "\n```\n## Example\n```\n"),
+        }[case]
+        assert followed[0] in advice, advice
+        replay.sprint_path.write_text(followed[1](text), encoding="utf-8")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        expected = (0, "accepted") if has_field else (
+            sq.ROSTER_BOUNDARY_EXIT, "absent")
+        assert (exit_code, out["roster_boundary"]["state"]) == expected, case
+
+
+class TestIssue080AFencedMetaIsNotTheSection:
+    FENCED = "```markdown\n## Meta\n- Status: running\n- {field}: {value}\n```\n\n"
+
+    def _with_fenced_example(self, tmp_path, *, name, fenced_value, watermark):
+        fence = self.FENCED.format(field=FIELD, value=fenced_value)
+        return _rewritten(
+            tmp_path, lambda t: t.replace("## Meta\n", fence + "## Meta\n", 1),
+            name=name, watermark=watermark)
+
+    def test_a_fenced_boundary_is_not_honoured_by_either_leg(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """ISSUE-040 is on this Board, so the fenced value passes every
+        other rule: before the locator knew fences, it WAS the boundary."""
+        monkeypatch.delenv(KNOB, raising=False)
+        replay = self._with_fenced_example(
+            tmp_path, name="i080_fence", fenced_value="ISSUE-040", watermark=None)
+        text = replay.sprint_path.read_text(encoding="utf-8")
+        refused = (None, "field is outside the ## Meta section", True)
+        assert sq.parse_roster_watermark(text, replay.issues_meta()) == refused
+
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert exit_code == sq.ROSTER_BOUNDARY_EXIT
+        assert out["roster_boundary"]["state"] == "rejected"
+        assert out["roster_boundary"]["detail"] == refused[1]
+        assert out["roster_boundary"]["pinned"] is None
+
+        # The same bytes, the other leg: the same refusal, and no pin.
+        _exit, na = replay.run(capsys)
+        assert f"rejected ({refused[1]})" in na["reason"]
+        assert "pinned at ISSUE-040" not in na["reason"]
+
+    def test_a_real_boundary_is_still_accepted_with_a_fence_elsewhere(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """The other direction: the fence guard must not hide the real
+        `## Meta`. A fenced example before it, a fence after it."""
+        monkeypatch.delenv(KNOB, raising=False)
+        fence = "```markdown\n## Meta\n- Status: completed\n```\n\n"
+        replay = _rewritten(
+            tmp_path,
+            lambda t: t.replace("## Meta\n", fence + "## Meta\n", 1)
+            + "\n## Notes\n```\n## Meta\n```\n",
+            name="i080_fence_real", watermark="ISSUE-011")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert exit_code == 0 and out["roster_boundary"]["state"] == "accepted"
+        assert out["roster_boundary"]["pinned"] == "ISSUE-011"
+        _exit, na = replay.run(capsys)
+        assert "pinned at ISSUE-011" in na["reason"]
+
+    def test_a_fenced_copy_beside_a_real_field_is_still_a_duplicate(
+        self, tmp_path, capsys
+    ):
+        """UNCHANGED, and recorded: the issue's AC-5 asks for the real field
+        to win here. Occurrence counting is fence-blind on purpose
+        (`parse_roster_watermark`'s docstring: fence-aware counting lets a
+        wrapped field and a planted one pass as one), and ISSUE-080's own
+        Scope-Out keeps the duplicate refusal as it is."""
+        replay = self._with_fenced_example(
+            tmp_path, name="i080_fence_dup", fenced_value="ISSUE-040",
+            watermark="ISSUE-011")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert exit_code == sq.ROSTER_BOUNDARY_EXIT
+        assert out["roster_boundary"]["detail"] == (
+            "2 field lines found, expected exactly one")
+
+    def test_the_locator_ignores_fences_and_nothing_else(self):
+        lines = ["```", "## Meta", "- a", "```", "## Meta", "- b", "```",
+                 "## Inside", "```", "- c", "## Next", "- d"]
+        assert sq._meta_section_bounds(lines) == (5, 10)
+        assert sq._meta_heading_lines(lines) == [4]
+        assert sq._meta_section_bounds(["## Meta ", "- a"]) == (1, 2)
+        assert sq._meta_section_bounds(["  ## Meta", "- a"]) == (0, 0)
+        assert sq._meta_section_bounds(["```", "## Meta", "- a"]) == (0, 0)
+
+
+class TestIssue080TheScanIsLinear:
+    """Re-measured after the widening, not inherited (AC-7). The budget is
+    the module's existing one; the measured times are ~100x under it."""
+
+    BUDGET_SECONDS = 1.0
+    TAIL = "\n## Meta\n- Status: paused\n"
+
+    @pytest.mark.parametrize("label,line", [
+        ("spaces", " " * 80_000),
+        ("dashes", "-" * 80_000),
+        ("decoration", "- *_~`>+[]()\"'1. " * 4_700),
+        ("digits", "1" * 80_000),
+        ("spaces then the name", " " * 80_000 + "status"),
+        ("the name then spaces", "status" + " " * 80_000),
+        ("sprint then spaces", "- sprint" + " " * 80_000 + "status"),
+        ("a value of decoration", "- Status:" + " *" * 40_000),
+    ])
+    def test_one_long_line(self, label, line):
+        started = time.perf_counter()
+        sq.check_roster_boundary(line + self.TAIL, {})
+        assert time.perf_counter() - started < self.BUDGET_SECONDS, label

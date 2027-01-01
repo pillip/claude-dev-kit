@@ -1119,7 +1119,7 @@ Where each surfaces:
 | command | `Roster-Watermark` | `Scope` |
 |---|---|---|
 | `next-action` | `[roster-watermark: …]` in `reason` | `scope` key, and a `[scope: …]` note, **only when declared or unusable** |
-| `validate` | `roster_boundary` key, unconditional | `scope` key, unconditional, with `state` one of `declared` / `absent` / `unusable` / `not-running` |
+| `validate` | `roster_boundary` key, unconditional | `scope` key, unconditional, with `state` one of `declared` / `absent` / `unusable` / `not-running` / `status-unknown` |
 
 The split is deliberate: `validate` is a diagnostic, where a key that speaks
 only when it has something to say is absent exactly where it is needed;
