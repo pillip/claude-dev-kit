@@ -89,7 +89,7 @@
 - [ ] ISSUE-116: Resolve mutant `M14` — make the attribution-scope widening behavioural or record it as equivalent and close it _(track: platform, P2, 0.5d — SPEC-103 Open Question 3; the two sets differ only by non-`.py` paths, which pytest does not blame absent a custom collector)_
 - [x] ISSUE-117: Distinguish the kit's SYNTHESISED 124/127 from a code the child chose — npm forwards exit codes verbatim _(track: platform, P1, 1d — SPEC-103 Open Question 4, which CONTRADICTS the figure SPEC-103 was dispatched with: a failure-count runner at exactly 127 failures is refused as "could not be executed" and at 124 as "timed out" with no timeout — **SHIPPED 2026-11-15** (PR #153, squash 0d4fa69). The chosen-127 evidence residual is declared and MEASURED rather than left undisclosed; the synthesised-tag catch-all fails closed. Post-merge smoke showed 5 failures traced to the gate's own unpinned interpreter, not to this change — control reproduced them at pre-117 main; carried by ISSUE-118)_
 - [x] ISSUE-118: Pin the blocking gates' interpreter — `verify_gates` runs bare `python3`, which on a dev machine drifted to an untested 3.14 and turns every ship red _(track: platform, P1, 1d — measured 2026-11-15 on ISSUE-117's post-merge smoke: 5 failures under the gate's `python3` 3.14.7 and 0 under the canonical `uv run --extra dev` 3.11.13, with the SAME 5 reproducing at pre-117 main, so the gate blocks legitimate work)_ **SHIPPED 2026-12-11 — PR #157, squash `96f8e81`.** Independently reviewed; the review's one High (a bare `.venv/` counting as a declaration, turning a PASS into a blocking FAIL on a non-project directory) was fixed with a measured control before merge. Residuals carried: ISSUE-123 (creation-time venv drift) and ISSUE-126 (the blocking surface outside `verify_gates.py` still shells bare `python3`).
-- [ ] ISSUE-119: Decide route (e) — the RED gate's npm leg loses its scope to the project's own `test` script _(track: platform, P1, 1d — SPEC-114 route (e), disclosed by ISSUE-114 and left undecided: measured at npm 9.8.1 / node v18.18.0, four ordinary `scripts.test` shapes (`#`, `;`, `&&`, `|`) delete the forwarded scope entirely because npm appends to the script STRING, and with the npm leg's `no_run_codes = ()` / `attributes_failures = False` the resulting unscoped whole-suite run certifies RED off any standing failure — `"test": "jest #"` is a one-line bypass and `"jest | tee log"` does it by accident; both obvious closures ADD a refusal against ordinary pipelines, so declining with the measurement is a legitimate outcome; depends on 114)_
+- [x] ISSUE-119: Decide route (e) — the RED gate's npm leg loses its scope to the project's own `test` script _(track: platform, P1, 1d — SPEC-114 route (e), disclosed by ISSUE-114 and left undecided: measured at npm 9.8.1 / node v18.18.0, four ordinary `scripts.test` shapes (`#`, `;`, `&&`, `|`) delete the forwarded scope entirely because npm appends to the script STRING, and with the npm leg's `no_run_codes = ()` / `attributes_failures = False` the resulting unscoped whole-suite run certifies RED off any standing failure — `"test": "jest #"` is a one-line bypass and `"jest | tee log"` does it by accident; both obvious closures ADD a refusal against ordinary pipelines, so declining with the measurement is a legitimate outcome; depends on 114)_
 - [x] ISSUE-120: Stop the RED gate from refusing every test path that contains WHITESPACE — such a branch can never certify RED _(track: platform, P2, 0.5d — `_PYTEST_SUMMARY_RE`'s `(\S+)` truncates the nodeid at the first space, so a scoped `tests/my dir/test_dashfile.py` is never matched back and `_failed_test_files` returns empty; reproduced at the real consumer on both main @29b52ef and the ISSUE-114 branch, so pre-existing and general to whitespace in ANY scoped path rather than specific to ISSUE-114's dash route. Fails CLOSED but blocks legitimate work, which a declaration may never license; depends on 114)_ **SHIPPED 2026-12-11 — PR #165.** Reviewed **PASS**, including an independent judgement that the two rewritten ISSUE-114 tests are correct and no route-(c) defence was weakened. Its Mediums closed: the tests now discriminate the attributed PASS from the `_summary_section_suppressed` fallback, and a docstring that presented a real-consumer table for unit-seam tests is corrected. Two overclaims of mine were measured FALSE and reworded — `_blamed_test_files` kept the `(\\S+)` grab (printing `pytest blamed: tests/my`), and "can only ever REMOVE a PASS" is untrue under a forged summary line, which is inside SPEC-103's declined property and not introduced here.
 - [ ] ISSUE-121: Validate the TYPE and the ENCODING of the paths `_existing` returns to the RED gate's scope _(track: platform, P3, 0.5d — two measured shapes in one ISSUE-048 function: `.exists()` admits a directory named `tests/test_link.py`, which ISSUE-114's `./` prefix makes pytest RECURSE into (measured scope expansion), contained today only incidentally by `_has_real_tests`' `IsADirectoryError`; and git's default C-quoting makes a non-ASCII test path arrive quoted, so the gate prints a FALSE `no test files found`. The same C-quoting is what makes newline/ESC output-forgery unreachable, so one mechanism carries two opposite consequences; depends on 114)_
 - [x] ISSUE-122: The RED gate injects a jest-specific `--passWithNoTests` into every npm run — on mocha that flag alone destroys the scope and certifies a RED off a run that tested nothing _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-114's rework: mocha 10.8.2 consumes the unrecognised flag and the positional behind it, falls back to its default `./test/` spec and reports `Error: No test files found`, so a run that executed ZERO tests certifies the TDD RED phase; dash-leading filenames are not required. A scope-ENFORCEMENT route in SPEC-114's sense but not one of SPEC-103's four, and `./`-prefixing does not touch it; depends on 114)_
@@ -7455,15 +7455,15 @@ A blocking gate's verdict depends only on the repository and its locked environm
 - Platform: web
 - Manual: false
 - Spec-Required: false
-- Spec: none
+- Spec: docs/specs/SPEC-135.md
 - PRD-Ref: none (kit self-development; SPEC-114 route (e); review lessons "a declaration can license a false pass inside a stated boundary and can never license blocking legitimate work" and "relaxing or tightening a shared contract for a new caller class must be scoped to that class")
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-135-npm-red-which-tests-ran
 - GH-Issue:
-- PR:
+- PR: 229
 - Depends-On: ISSUE-114
 
 #### Goal
@@ -7474,11 +7474,11 @@ Route (e) has a verdict: either the npm leg's executed set provably equals its r
 - Out: routes (a)–(d), which ISSUE-114 owns; re-opening SPEC-103's attribution declination; ISSUE-116's `M14`; making the npm leg attribute failures, which is a different property than scoping.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given each of the five measured `scripts.test` shapes, when the decision is read, then each is recorded as scope-reached or scope-lost and none is left unaddressed.
-- [ ] Given a `scripts.test` measured at `ARGC=0` (e.g. `"jest #"`) and a standing unrelated suite failure, when the npm leg returns a green verdict, then either the scope provably reached the runner or the verdict text does not claim the branch's own tests failed.
-- [ ] Given a candidate closure, when it is evaluated against a project whose `scripts.test` is an ordinary pipeline, then its disarm direction is measured — and if it turns that project's current PASS into a REFUSE, the closure is DECLINED with that measurement recorded, not shipped.
-- [ ] Given whatever is declined, when the gate's npm-leg output is read, then it does not claim the scope was enforced.
-- [ ] Given the measurement record, when it is read, then it names the npm and node versions it was taken against, because the preceding npm figure this line of work inherited (ISSUE-117, npm 11.5.2 / node v22.18.0) was version-specific and wrong in general.
+- [x] Given each of the five measured `scripts.test` shapes, when the decision is read, then each is recorded as scope-reached or scope-lost and none is left unaddressed.
+- [x] Given a `scripts.test` measured at `ARGC=0` (e.g. `"jest #"`) and a standing unrelated suite failure, when the npm leg returns a green verdict, then either the scope provably reached the runner or the verdict text does not claim the branch's own tests failed.
+- [x] Given a candidate closure, when it is evaluated against a project whose `scripts.test` is an ordinary pipeline, then its disarm direction is measured — and if it turns that project's current PASS into a REFUSE, the closure is DECLINED with that measurement recorded, not shipped.
+- [x] Given whatever is declined, when the gate's npm-leg output is read, then it does not claim the scope was enforced.
+- [x] Given the measurement record, when it is read, then it names the npm and node versions it was taken against, because the preceding npm figure this line of work inherited (ISSUE-117, npm 11.5.2 / node v22.18.0) was version-specific and wrong in general.
 
 #### Implementation Notes
 - Site: the npm branch of `verify_implement_red` in `scripts/verify_checkpoint.py` — the `cmd = ["npm", ...]` / `no_run_codes` / `attributes_failures` assignment, and the hazard note above the test-run step, which is where a declination must be recorded so the next pass does not rediscover route (e).
@@ -7486,8 +7486,14 @@ Route (e) has a verdict: either the npm leg's executed set provably equals its r
 - If the outcome is a declination, do not add an assertion on the declination's prose — record-accuracy tests manufacture issues (the same instruction ISSUE-115 shipped under).
 
 #### Tests
-- [ ] One real-consumer assertion per measured `scripts.test` shape, recording whether the scope reached the runner.
-- [ ] One disarm-direction measurement per candidate closure, against an ordinary-pipeline `scripts.test`.
+- [x] One real-consumer assertion per measured `scripts.test` shape, recording whether the scope reached the runner.
+- [x] One disarm-direction measurement per candidate closure, against an ordinary-pipeline `scripts.test`.
+
+#### Delivered
+
+PR #229 (with ISSUE-135). Measured on npm 11.5.2: `jest #` and `vitest run #` lose the scope to the comment, while `; true`, `&& true`, `| cat` and `|| true` reach the runner through ISSUE-137's direct route. The `#` case is now refused when the failures the runner names are all outside the branch's delta (SPEC-135). A runner the kit cannot identify is sent `--passWithNoTests=true` instead of the bare flag: mocha 10.8.2 read the bare unknown flag as taking the next word, which swallowed the first scoped path.
+
+Declined: refusing every `scripts.test` that ends in a `#` comment. The scoped test may still be the one that fails, and the output decides that where it can.
 
 #### Rollback
 `git revert` — reverting restores a leg whose scope any `scripts.test` can delete, which is the shipped state; if a closure proves to over-refuse, prefer removing that closure to reverting the whole change.
