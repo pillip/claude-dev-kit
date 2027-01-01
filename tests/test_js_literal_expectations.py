@@ -40,8 +40,6 @@ TAUTOLOGICAL = {
         "test('a', () => { assert.equal(1, 1); assert(true); assert.ok(true, 'fine'); });\n",
     "assert.strictEqual over arithmetic":
         "import assert from 'node:assert';\nit('a', () => { assert.strictEqual(1 + 1, 2); });\n",
-    "one empty test beside one literal test":
-        "it('todo', () => {});\nit('a', () => { expect(0).toBe(0); });\n",
     "comments do not count": "// expect(add(1, 2)).toBe(3)\nit('a', () => { /* real soon */ expect(2).toBe(2); });\n",
     "vitest import": "import { expect, test } from 'vitest';\n\ntest('placeholder test', () => {\n  expect(2).toBe(2);\n});\n",
     # PR #235 review: the same tautology in its other common forms
@@ -127,6 +125,22 @@ def test_an_empty_file_of_tests_is_still_reported_as_empty():
     assert vc._js_nothing_asserted("") is None
 
 
+@pytest.mark.parametrize("content", [
+    "it('todo', () => {});\nit('a', () => { expect(0).toBe(0); });\n",
+    "it('a', () => { expect(0).toBe(0); });\nit('todo', () => {});\n",
+    "it('t1', () => {}); it('t2', () => {}); it('a', () => expect(0).toBe(0))\n",
+    "describe('d', () => { it('a', () => { expect(0).toBe(0) }); it('todo', () => { /* soon */ }) })\n",
+])
+def test_one_literal_expectation_does_not_make_a_file_of_todos_a_smoke_test(tmp_path, content):
+    """PR #235 review round 4: such a file read as "literals" and became
+    excusable beside a real test, which an empty test file never is."""
+    assert vc._js_nothing_asserted(content) == "empty"
+    assert _verdict(tmp_path, content) is False
+    (tmp_path / "todo.test.ts").write_text(content)
+    assert vc._excuse_literal_only(["todo.test.ts"], ["todo.test.ts", "real.test.ts"],
+                                   str(tmp_path)) == (["todo.test.ts"], [])
+
+
 def test_a_long_literal_file_is_read_in_linear_time(tmp_path):
     import time
     body = "it('a', () => { " + "expect(1 + 1).toBe(2); " * 4000 + "});\n"
@@ -134,6 +148,43 @@ def test_a_long_literal_file_is_read_in_linear_time(tmp_path):
     assert vc._js_nothing_asserted(body) == "literals"
     assert vc._js_nothing_asserted(body.replace("});", "expect(1 + 1).toBe(x) });")) is None
     assert time.perf_counter() - start < 5
+
+
+@pytest.mark.parametrize("shape", [
+    "it('a', () => {{ expect([{ws}x]).toBe(1) }})",
+    "it('a', () => {{ expect([1{ws}x]).toBe(1) }})",
+    "it('a', () => {{ expect(1).toBe({ws}x) }})",
+    "it('a', () => {{ expect(1).toBe(1{ws}x) }})",
+    "it('a', () => {{ expect(1).toEqual([{ws}x]) }})",
+    "it('a', () => {{ expect({ws}x).toBe(1) }})",
+    "it('a', () => {{ expect(1{ws}x).toBe(1) }})",
+    "it('a', () => {{ expect(1){ws}x }})",
+    "it('a', () => {{ expect(1).{ws}x }})",
+    "it('a', () => {{ assert({ws}x) }})",
+    "it('a', () => expect(1).toBe(1){ws}x)",
+    "it('a', () => expect(1).toBe(1), 5{ws}x)",
+    "it('a', () =>{ws}x)",
+    "it('a', () => {{ expect(!{ws}!{ws}x).toBe(1) }})",
+    "it('a', () => {{ return{ws}x }})",
+])
+def test_a_run_of_whitespace_is_read_in_linear_time(shape):
+    """PR #235 review round 4: `expect([` + 4000 spaces + `x])` took 39 s.
+    In a child process with a timeout, so a regression fails this test
+    instead of hanging the suite: `re` cannot be interrupted from inside."""
+    probe = (
+        "import sys, time; sys.path.insert(0, sys.argv[1])\n"
+        "import verify_checkpoint as vc\n"
+        "for ws in (' ' * 200000, '\\n' * 200000, ' \\t' * 100000):\n"
+        "    start = time.perf_counter()\n"
+        "    assert vc._js_nothing_asserted(sys.argv[2].format(ws=ws)) is None\n"
+        "    assert time.perf_counter() - start < 2\n")
+    scripts = str(Path(__file__).resolve().parents[1] / "scripts")
+    try:
+        result = subprocess.run([sys.executable, "-c", probe, scripts, shape],
+                                capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"not linear: {shape}")
+    assert result.returncode == 0, result.stderr[-400:]
 
 
 # ── the gates, real git ───────────────────────────────────────────────────

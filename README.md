@@ -684,7 +684,8 @@ definition of "a Maestro flow":
   unknown matcher anywhere in the statement and the file keeps its verdict, so a literal behind a name
   (`const t = true; expect(t).toBe(true)`) is not refused. Beside a real
   test file in the same delta, a literal-only file is not counted and does
-  not fail the gate, and RED leaves it out of the run. Measured on 6673
+  not fail the gate, and RED leaves it out of the scope it hands the
+  runner. Measured on 6673
   JS/TS test files: 29 refused, all copies of 3 placeholder files, none in
   a project's own source (ISSUE-149, `docs/specs/SPEC-149.md`).
   Tests: `tests/test_js_literal_expectations.py`.

@@ -135,9 +135,21 @@ The line states the fact and gives no advice on what to write instead.
   expect(t).toBe(true)` passes. Closing it needs data flow through free-form
   JS, which Option C approximates at the cost of 31 real tests.
 - A smoke test that is only literal arithmetic is refused when the branch's
-  delta holds no real test file. Beside a real test file it is excused:
-  the gate prints that it was not counted, and at RED it is left out of
-  the run, so a failing literal cannot be what certifies RED. None exists in the 3131 own-source
+  delta holds no real test file. Beside a real test file (or, at
+  `tests-written`, an asserting Maestro flow) it is excused: the gate
+  prints that it was not counted, and RED leaves it out of the scope it
+  hands the runner.
+- Where the project's script runs an excused file anyway, RED tells its
+  failure apart only when the run names its failed files (one jest or
+  vitest command). Behind mocha or a compound script the exit code
+  decides, so a failing literal there still certifies RED, as it does on
+  main.
+- A file with an empty test and a literal one is reported as empty, and is
+  never excused.
+- RED has no notion of a Maestro flow. A mobile branch whose delta is a
+  flow and a literal smoke file passes `tests-written` and fails RED; on
+  main it failed RED too, because the smoke test passes before the
+  implementation. None exists in the 3131 own-source
   files; the closest (`6duck/tests/unit/smoke.test.ts`) also checks a typed
   constant and passes.
 - A keyed object literal (`expect({a: 1}).toEqual({a: 1})`), a regex
