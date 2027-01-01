@@ -3,6 +3,7 @@
 import collections
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -2149,12 +2150,22 @@ class TestWorktreeInclude:
         shim_dir = tmp_path / "shim_signal"
         shim_dir.mkdir()
         shim = shim_dir / "git"
+        # The shim says when it is paused, and the signal is sent only then
+        # (ISSUE-139). The temp directory appearing is NOT that moment: it
+        # exists from `mktemp -d` onwards, and the `trap … EXIT` that removes
+        # it is the statement AFTER. A SIGTERM landing between the two kills
+        # bash with no trap installed, the directory stays, and the last
+        # assertion below failed — under full-suite load only, because the
+        # window is that narrow. Measured: a `sleep 1` between the two
+        # statements made the old test fail every time with the same `wti.*`
+        # left over. The pause is in the copy, well after the trap.
+        reached = tmp_path / "shim_reached"
         shim.write_text(
             "#!/usr/bin/env bash\n"
             'for a in "$@"; do\n'
             '  if [ "$a" = "check-ignore" ]; then\n'
             '    case "$PWD" in\n'
-            '      *"/.worktrees/"*) sleep 10 ;;\n'
+            f'      *"/.worktrees/"*) : > {shlex.quote(str(reached))}; sleep 10 ;;\n'
             "    esac\n"
             "  fi\n"
             "done\n"
@@ -2172,16 +2183,16 @@ class TestWorktreeInclude:
             text=True, env=env,
         )
         try:
-            observed = []
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
-                observed = [q for q in os.listdir(private) if q.startswith("wti.")]
-                if observed or proc.poll() is not None:
+                if reached.exists() or proc.poll() is not None:
                     break
                 time.sleep(0.02)
-            assert observed, (
-                "the temp directory was never observed, so this run cannot say "
-                "anything about the signal — the fixture's pause did not hold"
+            observed = [q for q in os.listdir(private) if q.startswith("wti.")]
+            assert reached.exists() and observed, (
+                "the copy never reached its pause with a temp directory in "
+                "place, so this run cannot say anything about the signal "
+                f"(paused: {reached.exists()}, temp directories: {observed})"
             )
             proc.terminate()
             out, _err = proc.communicate(timeout=60)
