@@ -117,6 +117,7 @@ def test_a_workspace_package_of_that_name_keeps_the_verdict(tmp_path):
     (["vite/plugins.mts"], True),                # something the config may load
     (["packages/left-out/index.js"], True),
     (["tsconfig.json", "tests/feature.test.js"], True),
+    (["packages/left-out/package.json"], True),  # deleted: the path is all there is
     (["tests/feature.test.js"], False),          # only its scoped test
     (["tests/feature.test.js", "docs/specs/SPEC-1.md", "README.md"], False),
     ([], False),
@@ -128,14 +129,14 @@ def test_a_branch_that_changed_more_than_its_tests_keeps_the_verdict(tmp_path, c
     the environment's."""
     wt = project(tmp_path)
     found = vc._npm_red_refusal(block(wt / "vitest.config.js"), [OWN], wt,
-                                changed=changed, config_load=True)
+                                delta=changed, config_load=True)
     assert (found is None) is kept
 
 
 def test_a_test_file_outside_the_scope_counts_as_a_change(tmp_path):
     wt = project(tmp_path)
     assert vc._npm_red_refusal(block(wt / "vitest.config.js"), (), wt,
-                               changed=[OWN], config_load=True) is None
+                               delta=[OWN], config_load=True) is None
 
 
 @pytest.mark.parametrize("text", ['{"name": "left-out",', "[]"])
@@ -300,6 +301,78 @@ def test_failure_evidence_keeps_the_verdict(tmp_path, evidence):
     assert refusal(wt, block(wt / "vitest.config.js") + evidence) is None
 
 
+def test_changed_files_of_the_other_comparison_do_not_stand_in_for_the_delta(tmp_path):
+    """PR #231 round 4: `changed` feeds the failed-elsewhere comparison and
+    holds existing files only; clause 7 reads `delta`."""
+    wt = project(tmp_path)
+    text = block(wt / "vitest.config.js")
+    assert vc._npm_red_refusal(text, [OWN], wt, changed=["package.json"],
+                               delta=[OWN], config_load=True) is not None
+    assert vc._npm_red_refusal(text, [OWN], wt, changed=[OWN],
+                               delta=[OWN, "package.json"], config_load=True) is None
+
+
+# ── the whole delta, at real git ──────────────────────────────────────────
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "-c", "commit.gpgsign=false", *args],
+        cwd=repo, check=True, capture_output=True, text=True).stdout
+
+
+@pytest.fixture
+def repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    for name in ("vitest.setup.js", "packages/left-out/package.json", "README.md"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("{}\n" * 12)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "checkout", "-q", "-b", "issue/x")
+    return repo
+
+
+def test_the_whole_delta_names_deleted_and_renamed_away_files(repo):
+    """PR #231 round 4: `git diff --name-only` lists a rename by its new
+    name, and the gate's other delta drops files that no longer exist."""
+    _git(repo, "mv", "vitest.setup.js", "vitest.setup.js.bak")
+    _git(repo, "rm", "-q", "packages/left-out/package.json")
+    _git(repo, "commit", "-q", "-m", "move")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "a.test.js").write_text("x\n")          # untracked
+    (repo / "README.md").write_text("changed\n")              # unstaged
+    assert vc._whole_delta(str(repo), "main") == {
+        "vitest.setup.js", "vitest.setup.js.bak", "packages/left-out/package.json",
+        "tests/a.test.js", "README.md"}
+    # The delta the rest of the gate uses sees neither old path.
+    assert "vitest.setup.js" not in vc._existing(
+        str(repo), vc._changed_files_vs_base(str(repo), "main"))
+
+
+def test_the_whole_delta_is_unknown_without_a_fork_point(repo):
+    assert vc._whole_delta(str(repo), "no-such-branch") is None
+
+
+@pytest.mark.parametrize("failing", [0, 1, 2, 3])
+def test_the_whole_delta_is_unknown_when_a_git_reading_fails(repo, failing):
+    """PR #231 round 4: a reading that failed is not a reading of nothing."""
+    real_run, seen = vc._run, []
+
+    def run(cmd, **kw):
+        if cmd[:2] in (["git", "diff"], ["git", "ls-files"]):
+            seen.append(cmd)
+            if len(seen) - 1 == failing:
+                return subprocess.CompletedProcess(cmd, 128, "", "fatal: bad object")
+        return real_run(cmd, **kw)
+
+    with patch.object(vc, "_run", side_effect=run):
+        assert vc._whole_delta(str(repo), "main") is None
+    assert vc._whole_delta(str(repo), "main") == set()
+
+
 def test_a_coloured_block_is_read(tmp_path):
     wt = project(tmp_path)
     text = block(wt / "vitest.config.js")
@@ -382,14 +455,18 @@ def _real(tmp_path: Path, pkg: dict, files: dict) -> Path:
     return wt
 
 
-def _red(wt: Path, capsys, delta=(OWN,)) -> tuple[bool, str]:
+def _red(wt: Path, capsys, delta=(OWN,), fork="f0f0f0\n".strip()) -> tuple[bool, str]:
     real_run = vc._run
 
     def run(cmd, **kw):
         if cmd[:2] == ["git", "worktree"]:
             return subprocess.CompletedProcess(cmd, 0, f"worktree {wt}\n", "")
+        if cmd[:2] == ["git", "merge-base"]:
+            return subprocess.CompletedProcess(cmd, 0 if fork else 1, fork, "")
         if cmd[:2] == ["git", "diff"]:
-            return subprocess.CompletedProcess(cmd, 0, "\n".join(delta) + "\n", "")
+            committed = not cmd[-1].startswith("--")   # the leg that names a ref
+            listed = delta if committed else ()
+            return subprocess.CompletedProcess(cmd, 0, "\n".join(listed) + "\n", "")
         if cmd[:1] == ["git"]:
             return subprocess.CompletedProcess(cmd, 0, "", "")
         return real_run(cmd, **kw)
@@ -455,6 +532,18 @@ def test_real_package_the_branch_deleted_is_red(tmp_path, capsys):
     ok, out = _red(wt, capsys, delta=(OWN, "packages/left-out/package.json"))
     assert not (wt / "packages").exists()
     assert ok is True, out
+
+
+@needs_vitest
+def test_real_unverified_delta_refuses_nothing_new(tmp_path, capsys):
+    """PR #231 round 4: with no merge base the delta is a two-dot diff the
+    gate itself calls unverified; clause 7 cannot rest on it."""
+    wt = _real(tmp_path, {"scripts": {"test": "vitest run"},
+                          "devDependencies": {"left-out": "^1.0.0"}},
+               {"vitest.config.js": IMPORTS_PACKAGE})
+    ok, out = _red(wt, capsys, fork="")
+    assert ok is True, out
+    assert "says no test ran" not in out
 
 
 @needs_vitest

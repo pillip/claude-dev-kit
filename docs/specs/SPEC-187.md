@@ -108,8 +108,10 @@ The rule, each clause pinned by a test in
    one vitest command. Beside another command, that one may have failed
    the branch's test without a line the kit reads (SPEC-135).
 7. **The branch changed only its tests.** No JavaScript, TypeScript or
-   JSON file other than the scoped test files is in the branch's delta,
-   deleted and renamed-away files included
+   JSON file other than the scoped test files is in the branch's whole
+   delta — deleted files and both sides of a rename included
+   (`_whole_delta`, read with `--no-renames`). When that delta is not
+   known (no merge base, or a git reading failed) nothing is refused
    (PR #231 review, rounds 1-2). With the config, the manifest and whatever
    they load as the base branch has them, a config that cannot load is the
    environment's failure. A branch that touched any of them may be adding

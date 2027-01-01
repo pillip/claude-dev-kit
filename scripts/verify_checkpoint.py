@@ -1591,6 +1591,30 @@ def _changed_files_vs_base(wt_path: str, base: str) -> set[str]:
     return all_files
 
 
+def _whole_delta(wt_path: str, base: str) -> set[str] | None:
+    """EVERY path the branch touched against its fork point — a deleted
+    file and both sides of a rename included — or None when that is not
+    known: no merge base, or any of the four git readings failed.
+
+    For a check that refuses only because the branch changed NOTHING of a
+    kind (SPEC-187 clause 7). `_changed_files_vs_base` cannot carry it: it
+    drops a failed reading silently, falls back to a two-dot diff, and
+    lists a rename by its new name only."""
+    fork = _merge_base(wt_path, base)
+    if fork is None:
+        return None
+    paths: set[str] = set()
+    for cmd in (["git", "diff", "--name-only", "--no-renames", fork],
+                ["git", "diff", "--name-only", "--no-renames", "--cached"],
+                ["git", "diff", "--name-only", "--no-renames"],
+                ["git", "ls-files", "--others", "--exclude-standard"]):
+        result = _run(cmd, cwd=wt_path)
+        if result.returncode != 0:
+            return None
+        paths.update(line for line in result.stdout.splitlines() if line.strip())
+    return paths
+
+
 def _existing(wt_path: str, files) -> set[str]:
     """Restrict a changed-file set to paths that exist in the worktree tree.
 
@@ -2860,8 +2884,8 @@ def _vitest_config_not_installed(text: str, wt: Path, changed=(), scope=()
 
 
 def _npm_red_refusal(output: str, scope=(), wt: Path | None = None,
-                     changed=(), mocha: bool = True, config_load: bool = False
-                     ) -> tuple[str, str] | None:
+                     changed=(), mocha: bool = True, config_load: bool = False,
+                     delta=()) -> tuple[str, str] | None:
     """Why a non-zero npm run is not RED, or None: (`no-run` | `all-pass` |
     `all-skipped` | `failed-elsewhere`, the line or the files that said so).
 
@@ -2878,8 +2902,9 @@ def _npm_red_refusal(output: str, scope=(), wt: Path | None = None,
     with `wt`, a failed file whose source names one of them, or that cannot
     be opened, keeps the verdict. `mocha=False` (the run is not one mocha
     command) leaves mocha's no-run lines unread. `config_load=True` (the
-    run is one vitest command) reads a config that did not load because a
-    declared dependency is not installed (SPEC-187)."""
+    run is one vitest command and `delta` is the branch's whole delta,
+    deletions and renames included) reads a config that did not load
+    because a declared dependency is not installed (SPEC-187)."""
     text = _SGR_RE.sub("", output)
     if not mocha:
         text = _MOCHA_NO_RUN_LINE_RE.sub("", text)
@@ -2897,7 +2922,7 @@ def _npm_red_refusal(output: str, scope=(), wt: Path | None = None,
     refusal = _npm_refusal_kind(text)
     # SPEC-187: read only for one vitest command, and only with a worktree
     # to consult.
-    configs = (_vitest_config_not_installed(text, wt, changed, scope)
+    configs = (_vitest_config_not_installed(text, wt, delta, scope)
                if config_load and wt is not None else None) or []
     # A jest suite that failed to load is RED (`_npm_refusal_kind` answers
     # None for it); a config block elsewhere in the output must not turn
@@ -3185,8 +3210,7 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # Now verify test files exist and have real assertions. Scope to the
     # branch's own delta (merge-base diff) and keep only files that exist in the
     # worktree, so a stale base can't inject a phantom test path (ISSUE-048).
-    delta = _changed_files_vs_base(wt_path, base)
-    all_files = _existing(wt_path, delta)
+    all_files = _existing(wt_path, _changed_files_vs_base(wt_path, base))
 
     # Shared classifier (ISSUE-094): a file under tests/ counts only if it
     # DEFINES a test, so editing conftest.py no longer reddens this gate.
@@ -3795,13 +3819,14 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # runner itself said it ran no test (SPEC-179): a broken jest config
     # exits 1 like a failing test.
     output = (result.stdout or "") + "\n" + (result.stderr or "")
+    whole = _whole_delta(wt_path, base) if sole == "vitest" else None
     refusal = _npm_red_refusal(output, scoped if names_files else (),
-                               # The whole delta, deletions included: a
-                               # package the branch REMOVED is its change
-                               # too (PR #231 review round 3).
-                               Path(wt_path), changed={f for f in delta if f},
+                               Path(wt_path), changed=all_files,
                                mocha=mocha_alone,
-                               config_load=sole == "vitest")
+                               # SPEC-187 needs the WHOLE delta, and
+                               # refuses nothing when it is not known.
+                               config_load=whole is not None,
+                               delta=whole or ())
     if refusal is not None and refusal[0] == "failed-elsewhere":
         print(
             f"FAIL: RED phase — {runner} exited {result.returncode} but the test "
