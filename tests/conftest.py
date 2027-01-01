@@ -11,11 +11,12 @@ because the consult sits inside a shared helper.
 """
 
 import importlib.metadata
+import sys
 import tomllib
 from pathlib import Path
 
 import pytest
-from packaging.requirements import InvalidRequirement, Requirement
+from packaging.requirements import Requirement
 
 _PYPROJECT = Path(__file__).resolve().parent.parent / "pyproject.toml"
 
@@ -44,22 +45,25 @@ def _dev_extras_report(pyproject: Path) -> str:
     for entry in requirements:
         try:
             requirement = Requirement(entry)
-        except (InvalidRequirement, TypeError):
-            unread.append(repr(entry))
-            continue
-        if requirement.marker is not None and not requirement.marker.evaluate():
-            continue
-        try:
-            importlib.metadata.distribution(requirement.name)
+            if requirement.marker is not None and not requirement.marker.evaluate():
+                continue
+            installed = importlib.metadata.version(requirement.name)
+            if not requirement.specifier.contains(installed, prereleases=True):
+                missing.append(f"{requirement.name}{requirement.specifier} "
+                               f"(found {installed})")
         except importlib.metadata.PackageNotFoundError:
             missing.append(requirement.name)
+        except Exception:  # noqa: BLE001 — a report must not fail the run
+            unread.append(repr(entry))
     said = []
     if missing:
         said.append(
             f"{', '.join(missing)} from pyproject.toml's `dev` extra "
-            f"{'is' if len(missing) == 1 else 'are'} not installed. Run "
-            "`uv sync --all-extras` (or `pip install -e '.[dev]'`) here. A "
-            "failure or a skip above may come from that, not from the code.")
+            f"{'is' if len(missing) == 1 else 'are'} not installed in "
+            f"{sys.executable}'s environment. Run `uv sync --all-extras` and "
+            "`uv run pytest` (or `pip install -e '.[dev]'` for this "
+            "interpreter). A failure or a skip above may come from that, not "
+            "from the code.")
     if unread:
         said.append("could not read the dev-extra entr"
                     f"{'y' if len(unread) == 1 else 'ies'} {', '.join(unread)}")
@@ -75,8 +79,16 @@ def pytest_terminal_summary(terminalreporter):
     where `-q` still shows it. It does not stop the run: the gates that run
     this suite read only its exit code and stdout, and most of the suite
     needs none of the extras.
+
+    It checks the interpreter running this pytest. The RED-gate probes run a
+    child pytest the gate resolves for their own worktree, which may be a
+    different one; those probes carry their own detector
+    (`_fail_if_the_child_lacks_pytest_cov`).
     """
-    report = _dev_extras_report(_PYPROJECT)
+    try:
+        report = _dev_extras_report(_PYPROJECT)
+    except Exception as exc:  # noqa: BLE001 — a report must not fail the run
+        report = f"could not check the dev extras: {exc!r}"
     if report:
         terminalreporter.section("environment not provisioned", sep="!")
         terminalreporter.line(report)

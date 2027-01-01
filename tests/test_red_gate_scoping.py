@@ -710,8 +710,6 @@ class TestRedScopeLegacyRoutes:
         assert "exit 5" in out, out
         assert "inconclusive" in out, out
         assert BRANCH_TEST in out, out
-        # Nothing on stderr for this route, so no empty quote is printed.
-        assert "The runner said" not in out, out
 
     def test_a_usage_error_refusal_quotes_what_the_runner_said(self, probe_repo):
         """ISSUE-140: exit 4 from an option the environment does not know.

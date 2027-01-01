@@ -7,6 +7,7 @@ declared in the probe's ``pyproject.toml`` and installed nowhere, so nothing
 here installs or removes anything and no network is used.
 """
 
+import importlib.metadata
 import importlib.util
 import os
 import shutil
@@ -93,6 +94,7 @@ def test_a_fresh_worktree_missing_a_dev_extra_names_it(tmp_path):
     assert len(said) == 1, out
     assert said[0].startswith(f"{ABSENT} from pyproject.toml"), out
     assert "uv sync --all-extras" in said[0], out
+    assert "uv run pytest" in said[0], out
 
 
 def test_a_worktree_whose_dev_extras_are_installed_says_nothing(tmp_path):
@@ -147,6 +149,25 @@ def test_a_requirement_whose_marker_does_not_apply_is_not_expected(tmp_path):
 def test_a_requirement_whose_marker_applies_is_expected(tmp_path):
     body = _dev(f"{ABSENT}; python_version >= '3.0'")
     assert _report(tmp_path, body).startswith(f"{ABSENT} from pyproject.toml")
+
+
+def test_an_installed_version_the_requirement_excludes_is_named(tmp_path):
+    report = _report(tmp_path, _dev("pytest>=99999"))
+    assert report.startswith("pytest>=99999 (found "), report
+
+
+def test_a_lookup_that_raises_is_an_entry_it_could_not_read(tmp_path, monkeypatch):
+    """A corrupt dist-info must not turn a passing run into an internal error."""
+    def broken(name):
+        raise RuntimeError("corrupt metadata")
+
+    monkeypatch.setattr(importlib.metadata, "version", broken)
+    report = _report(tmp_path, _dev("pytest>=7.0"))
+    assert "could not read the dev-extra entry 'pytest>=7.0'" in report
+
+
+def test_the_report_names_the_interpreter_it_checked(tmp_path):
+    assert sys.executable in _report(tmp_path, _dev(f"{ABSENT}>=1"))
 
 
 @pytest.mark.parametrize("body,said", [

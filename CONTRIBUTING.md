@@ -102,7 +102,12 @@ the first `uv run`, which installs no extras (ISSUE-140).
 uv sync --all-extras           # or: pip install -e '.[dev]'
 ```
 
+Run the suite with the interpreter the extras went into: `uv run pytest`
+after `uv sync`, or `python3 -m pytest` after `pip install` into that
+`python3`.
+
 ```bash
+uv run pytest                  # all tests, in the project's .venv
 python3 -m pytest              # all tests
 python3 -m pytest -x           # stop on first failure
 python3 -m pytest --tb=short   # shorter tracebacks
