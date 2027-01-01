@@ -172,8 +172,8 @@ allowed-tools: Task, Read, Glob, Grep, Write, Edit, Bash(bash scripts/checkpoint
         renamed, re-levelled, mis-cased, indented, duplicated or fence-wrapped `## Meta` heading
         does not disarm it. Residuals that remain, stated so you can recognise them rather than
         discover them: the running **vocabulary** is the literal `running` (keep `Status` to
-        `running | paused | completed` — an off-template value such as `in progress` reads as
-        `not-running`, so 4f does not fire); invoking `next-action` by hand without running 4f
+        `running | paused | completed` — an off-template value such as `in progress` is
+        reported as `status-unknown` with a stderr warning, and 4f does not refuse); invoking `next-action` by hand without running 4f
         gets no refusal; and an `issues.md` `Depends-On` cycle makes `next-action` return STUCK
         before it parses the boundary, so its own `[roster-watermark: …]` note is suppressed (the
         4f `validate` leg is unaffected and still refuses). Keep checking for the
@@ -259,14 +259,19 @@ allowed-tools: Task, Read, Glob, Grep, Write, Edit, Bash(bash scripts/checkpoint
 
       **Roster boundary check** (this step is where a dropped boundary is caught — it runs AFTER
       the team-lead's rewrite in 4d and BEFORE the next iteration's `next-action`):
-      - `roster_boundary` is always present in the output. Its `state` is one of `accepted`,
-        `absent`, `rejected`, or `not-running` (`not-running` = `## Meta` does not say
-        `Status: running`, so no boundary is load-bearing and nothing is checked).
-      - `state: "absent"` or `state: "rejected"` on a `running` sprint → `valid` is false and the
-        exit code is **3**. The sprint has lost its scope boundary: **do not dispatch another
-        iteration.** Restore `- Roster-Watermark: ISSUE-<max rostered ID at sprint start>` inside
-        `## Meta` (for `rejected`, the parser's reason is in `roster_boundary.detail` — fix that
-        instead of re-adding a second line), then re-run 4f.
+      - `roster_boundary` is always present in the output. Its `state` is one of six values:
+
+        | `state` | Exit class | Meaning | What to do |
+        |---|---|---|---|
+        | `accepted` | unchanged (0 or 1) | Running, boundary pinned. | Continue. |
+        | `absent` | **3** | Running, no boundary field in `## Meta`. | Stop dispatching. Restore `- Roster-Watermark: ISSUE-<max rostered ID at sprint start>` inside `## Meta`, re-run 4f. |
+        | `rejected` | **3** | Running, a boundary field was found and refused. | Stop dispatching. Fix the existing line per `roster_boundary.detail`. Do not add a second line. Re-run 4f. |
+        | `indeterminate` | **3** | Running, and `## Meta` cannot be located: no such heading, more than one, an invisible line separator, or a fenced `## ` line inside it. | Stop dispatching. Repair the structure per `roster_boundary.detail` and the `errors` entry. Do not add a field line. Re-run 4f. |
+        | `not-running` | unchanged (0 or 1) | Every `Status` value is one of `planning`, `paused`, `complete`, `completed`, `done`, `aborted`, `cancelled`. Nothing is being dispatched, so nothing is checked. | Continue. |
+        | `status-unknown` | unchanged (0 or 1) | The boundary was **not** checked: a `Status` value the check does not recognise, or no `Status` field. stderr carries `Warning: the roster boundary was NOT checked`. | If the sprint is in fact dispatching, write `- Status: running` in `## Meta` and re-run 4f. |
+
+      - On exit **3**, `valid` is false and the exit code is **3**: the sprint has lost its
+        scope boundary, so **do not dispatch another iteration** until 4f passes.
       - Exit **3** is a distinct class from exit 1: `stuck` is unaffected by this check, so **no
         target is retried because of it**. Do not read a boundary refusal as a phase failure.
       - `--issues issues.md` is what gives this leg the same Board-range check `next-action` uses;
