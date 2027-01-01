@@ -31,6 +31,21 @@ Thanks for your interest in contributing!
 5. Open a PR with a clear title and description
 6. Wait for CI checks to pass
 
+### The registry check
+
+CI compares `issues.md` on the merge target with what the pull request's
+merge would produce (`scripts/registry_regression.py`, ISSUE-143). It fails,
+naming the issue and both values, when an issue is gone, a `Status` left
+`done` or `drop`, a Board box went from `[x]` to `[ ]`, or a `Spec`, `PR`,
+`Branch` or `GH-Issue` that was set is empty. That is what a branch with an
+older copy of the file does when it is squash-merged. Fix it by taking the
+target's lines into the branch. Run it locally with:
+
+```bash
+git show origin/main:issues.md > /tmp/issues.target.md
+python3 scripts/registry_regression.py /tmp/issues.target.md issues.md
+```
+
 ## Code Style
 
 - Follow the project's existing conventions
