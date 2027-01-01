@@ -1,0 +1,397 @@
+"""ISSUE-135 / ISSUE-119 / SPEC-135: the npm RED leg reads WHICH test files
+failed when the runner names them, and says so when it cannot.
+
+The output strings are lines captured from real runs (jest 30.5.2, vitest
+4.1.10, mocha 10.8.2 and 12.0.3, npm 11.5.2, node v22.18.0) — see SPEC-135's
+tables. `test_real_*` run the real runner when `KIT_JEST_NODE_MODULES`,
+`KIT_VITEST_NODE_MODULES` or `KIT_MOCHA_NODE_MODULES` names a `node_modules`
+holding it, and skip otherwise.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import verify_checkpoint as vc  # noqa: E402
+
+E = "\x1b"
+OWN = "tests/feature.test.js"
+SCOPE = [OWN]
+
+JEST_ELSEWHERE = (
+    "FAIL tests/standing.test.js\n  \u25cf s\n\n"
+    "Test Suites: 1 failed, 1 passed, 2 total\n"
+    "Tests:       1 failed, 1 passed, 2 total\nRan all test suites.\n")
+JEST_ELSEWHERE_COLOUR = (
+    f"{E}[0m{E}[7m{E}[1m{E}[31m FAIL {E}[39m{E}[22m{E}[27m{E}[0m "
+    f"{E}[2mtests/{E}[22m{E}[1mstanding.test.js{E}[22m\n"
+    f"{E}[1mTest Suites: {E}[22m{E}[1m{E}[31m1 failed{E}[39m{E}[22m, 1 passed, 2 total\n"
+    f"{E}[1mTests:       {E}[22m{E}[1m{E}[31m1 failed{E}[39m{E}[22m, 1 passed, 2 total\n")
+JEST_OWN = ("FAIL tests/feature.test.js\n"
+            "Test Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\n")
+JEST_BOTH = ("FAIL tests/standing.test.js\nFAIL tests/feature.test.js (5.2 s)\n"
+             "Test Suites: 2 failed, 2 total\nTests:       2 failed, 2 total\n")
+VITEST_ELSEWHERE = (
+    " \u276f tests/standing.test.js (1 test | 1 failed) 8ms\n"
+    " FAIL  tests/standing.test.js > s\n"
+    " \u276f tests/standing.test.js:2:25\n"
+    " Test Files  1 failed | 1 passed (2)\n      Tests  1 failed | 1 passed (2)\n")
+VITEST_OWN = (" FAIL  tests/feature.test.js > x\n"
+              " Test Files  1 failed (1)\n      Tests  1 failed (1)\n")
+VITEST_OWN_LOAD = (" FAIL  tests/feature.test.js [ tests/feature.test.js ]\n"
+                   " Test Files  1 failed (1)\n      Tests  no tests\n")
+
+
+@pytest.mark.parametrize("output,named", [
+    (JEST_ELSEWHERE, "tests/standing.test.js"),
+    (JEST_ELSEWHERE_COLOUR, "tests/standing.test.js"),
+    (VITEST_ELSEWHERE, "tests/standing.test.js"),
+    # Two failed files, both named, neither in scope.
+    ("FAIL tests/a.test.js\nFAIL tests/b.test.js\n"
+     "Test Suites: 2 failed, 1 passed, 3 total\nTests:       2 failed, 1 passed, 3 total\n",
+     "tests/a.test.js, tests/b.test.js"),
+    # Past 20 suites jest repeats each failed file in a closing summary.
+    ("FAIL tests/a.test.js\nSummary of all failing tests\nFAIL tests/a.test.js\n"
+     "Test Suites: 1 failed, 21 passed, 22 total\nTests:       1 failed, 40 passed, 41 total\n",
+     "tests/a.test.js"),
+    # A project's display name before the path.
+    ("FAIL  client  tests/standing.test.js\n"
+     "Test Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\n",
+     "tests/standing.test.js"),
+    (" FAIL  |unit| tests/standing.test.js > s\n"
+     " Test Files  1 failed (1)\n      Tests  1 failed (1)\n", "tests/standing.test.js"),
+])
+def test_failures_all_named_outside_the_scope_are_refused(output, named):
+    assert vc._npm_red_refusal(output, SCOPE) == ("failed-elsewhere", named)
+
+
+@pytest.mark.parametrize("output", [
+    JEST_OWN, JEST_BOTH, VITEST_OWN, VITEST_OWN_LOAD,
+    # The runner printed a path relative to its package, or the compiled
+    # file: the same test file, by name without extension.
+    "FAIL dist/tests/feature.test.cjs\n"
+    "Test Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\n",
+    # More failed suites counted than named: the set is not complete.
+    "FAIL tests/standing.test.js\n"
+    "Test Suites: 2 failed, 2 total\nTests:       2 failed, 2 total\n",
+    # No file line at all (a summary-only reporter).
+    "Test Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\n",
+    # A monorepo prefix hides the file line from a line-anchored read.
+    "pkg:test: FAIL tests/standing.test.js\n"
+    "pkg:test: Test Suites: 1 failed, 1 total\npkg:test: Tests:       1 failed, 1 total\n",
+    # The same relative path failed in two workspace packages.
+    "FAIL tests/standing.test.js\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\n"
+    "FAIL tests/standing.test.js\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\n",
+    # Failure evidence that names no file sits beside it.
+    JEST_ELSEWHERE + "\n  1 failing\n",
+    JEST_ELSEWHERE + "not ok 1 - x\n",
+    JEST_ELSEWHERE + "# fail 1\n",
+    JEST_ELSEWHERE + "\u2139 fail 1\n",
+    JEST_ELSEWHERE + "1 test failed\n",
+    VITEST_ELSEWHERE + " Type Errors  1 failed\n",
+    VITEST_ELSEWHERE + "     Errors  1 error\n",
+    # npm named two failed packages and one summary explains one of them.
+    JEST_ELSEWHERE + "npm error workspace a@1.0.0\nnpm error workspace b@1.0.0\n",
+    # mocha names no file.
+    "  0 passing (3ms)\n  1 failing\n\n  1) x:\n      at Context.<anonymous> (test/standing.js:2:24)\n",
+])
+def test_an_incomplete_or_in_scope_failed_set_keeps_the_verdict(output):
+    assert vc._npm_red_refusal(output, SCOPE) is None
+
+
+def test_without_a_scope_the_failed_set_is_not_read():
+    assert vc._npm_red_refusal(JEST_ELSEWHERE) is None
+
+
+@pytest.mark.parametrize("output,expected", [
+    (JEST_BOTH, ["tests/feature.test.js", "tests/standing.test.js"]),
+    (VITEST_OWN_LOAD, ["tests/feature.test.js"]),
+    ("  1 failing\n", None),
+    ("", None),
+])
+def test_the_failed_set(output, expected):
+    assert vc._npm_failed_files(output) == expected
+
+
+MOCHA_NO_FILES = 'Error: No test files found: "test"\n'
+MOCHA_NO_FILES_BARE = "Error: No test files found\n"
+MOCHA_BAD_REPORTER = ('\n\u2716 ERROR: TypeError: Could not load reporter "nope":\n\n'
+                      " Error: Cannot find module '/p/nope'\n")
+MOCHA_BAD_REPORTER_COLOUR = (f'\n{E}[31m\u2716{E}[39m {E}[31mERROR:{E}[39m TypeError: '
+                             'Could not load reporter "nope":\n')
+MOCHA_MISSING_REQUIRE = "\n\u2716 ERROR: Error: Cannot find module 'ts-node/register'\nRequire stack:\n"
+MOCHA_MISSING_PACKAGE = ("\n\u2716 ERROR: Error [ERR_MODULE_NOT_FOUND]: Cannot find package "
+                         "'nope' imported from /p/node_modules/mocha/lib/x.js\n")
+MOCHA_LOAD_FAIL = "\n Exception during run: SyntaxError: Missing initializer in const declaration\n"
+MOCHA_MISSING_MODULE = ("\n Exception during run: Error: Cannot find module '../src/add'\n"
+                        "Require stack:\n- /p/tests/feature.test.js\n")
+
+
+@pytest.mark.parametrize("output,marker", [
+    (MOCHA_NO_FILES, "Error: No test files found:"),
+    (MOCHA_NO_FILES_BARE, "Error: No test files found"),
+    (f"{E}[31m{MOCHA_NO_FILES.strip()}{E}[39m\n", "Error: No test files found:"),
+    (MOCHA_BAD_REPORTER, "\u2716 ERROR:"),
+    (MOCHA_BAD_REPORTER_COLOUR, "\u2716 ERROR:"),
+])
+def test_mocha_saying_it_ran_nothing_is_named(output, marker):
+    assert vc._npm_no_test_ran(output) == marker
+
+
+@pytest.mark.parametrize("output", [
+    # A start-up error about a module that cannot be found may be a file the
+    # branch has not written yet (`--require ./src/setup`): not read.
+    MOCHA_MISSING_REQUIRE, MOCHA_MISSING_PACKAGE,
+    # A test file that fails to load is RED, as on jest and vitest.
+    MOCHA_LOAD_FAIL, MOCHA_MISSING_MODULE,
+    # A failure beside the marker keeps the verdict.
+    MOCHA_NO_FILES + "  1 failing\n",
+    # vitest's own line is a different marker and is unchanged.
+    "Error: No test files found somewhere in a message\n",
+    "  at x (Error: No test files found)\n",
+])
+def test_mocha_output_that_may_be_red_is_not_refused(output):
+    assert vc._npm_no_test_ran(output) in (None,)
+
+
+def test_the_marker_counts_as_a_failed_run_in_a_workspace():
+    text = MOCHA_NO_FILES + "npm error workspace a@1.0.0\n"
+    assert vc._npm_no_test_ran(text) == "Error: No test files found:"
+    two = text + "npm error workspace b@1.0.0\n"
+    assert vc._npm_no_test_ran(two) is None
+
+
+# ── the gate, at real npm ────────────────────────────────────────────────
+
+needs_npm = pytest.mark.skipif(
+    not (shutil.which("npm") and shutil.which("node")),
+    reason="needs real npm and node")
+
+
+def _nm(var: str, binary: str):
+    path = os.environ.get(var, "")
+    ok = bool(shutil.which("npm") and path and Path(path, ".bin", binary).exists())
+    return path, pytest.mark.skipif(
+        not ok, reason=f"set {var} to a node_modules holding {binary}")
+
+
+_JEST_NM, needs_jest = _nm("KIT_JEST_NODE_MODULES", "jest")
+_VITEST_NM, needs_vitest = _nm("KIT_VITEST_NODE_MODULES", "vitest")
+_MOCHA_NM, needs_mocha = _nm("KIT_MOCHA_NODE_MODULES", "mocha")
+
+J_FAIL = "test('x', () => { expect(1).toBe(2) })\n"
+J_PASS = "test('x', () => { expect(1).toBe(1) })\n"
+V_FAIL = "import { test, expect } from 'vitest'\ntest('x', () => { expect(1).toBe(2) })\n"
+V_PASS = "import { test, expect } from 'vitest'\ntest('x', () => { expect(1).toBe(1) })\n"
+M_FAIL = "const assert = require('assert')\nit('x', () => { assert.strictEqual(1, 2) })\n"
+M_PASS = "const assert = require('assert')\nit('x', () => { assert.strictEqual(1, 1) })\n"
+WRAPPER = '#!/bin/sh\nexec node_modules/.bin/mocha "$@"\n'
+
+
+def _project(tmp_path: Path, pkg: dict, files: dict, node_modules: str = "",
+             replay: tuple[str, str, int] | None = None) -> Path:
+    """A worktree. `node_modules` links a real runner in; `replay` installs a
+    `node_modules/.bin/jest` that prints (stdout, stderr) and exits."""
+    wt = tmp_path / "wt" / "issue" / "issue-001-slug"
+    wt.mkdir(parents=True)
+    for rel, source in files.items():
+        path = wt / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source)
+        if rel.endswith(".sh"):
+            path.chmod(0o755)
+    (wt / "package.json").write_text(json.dumps({"name": "p", "version": "1.0.0", **pkg}))
+    if node_modules:
+        os.symlink(node_modules, wt / "node_modules")
+    elif replay is not None:
+        stdout, stderr, code = replay
+        fake = wt / "node_modules" / ".bin" / "jest"
+        fake.parent.mkdir(parents=True)
+        (wt / "out.txt").write_text(stdout)
+        (wt / "err.txt").write_text(stderr)
+        fake.write_text(f'#!/bin/sh\ncat "{wt}/out.txt"\ncat "{wt}/err.txt" >&2\nexit {code}\n')
+        fake.chmod(0o755)
+    return wt
+
+
+def _red(wt: Path, capsys, scope=(OWN,)) -> tuple[bool, str, list]:
+    real_run = vc._run
+    ran: list = []
+
+    def run(cmd, **kw):
+        if cmd[:2] == ["git", "worktree"]:
+            return subprocess.CompletedProcess(cmd, 0, f"worktree {wt}\n", "")
+        if cmd[:2] == ["git", "diff"]:
+            return subprocess.CompletedProcess(cmd, 0, "\n".join(scope) + "\n", "")
+        if cmd[:1] == ["git"]:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        ran.append(cmd)
+        return real_run(cmd, **kw)
+
+    with patch.object(vc, "_run", side_effect=run), \
+         patch.object(vc, "_default_branch", lambda: "main"):
+        ok = vc.verify_implement_red("ISSUE-001")
+    return ok, capsys.readouterr().out, ran
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_npm(tmp_path_factory, monkeypatch):
+    d = tmp_path_factory.mktemp("npmrc")
+    (d / "user").write_text("")
+    (d / "global").write_text("")
+    monkeypatch.setenv("NPM_CONFIG_USERCONFIG", str(d / "user"))
+    monkeypatch.setenv("NPM_CONFIG_GLOBALCONFIG", str(d / "global"))
+    monkeypatch.delenv("NODE_OPTIONS", raising=False)
+    monkeypatch.setenv("FORCE_COLOR", "0")
+
+
+JEST_PKG = {"scripts": {"test": "jest"}}
+
+
+@needs_npm
+@pytest.mark.parametrize("stderr", [JEST_ELSEWHERE, JEST_ELSEWHERE_COLOUR])
+def test_red_refuses_failures_named_outside_the_scope(tmp_path, capsys, stderr):
+    wt = _project(tmp_path, JEST_PKG, {OWN: J_PASS}, replay=("", stderr, 1))
+    ok, out, _ = _red(wt, capsys)
+    assert ok is False, out
+    assert "names as failed are outside the branch's own delta" in out
+    assert "Named as failed: 'tests/standing.test.js'" in out
+    assert "PASS: RED" not in out
+
+
+@needs_npm
+def test_red_names_the_scoped_file_the_output_says_failed(tmp_path, capsys):
+    wt = _project(tmp_path, JEST_PKG, {OWN: J_FAIL}, replay=("", JEST_BOTH, 1))
+    ok, out, _ = _red(wt, capsys)
+    assert ok is True, out
+    assert "PASS: RED phase — the branch's own tests fail as expected" in out
+    assert "output names as failed: 'tests/feature.test.js'" in out
+    assert "could not be read" not in out
+
+
+@needs_npm
+@pytest.mark.parametrize("stdout", ["  1 failing\n", "", "not ok 1 - x\n"])
+def test_red_says_which_direction_it_chose_when_no_file_is_named(tmp_path, capsys, stdout):
+    """SPEC-135: certified, and the output says on what and why. The first
+    line no longer claims the branch's own tests failed (ISSUE-119)."""
+    wt = _project(tmp_path, JEST_PKG, {OWN: J_FAIL}, replay=(stdout, "", 1))
+    ok, out, _ = _red(wt, capsys)
+    assert ok is True, out
+    first = next(ln for ln in out.splitlines() if ln.startswith("PASS: RED phase"))
+    assert "the branch's own tests fail" not in first
+    assert "per-file attribution unavailable" in first
+    assert "Which test files failed could not be read" in out
+    assert "the verdict rests on the exit code" in out
+    assert "Certified, not refused, because" in out
+    assert "enforced" not in out.lower()
+
+
+@needs_npm
+def test_an_unidentified_runner_gets_the_flag_with_its_own_value(tmp_path, capsys):
+    wt = _project(tmp_path, {"scripts": {"test": "./run.sh"}},
+                  {OWN: M_FAIL, "run.sh": "#!/bin/sh\necho '  1 failing'\nexit 1\n"})
+    ok, out, ran = _red(wt, capsys)
+    assert ran[-1] == ["npm", "test", "--", "--passWithNoTests=true", f"./{OWN}"]
+    assert "--passWithNoTests: sent as --passWithNoTests=true — runner not identified" in out
+
+
+@needs_npm
+def test_an_identified_jest_gets_the_bare_flag_as_before(tmp_path, capsys):
+    wt = _project(tmp_path, JEST_PKG, {OWN: J_FAIL}, replay=("", JEST_OWN, 1))
+    ok, out, ran = _red(wt, capsys)
+    assert ran[-1] == ["npm", "test", "--", "--passWithNoTests", f"./{OWN}"]
+    assert "--passWithNoTests: sent — scripts.test runs jest last" in out
+
+
+# ── real runners ─────────────────────────────────────────────────────────
+
+STANDING_J = "tests/standing.test.js"
+
+
+@needs_jest
+@pytest.mark.parametrize("script", ["jest", "jest #", "jest; true", "jest && true",
+                                    "jest | cat"])
+@pytest.mark.parametrize("own,expected", [(J_PASS, False), (J_FAIL, True)])
+def test_real_jest_script_shapes(tmp_path, capsys, script, own, expected):
+    """ISSUE-119's five shapes, with a standing unrelated failure. Scoped
+    test passing: never RED. Scoped test failing: always RED — no shape is
+    refused outright."""
+    wt = _project(tmp_path, {"scripts": {"test": script}},
+                  {STANDING_J: J_FAIL, OWN: own}, node_modules=_JEST_NM)
+    ok, out, _ = _red(wt, capsys)
+    assert ok is expected, out
+    if script == "jest #":
+        # The scope never reaches jest here (npm appends it after the `#`):
+        # the whole suite ran, and the named failed files decide.
+        assert ("Named as failed: 'tests/standing.test.js'" in out) is not expected
+        assert ("output names as failed: 'tests/feature.test.js'" in out) is expected
+
+
+@needs_vitest
+@pytest.mark.parametrize("own,expected", [(V_PASS, False), (V_FAIL, True)])
+def test_real_vitest_scope_lost_to_a_comment(tmp_path, capsys, own, expected):
+    wt = _project(tmp_path, {"scripts": {"test": "vitest run #"}},
+                  {STANDING_J: V_FAIL, OWN: own}, node_modules=_VITEST_NM)
+    ok, out, _ = _red(wt, capsys)
+    assert ok is expected, out
+
+
+@needs_jest
+def test_real_jest_scoped_file_that_fails_to_load_beside_a_standing_failure(tmp_path, capsys):
+    wt = _project(tmp_path, {"scripts": {"test": "jest #"}},
+                  {STANDING_J: J_FAIL,
+                   OWN: "const { add } = require('../src/add')\n"
+                        "test('x', () => { expect(add(1, 1)).toBe(2) })\n"},
+                  node_modules=_JEST_NM)
+    ok, out, _ = _red(wt, capsys)
+    assert ok is True, out
+
+
+@needs_mocha
+@pytest.mark.parametrize("standing,own,expected", [
+    (M_FAIL, M_PASS, False),   # a RED off an unrelated standing failure
+    (M_PASS, M_FAIL, True),    # a genuinely failing scoped test
+    (M_FAIL, M_FAIL, True),
+])
+def test_real_mocha_behind_a_wrapper_nothing_names(tmp_path, capsys, standing, own, expected):
+    """ISSUE-135: package.json names mocha nowhere, so the flag is sent. On
+    mocha 10.8.2 the bare flag took the scope as its value and the default
+    spec ran: rows 1 and 2 both came out wrong."""
+    wt = _project(tmp_path, {"scripts": {"test": "./run.sh"}},
+                  {"run.sh": WRAPPER, "test/standing.js": standing, OWN: own},
+                  node_modules=_MOCHA_NM)
+    ok, out, _ = _red(wt, capsys)
+    assert ok is expected, out
+
+
+@needs_mocha
+def test_real_mocha_that_cannot_start_is_refused(tmp_path, capsys):
+    wt = _project(tmp_path, {"scripts": {"test": "mocha"},
+                             "mocha": {"reporter": "nope-not-a-reporter"}},
+                  {OWN: M_FAIL}, node_modules=_MOCHA_NM)
+    ok, out, _ = _red(wt, capsys)
+    assert ok is False, out
+    assert "but its output says no test ran" in out
+
+
+@needs_mocha
+@pytest.mark.parametrize("source", [
+    M_FAIL,
+    # TDD's first RED: the module is not written yet.
+    "const assert = require('assert')\nconst { add } = require('../src/add')\n"
+    "it('x', () => { assert.strictEqual(add(1, 1), 2) })\n",
+])
+def test_real_mocha_red_is_certified(tmp_path, capsys, source):
+    wt = _project(tmp_path, {"scripts": {"test": "mocha"}}, {OWN: source},
+                  node_modules=_MOCHA_NM)
+    ok, out, _ = _red(wt, capsys)
+    assert ok is True, out
+    assert "Which test files failed could not be read" in out

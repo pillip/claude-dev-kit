@@ -177,8 +177,12 @@ Rollback takes one commit and restores 0.13.4's verdict.
 
 ## Open Questions
 
-- Should mocha's `0 passing` with exit non-zero join the marker list?
-  Owner: kit maintainer, by ISSUE-135.
+- ~~Should mocha's `0 passing` with exit non-zero join the marker list?
+  Owner: kit maintainer, by ISSUE-135.~~ **Answered 2027-01-01 (SPEC-135):
+  no.** Measured on mocha 10.8.2 and 12.0.3, a file that defines no test
+  prints `0 passing` and exits 0, which the gate already refuses as
+  passing. mocha's `Error: No test files found` and `✖ ERROR:` lines joined
+  the marker list instead.
 - Should a prefixed monorepo line (`pkg:test: Tests: 0 total`) be matched?
   It needs a prefix grammar per tool. Owner: kit maintainer, when a field
   report shows one.

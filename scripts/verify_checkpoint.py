@@ -2445,12 +2445,24 @@ _SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
 #: (PR #221 review) — jest's `Tests: 0 total` beside `Test Suites: 1
 #: failed`, and vitest's `Tests  no tests` beside `Test Files  1 failed`,
 #: are excused by the failed-suite count below.
+#: mocha's own two statements that it ran no test (measured, 10.8.2 and
+#: 12.0.3; ISSUE-135): `Error: No test files found` (optionally `: "<spec>"`)
+#: when no spec matched, and `✖ ERROR: …` when it could not start — a
+#: reporter that does not load, for one. A start-up error that says a module
+#: or package cannot be found is not read: a `--require` of a file the branch
+#: has not written yet prints the same line as a dependency that is not
+#: installed (the ambiguity ISSUE-187 carries for vitest). A test file that
+#: fails to LOAD prints ` Exception during run:` instead and stays RED, as on
+#: jest and vitest.
+_MOCHA_NO_RUN = (r"Error: No test files found(?::|$)"
+                 r"|\u2716 ERROR:(?![^\n]*Cannot find (?:module|package))")
 _NO_TEST_RAN_RE = re.compile(
     r"^[ \t]*(?:Tests:[ \t]+0 total"
     r"|\u25cf[ \t]+Validation Error"
     r"|No tests found, exiting with code"
     r"|Test Files[ \t]+no tests"
-    r"|No test files found, exiting with code)",
+    r"|No test files found, exiting with code"
+    r"|" + _MOCHA_NO_RUN + r")",
     re.MULTILINE)
 #: Evidence that a test or a vitest test FILE failed, from any runner a
 #: workspace may mix in: jest/vitest `Tests … N failed`, vitest `Test Files
@@ -2505,7 +2517,8 @@ _FAILED_NO_RUN_RE = re.compile(
     # test prints `Test Files  1 passed` or `… exiting with code 0`
     # (measured, PR #223 review round 5).
     r"|Test Files[ \t]+no tests"
-    r"|No test files found, exiting with code [1-9])", re.MULTILINE)
+    r"|No test files found, exiting with code [1-9]"
+    r"|" + _MOCHA_NO_RUN + r")", re.MULTILINE)
 
 
 #: A jest (`Tests:       1 passed, 1 total`) or vitest (`Tests  1 passed
@@ -2568,15 +2581,86 @@ _NPM_FAILED_WORKSPACE_RE = re.compile(
     r"^npm (?:error|ERR!)[ \t]+(?:in workspace:|workspace)[ \t]+(\S+)", re.MULTILINE)
 
 
-def _npm_red_refusal(output: str) -> tuple[str, str] | None:
-    """Why a non-zero npm run is not RED, or None: (`no-run` | `all-pass` |
-    `all-skipped`, the line that said so).
+#: The test files jest and vitest name as failed (SPEC-135; measured, jest
+#: 30.5.2 and vitest 4.1.10, colour on and off). jest: `FAIL tests/a.test.js`
+#: on a line of its own, optionally after a project's display name and
+#: before a `(1.2 s)` duration. vitest: ` FAIL  tests/a.test.js > name`, or
+#: `… [ tests/a.test.js ]` for a file that failed to load, optionally after
+#: a `|project|` label. Neither runner prints a line for a file that PASSED
+#: in a multi-file run, so only the failed set can be read.
+_JEST_FAILED_FILE_RE = re.compile(
+    r"^[ \t]*FAIL[ \t]+(?:\S+[ \t]+)?(\S+\.[A-Za-z0-9]+)"
+    r"(?:[ \t]+\([^)\n]*\))?[ \t]*$", re.MULTILINE)
+_VITEST_FAILED_FILE_RE = re.compile(
+    r"^[ \t]*FAIL[ \t]+(?:\|[^|\n]*\|[ \t]+)?(\S+\.[A-Za-z0-9]+)[ \t]+(?:>|\[)",
+    re.MULTILINE)
+_VITEST_FAILED_FILES_RE = re.compile(r"\bTest Files[ \t]+([1-9][0-9]*) failed\b")
+#: Failure evidence that names no file: mocha, TAP, node:test, ava, and
+#: vitest's type errors. Beside one of these the failed set is not complete.
+_UNNAMED_FAILURE_RE = re.compile(
+    r"\bType Errors[ \t]+[1-9][0-9]* failed\b"
+    r"|^[ \t]*[1-9][0-9]* failing\b|^#[ \t]*fail[ \t]+[1-9]"
+    r"|^[ \t]*\u2139[ \t]+fail[ \t]+[1-9]"
+    r"|^[ \t]*[1-9][0-9]* tests? failed\b"
+    r"|^not ok [0-9]+(?![^\n]*#[ \t]*(?i:todo|skip)\b)", re.MULTILINE)
 
-    A refusal FILTER (SPEC-103, SPEC-179, SPEC-180): it can only remove a
-    PASS. Any failure evidence, or two failed npm workspace packages, keeps
-    0.13.6's verdict, as does any output these patterns do not read."""
+
+def _stem(path: str) -> str:
+    """A path's file name without its last extension, so `tests/a.test.ts`
+    and a compiled `dist/tests/a.test.js` are the same test file."""
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    return name.rsplit(".", 1)[0] if "." in name else name
+
+
+def _npm_failed_files(output: str) -> list[str] | None:
+    """Every test file the run's output names as failed, or None when that
+    set cannot be read COMPLETELY (SPEC-135).
+
+    Complete means: jest's `Test Suites: N failed` and vitest's `Test Files
+    N failed` counts add up to the number of distinct files named, no
+    failure evidence of a kind that names no file is present (mocha, TAP,
+    node:test, ava, vitest type errors or unhandled errors), and npm named
+    no more failed workspace packages than there are failing summaries.
+    Anything else — a custom reporter, a monorepo prefix, the same relative
+    path failing in two packages — is None, and the caller keeps its
+    verdict."""
+    text = _SGR_RE.sub("", output)
+    suites = [int(n) for n in _JEST_FAILED_SUITES_RE.findall(text)]
+    files = [int(n) for n in _VITEST_FAILED_FILES_RE.findall(text)]
+    expected = sum(suites) + sum(files)
+    if not expected:
+        return None
+    if _UNNAMED_FAILURE_RE.search(text) or _VITEST_ERRORS_RE.search(text):
+        return None
+    if len(set(_NPM_FAILED_WORKSPACE_RE.findall(text))) > len(suites) + len(files):
+        return None
+    named = sorted(set(_JEST_FAILED_FILE_RE.findall(text))
+                   | set(_VITEST_FAILED_FILE_RE.findall(text)))
+    return named if len(named) == expected else None
+
+
+def _in_scope(failed: list[str], scope) -> list[str]:
+    """The failed files that are one of the scoped files, compared by file
+    name without extension: the runner may print a path relative to a
+    package directory, or the compiled file (SPEC-135)."""
+    wanted = {_stem(path) for path in scope}
+    return [path for path in failed if _stem(path) in wanted]
+
+
+def _npm_red_refusal(output: str, scope=()) -> tuple[str, str] | None:
+    """Why a non-zero npm run is not RED, or None: (`no-run` | `all-pass` |
+    `all-skipped` | `failed-elsewhere`, the line or the files that said so).
+
+    A refusal FILTER (SPEC-103, SPEC-179, SPEC-180, SPEC-135): it can only
+    remove a PASS. Failure evidence keeps 0.13.6's verdict unless the output
+    names every failed test file and none is in `scope`; two failed npm
+    workspace packages keep it, as does any output these patterns do not
+    read."""
     text = _SGR_RE.sub("", output)
     if _A_TEST_FAILED_RE.search(text):
+        failed = _npm_failed_files(text) if scope else None
+        if failed and not _in_scope(failed, scope):
+            return "failed-elsewhere", ", ".join(failed)
         return None
     refusal = _npm_refusal_kind(text)
     failed_packages = len(set(_NPM_FAILED_WORKSPACE_RE.findall(text)))
@@ -3034,25 +3118,28 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     #    identified mocha project, and still OPEN beyond that — the review of
     #    that change measured that no injection policy closes it, because this
     #    leg cannot tell "no test ran" from "a test ran and failed" for ANY
-    #    runner. Carried by ISSUE-135. (d) a shallow clone's two-dot
+    #    runner. DECIDED by docs/specs/SPEC-135.md: an unidentified runner
+    #    gets the flag as `--passWithNoTests=true`, which mocha 10.8.2 does
+    #    not read as taking the scope for its value, and mocha's own no-run
+    #    lines are refused. (d) a shallow clone's two-dot
     #    diff — DECLINED, because both candidate fixes were measured to refuse
     #    legitimate work, and disclosed instead by the UNVERIFIED-scope line
     #    above. Full reasoning in docs/specs/SPEC-114.md, whose route (c)
     #    Decision carries a dated amendment recording the pytest leg's change
     #    of fix.
-    #    (e) the project's own `test` SCRIPT discards the scope — CARRIED,
-    #    measured at the real consumer with npm 9.8.1: npm appends the
-    #    forwarded argv to the END of the script STRING before handing it to a
-    #    shell, and the gated party owns that string. `"test": "jest #"`,
-    #    `"jest; true"`, `"jest && true"` and `"jest | cat"` all deliver
-    #    ARGC=0 — the whole forwarded tail, scope included, is deleted before
-    #    the runner sees it. Because this branch has no `no_run_codes` and requires
-    #    no attribution, the resulting UNSCOPED whole-suite run then certifies
-    #    RED off any standing failure. It is inside SPEC-103's declared
-    #    "requested, not enforced" boundary and PRE-DATES this pass, which is
-    #    why it is disclosed rather than closed here: closing it means refusing
-    #    projects whose `test` script is a pipeline, and that ADDS a refusal.
-    #    Carried by its own issue; see docs/specs/SPEC-114.md.
+    #    (e) the project's own `test` SCRIPT discards the scope — DECIDED
+    #    (ISSUE-119, docs/specs/SPEC-135.md). npm appends the forwarded argv
+    #    to the END of the script STRING before handing it to a shell, and
+    #    the gated party owns that string. Re-measured on npm 11.5.2 / node
+    #    v22.18.0 / jest 30.5.2: `"jest; true"`, `"jest && true"` and `"jest |
+    #    cat"` reach the runner through ISSUE-137's direct route; `"jest #"`
+    #    does not, and the whole suite runs. That route is NOT closed:
+    #    refusing a trailing `#` would refuse a genuine RED the gate passes
+    #    today (measured), so it is declined. What is refused instead is the
+    #    run in which jest or vitest names every failed file and none is in
+    #    scope (`_npm_red_refusal`, `failed-elsewhere`). A runner that names
+    #    no file (mocha, TAP) keeps the exit-code verdict, and the PASS line
+    #    then says the verdict does not show whose tests failed.
     #  - The residual a separator would NOT close, measured: pytest's
     #    `consider_preparse` scans the raw args list with no `--` awareness, so
     #    a scoped path shaped `-p no:<essential-plugin>/…` still raises a
@@ -3135,14 +3222,15 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         # (see `_npm_accepts_pass_with_no_tests`), which closes it for a mocha
         # project this gate can IDENTIFY.
         #
-        # What remains open, measured during that change's review: a mocha
+        # What that left open, measured during that change's review: a mocha
         # project that names mocha nowhere in `package.json` — behind a wrapper
         # script — still receives the flag, and then the scope is replaced by
-        # the project's default spec. So the residual is not only "a run that
-        # executed nothing"; it is that this leg cannot establish WHICH tests
-        # ran. Both directions were reproduced there: a RED certified off an
-        # unrelated standing failure, and a genuinely failing scoped test
-        # refused. Carried by ISSUE-135.
+        # the project's default spec. Both directions were reproduced there: a
+        # RED certified off an unrelated standing failure, and a genuinely
+        # failing scoped test refused. Closed for that shape by SPEC-135 (the
+        # flag carries its own value, below). That this leg cannot establish
+        # WHICH tests ran is decided there too: it reads the failed files jest
+        # and vitest name, and says so when it cannot.
         watch_refusal = _npm_watch_mode_refusal(wt)
         if watch_refusal is not None:
             print(f"FAIL: {watch_refusal}")
@@ -3169,9 +3257,20 @@ def verify_implement_red(issue_id: str, **_) -> bool:
                            f" the flag")
         else:
             accepts_flag, flag_reason = _npm_accepts_pass_with_no_tests(wt)
-        flag_args = ["--passWithNoTests"] if accepts_flag else []
+        # SPEC-135: when nothing identified the runner the flag carries its
+        # own value. mocha up to 10.8.2 reads a bare unknown option as taking
+        # the NEXT word as its value, which deleted the scope and ran the
+        # default spec instead (measured, both directions wrong); `=true`
+        # leaves the scope alone there and still reads as the flag on jest
+        # 30.5.2 and vitest 4.1.10. An identified jest or vitest gets the
+        # bare flag, byte for byte as before.
+        flag = ("--passWithNoTests=true"
+                if not direct and flag_reason.startswith(_RUNNER_NOT_IDENTIFIED)
+                else "--passWithNoTests")
+        flag_args = [flag] if accepts_flag else []
         print(
             f"  --passWithNoTests: {'sent' if accepts_flag else 'withheld'}"
+            f"{' as ' + flag if accepts_flag and flag != '--passWithNoTests' else ''}"
             f" — {flag_reason}"
         )
         if direct:
@@ -3433,7 +3532,19 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # runner itself said it ran no test (SPEC-179): a broken jest config
     # exits 1 like a failing test.
     output = (result.stdout or "") + "\n" + (result.stderr or "")
-    refusal = _npm_red_refusal(output)
+    refusal = _npm_red_refusal(output, scoped)
+    if refusal is not None and refusal[0] == "failed-elsewhere":
+        print(
+            f"FAIL: RED phase — {runner} exited {result.returncode} but the test "
+            f"files its output names as failed are outside the branch's own "
+            f"delta — inconclusive, cannot verify genuine RED"
+        )
+        print(f"  Scope requested: {', '.join(scoped)}")
+        print(f"  Named as failed: {_quote_child_stderr(refusal[1])}. The output "
+              "counts no other failed file, so the branch's own tests did not "
+              "fail in this run (if the run was wider than the scope, "
+              "scripts.test did not pass the scope on to the runner).")
+        return False
     if refusal is not None and refusal[0] in ("all-pass", "all-skipped"):
         said = ("every test passed" if refusal[0] == "all-pass"
                 else "no test failed — every test it counted was skipped or todo")
@@ -3464,11 +3575,31 @@ def verify_implement_red(issue_id: str, **_) -> bool:
                   f"matched the scope). A test file that fails to load — a module not "
                   f"written yet — is RED and is not refused here.")
         return False
+    failed = _npm_failed_files(output)
+    own = _in_scope(failed, scoped) if failed else []
+    if own:
+        print(
+            f"PASS: RED phase — the branch's own tests fail as expected "
+            f"(exit {result.returncode}) — scope requested: {', '.join(scoped)}"
+        )
+        print(f"  {runner}'s output names as failed: "
+              f"{_quote_child_stderr(', '.join(own))}")
+        return True
+    # SPEC-135: which files failed could not be read (mocha and TAP name
+    # none; a custom reporter or a monorepo prefix hides jest's and
+    # vitest's). The direction chosen is to certify, and the line says so:
+    # refusing would block every project whose reporter the kit cannot
+    # read, and a refusal filter may not add that (SPEC-103).
     print(
-        f"PASS: RED phase — the branch's own tests fail as expected "
-        f"(exit {result.returncode}) — scope requested: {', '.join(scoped)} "
+        f"PASS: RED phase — {runner} failed (exit {result.returncode}) on the "
+        f"run the scope was passed to — scope requested: {', '.join(scoped)} "
         f"(per-file attribution unavailable from {runner}'s output)"
     )
+    print("  Which test files failed could not be read from this output, so the "
+          "verdict rests on the exit code: it does not show that the branch's "
+          "own tests are the ones that failed, or that the scope reached the "
+          "runner. Certified, not refused, because refusing would block every "
+          "project whose reporter the kit cannot read (docs/specs/SPEC-135.md).")
     return True
 
 
@@ -4058,6 +4189,11 @@ def _runner_named_last(script: str) -> str | None:
     return best[1] if best else None
 
 
+#: How `_npm_accepts_pass_with_no_tests` begins its reason when nothing named
+#: a runner; the RED leg sends the flag as `=true` for exactly that case.
+_RUNNER_NOT_IDENTIFIED = "runner not identified"
+
+
 def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
     """Does this project's JS runner recognise ``--passWithNoTests``?
 
@@ -4161,7 +4297,7 @@ def _npm_accepts_pass_with_no_tests(wt: Path) -> tuple[bool, str]:
         return True, f"scripts.test names no runner; {good_dep} is a declared dependency"
 
     return True, (
-        "runner not identified from scripts.test or dependencies — flag sent, "
+        f"{_RUNNER_NOT_IDENTIFIED} from scripts.test or dependencies — flag sent, "
         "because the common unidentified case is jest behind a wrapper "
         "(react-scripts/nx/turbo/workspaces) and withholding false-REDs it"
     )
