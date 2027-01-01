@@ -714,6 +714,26 @@ class TestWhatTestsWrittenAccepts:
         assert result.returncode == 0, result.stdout
         assert "e2e: e2e/chat.yaml" in result.stdout, result.stdout
 
+    def test_an_asserting_flow_excuses_a_literal_smoke_test(self, tmp_path):
+        """PR #235 review round 3: the flow is the real evidence, and it
+        lives outside the test-file list the excuse counted."""
+        smoke = "test('toolchain', () => { expect(1 + 1).toBe(2) })\n"
+        root, _ = _project(tmp_path, {"e2e/chat.yaml": FLOW,
+                                      "tests/smoke.test.ts": smoke})
+        result = _tests_written(root)
+        assert result.returncode == 0, result.stdout
+        assert ("NOTE: tests/smoke.test.ts compares only literals and was not "
+                "counted as a test.") in result.stdout
+        assert "PASS: 1 test file(s) with real assertions: e2e/chat.yaml" in result.stdout
+
+    def test_a_launch_only_flow_does_not_excuse_it(self, tmp_path):
+        smoke = "test('toolchain', () => { expect(1 + 1).toBe(2) })\n"
+        root, _ = _project(tmp_path, {"e2e/chat.yaml": FLOW_LAUNCH_ONLY,
+                                      "tests/smoke.test.ts": smoke})
+        result = _tests_written(root)
+        assert result.returncode != 0
+        assert "no real assertions: tests/smoke.test.ts" in result.stdout, result.stdout
+
     def test_a_launch_only_flow_is_named_with_both_remedies(self, tmp_path):
         root, _ = _project(tmp_path, {"e2e/chat.yaml": FLOW_LAUNCH_ONLY})
         result = _tests_written(root)

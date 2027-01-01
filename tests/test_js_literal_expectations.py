@@ -249,6 +249,39 @@ def test_red_does_not_run_an_excused_file(tmp_path, capsys, monkeypatch):
     assert "feature.test.ts" in words and "smoke.test.ts" not in words, handed
 
 
+def test_an_excused_failing_literal_cannot_certify_red(tmp_path, capsys, monkeypatch):
+    """PR #235 review round 3: the project's script (`jest tests`) still
+    ran the excused file, and its failure counted as the branch's own."""
+    repo = _branch(tmp_path, {"tests/smoke.test.ts": "test('t', () => { expect(1).toBe(2) })\n",
+                              "tests/feature.test.ts": REAL["a call as the actual"]})
+    wt = tmp_path / "wt" / "issue-001-x"
+    (wt / "package.json").write_text('{"name": "p", "scripts": {"test": "jest tests"}}\n')
+    monkeypatch.chdir(repo)
+    jest = ("FAIL tests/smoke.test.ts\n  \u25cf t\n\n    expect(received).toBe(expected)\n\n"
+            "PASS tests/feature.test.ts\n\nTest Suites: 1 failed, 1 passed, 2 total\n"
+            "Tests:       1 failed, 1 passed, 2 total\n")
+    real = vc._run
+
+    def run(cmd, **kw):
+        if cmd[0] in ("npm", "npx"):
+            return subprocess.CompletedProcess(cmd, 1, "", jest)
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(vc, "_run", run)
+    verdict = vc.verify_implement_red("ISSUE-001")
+    out = capsys.readouterr().out
+    assert verdict is False, out
+    assert "tests/smoke.test.ts" in out
+
+
+def test_excuse_literal_only_counts_other_evidence(tmp_path, capsys):
+    (tmp_path / "a.test.ts").write_text(SMOKE)
+    assert vc._excuse_literal_only(["a.test.ts"], ["a.test.ts"], str(tmp_path)) == (
+        ["a.test.ts"], [])
+    assert vc._excuse_literal_only(["a.test.ts"], ["a.test.ts"], str(tmp_path),
+                                   other_evidence=True) == ([], ["a.test.ts"])
+
+
 def test_excuse_literal_only_directly(tmp_path, capsys):
     (tmp_path / "a.test.ts").write_text(SMOKE)
     (tmp_path / "b.test.ts").write_text("it('todo', () => {});\n")

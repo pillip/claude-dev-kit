@@ -2010,15 +2010,18 @@ def _literal_only_js_tests(files, wt_path: str) -> list[str]:
 
 
 def _excuse_literal_only(shallow: list[str], all_test_files: list[str],
-                         wt_path: str) -> tuple[list[str], list[str]]:
+                         wt_path: str, other_evidence: bool = False
+                         ) -> tuple[list[str], list[str]]:
     """`(still shallow, excused)`. A literal-only file is excused when the
     delta also holds a test file that is real: a branch that reformats an
     existing toolchain smoke test (`expect(1 + 1).toBe(2)`) beside its own
     real tests is doing correct work (PR #235 review round 2). Alone, or
     beside only other hollow files, it is refused. An EMPTY test file is
-    never excused — that is ISSUE-177's rule, unchanged."""
+    never excused — that is ISSUE-177's rule, unchanged.
+    `other_evidence`: the delta holds real test evidence that is not in
+    `all_test_files` (an asserting Maestro flow at `tests-written`)."""
     literal = _literal_only_js_tests(shallow, wt_path)
-    if literal and len(all_test_files) > len(shallow):
+    if literal and (other_evidence or len(all_test_files) > len(shallow)):
         print(f"  NOTE: {', '.join(literal)} compares only literals and was not "
               f"counted as a test.")
         return [f for f in shallow if f not in literal], literal
@@ -3433,6 +3436,9 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         # (`expect(1).toBe(2)`) must not be what certifies RED.
         shallow, excused = _excuse_literal_only(shallow, all_test_files, wt_path)
         all_test_files = [f for f in all_test_files if f not in excused]
+        # ...and the set of files whose failure counts as the branch's own
+        # (`changed=` below): the project's script may still run it.
+        all_files = {f for f in all_files if f not in excused}
     if shallow:
         print(f"FAIL: test files have no real assertions: {', '.join(shallow)}")
         if own_delta:
@@ -4251,7 +4257,8 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
     shallow_files = [f for f in all_test_files
                      if not _has_real_tests(f, wt_path, refuse_empty_js=own_delta)]
     if own_delta:
-        shallow_files, excused = _excuse_literal_only(shallow_files, all_test_files, wt_path)
+        shallow_files, excused = _excuse_literal_only(
+            shallow_files, all_test_files, wt_path, other_evidence=bool(asserting))
         all_test_files = [f for f in all_test_files if f not in excused]
     if shallow_files:
         print(f"FAIL: test files exist but contain no real assertions: {', '.join(shallow_files)}")
