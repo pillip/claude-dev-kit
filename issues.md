@@ -159,6 +159,7 @@
 - [x] ISSUE-186: RED certifies a vitest run that exited non-zero for a non-test reason (missed coverage threshold, config that does not load), and a jest or vitest run whose tests were all skipped beside a missed threshold _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on none)_
 - [x] ISSUE-187: RED certifies a vitest run whose config did not load (a package that is not installed), but the same line can mean the implementation is not written yet _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on none)_
 - [ ] ISSUE-188: Residuals disclosed in the reviews of ISSUE-077, ISSUE-080 and ISSUE-097 _(track: platform, P2, 1.5d; depends on none)_
+- [ ] ISSUE-189: The sprint's `## Meta` block is written by the script, not by the agent — so there is always exactly one _(track: platform, P1, 1.5d; depends on none)_
 
 ### Doing
 
@@ -14611,8 +14612,8 @@ not a durable record, so they are listed here.
   5. An unreadable registry is treated as a row with no `Branch:`.
   6. The other `gh pr view` call sites in `verify_checkpoint.py` do not apply the rule.
 - In, from ISSUE-080 (PR #240, `scripts/sprint_queue.py`):
-  7. With two `## Meta` sections, `next-action` pins the boundary from the first while `validate` refuses the same file as `indeterminate`. `parse_sprint_scope` reads the first section too.
-  8. `status-unknown` does not refuse. A sprint loop whose `Status` line was reworded keeps dispatching on exit 0 with a stderr warning.
+  7. With two `## Meta` sections, `next-action` pins the boundary from the first while `validate` refuses the same file as `indeterminate`. `parse_sprint_scope` reads the first section too. **Owner decision, 2027-01-01:** fix the cause, not the readers — keep `## Meta` to one block by having the script write it. Carried by ISSUE-189.
+  8. `status-unknown` does not refuse. A sprint loop whose `Status` line was reworded keeps dispatching on exit 0 with a stderr warning. **Closed by PR #241 (owner decision, 2027-01-01):** `validate --dispatching`, which `/sprint` step 4f passes, refuses it at exit 3; without the flag it stays a warning.
   9. A real `Roster-Watermark` beside a fenced copy is refused as a duplicate (ISSUE-080 AC-5's mirror case asked for it to be accepted).
   10. A finished sprint whose status carries an annotation (`completed — all shipped`) gets the `status-unknown` warning.
   11. The roster scan and the `## Meta` locator read code fences by different rules.
@@ -14626,7 +14627,7 @@ not a durable record, so they are listed here.
 
 - [ ] Given the 14 items above, when this issue is closed, then each one is either closed with a test that fails on today's main, or recorded in this issue's `Delivered` note with the measurement that shows it is not reachable or not worth closing.
 - [ ] Given a file or PR that main accepts today, when a fix for any item runs on it, then it is still accepted, unless that case is measured and named in the PR.
-- [ ] Given items 7 and 8, when work on them starts, then a person has decided the behaviour first, because both change what `next-action` or the sprint loop does on files that pass today.
+- [x] Given items 7 and 8, when work on them starts, then a person has decided the behaviour first, because both change what `next-action` or the sprint loop does on files that pass today.
 
 #### Implementation Notes
 
@@ -14640,5 +14641,79 @@ not a durable record, so they are listed here.
 #### Rollback
 
 `git revert`.
+
+---
+
+### ISSUE-189: The sprint's `## Meta` block is written by the script, not by the agent — so there is always exactly one
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; owner decision on ISSUE-188 item 7, 2027-01-01)
+- References: none
+- Priority: P1
+- Estimate: 1.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+`docs/sprint_state.md` has one `## Meta` block for the life of a sprint, and
+its `Status` is always one recognised word, because no agent writes that
+block by hand.
+
+#### Context
+
+Every phase executor rewrites `docs/sprint_state.md`. The kit asks it, in
+prose, to copy `## Meta` through unchanged and edit only `Iteration` and
+`Status`. ISSUE-069, 078, 080 and 188 each added a detector for what that
+rewrite gets wrong: a dropped `Roster-Watermark`, a reworded `Status`, a
+second `## Meta`. All of them catch the damage after it is written. The
+owner's decision on ISSUE-188 item 7 is to stop the damage at its source.
+
+#### Scope
+
+- In:
+  - `sprint_queue.py set-meta`: change `Status` and/or `Iteration` inside the one `## Meta` block, in place. `--status` accepts only the recognised vocabulary. Nothing outside those lines changes.
+  - `sprint_queue.py meta-save` and `meta-restore`: the orchestrator saves the `## Meta` block before it dispatches a phase executor and puts it back afterwards, so whatever the executor did to the block (dropped a line, reworded one, added a second block, removed the heading) is undone and reported.
+  - `/sprint` runs these at the right steps; `agents/team-lead.md` is told not to edit `## Meta` at all.
+- Out:
+  - `next-action`'s output and `parse_roster_watermark`'s rules.
+  - The `validate` checks from ISSUE-078/080/188. They stay as the backstop for a run that skips the new steps.
+  - The Issue Progress table and the other sections, which the executor still writes.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a sprint_state with one readable `## Meta`, when `set-meta --status paused` runs, then only the `Status` line's value changes and every other byte of the file is identical; and given `--status "in progress"`, then the command exits non-zero and the file is unchanged.
+- [ ] Given a sprint_state whose `## Meta` cannot be located (none, more than one, an ambiguous line separator), when `set-meta` runs, then it exits non-zero, names the cause and does not write.
+- [ ] Given a saved `## Meta` block and a sprint_state in which the executor dropped `Roster-Watermark`, reworded `Status`, appended a second `## Meta`, or renamed the heading, when `meta-restore` runs, then the file has exactly one `## Meta` block equal to the saved one, every section outside `## Meta` is unchanged, the output says what was restored, and `validate --dispatching` on the result reports `accepted`.
+- [ ] Given a sprint_state whose `## Meta` already equals the saved block, when `meta-restore` runs, then the file is not written and the output says nothing was restored.
+- [ ] Given a saved block that is not a single plain `## Meta` section (another heading, a code fence, an ambiguous separator, over the size cap, missing), when `meta-restore` runs, then it exits non-zero and leaves the sprint_state untouched.
+- [ ] Given `skills/sprint/SKILL.md.tmpl`, when it is read, then the loop saves before dispatch and restores after it and before step 4f, every `Status` / `Iteration` change goes through `set-meta`, and `agents/team-lead.md` no longer licenses editing `## Meta`.
+- [ ] Given a write that is interrupted, when the file is read afterwards, then it is either the old content or the new content (write to a temporary file in the same directory, then rename).
+
+#### Implementation Notes
+
+- The saved block is workspace state read back later: validate it on read, and never trust it to be a `## Meta` block because of where it is stored.
+- The executor's own edits to `Status` (the prose today licenses them) are undone by the restore. That is intended: the orchestrator sets `Status`.
+- Remediation text these commands print is read by an agent. Replay it in tests.
+
+#### Tests
+
+- [ ] `set-meta`: byte-identity outside the changed line; vocabulary refusal; structural refusal; missing `Status` line.
+- [ ] `meta-restore`: one case per kind of damage, the no-op case, and each invalid saved block.
+- [ ] Skill text: the three commands appear at their steps, in the template and the generated file.
+- [ ] Mutation run over the new code.
+
+#### Rollback
+
+`git revert`, then `python3 scripts/gen_skills.py`.
 
 ---
