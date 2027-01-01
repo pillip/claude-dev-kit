@@ -250,6 +250,13 @@ def test_the_smoke_passes_a_strict_argv_runner(tmp_path, capsys):
     ("mocha -g '`x`'", False), ("node --test `ls | grep -v \"(\"`", False),
     (r"node --test \`not a span", False), ("node --test $(ls) `unpaired", False),
     ("jest `unpaired && node --test", False),
+    # PR #234 review round 3: bash's $'…', and a quote with no partner
+    (r"node --test $'a\'b' $(ls | grep x)", False), (r"mocha -g $'it\'s' $(ls | grep x)", False),
+    (r"jest -t $'it\'s' $(ls | grep x)", True), (r"node --test $'plain' $(ls | grep x)", False),
+    ("node --test it's $(ls | grep x)", False), ("jest it's $(ls | grep x)", True),
+    (r"node --test $'unclosed $(ls | grep x)", False),
+    (r"mocha -g $'a(b' '$('", False),
+    (r"node --test $'a\'b' '$('", False), (r"mocha -g $'it\'s' -f '$('", False),
     # ISSUE-176: launcher value options
     ("npx --registry https://r.example mocha", False),
     ("npx --prefix ../tools mocha", False), ("npx --loglevel silent mocha", False),

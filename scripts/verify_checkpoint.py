@@ -5228,16 +5228,25 @@ def _drop_substitutions(text: str) -> str | None:
     backslash before a quote, a backtick or a backslash keeps that
     character from opening or closing anything (`it\\'s`, `"a \\" b"`).
     A backtick span is dropped in the same pass, so a quote inside one is
-    never paired with a quote outside it."""
+    never paired with a quote outside it. A quote with no partner is text,
+    and the scan goes on: it never hides the substitutions after it."""
     out, i, double = [], 0, False
     while i < len(text):
         ch = text[i]
         if ch == "\\" and text[i + 1:i + 2] in ('"', "'", "`", "\\"):
             out.append(text[i:i + 2])
             i += 2
-        elif ch == "'" and not double:
-            close = text.find("'", i + 1)
-            close = len(text) - 1 if close < 0 else close
+        elif text.startswith("$'", i) and not double:
+            # bash's `$'…'`: a backslash escapes inside it, so `$'it\\'s'`
+            # is one span (PR #234 review round 3).
+            j = i + 2
+            while j < len(text) and text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            j = min(j + 1, len(text)) if j < len(text) else i + 1
+            out.append(text[i:j])
+            i = j
+        elif ch == "'" and not double and "'" in text[i + 1:]:
+            close = text.index("'", i + 1)
             out.append(text[i:close + 1])
             i = close + 1
         elif ch == "`" and "`" in text[i + 1:]:
