@@ -35,12 +35,17 @@ Token usage is not hook-visible; record it alongside the baseline from
 Reading (ISSUE-097). Both streams are workspace files: anything with write
 access to the checkout can put anything there. So:
 
-- A trace is opened without blocking and must be a regular file. A FIFO,
-  socket, device or directory at a trace path is skipped, not waited on.
+- A trace this tool chose itself is opened without blocking and must be a
+  regular file. A FIFO, socket, device or directory there is skipped, not
+  waited on. A path the caller NAMED is the caller's choice: a pipe or
+  `/dev/stdin` is read to its end, under the same byte cap. A named pipe
+  nobody has open for writing is not waited on either.
 - With no paths given, the tool reads the current directory, the main
   checkout and every linked worktree git knows of (the emitter writes under
   whichever of them the caller stood in). A checkout outside the main
-  checkout's tree is named and not read. Under each, ``.claude/runs`` must
+  checkout's tree is named and not read; run FROM such a worktree, the
+  tool reads that worktree alone, because nothing there says it has a
+  main checkout the emitter would have used. Under each, ``.claude/runs`` must
   resolve inside that checkout, a run file's name must be a run id the
   emitter would have written, and it must be a plain, singly linked file —
   the emitter's own rules, imported from ``kit_telemetry``.
@@ -136,7 +141,7 @@ def _parse_ts(ts: object):
 
 
 def _read_regular(path: Path, cap: int, plain: bool = False,
-                  seen: set | None = None):
+                  seen: set | None = None, named: bool = False):
     """``(data, note)`` — the first ``cap`` bytes of a regular file.
 
     With ``seen``, a file already in it (by device and inode) returns
@@ -147,6 +152,11 @@ def _read_regular(path: Path, cap: int, plain: bool = False,
     ``O_NONBLOCK`` returns at once on a FIFO with no writer, and the
     ``fstat`` that follows asks the descriptor, not the name. ``plain`` adds
     the emitter's rules for a file it wrote: not a symlink, one link.
+
+    ``named`` is a path the caller gave on the command line. It may also be
+    a pipe or a character device (``/dev/stdin``, ``<(…)``). The open still
+    never waits; the READ then waits for a writer that is there, and a pipe
+    nobody is writing to ends at once and is reported as holding nothing.
     """
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     if plain:
@@ -159,8 +169,11 @@ def _read_regular(path: Path, cap: int, plain: bool = False,
         return None, "could not be opened (not a usable path)"  # a NUL byte
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
+        stream = named and (stat.S_ISFIFO(info.st_mode) or stat.S_ISCHR(info.st_mode))
+        if not (stat.S_ISREG(info.st_mode) or stream):
             return None, "is not a regular file"
+        if stream:
+            os.set_blocking(fd, True)
         if plain and info.st_nlink != 1:
             return None, f"has {info.st_nlink} links"
         if seen is not None:
@@ -180,6 +193,8 @@ def _read_regular(path: Path, cap: int, plain: bool = False,
     finally:
         os.close(fd)
     data = b"".join(chunks)
+    if stream and not data:
+        return None, "is a pipe with nothing to read"
     if len(data) > cap:
         cut = data.rfind(b"\n", 0, cap)
         return data[:cut + 1], (
@@ -297,7 +312,17 @@ def default_sources(start: str | Path = Path(".")):
         if not _inside(runs, root):
             notes.append(f"not read: {_safe(runs)} resolves outside {_safe(root)}")
             continue
-        for path in sorted(runs.glob("*.jsonl")):
+        try:
+            names = sorted(entry.name for entry in os.scandir(runs))
+        except FileNotFoundError:
+            continue  # no run was ever recorded here
+        except OSError as exc:
+            # `glob` swallowed this, and a directory that cannot be listed
+            # read exactly like a project with no telemetry.
+            notes.append(f"not read: {_safe(runs)} could not be listed "
+                         f"({exc.strerror or exc.__class__.__name__})")
+            continue
+        for path in (runs / name for name in names if name.endswith(".jsonl")):
             if kit_telemetry._RUN_ID_RE.fullmatch(path.name[:-len(".jsonl")]):
                 paths.append(path)
             else:
@@ -315,7 +340,8 @@ def read_traces(paths: list[Path], default: bool = False):
     for path in paths:
         if default and not os.path.lexists(path):
             continue
-        data, note = _read_regular(path, cap, plain=default, seen=seen)
+        data, note = _read_regular(path, cap, plain=default, seen=seen,
+                                   named=not default)
         if note is not None:
             notes.append(f"{'not read' if data is None else 'cut short'}: "
                          f"{_safe(path)} {note}")
@@ -365,7 +391,13 @@ def _label(value: object, default: str) -> str:
     where a name belongs cannot raise, and no key is unbounded."""
     if value is None:
         return default
-    return (value if isinstance(value, str) else repr(value))[:200]
+    if isinstance(value, str):
+        return value[:200]
+    if isinstance(value, (bool, int, float)):
+        return repr(value)[:200]
+    # A list or an object: its type is the label. `repr` of a value nested
+    # deeply enough to have parsed overflows the stack.
+    return f"<{type(value).__name__}>"
 
 
 def summarize(events: list[dict]) -> dict:

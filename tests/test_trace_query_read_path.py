@@ -112,7 +112,7 @@ class TestAPlantedNodeIsSkippedNotWaitedOn:
         rc, parsed, err = _summary(tmp_path, "pipe.jsonl", "good.jsonl")
         assert rc != TIMEOUT_RC, f"HANG: summary did not return in {PROBE_TIMEOUT}s"
         assert rc == 0 and _count(parsed) == 1, err
-        assert "not read: pipe.jsonl is not a regular file" in err, err
+        assert "not read: pipe.jsonl is a pipe with nothing to read" in err, err
 
     def test_a_fifo_at_the_hook_trace(self, tmp_path):
         _runs(tmp_path).joinpath("good.jsonl").write_text(_lines(GOOD))
@@ -631,6 +631,33 @@ class TestEventsFromEveryCheckout:
         roots, notes = tq.checkout_roots(repo.resolve())
         assert notes == [] and wt.resolve() in roots, (roots, notes)
 
+    def test_a_runs_directory_that_cannot_be_listed_is_named(self, tmp_path):
+        """PR #238 review: `glob` swallowed the error, so this read exactly
+        like a project with no telemetry."""
+        if os.geteuid() == 0:
+            pytest.skip("root lists anything")
+        repo, _wt = _repo_with_worktree(tmp_path)
+        self._emit(repo, "from-main")
+        runs = _runs(repo)
+        runs.chmod(0)
+        try:
+            rc, _parsed, err = _summary(repo)
+        finally:
+            runs.chmod(0o755)
+        assert rc == 1 and "could not be listed" in err and "runs" in err, err
+
+    def test_a_runs_path_that_is_a_file_is_named(self, tmp_path):
+        repo, _wt = _repo_with_worktree(tmp_path)
+        (repo / ".claude").mkdir(exist_ok=True)
+        (repo / ".claude" / "runs").write_text("x")
+        _paths, notes = tq.default_sources(repo.resolve())
+        assert len(notes) == 1 and "could not be listed" in notes[0], notes
+
+    def test_a_checkout_with_no_runs_directory_says_nothing(self, tmp_path):
+        repo, _wt = _repo_with_worktree(tmp_path)
+        _paths, notes = tq.default_sources(repo.resolve())
+        assert notes == []
+
     def test_a_worktree_that_is_gone_is_nothing_to_read(self, tmp_path):
         repo, wt = _repo_with_worktree(tmp_path)
         self._emit(repo, "from-main")
@@ -645,3 +672,83 @@ class TestEventsFromEveryCheckout:
         assert tq.checkout_roots(tmp_path) == ([tmp_path.resolve()], [])
         rc, parsed, err = _summary(tmp_path)
         assert (rc, _count(parsed), err) == (0, 1, "")
+
+
+class TestANamedPathMayBeAPipe:
+    """PR #238 review: `summary /dev/stdin < events.jsonl` printed a summary
+    on main. The regular-file rule is for paths this tool chose."""
+
+    def _run(self, args, stdin, env=None):
+        return subprocess.run([sys.executable, str(CLI), "summary", "--json", *args],
+                              input=stdin, capture_output=True, text=True,
+                              timeout=PROBE_TIMEOUT,
+                              env={**os.environ, **(env or {})})
+
+    def test_stdin_is_read_to_its_end(self):
+        done = self._run(["/dev/stdin"], _lines(GOOD, GOOD, GOOD))
+        assert done.returncode == 0 and done.stderr == "", done.stderr
+        assert _count(json.loads(done.stdout)) == 3
+
+    def test_a_pipe_with_a_writer_is_waited_for(self):
+        """The writer sleeps before it writes: a read that did not wait
+        would see nothing."""
+        writer = subprocess.Popen(
+            [sys.executable, "-c",
+             "import sys, time; time.sleep(0.5); sys.stdout.write(sys.argv[1])",
+             _lines(GOOD, GOOD)], stdout=subprocess.PIPE)
+        done = subprocess.run([sys.executable, str(CLI), "summary", "--json", "/dev/stdin"],
+                              stdin=writer.stdout, capture_output=True, text=True,
+                              timeout=PROBE_TIMEOUT)
+        writer.stdout.close()
+        writer.wait(timeout=PROBE_TIMEOUT)
+        assert done.returncode == 0 and _count(json.loads(done.stdout)) == 2, done.stderr
+
+    def test_a_pipe_is_held_to_the_byte_cap(self):
+        done = self._run(["/dev/stdin"], _lines(*[GOOD] * 50),
+                         env={tq.MAX_BYTES_ENV: str(len(_lines(GOOD)) * 5)})
+        assert done.returncode == 0 and _count(json.loads(done.stdout)) == 5
+        assert "cut short: /dev/stdin is longer than" in done.stderr
+
+    def test_a_named_directory_is_still_not_a_trace(self, tmp_path):
+        done = self._run([str(tmp_path)], None)
+        assert done.returncode == 1 and "is not a regular file" in done.stderr
+
+    def test_a_default_path_that_is_a_fifo_is_still_not_waited_on(self, tmp_path):
+        """The other direction, same change: the rule a named path lost is
+        the rule a chosen path keeps."""
+        data, note = tq._read_regular(self._fifo(tmp_path), 100, plain=True)
+        assert (data, note) == (None, "is not a regular file")
+        data, note = tq._read_regular(self._fifo(tmp_path, "b"), 100)
+        assert (data, note) == (None, "is not a regular file")
+
+    @staticmethod
+    def _fifo(tmp_path, name="a"):
+        path = tmp_path / name
+        os.mkfifo(path)
+        return path
+
+
+class TestAGroupingKeyIsNeverRendered:
+    @pytest.mark.parametrize("opener,closer", [("[", "]"), ('{"a":', "}")])
+    def test_a_deeply_nested_key_is_a_label_not_a_crash(self, opener, closer, tmp_path):
+        """PR #238 review: where the parser accepts the nesting (Python
+        3.14 does; 3.11 refuses the line, which is also an answer), `repr`
+        of the value overflowed the stack and `summary` ended in a
+        traceback. Either way the good record after it is counted."""
+        depth = 100000
+        inner = "1" if opener == "[" else "1"
+        value = opener * depth + inner + closer * depth
+        trace = tmp_path / "t.jsonl"
+        trace.write_text('{"session_id": %s, "event_type": %s, "agent_type": %s, '
+                         '"ts": "2026-01-01T00:00:00Z"}\n' % (value, value, value)
+                         + _lines(GOOD))
+        done = subprocess.run([sys.executable, str(CLI), "summary", "--json", str(trace)],
+                              capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+        assert done.returncode == 0 and "Traceback" not in done.stderr, done.stderr[-300:]
+        assert _count(json.loads(done.stdout)) >= 1
+
+    def test_a_container_is_labelled_by_its_type(self):
+        assert tq._label([1, 2], "d") == "<list>"
+        assert tq._label({"a": 1}, "d") == "<dict>"
+        assert tq._label(7, "d") == "7" and tq._label(True, "d") == "True"
+        assert tq._label(None, "d") == "d" and tq._label("x" * 300, "d") == "x" * 200

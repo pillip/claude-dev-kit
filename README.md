@@ -1234,6 +1234,8 @@ optional — the defaults are safe for local and CI runs:
   stderr says how much was read. With no paths given, `summary` reads the
   current directory, the main checkout and every linked worktree inside
   it, so events written from a worktree are in a summary run on main.
+  Run from a worktree created outside the project, it reads that worktree
+  only. A path you name may be a pipe (`summary /dev/stdin`).
   Anything it does not read (a FIFO or directory at a trace path, a
   worktree outside the project) is reported on stderr in a `trace_query:`
   line, as is a `ts` that is not a timestamp: that record is counted and
