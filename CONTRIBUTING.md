@@ -93,14 +93,21 @@ becomes a *tracked* obligation instead of silent rot. Every marker must carry a
 
 ## Running Tests
 
-Install the dev extras first so optional test dependencies (e.g. PyYAML) are
-present — otherwise the tests that need them **skip** with a reason:
+Install the dev extras first. When one is missing, the run ends with an
+`environment not provisioned` section that names it, and the tests that need
+it fail or skip. A fresh worktree needs this too: its `.venv` is created by
+the first `uv run`, which installs no extras (ISSUE-140).
 
 ```bash
-pip install -e '.[dev]'        # or: uv sync
+uv sync --all-extras           # or: pip install -e '.[dev]'
 ```
 
+Run the suite with the interpreter the extras went into: `uv run pytest`
+after `uv sync`, or `python3 -m pytest` after `pip install` into that
+`python3`.
+
 ```bash
+uv run pytest                  # all tests, in the project's .venv
 python3 -m pytest              # all tests
 python3 -m pytest -x           # stop on first failure
 python3 -m pytest --tb=short   # shorter tracebacks
