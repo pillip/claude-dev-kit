@@ -161,7 +161,8 @@ def _read_regular(path: Path, cap: int, plain: bool = False,
     and the READ then waits for a writer that is there. A pipe nobody
     writes to is reported as holding nothing.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+             | getattr(os, "O_NOCTTY", 0))
     if plain:
         flags |= getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -236,8 +237,9 @@ def _await_writer(fd: int) -> None:
 
 def checkout_roots(start: str | Path = Path(".")):
     """``(roots, notes)`` — every checkout whose traces a bare ``summary``
-    reads: ``start``, the main checkout, and each linked worktree recorded
-    under the main checkout's ``.git/worktrees``. No subprocess runs.
+    reads: ``start``, and when ``start`` is a checkout's root, the main
+    checkout and each linked worktree recorded under the main checkout's
+    ``.git/worktrees``. No subprocess runs.
 
     A worktree outside the main checkout's tree is not read, and is named
     in ``notes``: the emitter would not have written there either.
@@ -249,23 +251,40 @@ def checkout_roots(start: str | Path = Path(".")):
         # worktree). There is nowhere to read from, and that is an answer.
         return [], ["not read: the working directory no longer exists"]
     roots, notes = [base], []
+    if not os.path.lexists(base / ".git"):
+        # Not a checkout's root: a directory that merely sits under some
+        # repository (a project in a home directory that is a dotfiles
+        # repository) reads itself, as it always did. The other checkouts
+        # are somebody else's project.
+        return roots, notes
     main = kit_telemetry._main_repo_root(base)
     if main is None:
         return roots, notes
     main = main.resolve()
     candidates = [main]
-    for record in sorted((_git_dir(main) / "worktrees").glob("*/gitdir")):
+    records_dir = _git_dir(main) / "worktrees"
+    try:
+        names = sorted(entry.name for entry in os.scandir(records_dir))
+    except FileNotFoundError:
+        names = []  # no worktree was ever added
+    except OSError as exc:
+        names = []
+        notes.append(f"not read: worktrees under {_safe(records_dir)} could not "
+                     f"be listed ({exc.strerror or exc.__class__.__name__})")
+    for record in (records_dir / name / "gitdir" for name in names):
+        if not os.path.lexists(record):
+            continue
         data, note = _read_regular(record, 4096)
-        if data is None:
+        first = (data or b"").decode("utf-8", "replace").strip().splitlines()[:1]
+        if data is None or not first:
             # A worktree git knows of and we cannot locate: its events are
             # missing from the summary, so it is said.
-            notes.append(f"not read: worktree record {_safe(record)} {note}")
+            notes.append(f"not read: worktree record {_safe(record)} "
+                         f"{note or 'is empty'}")
             continue
-        first = data.decode("utf-8", "replace").strip().splitlines()[:1]
-        if first and first[0]:
-            # git writes this path absolute, or relative to the record's
-            # own directory (`worktree.useRelativePaths`) — never to ours.
-            candidates.append((record.parent / first[0]).parent)
+        # git writes this path absolute, or relative to the record's own
+        # directory (`worktree.useRelativePaths`) — never to ours.
+        candidates.append((record.parent / first[0]).parent)
     # One directory, one root, however it is spelled: on a case-insensitive
     # filesystem `.worktrees/feat` and `.WORKTREES/FEAT` resolve to two
     # paths and are one place.
@@ -427,7 +446,9 @@ def _label(value: object, default: str) -> str:
     if value is None:
         return default
     if isinstance(value, str):
-        return value[:200]
+        # A lone surrogate (`"\\ud800"` parses) cannot be written to a
+        # UTF-8 stdout; it is replaced here, once, for every output.
+        return value[:200].encode("utf-8", "replace").decode("utf-8")
     if isinstance(value, (bool, int, float)):
         return repr(value)[:200]
     # A list or an object: its type is the label. `repr` of a value nested

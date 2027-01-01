@@ -671,6 +671,49 @@ class TestEventsFromEveryCheckout:
         _paths, notes = tq.default_sources(repo.resolve())
         assert notes == []
 
+    def test_a_directory_under_an_unrelated_repository_reads_itself_only(self, tmp_path):
+        """PR #238 review: a project in a home directory that is a dotfiles
+        repository got that repository's telemetry in its summary. Main
+        read the working directory, and so does this."""
+        repo, wt = _repo_with_worktree(tmp_path)
+        self._emit(repo, "theirs")
+        self._emit(wt, "theirs-too")
+        project = repo / "scratch" / "proj"
+        project.mkdir(parents=True)
+        _runs(project).joinpath("mine.jsonl").write_text(_lines(GOOD))
+        rc, parsed, err = _summary(project)
+        assert rc == 0 and _count(parsed) == 1 and err == "", err
+        roots, notes = tq.checkout_roots(project.resolve())
+        assert (roots, notes) == ([project.resolve()], [])
+
+    @pytest.mark.parametrize("content", [b"", b"\n\n", b"x" * 5000])
+    def test_a_record_that_is_empty_or_overlong_is_named(self, content, tmp_path):
+        repo, wt = _repo_with_worktree(tmp_path)
+        (repo / ".git" / "worktrees" / "feat" / "gitdir").write_bytes(content)
+        roots, notes = tq.checkout_roots(repo.resolve())
+        assert wt.resolve() not in roots
+        assert len(notes) == 1 and "not read: worktree record" in notes[0], notes
+
+    def test_a_repository_with_no_worktrees_says_nothing(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        assert not (repo / ".git" / "worktrees").exists(), "fixture"
+        assert tq.checkout_roots(repo.resolve()) == ([repo.resolve()], [])
+
+    def test_a_worktrees_directory_that_cannot_be_listed_is_named(self, tmp_path):
+        if os.geteuid() == 0:
+            pytest.skip("root lists anything")
+        repo, wt = _repo_with_worktree(tmp_path)
+        records = repo / ".git" / "worktrees"
+        records.chmod(0)
+        try:
+            roots, notes = tq.checkout_roots(repo.resolve())
+        finally:
+            records.chmod(0o755)
+        assert wt.resolve() not in roots
+        assert len(notes) == 1 and "could not be listed" in notes[0], notes
+
     def test_a_worktree_that_is_gone_is_nothing_to_read(self, tmp_path):
         repo, wt = _repo_with_worktree(tmp_path)
         self._emit(repo, "from-main")
@@ -789,6 +832,19 @@ class TestAGroupingKeyIsNeverRendered:
                               capture_output=True, text=True, timeout=PROBE_TIMEOUT)
         assert done.returncode == 0 and "Traceback" not in done.stderr, done.stderr[-300:]
         assert _count(json.loads(done.stdout)) >= 1
+
+    @pytest.mark.parametrize("flag", ["--json", None])
+    def test_a_lone_surrogate_in_a_key_is_printed_not_raised(self, flag, tmp_path):
+        """PR #238 review: `"\\ud800"` parses, and stdout's UTF-8 encoder
+        refused it."""
+        trace = tmp_path / "t.jsonl"
+        trace.write_text('{"session_id": "a\\ud800b", "event_type": "x\\udfffy", '
+                         '"agent_type": "\\ud800", "ts": "2026-01-01T00:00:00Z"}\n')
+        argv = [sys.executable, str(CLI), "summary", *([flag] if flag else []), str(trace)]
+        done = subprocess.run(argv, capture_output=True, timeout=PROBE_TIMEOUT,
+                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        assert done.returncode == 0 and b"Traceback" not in done.stderr, done.stderr[-300:]
+        done.stdout.decode("utf-8")
 
     def test_a_container_is_labelled_by_its_type(self):
         assert tq._label([1, 2], "d") == "<list>"
