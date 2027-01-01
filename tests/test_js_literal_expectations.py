@@ -1,0 +1,199 @@
+"""ISSUE-149 (SPEC-149): a JS/TS test file whose expectations are all over
+literals asserts nothing about any subject.
+
+The boundary, stated: an expectation is "over literals" when every operand
+is a keyword constant, a number, a string or a template without `${}`, an
+array of those, or arithmetic between them. One identifier, call, regex or
+object with keys anywhere in the statement and it is not on the whitelist;
+the file then keeps the word search's verdict, as every file did before.
+A literal behind a name (`const t = true; expect(t)…`) is therefore NOT
+refused. That is the accepted trade-off, measured in the SPEC.
+"""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import verify_checkpoint as vc  # noqa: E402
+
+TAUTOLOGICAL = {
+    "the issue's own example":
+        "describe('chat', () => {\n  it('works', () => { expect(true).toBe(true); });\n});\n",
+    "numbers": "test('a', () => { expect(1).toBe(1) })\n",
+    "a failing literal is as empty as a passing one":
+        "test('a', () => { expect(1).toBe(2) })\n",
+    "empty array and arithmetic":
+        "it('a', () => { expect([]).toEqual([]); expect(1 + 1).toBe(2); });\n",
+    "array of literals": "it('a', () => { expect([1, 'b', null]).toEqual([1, 'b', null]); });\n",
+    "strings and a plain template": "it('a', () => { expect('x').toBe(\"x\"); expect(`y`).toBe(`y`); });\n",
+    "negation": "it('a', async () => { await expect('a').not.toBe('b'); });\n",
+    "a matcher with no argument": "it('a', () => { expect(true).toBeTruthy(); expect(null).toBeNull() });\n",
+    "chai property chain":
+        "import { expect } from 'chai';\nit('a', function () { expect(true).to.be.true; });\n",
+    "chai called chain": "const { expect } = require('chai');\nit('x', () => { expect(1).to.equal(1); });\n",
+    "node assert":
+        "const assert = require('node:assert');\n"
+        "test('a', () => { assert.equal(1, 1); assert(true); assert.ok(true, 'fine'); });\n",
+    "assert.strictEqual over arithmetic":
+        "import assert from 'node:assert';\nit('a', () => { assert.strictEqual(1 + 1, 2); });\n",
+    "one empty test beside one literal test":
+        "it('todo', () => {});\nit('a', () => { expect(0).toBe(0); });\n",
+    "comments do not count": "// expect(add(1, 2)).toBe(3)\nit('a', () => { /* real soon */ expect(2).toBe(2); });\n",
+    "vitest import": "import { expect, test } from 'vitest';\n\ntest('placeholder test', () => {\n  expect(2).toBe(2);\n});\n",
+    "undefined, NaN, bigint, hex": "it('a', () => { expect(undefined).toBe(undefined); expect(NaN).toBeNaN(); expect(10n).toBe(0xa); });\n",
+}
+
+REAL = {
+    "a value the file computed": "it('a', () => { const x = f(); expect(x).toBe(1); });\n",
+    "a call as the actual": "it('a', () => { expect(add(1, 2)).toBe(3); });\n",
+    "an identifier as the expected": "it('a', () => { expect(1).toBe(ONE); });\n",
+    "an imported subject":
+        "import { add } from './add';\ndescribe('add', () => { it('adds', () => { expect(add(1, 2)).toBe(3); }); });\n",
+    "a property of a literal": "it('a', () => { expect([1].length).toBe(1); });\n",
+    "a method on a literal": "it('a', () => { expect('ab'.toUpperCase()).toBe('AB'); });\n",
+    "a regex matcher argument": "it('a', () => { expect('abc').toMatch(/a/); });\n",
+    "an interpolated template": "it('a', () => { expect(`${x}`).toBe('1'); });\n",
+    "a thrower": "it('a', () => { expect(() => f()).toThrow(); });\n",
+    "an object with keys": "it('a', () => { expect({a: 1}).toEqual({a: 1}); });\n",
+    "a side effect before the literal": "it('a', () => { render(); expect(true).toBe(true); });\n",
+    "one real test beside a literal one":
+        "it('a', () => { expect(true).toBe(true); });\nit('b', () => { expect(g()).toBe(2); });\n",
+    "a playwright fixture":
+        "import { test, expect } from '@playwright/test';\n"
+        "test('x', async ({ page }) => { await expect(page).toHaveTitle(/App/); });\n",
+    "an identifier that starts like a keyword": "it('a', () => { expect(trueValue).toBe(true); });\n",
+    "a literal argument to a helper": "it('a', () => { expectToast('saved'); expect(1).toBe(1); });\n",
+    # The accepted boundary: a literal behind a name is not seen.
+    "a literal behind a name": "it('a', () => { const t = true; expect(t).toBe(true); });\n",
+    "typed expectation": "it('a', () => { expect<number>(1).toBe(1); });\n",
+    "an import of a local module": "import './setup';\nit('a', () => { expect(1).toBe(1); });\n",
+    "a hook": "beforeEach(() => { reset(); });\nit('a', () => { expect(1).toBe(1); });\n",
+}
+
+
+def _verdict(tmp_path: Path, content: str, refuse: bool = True) -> bool:
+    (tmp_path / "a.test.ts").write_text(content)
+    return vc._has_real_tests("a.test.ts", str(tmp_path), refuse_empty_js=refuse)
+
+
+@pytest.mark.parametrize("label", sorted(TAUTOLOGICAL))
+def test_expectations_over_literals_assert_nothing(tmp_path, label):
+    assert _verdict(tmp_path, TAUTOLOGICAL[label]) is False
+    assert vc._js_nothing_asserted(TAUTOLOGICAL[label]) == "literals"
+
+
+@pytest.mark.parametrize("label", sorted(TAUTOLOGICAL))
+def test_without_the_own_delta_flag_the_verdict_is_the_word_searchs(tmp_path, label):
+    """`review/test-quality` reads the whole worktree and never refuses a
+    placeholder main already holds (ISSUE-177's rule, kept)."""
+    assert _verdict(tmp_path, TAUTOLOGICAL[label], refuse=False) is True
+
+
+@pytest.mark.parametrize("label", sorted(REAL))
+def test_anything_else_keeps_its_verdict(tmp_path, label):
+    assert vc._js_nothing_asserted(REAL[label]) is None
+    assert _verdict(tmp_path, REAL[label]) is True
+
+
+def test_an_empty_file_of_tests_is_still_reported_as_empty():
+    assert vc._js_nothing_asserted("it('todo', () => {});\n") == "empty"
+    assert vc._js_nothing_asserted("") is None
+
+
+def test_a_long_literal_file_is_read_in_linear_time(tmp_path):
+    import time
+    body = "it('a', () => { " + "expect(1 + 1).toBe(2); " * 4000 + "});\n"
+    start = time.perf_counter()
+    assert vc._js_nothing_asserted(body) == "literals"
+    assert vc._js_nothing_asserted(body.replace("});", "expect(1 + 1).toBe(x) });")) is None
+    assert time.perf_counter() - start < 5
+
+
+# ── the gates, real git ───────────────────────────────────────────────────
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "-c", "commit.gpgsign=false", *args],
+        cwd=repo, check=True, capture_output=True, text=True).stdout
+
+
+def _branch(tmp_path: Path, files: dict) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "package.json").write_text('{"name": "p", "scripts": {"test": "vitest run"}}\n')
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    wt = tmp_path / "wt" / "issue-001-x"
+    _git(repo, "worktree", "add", "-q", "-b", "issue/ISSUE-001-x", str(wt), "HEAD")
+    for rel, source in files.items():
+        (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+        (wt / rel).write_text(source)
+    _git(wt, "add", "-A")
+    _git(wt, "commit", "-q", "-m", "tests")
+    return repo
+
+
+def test_tests_written_refuses_a_file_that_compares_two_literals(tmp_path, capsys, monkeypatch):
+    """AC 2, with the issue's own file."""
+    repo = _branch(tmp_path, {"e2e/chat.test.ts": TAUTOLOGICAL["the issue's own example"]})
+    monkeypatch.chdir(repo)
+    assert vc.verify_implement_tests_written("ISSUE-001") is False
+    out = capsys.readouterr().out
+    assert "FAIL: test files exist but contain no real assertions: e2e/chat.test.ts" in out
+    assert "In e2e/chat.test.ts every expectation compares literals" in out
+
+
+def test_tests_written_passes_a_file_asserting_on_a_computed_value(tmp_path, capsys, monkeypatch):
+    """AC 3."""
+    repo = _branch(tmp_path, {"e2e/chat.test.ts": REAL["a value the file computed"]})
+    monkeypatch.chdir(repo)
+    assert vc.verify_implement_tests_written("ISSUE-001") is True, capsys.readouterr().out
+    assert "compares literals" not in capsys.readouterr().out
+
+
+def test_the_note_names_only_the_literal_files(tmp_path, capsys, monkeypatch):
+    repo = _branch(tmp_path, {
+        "a.test.ts": TAUTOLOGICAL["numbers"], "b.test.ts": "it('todo', () => {});\n",
+        "c.test.ts": REAL["a call as the actual"]})
+    monkeypatch.chdir(repo)
+    assert vc.verify_implement_tests_written("ISSUE-001") is False
+    out = capsys.readouterr().out
+    assert "no real assertions: a.test.ts, b.test.ts" in out
+    assert "In a.test.ts every expectation compares literals" in out
+
+
+def test_red_refuses_it_before_running_anything(tmp_path, capsys, monkeypatch):
+    repo = _branch(tmp_path, {"a.test.ts": TAUTOLOGICAL["a failing literal is as empty as a passing one"]})
+    monkeypatch.chdir(repo)
+    ran = []
+    real = vc._run
+
+    def run(cmd, **kw):
+        ran.append(cmd[0])
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(vc, "_run", run)
+    assert vc.verify_implement_red("ISSUE-001") is False
+    out = capsys.readouterr().out
+    assert "FAIL: test files have no real assertions: a.test.ts" in out
+    assert "every expectation compares literals" in out
+    assert "npm" not in ran and "npx" not in ran
+
+
+def test_the_note_gives_no_advice(capsys, tmp_path):
+    """The note states a fact and stops: advice on what to write instead is
+    replayed literally by the agent that reads it."""
+    (tmp_path / "a.test.ts").write_text(TAUTOLOGICAL["numbers"])
+    vc._print_literal_only_note(["a.test.ts", "missing.test.ts", "x.py"], str(tmp_path))
+    out = capsys.readouterr().out
+    assert out == ("  In a.test.ts every expectation compares literals "
+                   "(`expect(true).toBe(true)`), which holds or fails whatever the "
+                   "code under test does.\n")
+    vc._print_literal_only_note(["x.py"], str(tmp_path))
+    assert capsys.readouterr().out == ""

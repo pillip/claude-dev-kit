@@ -433,7 +433,7 @@ _NM = os.environ.get("KIT_VITEST_NODE_MODULES", "")
 needs_vitest = pytest.mark.skipif(
     not (shutil.which("npm") and _NM and Path(_NM, ".bin", "vitest").exists()),
     reason="set KIT_VITEST_NODE_MODULES to a node_modules holding vitest")
-V_FAIL = "import { test, expect } from 'vitest'\ntest('x', () => { expect(1).toBe(2) })\n"
+V_FAIL = "import { test, expect } from 'vitest'\ntest('x', () => { expect([1].length).toBe(2) })\n"
 
 
 @pytest.fixture(autouse=True)

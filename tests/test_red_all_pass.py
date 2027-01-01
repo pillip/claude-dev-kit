@@ -188,7 +188,7 @@ def test_real_vitest_unhandled_error_is_still_red(tmp_path, capsys):
                   pkg_extra={"type": "module", "scripts": {"test": "vitest run"}})
     (wt / TEST).write_text(
         "import { test, expect } from 'vitest'\n"
-        "test('a', () => { setTimeout(() => { throw new Error('late') }, 0); expect(1).toBe(1) })\n")
+        "test('a', () => { setTimeout(() => { throw new Error('late') }, 0); expect([1].length).toBe(1) })\n")
     ok, out = _red(wt, capsys)
     assert ok is True, out
 

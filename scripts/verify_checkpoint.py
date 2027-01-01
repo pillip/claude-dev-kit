@@ -1878,14 +1878,47 @@ _JS_STATEMENT_RES = (
                             r"\s*\(\s*" + _JS_T + r"\s*,\s*(?:" + _JS_FN + r")\s*\{")),
 )
 _JS_CLOSE_RE = re.compile(r"\}\s*(?:,\s*(?:\d{1,9}\s*,?\s*)?)?\)\s*;?")
+#: ISSUE-149 (SPEC-149): an expectation whose every operand is a LITERAL
+#: says nothing about any subject — `expect(true).toBe(true)`,
+#: `expect(1 + 1).toBe(2)`, `expect([]).toEqual([])`, `assert.equal(1, 1)`.
+#: A grammar, not a list of known tautologies: a literal is a keyword
+#: constant, a number, a string or template without `${}`, or an array of
+#: those, joined by arithmetic. One identifier anywhere (`expect(x)`,
+#: `toBe(y)`, a call, a regex) and the statement is not on the whitelist,
+#: so the read ends and the word search's verdict stands.
+_JS_LIT_ATOM = (r"(?:true|false|null|undefined|NaN|Infinity|-?\d[\w.]{0,40}|"
+                + _JS_T.replace(r"|\$\{[\w$. ]{0,100}\}", "") + r")")
+_JS_LIT_SUM = _JS_LIT_ATOM + r"(?:\s*[-+*/%]\s*" + _JS_LIT_ATOM + r"){0,8}"
+_JS_LIT = (r"(?:" + _JS_LIT_SUM + r"|\[\s*(?:" + _JS_LIT_SUM + r"(?:\s*,\s*" + _JS_LIT_SUM
+           + r"){0,20})?\s*,?\s*\]|\{\s*\})")
+_JS_LIT_ARGS = r"\(\s*(?:" + _JS_LIT + r"(?:\s*,\s*" + _JS_LIT + r"){0,3})?\s*\)"
+_JS_LITERAL_EXPECTATION_RE = re.compile(
+    r"(?:await\s+)?(?:"
+    # expect(<literal>) then a chain of words, the last optionally called
+    # with literals: `.toBe(true)`, `.not.toEqual([])`, `.to.be.true`.
+    r"expect\s*\(\s*" + _JS_LIT + r"\s*\)(?:\s*\.\s*[A-Za-z_$][\w$]{0,60}){1,6}(?:\s*"
+    + _JS_LIT_ARGS + r")?"
+    # assert(<literal>), assert.equal(<literal>, <literal>)
+    r"|assert(?:\s*\.\s*[A-Za-z_$][\w$]{0,60}){0,2}\s*" + _JS_LIT_ARGS
+    + r")\s*;?")
 _JS_BLANK_RE = re.compile(r"\s+")
 
 
 def _js_only_empty_tests(content: str) -> bool:
     """True when the file is nothing but imports, `require` bindings,
-    comments, `describe` wrappers and EMPTY tests — at least one."""
+    comments, `describe` wrappers and tests that assert nothing about any
+    subject — at least one. Such a test is EMPTY, or holds only
+    expectations over literals (`_JS_LITERAL_EXPECTATION_RE`, ISSUE-149)."""
+    return _js_nothing_asserted(content) is not None
+
+
+def _js_nothing_asserted(content: str) -> str | None:
+    """Why the file asserts nothing about any subject: "empty" (every test
+    body is empty), "literals" (at least one holds an expectation, and
+    every expectation is over literals), or None when it is not such a
+    file."""
     text = content.lstrip("\ufeff")
-    pos, tests = 0, 0
+    pos, tests, literals = 0, 0, 0
     stack: list[str] = []  # "test" (an open, still empty body) or "describe"
     while True:
         while True:  # whitespace and comments
@@ -1898,28 +1931,59 @@ def _js_only_empty_tests(content: str) -> bool:
             elif text.startswith("/*", pos):
                 end = text.find("*/", pos + 2)
                 if end == -1:
-                    return False
+                    return None
                 pos = end + 2
             elif not m:
                 break
         if pos >= len(text):
-            return tests > 0 and not stack
+            if tests > 0 and not stack:
+                return "literals" if literals else "empty"
+            return None
         m = _JS_CLOSE_RE.match(text, pos)
         if stack and m:
             tests += stack.pop() == "test"
             pos = m.end()
             continue
         if stack and stack[-1] == "test":
-            return False  # the test's body holds something
+            m = _JS_LITERAL_EXPECTATION_RE.match(text, pos)
+            if m:
+                pos, literals = m.end(), literals + 1
+                continue
+            return None  # the test's body holds something else
         for kind, rx in _JS_STATEMENT_RES:
             m = rx.match(text, pos)
             if m:
                 break
         else:
-            return False
+            return None
         if kind != "import":
             stack.append(kind)
         pos = m.end()
+
+
+def _literal_only_js_tests(files, wt_path: str) -> list[str]:
+    """Of `files`, the JS/TS ones whose expectations are all over literals."""
+    found = []
+    for name in files:
+        if not name.endswith((".ts", ".tsx", ".js", ".jsx")):
+            continue
+        try:
+            content = (Path(wt_path) / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if _js_nothing_asserted(content) == "literals":
+            found.append(name)
+    return found
+
+
+def _print_literal_only_note(shallow, wt_path: str) -> None:
+    """States the fact and stops (SPEC-149): no advice on what to write
+    instead, which an agent would replay literally."""
+    literal = _literal_only_js_tests(shallow, wt_path)
+    if literal:
+        print(f"  In {', '.join(literal)} every expectation compares literals "
+              f"(`expect(true).toBe(true)`), which holds or fails whatever the "
+              f"code under test does.")
 
 
 def _has_real_tests(filepath: str, wt_path: str, refuse_empty_js: bool = False) -> bool:
@@ -3317,6 +3381,8 @@ def verify_implement_red(issue_id: str, **_) -> bool:
                if not _has_real_tests(f, wt_path, refuse_empty_js=own_delta)]
     if shallow:
         print(f"FAIL: test files have no real assertions: {', '.join(shallow)}")
+        if own_delta:
+            _print_literal_only_note(shallow, wt_path)
         return False
 
     # Now run tests — they SHOULD FAIL (exit code != 0) — but the run is SCOPED
@@ -4135,6 +4201,8 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
         print("  Each test file must contain at least one test function with assertions.")
         print("  Python: def test_*() with assert/assertEqual/raises/mock")
         print("  JS/TS: it()/test() with expect/toBe/toEqual/toThrow")
+        if own_delta:
+            _print_literal_only_note(shallow_files, wt_path)
         return False
 
     # Check test type coverage based on issue characteristics

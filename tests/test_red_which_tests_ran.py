@@ -135,7 +135,7 @@ def test_a_scoped_path_with_a_space_is_in_scope():
 @pytest.mark.parametrize("source,expected", [
     # The failed suite imports the shared spec file the branch changed.
     ("require('./cases/feature.test')\n", None),
-    ("test('s', () => { expect(1).toBe(2) })\n", ("failed-elsewhere", "tests/standing.test.js")),
+    ("test('s', () => { expect([1].length).toBe(2) })\n", ("failed-elsewhere", "tests/standing.test.js")),
 ])
 def test_a_failed_file_that_names_a_scoped_file_keeps_the_verdict(tmp_path, source, expected):
     (tmp_path / "tests").mkdir()
@@ -351,10 +351,10 @@ _JEST_NM, needs_jest = _nm("KIT_JEST_NODE_MODULES", "jest")
 _VITEST_NM, needs_vitest = _nm("KIT_VITEST_NODE_MODULES", "vitest")
 _MOCHA_NM, needs_mocha = _nm("KIT_MOCHA_NODE_MODULES", "mocha")
 
-J_FAIL = "test('x', () => { expect(1).toBe(2) })\n"
-J_PASS = "test('x', () => { expect(1).toBe(1) })\n"
-V_FAIL = "import { test, expect } from 'vitest'\ntest('x', () => { expect(1).toBe(2) })\n"
-V_PASS = "import { test, expect } from 'vitest'\ntest('x', () => { expect(1).toBe(1) })\n"
+J_FAIL = "test('x', () => { expect([1].length).toBe(2) })\n"
+J_PASS = "test('x', () => { expect([1].length).toBe(1) })\n"
+V_FAIL = "import { test, expect } from 'vitest'\ntest('x', () => { expect([1].length).toBe(2) })\n"
+V_PASS = "import { test, expect } from 'vitest'\ntest('x', () => { expect([1].length).toBe(1) })\n"
 M_FAIL = "const assert = require('assert')\nit('x', () => { assert.strictEqual(1, 2) })\n"
 M_PASS = "const assert = require('assert')\nit('x', () => { assert.strictEqual(1, 1) })\n"
 WRAPPER = '#!/bin/sh\nexec node_modules/.bin/mocha "$@"\n'
@@ -604,7 +604,7 @@ def test_real_jest_suite_that_imports_the_changed_shared_spec_is_red(tmp_path, c
     suite loads, and jest names the suite."""
     shared = "tests/cases/login.cases.js"
     wt = _project(tmp_path, {"scripts": {"test": "jest #"}},
-                  {shared: "test('login', () => { expect(1).toBe(2) })\n",
+                  {shared: "test('login', () => { expect([1].length).toBe(2) })\n",
                    "tests/suite.test.js": "require('./cases/login.cases')\n"},
                   node_modules=_JEST_NM)
     ok, out, _ = _red(wt, capsys, scope=(shared,))
@@ -630,7 +630,7 @@ def test_real_jest_changed_mjs_test_is_the_branchs_own(tmp_path, capsys):
     wt = _project(tmp_path, {"scripts": {"test": "jest #"},
                              "jest": {"testMatch": ["**/*.test.js", "**/*.test.mjs"],
                                       "transform": {}}},
-                  {OWN: J_PASS, mjs: "test('b', () => { expect(1).toBe(2) })\n"},
+                  {OWN: J_PASS, mjs: "test('b', () => { expect([1].length).toBe(2) })\n"},
                   node_modules=_JEST_NM)
     ok, out, _ = _red(wt, capsys, scope=(OWN, mjs))
     assert ok is True, out

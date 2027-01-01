@@ -73,16 +73,16 @@ def test_an_assertion_word_outside_the_code_is_not_an_assertion(
     "  await page.goto('http://localhost:3000'); await expect(page).toHaveTitle(/App/);\n"
     "});\n",
     "import assert from 'node:assert';\nimport test from 'node:test';\n"
-    "test('x', () => { assert.equal(1, 2); });\n",
-    "const { expect } = require('chai');\nit('x', () => { expect(1).to.equal(2); });\n",
+    "test('x', () => { assert.equal([1].length, 2); });\n",
+    "const { expect } = require('chai');\nit('x', () => { expect([1].length).to.equal(2); });\n",
     "require('should');\nit('x', () => { (1).should.equal(2); });\n",
-    "describe.each`\n a | b\n`('t', () => { it('x', () => { expect(1).toBe(2) }) })\n",
-    "it('it\\'s ok', () => { expect(\"a\\\"b\").toBe('x') })\n",
+    "describe.each`\n a | b\n`('t', () => { it('x', () => { expect([1].length).toBe(2) }) })\n",
+    "it('it\\'s ok', () => { expect(f(\"a\\\"b\")).toBe('x') })\n",
     "it('a', () => {\n  const s = 'x // y'; expect(s).toBe('z');\n});\n",
-    "it('a', () => {\n  /* setup */ expect(1).toBe(2);\n});\n",
-    "test('a', () => { expect(1).toBe(2) }) // trailing comment\n",
-    "// a leading comment\nit('a', () => { expect(1).toBe(2) })\n",
-    "it('a', () => { /* a *//* b */ expect(1).toBe(2) })\n",
+    "it('a', () => {\n  /* setup */ expect([1].length).toBe(2);\n});\n",
+    "test('a', () => { expect([1].length).toBe(2) }) // trailing comment\n",
+    "// a leading comment\nit('a', () => { expect([1].length).toBe(2) })\n",
+    "it('a', () => { /* a *//* b */ expect([1].length).toBe(2) })\n",
     "it('a', () => { x/**/assert(y) })\n",
 ])
 def test_an_assertion_in_the_code_still_counts(tmp_path, content):
@@ -91,7 +91,7 @@ def test_an_assertion_in_the_code_still_counts(tmp_path, content):
 
 @pytest.mark.parametrize("name,content", [
     # PR #219 review: real tests a stripping scanner refused
-    ("a.test.js", "let x\nit('a', function () { expect(1).toBe(1) })\nconst y = require('z')\n"),
+    ("a.test.js", "let x\nit('a', function () { expect([1].length).toBe(1) })\nconst y = require('z')\n"),
     ("a.test.ts", "const re = /^\\/*api/\nit('b', () => { expect('/api').toMatch(re) })\n"),
     ("a.test.ts", "it('a', () => { const r = /\\/\\//; expect(r).toBeTruthy() })\n"),
     ("a.test.tsx", "it('a', () => { render(<p>Don't</p>); expect(screen).toBeTruthy() })\n"),
@@ -113,14 +113,14 @@ def test_an_assertion_in_the_code_still_counts(tmp_path, content):
     # PR #219 review round 6
     ("a.test.mjs", "import { ok, equal } from 'node:assert/strict';\nimport test from 'node:test';\ntest('x', () => { ok(1); equal(1, 1) })\n"),
     ("a.test.js", "const { strictEqual } = require('assert');\nit('x', () => { strictEqual(1, 1) })\n"),
-    ("a.test.ts", "it('a', () => {\n  /* old:\n  // x */ expect(1).toBe(1)\n})\n"),
+    ("a.test.ts", "it('a', () => {\n  /* old:\n  // x */ expect([1].length).toBe(1)\n})\n"),
     # PR #219 review round 7
     ("a.test.ts", "it('x', () => {\nimport(p).then(m => expect(m).toBeTruthy())\n})\nimport z from 'z'\n"),
     ("a.test.js", "test('a', fn)\nimport.meta.x\nx.should.be.true\nimport z from 'z'\n"),
     ("a.test.ts", "test('a', fn)\nimport x = N.y\nit(name, () => { expect(1) })\nimport z from 'z'\n"),
     # PR #219 review round 8
     ("a.test.js", "test('a', fn)\nimport x = N.y\nx.should.be.true\nimport z from 'z'\n"),
-    ("a.test.ts", "it('a', () => {\n  const t = `\n// ${expect(1).toBe(1)}\n`\n})\n"),
+    ("a.test.ts", "it('a', () => {\n  const t = `\n// ${expect([1].length).toBe(1)}\n`\n})\n"),
     # PR #219 review round 9
     ("a.test.ts", "import { test, expect } from 'vitest';\ntest('x', () => { expectTypeOf(f).toEqualTypeOf<string>() })\n"),
     ("a.test.ts", "import { test, expect } from 'vitest';\ntest('x', () => { assertType<string>(x) })\n"),
@@ -174,7 +174,7 @@ def test_an_empty_test_is_hollow_whatever_words_surround_it(tmp_path, content):
     "it('x', () => { cy.get('h1').should('have.text', 'Hi') })\n",
     "it('x', () => { should.exist(err); should.not.exist(x) })\n",
     "it('x', () => { res.body.should\n  .have.property('a') })\n",
-    "it('x', () => { expectSaga(s).put(a).run(); expect(1).toBe(1) })\n",
+    "it('x', () => { expectSaga(s).put(a).run(); expect([1].length).toBe(1) })\n",
 ])
 def test_round_two_real_assertions_count(tmp_path, content):
     """PR #219 review round 2: shapes the call-form pattern refused."""
@@ -196,7 +196,7 @@ def test_a_long_line_is_linear(tmp_path):
     t0 = time.monotonic()
     _verdict(tmp_path, "a.test.ts", "it." * 40000 + "\n")
     # PR #219 review round 13: a slash banner was exponential.
-    _verdict(tmp_path, "a.test.ts", "test('x', () => {\n  " + "/" * 80 + "\n  expect(1).toBe(1)\n})\n")
+    _verdict(tmp_path, "a.test.ts", "test('x', () => {\n  " + "/" * 80 + "\n  expect([1].length).toBe(1)\n})\n")
     _verdict(tmp_path, "a.test.ts", "test('x', () => {\n  " + "/" * 80 + "\n  a.should.be.ok\n})\n")
     _verdict(tmp_path, "a.test.ts", "expect\n" + "test('a', () => {})\n" * 20000)
     _verdict(tmp_path, "a.test.ts", "expect " + "test('a', () => {}); " * 20000)
@@ -234,15 +234,15 @@ def test_python_files_are_unchanged(tmp_path):
     "import { expect } from 'vitest'\nconst s = \"it('a', b)\"\ntest('a', () => {})\n",
     "import { expect } from 'vitest'\nconst s = `test('a', b)`\ntest('a', () => {})\n",
     "test('x', () => {\n  // returns {}\n  expect(f()).toEqual({})\n})\n",
-    "const g = 'src/*.ts'\ntest('a', () => { expect(1).toBe(1) })\n/* end */\ntest('b', () => {})\n",
+    "const g = 'src/*.ts'\ntest('a', () => { expect([1].length).toBe(1) })\n/* end */\ntest('b', () => {})\n",
     "import {expect} from 'vitest'\nfoo() // e.g. test('a', () => {})\n",
     "import {expect} from 'vitest'\n// e.g. run(); test('a', () => {})\n",
     "import {expect} from 'vitest'\n/*\n  test('x', () => {})\n*/\n",
-    "describe('s', () => { expect(1).toBe(1) })\n",
+    "describe('s', () => { expect([1].length).toBe(1) })\n",
     "import {expect} from 'vitest'\nconst s = \"see it('a', () => {})\"\n",
     "test.each([1])('a %i', (n) => { expect(n).toBe(1) })\ntest('b', () => {})\n",
-    "const t='a'\ntest(t, () => { expect(1).toBe(1) })\ntest('b', () => {})\n",
-    "test(`a\nb`, () => { expect(1).toBe(1) })\ntest('b', () => {})\n",
+    "const t='a'\ntest(t, () => { expect([1].length).toBe(1) })\ntest('b', () => {})\n",
+    "test(`a\nb`, () => { expect([1].length).toBe(1) })\ntest('b', () => {})\n",
     "import { test, expect } from '@playwright/test'\ntest.beforeEach(async ({ page }) => { await page.goto('/') })\ntest('x', async () => {})\n",
     # A call to anything but the test API keeps main's verdict (round 15).
     "const chai = require('chai'); chai.should();\nit('x', () => {});\n",
@@ -250,7 +250,7 @@ def test_python_files_are_unchanged(tmp_path):
     "expectType<string>(f())\ntest('t', () => {})\n",
     "const Foo = suite('Foo'); Foo('real', () => { assert.is(1,1) }); test('todo', () => {})\n",
     "// expect\nScenario('real', ({I}) => { I.see('x') }); it('todo', () => {})\n",
-    "bench('real', () => { expect(1).toBe(1) }); test('t', () => {})\n",
+    "bench('real', () => { expect([1].length).toBe(1) }); test('t', () => {})\n",
     "import { expect } from 'vitest'\nsharedBehaviour(); it('todo', () => {})\n",
     "test\n  .each([1])('a %i', (n) => { expect(n).toBe(1) })\ntest('b', () => {})\n",
     "it\n  ('real', () => { a.should.be.ok })\nit('todo', () => {})\n",
@@ -293,9 +293,9 @@ def test_python_files_are_unchanged(tmp_path):
     "import x\nx.should.be.true\nimport z from 'z'\nit('x', () => {})\n",
     "describe('s', () => {\n let u\n u.should.exist\n const a = require('a')\n it('x', () => {})\n})\n",
     # PR #219 review round 14
-    "fit('a', () => { expect(1).toBe(1) })\nit('todo', () => {})\n",
-    "specify('a', () => { expect(1).toBe(1) })\nit('todo', () => {})\n",
-    "test.concurrent.only('a', async () => { expect(1).toBe(1) })\nit('todo', () => {})\n",
+    "fit('a', () => { expect([1].length).toBe(1) })\nit('todo', () => {})\n",
+    "specify('a', () => { expect([1].length).toBe(1) })\nit('todo', () => {})\n",
+    "test.concurrent.only('a', async () => { expect([1].length).toBe(1) })\nit('todo', () => {})\n",
     "it.only.each([1])('a %i', (n) => { expect(n).toBe(1) })\nit('todo', () => {})\n",
     "beforeEach(() => { expect(globalThis.x).toBe(1) })\nit('a', () => {})\n",
     "afterEach(() => expect(console.error).not.toHaveBeenCalled())\nit('a', () => {})\n",
