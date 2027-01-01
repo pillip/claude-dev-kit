@@ -130,6 +130,34 @@
 - [x] ISSUE-165: SPEC-162's install attribution is missing after a partial npm ci, and after a pip fallback that installed outside the test interpreter _(track: platform, P2, 0.5d — PR #202 review round 1, owner stopping rule; depends on none)_
 - [x] ISSUE-166: The template-heading match (ISSUE-164) misses a heading after a BOM, a comment between heading and table, and setext headings _(track: platform, P2, 0.5d — PR #203 review round 4, owner stopping rule; depends on none)_
 - [x] ISSUE-167: The template-heading match (ISSUE-166) misses a setext heading after a non-paragraph line, and a heading followed by an unclosed comment _(track: platform, P2, 0.5d — PR #204 review round 4, owner stopping rule; depends on none)_
+- [ ] ISSUE-148: Delete `agents/issue-writer.md`'s citation of `templates/issues.md` _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on ISSUE-145)_
+- [x] ISSUE-150: Decide what the api gate does when it cannot establish its subject _(track: platform, P1, 1d — Board line restored by ISSUE-125; depends on none)_
+- [ ] ISSUE-151: Decide how a Maestro flow's command list is parsed — a line regex cannot tell a command from data _(track: platform, P1, 1d — Board line restored by ISSUE-125; depends on ISSUE-146)_
+- [ ] ISSUE-152: Below-bar findings from the final review round of PR #187 (ISSUE-145) _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on ISSUE-145)_
+- [ ] ISSUE-153: Below-bar findings from the final review round of PR #186 (ISSUE-147) _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on ISSUE-147)_
+- [ ] ISSUE-154: Below-bar findings from the final review round of PR #188 (ISSUE-146) _(track: platform, P2, 1.5d — Board line restored by ISSUE-125; depends on ISSUE-146)_
+- [ ] ISSUE-155: Below-bar findings from the final review round of PR #185 (ISSUE-144) _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on ISSUE-144)_
+- [ ] ISSUE-156: Below-bar findings from the three 0.12.0 release-readiness reviews _(track: platform, P2, 1.5d — Board line restored by ISSUE-125; depends on none)_
+- [x] ISSUE-168: A Risk Matrix whose Risk column is not written in English makes the gates non-blocking, and nothing says so _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on none)_
+- [x] ISSUE-169: A bare `tests/` directory makes the unit gate and the post-merge smoke run pytest in a JS-only project — and tests-written's advice creates one _(track: platform, P1, 0.5d — Board line restored by ISSUE-125; depends on none)_
+- [x] ISSUE-170: The unit gate and the post-merge smoke still read different Python signals — `setup.py` + JS with no Python tests makes the smoke suggest a revert _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on ISSUE-169)_
+- [x] ISSUE-171: implement/test's `_detect_test_runners` is a third runner decision, separate from the unit gate's and the smoke's _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on ISSUE-170)_
+- [x] ISSUE-172: `setup.py` makes a JS-only `tests/` read as Python, so a setup.py + Jest project with `tests/` runs an empty pytest in the gate and the smoke _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on ISSUE-170)_
+- [x] ISSUE-173: The GREEN/smoke `--passWithNoTests` decision misses node and mocha behind separate-value options, substitution and more launchers _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on ISSUE-136)_
+- [x] ISSUE-174: The RED leg's direct route misses a runner before a trailing separator, and ignores npm's `script-shell` _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on ISSUE-137)_
+- [x] ISSUE-175: The api gate's remaining 0.13.3-equivalent blind spots after ISSUE-150 _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on ISSUE-150)_
+- [ ] ISSUE-176: GREEN `--passWithNoTests` — quoted parentheses in a substitution, and launcher value options the table lacks _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on ISSUE-173)_
+- [x] ISSUE-177: `_has_real_tests` accepts a JS test whose only `expect` is in an import or a comment _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on none)_
+- [x] ISSUE-178: The AC-to-test check skips an AC it can extract no keyword from without saying so — every short-word (e.g. Korean) AC _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on none)_
+- [x] ISSUE-179: The RED gate's npm leg certifies a jest/vitest run that executed no test — a broken config exits 1 like a failing test _(track: platform, P1, 1d — Board line restored by ISSUE-125; depends on none)_
+- [x] ISSUE-180: The RED gate's npm leg certifies a run in which every test passed — a missed coverage threshold exits non-zero _(track: platform, P1, 1d — Board line restored by ISSUE-125; depends on none)_
+- [x] ISSUE-181: The RED gate refuses a workspace run whose real failure is printed in a format it does not read, beside another package's no-run marker _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on none)_
+- [x] ISSUE-182: `implement/tests-written` does not see committed test files when the default branch exists only as `origin/<base>` _(track: platform, P1, 0.5d — Board line restored by ISSUE-125; depends on none)_
+- [x] ISSUE-183: A JS/TS test that runs code but asserts nothing still passes as a real test _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on none)_
+- [x] ISSUE-184: The AC-to-test check matches a Korean AC through a common stem in any comment, so a Korean AC is rarely reported as untested _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on none)_
+- [x] ISSUE-185: A Latin word carrying a Korean particle (`Gemini가`) is matched with the particle attached, so a correct test cannot cover the AC _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on none)_
+- [x] ISSUE-186: RED certifies a vitest run that exited non-zero for a non-test reason (missed coverage threshold, config that does not load), and a jest or vitest run whose tests were all skipped beside a missed threshold _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on none)_
+- [x] ISSUE-187: RED certifies a vitest run whose config did not load (a package that is not installed), but the same line can mean the implementation is not written yet _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on none)_
 
 ### Doing
 
@@ -1821,12 +1849,14 @@ The kit no longer ships, installs, runs, or instructs lint/format tooling. No co
 > **Un-held 2026-07-16** (same-day harness audit): the runtime's /code-review + /security-review (effort tiers, --fix/--comment, ultra) outclass the kit's single-pass reviewer agent, making this the largest platform-overlap in the kit. Moved to Backlog.
 > **Done 2026-07-24 — reconciled, not rebased.** The hold branch predated the plugin migration (022–027) and 001/030/031/032, so a git-rebase would have collided across issues.md (729 lines), test_agent_effort.py, and every touched skill template. Instead the 20 net-new delegation artifacts (has_skill/synthesize_*/validate_research_claim/capture_source/lint_skill_cache_order, SPEC-018/019, research_claim template, 3 auditor agents, their tests) were brought over clean, and the reworked skill templates + reviewer/brainstormer/business-analyst agents + telemetry_schema were hand-reconciled onto current main. Reconciliation points: model pins stripped from all 6 touched/new agents (ISSUE-030) → roster 33→36 (test updated); review checkout/push demoted to advisory + new **synthesis-audit** blocking gate added to VERIFIERS and the 031 contract partition; preamble auto-regenerated (032) and the stale `kit_update_check` allowlist dropped; plugin-root allowlists added to the 3 templates (035); the synthesizer now **always** renders the Over-Engineering section (fed by `minimality_findings`) to satisfy main's `verify_review_review` SSOT contract, and the template routes minimality findings there instead of folding into `code_findings`. has_skill.py comment de-referenced the deleted installer (027). 106 delegation guard tests green + full suite.
 
+> **`Spec:` field (ISSUE-138, 2027-01-02):** it names one file so the validator can resolve it. This issue is decided by `docs/specs/SPEC-018.md` and `docs/specs/SPEC-019.md` both.
+
 - Track: platform
 - UI: false
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: docs/specs/SPEC-018.md, docs/specs/SPEC-019.md
+- Spec: docs/specs/SPEC-018.md
 - PRD-Ref: none (kit self-development)
 - Priority: P2
 - Estimate: 1.5d
