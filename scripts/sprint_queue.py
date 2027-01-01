@@ -128,14 +128,30 @@ def _unfenced(lines: list[str]) -> list[str | None]:
     GFM renderer does with it.
     """
     out: list[str | None] = []
-    in_fence = False
+    # The open fence's character and length, or None outside one. A fence is
+    # closed only by a run of the SAME character at least as long, with
+    # nothing after it, and a backtick fence cannot carry a backtick in its
+    # info string (CommonMark). Toggling on every fence-shaped line made a
+    # `~~~` block containing a ``` line, or a line that merely starts with
+    # inline code, flip the rest of the document — harmless while this fed
+    # only table parsing, a refusal once ISSUE-080 counted headings with it.
+    opened: tuple[str, int] | None = None
     for line in lines:
         stripped = line.strip()
-        if _FENCE_RE.match(stripped):
-            in_fence = not in_fence
-            out.append(None)
-        else:
-            out.append(None if in_fence else stripped)
+        fence = _FENCE_RE.match(stripped)
+        if fence is None:
+            out.append(None if opened else stripped)
+            continue
+        char, length = stripped[0], fence.end()
+        rest = stripped[length:]
+        if opened is None:
+            if char == "`" and "`" in rest:
+                out.append(stripped)  # inline code, not a fence
+                continue
+            opened = (char, length)
+        elif char == opened[0] and length >= opened[1] and not rest.strip():
+            opened = None
+        out.append(None)
     return out
 
 
@@ -930,6 +946,10 @@ def _meta_section_bounds(lines: list[str]) -> tuple[int, int]:
     return start + 1, len(lines)
 
 
+#: The parser's reason when a field line sits outside the located section.
+_OUTSIDE_META_DETAIL = "field is outside the ## Meta section"
+
+
 def _meta_heading_lines(lines: list[str]) -> list[int]:
     """Indexes of the ``## Meta`` heading lines that are NOT inside a code
     fence (ISSUE-080).
@@ -1188,7 +1208,7 @@ def parse_roster_watermark(
     index, line = hits[0]
     meta_start, meta_end = _meta_section_bounds(lines)
     if not meta_start <= index < meta_end:
-        return None, "field is outside the ## Meta section", True
+        return None, _OUTSIDE_META_DETAIL, True
 
     name, _, raw_value = line.partition(":")
     if name != _WATERMARK_CANONICAL_NAME:
@@ -1304,6 +1324,24 @@ _SPRINT_STATUS_FIELD_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: The ISSUE-078 shape, read document-wide: a plain `Status:` bullet.
+_SPRINT_STATUS_PLAIN_RE = re.compile(
+    r"^[\s\u00a0\u200b>+*\-_~`]*status[*_~`\s\u00a0]*:", re.IGNORECASE
+)
+
+
+def _alnum_core(value: str) -> str:
+    """``value`` lowercased, without the non-alphanumerics at either end.
+    Index loops, not a regex: a trailing-run pattern is quadratic on a long
+    run that does not reach the end."""
+    start, end = 0, len(value)
+    while start < end and not value[start].isalnum():
+        start += 1
+    while end > start and not value[end - 1].isalnum():
+        end -= 1
+    return value[start:end].lower()
+
+
 #: The values that mean "a sprint exists and nothing is being dispatched", so
 #: no boundary is load-bearing. EXPLICIT (ISSUE-080): the predicate used to be
 #: "running, or else not running", which made every value it did not know —
@@ -1327,15 +1365,15 @@ def sprint_status(sprint_text: str) -> tuple[str, str | None]:
     - ``running`` — some ``Status`` line's value is ``running``. ANY such line
       arms the check: a duplicated or edited block must not be able to disarm
       it by adding a second line.
-    - ``terminal`` — there are ``Status`` lines and every one carries a value
-      from `_SPRINT_TERMINAL_VALUES`. Checked, and nothing is at stake.
+    - ``terminal`` — ``## Meta`` has ``Status`` lines and the whole value of
+      every one is a word from `_SPRINT_TERMINAL_VALUES`.
     - ``unknown`` — a ``Status`` value this check does not recognise, or no
       ``Status`` line at all. ``why`` says which, with the value bounded by
       `_truncate_value`. Nothing was established, and the caller says so
       instead of reporting ``not-running``.
 
-    The value is read by its LEADING WORD, skipping everything that is not a
-    letter or digit before it (`_PHASE_HEAD_RE`, the concession this module
+    ``running`` is read by the value's LEADING WORD, skipping everything that
+    is not a letter or digit before it (`_PHASE_HEAD_RE`, the concession this module
     already made for the ``Phase`` cell): ``**running**``, ``"running"``,
     ``[running]``, ``<running>`` and a value behind U+200E / U+2060 / U+FEFF /
     U+3000 are all ``running``, and ``not running``, ``runnings`` and
@@ -1350,16 +1388,30 @@ def sprint_status(sprint_text: str) -> tuple[str, str | None]:
     """
     terminal = False
     unrecognised: str | None = None
-    for line in (sprint_text or "").splitlines():
-        field = _SPRINT_STATUS_FIELD_RE.match(line)
+    lines = (sprint_text or "").splitlines()
+    meta_start, meta_end = _meta_section_bounds(lines)
+    for index, line in enumerate(lines):
+        in_meta = meta_start <= index < meta_end
+        # The broad shapes are a field's shapes, so they are read where the
+        # fields are. Outside `## Meta` a notes line such as `**State:** PR
+        # stays a draft` or `- 12:00 state: running review` is prose, and
+        # only the plain `Status:` shape ISSUE-078 made document-wide is read.
+        field = (_SPRINT_STATUS_FIELD_RE if in_meta
+                 else _SPRINT_STATUS_PLAIN_RE).match(line)
         if not field:
             continue
         value = line[field.end():]
         head = _PHASE_HEAD_RE.match(value.lower())
-        word = head.group(1) if head else ""
-        if word == "running":
+        if head and head.group(1) == "running":
             return SPRINT_RUNNING, None
-        if word in _SPRINT_TERMINAL_VALUES:
+        if not in_meta:
+            # Out of the section a line can ARM the check and nothing else:
+            # it neither certifies the sprint finished nor makes it unknown.
+            continue
+        # The WHOLE value must be the terminal word. A leading word is not
+        # enough: `paused -> running` and `completed (except ISSUE-011 still
+        # running)` start with one and say the opposite.
+        if _alnum_core(value) in _SPRINT_TERMINAL_VALUES:
             terminal = True
         elif unrecognised is None:
             unrecognised = value.strip()
@@ -1436,7 +1488,9 @@ def check_roster_boundary(
     structure = meta_structure_problem(sprint_text)
     # `detail` alone distinguishes rejected from absent (`present` adds nothing
     # once it does), so the mapping is read off the two values the caller acts on.
-    if detail is not None:
+    if detail is not None and not (
+        structure is not None and detail == _OUTSIDE_META_DETAIL
+    ):
         state = "rejected"
     elif structure is not None:
         return {
@@ -2618,6 +2672,10 @@ def cmd_validate(args: argparse.Namespace) -> int:
         else:
             cause = f"rejected ({detail})"
             remediation = (
+                "MOVE the one '- Roster-Watermark:' line this file has into "
+                "## Meta, outside any code fence — do NOT add a second field "
+                "line, because two are refused as a duplicate"
+            ) if detail == _OUTSIDE_META_DETAIL else (
                 "FIX the '- Roster-Watermark:' line already in ## Meta so the "
                 f"parser accepts it ({detail}) — do NOT add a second field line, "
                 "because two are refused as a duplicate and every extra copy "
