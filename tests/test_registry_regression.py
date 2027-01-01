@@ -201,6 +201,74 @@ def test_a_checklist_line_in_a_body_is_not_a_board_entry():
     assert rr.regressions(registry(body), registry(reworded)) == []
 
 
+BODY_BOARD = "Text.\n\n## Board\n\n- [x] ISSUE-007: a sub-task\n"
+
+
+def test_board_entries_is_the_first_board_section_only():
+    """PR #232 review: for the Board/detail comparison a `## Board` heading
+    in an issue body must not add entries to the Board."""
+    text = registry(issue(1).replace("Text.\n", BODY_BOARD), board="- [ ] ISSUE-001: a\n")
+    assert rr.board_entries(text) == [("ISSUE-001", False)]
+    second = ("## Board\n\n- [ ] ISSUE-001: a\n\n## Notes\n\n## Board\n\n"
+              "- [ ] ISSUE-009: quoted from an old plan\n\n## Issue Detail\n\n" + issue(1))
+    assert rr.board_entries(second) == [("ISSUE-001", False)]
+
+
+def test_a_board_that_comes_after_the_issues_is_still_the_board():
+    """Round 2: scoping the Board to "ahead of the first issue" emptied it
+    for a roster laid out the other way, and the merge check then saw no
+    Board regression at all."""
+    base = "## Issue Detail\n\n" + issue(1) + "## Board\n\n- [x] ISSUE-001: T\n"
+    merged = "## Issue Detail\n\n" + issue(1) + "## Board\n\n"
+    assert rr.board_entries(base) == [("ISSUE-001", True)]
+    assert rr.parse(base)[1] == {"ISSUE-001": True}
+    assert rr.regressions(base, merged) != []
+
+
+def test_board_entries_is_the_largest_board_section():
+    text = ("## Issue Detail\n\n" + issue(1).replace("Text.\n", BODY_BOARD) + issue(2)
+            + "## Board\n\n- [ ] ISSUE-001: a\n- [ ] ISSUE-002: b\n")
+    assert rr.board_entries(text) == [("ISSUE-001", False), ("ISSUE-002", False)]
+    assert rr.board_entries("# nothing\n") == []
+
+
+def test_crlf_line_endings_parse_as_lf_does():
+    """The lines are broken at `\\n` now; a `\\r` left on each must not
+    cost a heading, a field, a Board line or a fence."""
+    text = registry(issue(1, "done", PR="#5").replace("Text.\n", "Text.\n\n```\n### ISSUE-009: x\n```\n"),
+                    issue(2), board="- [x] ISSUE-001: a\n- [ ] ISSUE-002: b\n")
+    assert rr.parse(text.replace("\n", "\r\n")) == rr.parse(text)
+    assert rr.unreadable(text.replace("\n", "\r\n")) == ""
+    assert set(rr.parse(text)[0]) == {"ISSUE-001", "ISSUE-002"}
+
+
+def test_fence_flags_can_mark_everything_after_an_unclosed_opener():
+    lines = ["a", "```", "b", "```", "c", "~~~", "d", "### ISSUE-001: x"]
+    assert rr.fence_flags(lines, unclosed_ok=True) == [
+        False, True, True, True, False, True, True, True]
+    with pytest.raises(rr.UnclosedFence):
+        rr.fence_flags(lines)
+
+
+def test_parse_still_reads_every_board_section():
+    """What `regressions` compares is unchanged by `board_entries`."""
+    text = registry(issue(1).replace("Text.\n", BODY_BOARD), board="- [ ] ISSUE-001: a\n")
+    assert rr.parse(text)[1] == {"ISSUE-001": False, "ISSUE-007": True}
+
+
+def test_board_entries_keeps_repeats_and_fence_flags_follow_the_callers_lines():
+    text = ("## Board\n\n- [ ] ISSUE-001: a\n- [x] ISSUE-001: a again\n\n## Issue Detail\n\n"
+            + issue(1))
+    assert rr.board_entries(text) == [("ISSUE-001", False), ("ISSUE-001", True)]
+    assert rr.parse(text)[1] == {"ISSUE-001": False}
+    assert rr.fence_flags(["a", "```", "### ISSUE-002: example", "```", "b"]) == [
+        False, True, True, True, False]
+    # A form feed is a line break to `splitlines()` and not to the caller.
+    assert rr.fence_flags(["x\x0c```", "y"]) == [False, False]
+    with pytest.raises(rr.UnclosedFence):
+        rr.fence_flags(["```", "never closed"])
+
+
 def test_an_annotated_none_shortened_to_none_is_not_an_emptied_field():
     base = registry(issue(106, Spec="none (a measurement is not a design)"))
     assert rr.regressions(base, registry(issue(106, Spec="none"))) == []

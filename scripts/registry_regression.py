@@ -60,8 +60,35 @@ def _unfenced(text: str):
     a line of only the same character, at least as many as opened it, so a
     longer fence can hold a shorter one. Raises `UnclosedFence` when the
     text ends inside one."""
+    yield from _walk(lines_of(text))
+
+
+def lines_of(text: str) -> list[str]:
+    """The lines of a registry: broken at `\\n` only, as `^` is in a
+    multi-line pattern and as `validate_issues.parse_issues` splits.
+    `str.splitlines()` also breaks at a form feed, a vertical tab and
+    U+2028, so a body line `see\\x0c```` opened a fence that is not there."""
+    return text.split("\n")
+
+
+def fence_flags(lines: list[str], unclosed_ok: bool = False) -> list[bool]:
+    """Whether each of `lines` is inside a fenced code block. The caller
+    chooses how the text was split, so its line numbers and these flags
+    cannot disagree. Raises `UnclosedFence` like `_unfenced`, unless
+    `unclosed_ok`: then every line from the unclosed opener on is fenced."""
+    flags: list[bool] = []
+    try:
+        for _, fenced in _walk(lines):
+            flags.append(fenced)
+    except UnclosedFence:
+        if not unclosed_ok:
+            raise
+    return flags
+
+
+def _walk(lines):
     opened, at = "", 0
-    for number, line in enumerate(text.splitlines(), 1):
+    for number, line in enumerate(lines, 1):
         fence = _FENCE_RE.match(line)
         marker = (fence.group(1) or fence.group(2)) if fence else ""
         if opened:
@@ -100,11 +127,35 @@ def parse(text: str) -> tuple[dict[str, dict[str, str]], dict[str, bool]]:
     bullet in the body is not the field. Board entries are read from the
     `## Board` section only, so a checklist line in a body is not one.
     Nothing inside a fenced code block is read."""
+    issues, entries, _ = _scan(text)
+    board: dict[str, bool] = {}
+    for iid, checked in entries:
+        board.setdefault(iid, checked)
+    return issues, board
+
+
+def board_entries(text: str) -> list[tuple[str, bool]]:
+    """The lines of THE Board as `(id, checked)`, in order and with
+    repeats. Among the `## Board` sections ahead of the first issue when
+    there is one — a heading of that name in an issue body cannot outvote
+    it, however long its checklist — and otherwise among all of them (the
+    Board may sit after the details): the one with the most entries, the
+    first on a tie. Narrower than `parse`, which reads every `## Board`
+    section — that is what `regressions` has always compared."""
+    boards = _scan(text)[2]
+    ahead = [entries for before, entries in boards if before]
+    return max(ahead or [entries for _, entries in boards], key=len, default=[])
+
+
+def _scan(text: str) -> tuple[dict[str, dict[str, str]], list[tuple[str, bool]],
+                              list[tuple[bool, list[tuple[str, bool]]]]]:
     wanted = ("Status", *IDENTITY_FIELDS)
     issues: dict[str, dict[str, str]] = {}
-    board: dict[str, bool] = {}
+    board: list[tuple[str, bool]] = []
     current: dict[str, str] | None = None   # the issue whose metadata is open
     in_board = False
+    # One `(ahead of the first issue, entries)` per `## Board` section.
+    boards: list[tuple[bool, list[tuple[str, bool]]]] = []
     for line, fenced in _unfenced(text):
         if fenced:
             continue
@@ -118,6 +169,8 @@ def parse(text: str) -> tuple[dict[str, dict[str, str]], dict[str, bool]]:
             continue
         if line.startswith("## "):
             in_board = line.strip().lower() == "## board"
+            if in_board:
+                boards.append((not issues, []))
             current = None
             continue
         if line.startswith("#"):
@@ -130,8 +183,9 @@ def parse(text: str) -> tuple[dict[str, dict[str, str]], dict[str, bool]]:
         elif in_board:
             entry = _BOARD_RE.match(line)
             if entry:
-                board.setdefault(entry.group(2), entry.group(1).lower() == "x")
-    return issues, board
+                board.append((entry.group(2), entry.group(1).lower() == "x"))
+                boards[-1][1].append(board[-1])
+    return issues, board, boards
 
 
 def unreadable(text: str) -> str:

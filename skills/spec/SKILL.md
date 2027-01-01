@@ -114,7 +114,7 @@ Goal: produce a reviewable SPEC document that captures the **decision** behind a
     ```
     python3 scripts/validate_issues.py issues.md
     ```
-    Verify the issue's `Spec:` field is satisfied. Exit 1 means an **ERROR** (today: an unresolvable section-style `PRD-Ref`) — STOP and report it. On exit 0, report any other warnings to the user but do not block.
+    Verify the issue's `Spec:` field is satisfied. Exit 1 means an **ERROR** (each printed line names the issue and what is wrong) — STOP and report it. On exit 0, report any other warnings to the user but do not block.
 
 ### Phase 5 — Report
 

@@ -602,7 +602,7 @@ claude-dev-kit/
 │   ├── install_user.sh      # Status line install (user scope; project install is /plugin)
 │   ├── gen_skills.py        # Template → SKILL.md generator
 │   ├── preambles.py         # Tiered preamble injection
-│   ├── validate_issues.py   # issues.md format validator
+│   ├── validate_issues.py   # issues.md validator (errors vs warnings: SPEC-138)
 │   ├── registry_regression.py # Refuses a merge that moves an issues.md record backwards
 │   ├── verify_checkpoint.py # Skill phase checkpoint verification
 │   ├── verify_gates.py      # Platform gate engine (e2e-web, e2e-mobile, api, load, …)
