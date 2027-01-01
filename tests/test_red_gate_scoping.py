@@ -343,6 +343,12 @@ def probe_repo(tmp_path_factory):
         ("polyglot", "910", green_base, fails, None,
          {"package.json": '{"name": "p", "version": "1.0.0", '
                           '"scripts": {"test": "vitest run"}}'}),
+        # ISSUE-140: the project's addopts carry an option no installed plugin
+        # registers — the shape `--cov` has in an environment without
+        # pytest-cov. pytest exits 4 and names the option on stderr.
+        ("badopt", "989", green_base, fails,
+         '[tool.pytest.ini_options]\naddopts = "--kit-140-no-such-option"\n',
+         None),
     )
     for name, num, base, test_src, pyproject, extra in configs:
         wt = root / f"issue-{num}-{name}"
@@ -382,6 +388,43 @@ def _run_red_checkpoint(wt: Path, issue_id: str, env_overlay: dict | None = None
         ],
         cwd=str(wt), capture_output=True, text=True, timeout=300, env=env,
     )
+
+
+def _fail_if_the_child_lacks_pytest_cov(out: str) -> None:
+    """Every probe of the `cov` worktree calls this before its assertions.
+
+    Without pytest-cov the child exits 4 on `--cov`, and the probe would
+    otherwise fail on the gate's wording, which reads as a code defect
+    (ISSUE-140). The refusal quotes the child's stderr, which is what makes
+    this visible here.
+    """
+    if "--cov" in out and "unrecognized arguments" in out:
+        pytest.fail(
+            "pytest-cov is absent from the child runner, so this probe "
+            "measured a usage error instead of a coverage failure. Run "
+            f"`uv sync --all-extras` in this checkout.\n{out}"
+        )
+
+
+@pytest.mark.parametrize("stderr,expected", [
+    # pytest prints its usage synopsis first and the cause after it.
+    ("ERROR: usage: x [options]\nx: error: unrecognized arguments: --cov\n"
+     "  inifile: /a\n  rootdir: /b\n",
+     "x: error: unrecognized arguments: --cov\ninifile: /a\nrootdir: /b"),
+    # A path that merely contains the word is not the cause (PR #228 review).
+    ("x: error: unrecognized arguments: --cov\n  rootdir: /home/u/error-tracker\n",
+     "x: error: unrecognized arguments: --cov\nrootdir: /home/u/error-tracker"),
+    # Noise after the cause does not push it out.
+    ("x: error: no such option\nwarn 1\nwarn 2\nwarn 3\nwarn 4\n",
+     "x: error: no such option\nwarn 1\nwarn 2"),
+    # Nothing says `error`: the last lines.
+    ("a\nb\n\nc\nd\n", "b\nc\nd"),
+    # One long line is cut, so the lines after it still fit the quote.
+    ("error: " + "x" * 300 + "\nnext\n", "error: " + "x" * 113 + "\nnext"),
+    ("", ""),
+])
+def test_the_stderr_cause_is_the_error_line_on_or_the_tail(stderr, expected):
+    assert vc._stderr_cause(stderr) == expected
 
 
 class TestRedScopeRealConsumer:
@@ -668,6 +711,24 @@ class TestRedScopeLegacyRoutes:
         assert "inconclusive" in out, out
         assert BRANCH_TEST in out, out
 
+    def test_a_usage_error_refusal_quotes_what_the_runner_said(self, probe_repo):
+        """ISSUE-140: exit 4 from an option the environment does not know.
+
+        Before this, the refusal printed its two lines and dropped the child's
+        stderr, so "the scope matched nothing" and "this environment cannot run
+        the command" read the same — and the pytest-cov detector in
+        `test_nothing_blamed_coverage_threshold_real_consumer`, which looks for
+        `unrecognized arguments` in this output, could never fire.
+        """
+        r = _run_red_checkpoint(probe_repo["badopt"], "ISSUE-989")
+        out = r.stdout + r.stderr
+
+        assert r.returncode != 0, f"expected refusal, got 0:\n{out}"
+        assert "exit 4" in out, out
+        said = [ln for ln in out.splitlines() if "The runner said:" in ln]
+        assert len(said) == 1, out
+        assert "unrecognized arguments: --kit-140-no-such-option" in said[0], out
+
     def test_uncomputable_delta_is_distinct_from_an_empty_delta(
         self, tmp_path, capsys
     ):
@@ -950,11 +1011,7 @@ class TestRedAttributionRequired:
         r = _run_red_checkpoint(probe_repo["cov"], "ISSUE-905")
         out = r.stdout + r.stderr
 
-        if "--cov" in out and "unrecognized arguments" in out:
-            pytest.fail(
-                "pytest-cov is absent from the child runner, so this probe "
-                f"measured a usage error instead of a coverage failure:\n{out}"
-            )
+        _fail_if_the_child_lacks_pytest_cov(out)
         assert r.returncode != 0, f"expected refusal, got 0:\n{out}"
         assert "FAIL: RED phase" in out, out
         assert "inconclusive" in out, out
@@ -2432,6 +2489,7 @@ class TestNoSummaryProjectIsNotRefused:
         empty = _run_red_checkpoint(probe_repo["cov"], "ISSUE-905")
         s_out = suppressed.stdout + suppressed.stderr
         e_out = empty.stdout + empty.stderr
+        _fail_if_the_child_lacks_pytest_cov(e_out)
 
         assert suppressed.returncode == 0, s_out
         assert "could not be computed" in s_out, s_out
@@ -3906,6 +3964,7 @@ class TestScopeEnforcementFrameForAddopts:
     ):
         r = _run_red_checkpoint(probe_repo[config], issue)
         out = r.stdout + r.stderr
+        _fail_if_the_child_lacks_pytest_cov(out)
 
         assert r.returncode != 0, f"{config} certified RED:\n{out}"
         assert "FAIL: RED phase" in out, out
