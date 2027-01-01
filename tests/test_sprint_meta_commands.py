@@ -92,7 +92,8 @@ class TestSetMeta:
         sprint = Sprint(tmp_path, doc(eol=eol))
         before = sprint.read()
         code, out = sprint.run(capsys, "set-meta", "--status", "paused")
-        assert (code, out) == (0, {"written": True, "changed": ["Status"], "error": None})
+        assert (code, out) == (0, {"written": True, "changed": ["Status"],
+                                   "status": "terminal", "error": None})
         assert sprint.read() == before.replace(
             f"- Status: running{eol}- Roster", f"- Status: paused{eol}- Roster")
         # The prose line that merely looks like a status is outside `## Meta`.
@@ -109,6 +110,20 @@ class TestSetMeta:
         assert sprint.read() == doc(rest=rest).replace(
             "- Iteration: 1 / 20", "- Iteration: 2 / 20").replace(
             "- Status: running\n- Roster", "- Status: paused\n- Roster")
+
+    @pytest.mark.parametrize("line,kind", [
+        ("- Status: running", "running"), ("- Status: paused", "terminal"),
+        ("- Status: in progress", "unknown"), (None, "unknown")])
+    def test_setting_the_iteration_reports_the_status_it_did_not_touch(
+        self, tmp_path, capsys, line, kind
+    ):
+        """Step 4c2 reads this to stop on a person's `paused`."""
+        meta = [m for m in META if m != "- Status: running"] + ([line] if line else [])
+        sprint = Sprint(tmp_path, doc(meta))
+        code, out = sprint.run(capsys, "set-meta", "--iteration", "2 / 20")
+        assert code == 0 and out["changed"] == ["Iteration"] and out["status"] == kind
+        head = sprint.read().split("## Issue")[0]
+        assert (line + "\n" in head) if line else ("Status:" not in head)
 
     def test_status_and_iteration_together(self, tmp_path, capsys):
         sprint = Sprint(tmp_path)
@@ -144,7 +159,8 @@ class TestSetMeta:
         ino = sprint.path.stat().st_ino
         code, out = sprint.run(capsys, "set-meta", "--status", "running",
                                "--iteration", "1 / 20")
-        assert (code, out) == (0, {"written": False, "changed": [], "error": None})
+        assert (code, out) == (0, {"written": False, "changed": [],
+                                   "status": "running", "error": None})
         assert (sprint.path.stat().st_mtime_ns, sprint.path.stat().st_ino) == (stamp, ino)
 
     @pytest.mark.parametrize("missing,flag,value,line", [
@@ -248,10 +264,11 @@ class TestSetMeta:
             raise OSError("disk full")
 
         monkeypatch.setattr(sq.os, "replace", failing)
-        with pytest.raises(OSError):
-            sprint.run(capsys, "set-meta", "--status", "paused")
-        capsys.readouterr()
+        code, out = sprint.run(capsys, "set-meta", "--status", "paused")
         monkeypatch.setattr(sq.os, "replace", real)
+        # A failed write is the documented refusal, not a traceback.
+        assert code == sq.META_REFUSED_EXIT
+        assert "OSError while reading or writing: disk full" in out["error"]
         # The new content was complete in the temporary file before the
         # rename, the target was never opened for writing, and the
         # temporary file is gone.
@@ -285,15 +302,15 @@ DAMAGE = {
         "- Roster-Watermark: ISSUE-011\n- Status: running\n"),
     "line added": lambda t: t.replace("- Status: running\n", "- Status: running\n- Mood: good\n", 1),
     "watermark changed": lambda t: t.replace("ISSUE-011\n- Scope", "ISSUE-055\n- Scope"),
-    "fenced heading added inside": lambda t: t.replace(
-        "- Status: running\n", "- Status: running\n```\n## Example\n- Status: x\n```\n", 1),
     "renamed, with a fenced look-alike elsewhere": lambda t: t.replace(
-        "## Meta\n", "## Sprint Meta\n", 1) + "\n```\n### Meta\n```\n",
+        "## Meta\n", "## Sprint Meta\n", 1) + "\n```\n### Meta\n- Status: running\n```\n",
     "fenced example added above": lambda t: t.replace(
         "## Meta\n", "```markdown\n## Meta\n- Status: completed\n```\n\n## Meta\n", 1),
 }
 #: Damage that leaves the live block itself intact: nothing to restore.
 UNDAMAGED = {"fenced example added above"}
+#: The decoy block's `paused` is a terminal Status, and is kept.
+ENDS_PAUSED = {"second block first"}
 
 
 class TestMetaRestore:
@@ -315,12 +332,19 @@ class TestMetaRestore:
             assert sprint.read() == damaged
         else:
             assert out["restored"] is True and out["changes"], label
-            kept = "\n```\n### Meta\n```\n" if "look-alike" in label else ""
-            assert sprint.read() == pristine + kept, label
+            kept = "\n```\n### Meta\n- Status: running\n```\n" if "look-alike" in label else ""
+            expected = pristine + kept
+            if label in ENDS_PAUSED:
+                expected = expected.replace("- Status: running\n- Roster",
+                                            "- Status: paused\n- Roster")
+            assert sprint.read() == expected, label
         assert sq.meta_structure_problem(sprint.read()) is None
         code, verdict = sprint.validate(capsys)
-        assert (code, verdict["roster_boundary"]["state"]) == (0, "accepted"), label
-        assert verdict["roster_boundary"]["pinned"] == "ISSUE-011"
+        if label in ENDS_PAUSED:
+            assert (code, verdict["roster_boundary"]["state"]) == (0, "not-running")
+        else:
+            assert (code, verdict["roster_boundary"]["state"]) == (0, "accepted"), label
+            assert verdict["roster_boundary"]["pinned"] == "ISSUE-011"
 
     def test_the_executors_own_progress_survives(self, tmp_path, capsys):
         """The executor's legitimate rewrite of the other sections is kept
@@ -396,13 +420,118 @@ class TestMetaRestore:
     def test_two_lookalike_headings_are_not_guessed_between(self, tmp_path, capsys):
         sprint = Sprint(tmp_path)
         sprint.run(capsys, "meta-save")
-        text = sprint.read().replace("## Meta\n", "## Sprint Meta\n") + "\n### Meta\n- x\n"
+        text = (sprint.read().replace("## Meta\n", "## Sprint Meta\n")
+                + "\n### Meta\n- Status: running\n")
         sprint.write(text)
         _code, out = sprint.run(capsys, "meta-restore")
         assert out["changes"][0].startswith("inserted the ## Meta block")
         # Both look-alike sections are still there: nothing was deleted on a guess.
-        assert "## Sprint Meta\n" in sprint.read() and "### Meta\n- x\n" in sprint.read()
+        assert "## Sprint Meta\n" in sprint.read()
+        assert "### Meta\n- Status: running\n" in sprint.read()
         assert len(sq._meta_heading_lines(sprint.read().splitlines())) == 1
+
+    @pytest.mark.parametrize("heading", ["### PR Meta", "## Review Meta", "# Meta"])
+    def test_an_unrelated_heading_that_ends_in_meta_is_left_alone(
+        self, tmp_path, capsys, heading
+    ):
+        """It is the sprint's Meta only if a saved field line is under it."""
+        sprint = Sprint(tmp_path)
+        sprint.run(capsys, "meta-save")
+        notes = f"## Evidence\n{heading}\n- reviewer: someone\n- verdict: pass\n"
+        sprint.write("# Sprint State\n" + "\n".join(REST) + "\n" + notes)
+        _code, out = sprint.run(capsys, "meta-restore")
+        assert out["changes"][0].startswith("inserted the ## Meta block")
+        assert sprint.read() == doc() + notes
+
+    @pytest.mark.parametrize("label,damage", [
+        ("next heading re-levelled", lambda t: t.replace("## Issue Progress", "### Issue Progress")),
+        ("next heading unspaced", lambda t: t.replace("## Issue Progress", "##Issue Progress")),
+        ("next heading deleted", lambda t: t.replace("## Issue Progress\n", "")),
+        ("every later heading re-levelled",
+         lambda t: t.replace("\n## ", "\n### ").replace("\n### Meta\n", "\n## Meta\n")),
+        ("open fence under meta", lambda t: t.replace("\n## Issue Progress", "\n```\n## Issue Progress")),
+        ("open fence inside meta", lambda t: t.replace("- Status: running\n", "- Status: running\n```\n")),
+    ])
+    def test_nothing_outside_the_block_is_ever_removed(self, tmp_path, capsys, label,
+                                                       damage):
+        """Only the heading and the lines directly under it are replaced.
+        The first version replaced up to the next `## ` line, and these
+        rewrites made the roster part of that."""
+        sprint = Sprint(tmp_path)
+        sprint.run(capsys, "meta-save")
+        damaged = damage(sprint.read().replace("- Iteration: 1 / 20", "- Iteration: 5 / 20"))
+        sprint.write(damaged)
+        code, out = sprint.run(capsys, "meta-restore")
+        assert code == 0 and out["restored"] is True, label
+        after = sprint.read()
+        assert "- Iteration: 1 / 20\n" in after and "- Iteration: 5 / 20" not in after
+        # Every line of the damaged file outside the managed block survives, in order.
+        lines = damaged.splitlines()
+        heading = lines.index("## Meta")
+        outside = lines[:heading] + lines[sq._meta_block_end(lines, heading):]
+        remaining = iter(after.splitlines())
+        assert all(line in remaining for line in outside), label
+        for row in ("| ISSUE-010 | active | 1 | — | shipped |",
+                    "| ISSUE-011 | active | 1 | — | shipped |"):
+            assert row in after, label
+
+    def test_what_a_restore_cannot_repair_is_left_for_validate(self, tmp_path, capsys):
+        """A fence pushed into the middle of the block strands the fields
+        below it. They are not deleted on a guess; `validate` refuses."""
+        sprint = Sprint(tmp_path)
+        sprint.run(capsys, "meta-save")
+        sprint.write(sprint.read().replace(
+            "- Status: running\n", "- Status: running\n```\n## Example\n```\n", 1))
+        code, out = sprint.run(capsys, "meta-restore")
+        assert code == 0 and out["restored"] is True
+        assert sprint.read().count("- Roster-Watermark: ISSUE-011\n") == 2
+        code, verdict = sprint.validate(capsys)
+        assert code == sq.ROSTER_BOUNDARY_EXIT and verdict["valid"] is False
+
+    @pytest.mark.parametrize("word", ["paused", "completed", "**done**"])
+    def test_a_terminal_status_written_during_the_iteration_is_kept(
+        self, tmp_path, capsys, word
+    ):
+        """A person pausing the sprint. Everything else is still restored."""
+        sprint = Sprint(tmp_path)
+        pristine = sprint.read()
+        sprint.run(capsys, "meta-save")
+        sprint.write(_drop("Roster-Watermark")(pristine).replace(
+            "- Status: running\n", f"- Status: {word}\n", 1))
+        code, out = sprint.run(capsys, "meta-restore")
+        assert code == 0 and out["restored"] is True
+        assert out["changes"] == [
+            f"kept: '- Status: {word}' (a terminal Status is not undone)",
+            "put back: '- Roster-Watermark: ISSUE-011'"]
+        assert sprint.read() == pristine.replace(
+            "- Status: running\n- Roster", f"- Status: {word}\n- Roster")
+        # Alone, it is reported and nothing is written.
+        stamp = sprint.path.stat().st_mtime_ns
+        code, out = sprint.run(capsys, "meta-restore")
+        assert (code, out["restored"]) == (0, False)
+        assert out["changes"] == [
+            f"kept: '- Status: {word}' (a terminal Status is not undone)"]
+        assert sprint.path.stat().st_mtime_ns == stamp
+
+    @pytest.mark.parametrize("value", ["in progress", "paused -> running",
+                                       "completed — all shipped"])
+    def test_a_status_that_is_not_a_bare_terminal_word_is_undone(
+        self, tmp_path, capsys, value
+    ):
+        sprint = Sprint(tmp_path)
+        pristine = sprint.read()
+        sprint.run(capsys, "meta-save")
+        sprint.write(pristine.replace("- Status: running\n", f"- Status: {value}\n", 1))
+        sprint.run(capsys, "meta-restore")
+        assert sprint.read() == pristine
+
+    def test_a_saved_terminal_status_is_not_replaced_by_another(self, tmp_path, capsys):
+        sprint = Sprint(tmp_path, doc([m.replace("running", "paused") for m in META]))
+        pristine = sprint.read()
+        sprint.run(capsys, "meta-save")
+        sprint.write(pristine.replace("- Status: paused\n", "- Status: completed\n", 1))
+        sprint.run(capsys, "meta-restore")
+        assert sprint.read() == pristine
 
     def test_save_then_set_then_restore_is_the_documented_order(self, tmp_path, capsys):
         """The loop sets the iteration BEFORE it saves, so the restore does
@@ -416,11 +545,13 @@ class TestMetaRestore:
         assert "- Roster-Watermark: ISSUE-011\n" in sprint.read()
 
 
+MORE = "more than a `## Meta` heading and the lines directly under it"
 BAD_SNAPSHOTS = {
-    "another heading": ("## Meta\n- Status: running\n## Issue Progress\n", "second heading"),
-    "a sub-heading": ("## Meta\n- Status: running\n### Notes\n", "second heading"),
-    "a code fence": ("## Meta\n```\n- Status: running\n```\n", "code fence"),
-    "a tilde fence": ("## Meta\n~~~\n- a\n~~~\n", "code fence"),
+    "another heading": ("## Meta\n- Status: running\n## Issue Progress\n", MORE),
+    "a sub-heading": ("## Meta\n- Status: running\n### Notes\n", MORE),
+    "a code fence": ("## Meta\n```\n- Status: running\n```\n", MORE),
+    "a tilde fence": ("## Meta\n~~~\n- a\n~~~\n", MORE),
+    "a blank line inside": ("## Meta\n- Status: running\n\n- Roster-Watermark: ISSUE-040\n", MORE),
     "a separator": ("## Meta\n- Status: running\u2028## x\n", "line separator"),
     "not meta": ("## Issue Progress\n- Status: running\n", "first line is not `## Meta`"),
     "preamble": ("\n## Meta\n- Status: running\n", "first line is not `## Meta`"),
@@ -486,13 +617,58 @@ class TestTheSavedBlockIsUntrustedInput:
         assert cause in out["error"]
         assert not sprint.snap.exists()
 
-    def test_save_refuses_a_block_restore_would_refuse(self, tmp_path, capsys):
-        """A fenced field line inside `## Meta` is readable, but the block
-        would not pass the restore's own checks — so it is not saved."""
-        sprint = Sprint(tmp_path, doc(META + ["```", "- x: y", "```"]))
-        code, out = sprint.run(capsys, "meta-save")
-        assert code == sq.META_REFUSED_EXIT and "code fence" in out["error"]
+    @pytest.mark.parametrize("extra", [
+        ["```", "- x: y", "```"], ["", "### Notes", "- a note"], ["### Notes", "- a note"],
+        ["", "- Late: field"]])
+    def test_what_follows_the_field_lines_in_meta_does_not_block_the_save(
+        self, tmp_path, capsys, extra
+    ):
+        """The managed block is the heading and the lines directly under
+        it. Notes, a sub-heading or a fenced example further down in the
+        section are legal there, are not saved, and are not touched."""
+        text = doc(META + extra)
+        sprint = Sprint(tmp_path, text)
+        assert sprint.run(capsys, "meta-save")[0] == 0
+        assert sprint.snap.read_text(encoding="utf-8") == "\n".join(META) + "\n"
+        sprint.write(text.replace("- Roster-Watermark: ISSUE-011\n", ""))
+        assert sprint.run(capsys, "meta-restore")[1]["restored"] is True
+        assert sprint.read() == text
+
+    def test_a_refused_save_does_not_leave_an_older_block_to_be_restored(
+        self, tmp_path, capsys
+    ):
+        sprint = Sprint(tmp_path)
+        sprint.run(capsys, "meta-save")
+        assert sprint.snap.exists()
+        sprint.write(sprint.read() + "\n## Meta\n- Status: paused\n")
+        before = sprint.read()
+        assert sprint.run(capsys, "meta-save")[0] == sq.META_REFUSED_EXIT
         assert not sprint.snap.exists()
+        assert sprint.run(capsys, "meta-restore")[0] == sq.META_REFUSED_EXIT
+        assert sprint.read() == before
+
+    @pytest.mark.parametrize("command", ["set-meta", "meta-save", "meta-restore"])
+    def test_an_undecodable_sprint_state_is_a_refusal_not_a_traceback(
+        self, tmp_path, capsys, command
+    ):
+        sprint = Sprint(tmp_path)
+        sprint.run(capsys, "meta-save")
+        raw = sprint.path.read_bytes() + b"\xff\xfe\n"
+        sprint.path.write_bytes(raw)
+        argv = ["--status", "paused"] if command == "set-meta" else []
+        code, out = sprint.run(capsys, command, *argv)
+        assert code == sq.META_REFUSED_EXIT
+        assert "UnicodeDecodeError while reading or writing" in out["error"]
+        assert out["error"] in sprint.err
+        assert sprint.path.read_bytes() == raw
+
+    def test_an_unwritable_snapshot_path_is_a_refusal_not_a_traceback(
+        self, tmp_path, capsys
+    ):
+        sprint = Sprint(tmp_path)
+        sprint.snap.mkdir(parents=True)
+        code, out = sprint.run(capsys, "meta-save")
+        assert code == sq.META_REFUSED_EXIT and "while reading or writing" in out["error"]
 
     @pytest.mark.parametrize("extra,cause", [
         (["- Note: " + "x" * 17000], "larger than 16384 bytes"),
@@ -541,18 +717,35 @@ class TestTheSprintSkillRunsTheCommands:
         order = [n for n in loop if n in ("set-meta", "meta-save", "meta-restore", "validate")]
         assert order[:4] == ["set-meta", "meta-save", "meta-restore", "validate"], order
         text = path.read_text(encoding="utf-8")
-        save = text.index("sprint_queue.py meta-save")
-        dispatch = text.index("**d) Invoke team-lead agent")
-        restore = text.index("sprint_queue.py meta-restore")
-        validate = text.index("sprint_queue.py validate")
-        assert save < dispatch < restore < validate
+        loop = text.index("sprint_queue.py next-action")
+        save = text.index("sprint_queue.py meta-save", loop)
+        dispatch = text.index("**d) Invoke team-lead agent", loop)
+        restore = text.index("sprint_queue.py meta-restore", loop)
+        validate = text.index("sprint_queue.py validate", loop)
+        assert loop < save < dispatch < restore < validate
 
     @pytest.mark.parametrize("path", [SKILL_TMPL, SKILL_MD], ids=["tmpl", "generated"])
     def test_save_and_restore_name_the_same_snapshot(self, path):
-        args = {name: rest for name, rest in _commands(path) if name.startswith("meta-")}
-        assert set(args) == {"meta-save", "meta-restore"}
-        snapshots = {re.search(r"--snapshot (\S+)", rest).group(1) for rest in args.values()}
+        args = [(name, rest) for name, rest in _commands(path) if name.startswith("meta-")]
+        assert {name for name, _rest in args} == {"meta-save", "meta-restore"}
+        snapshots = {re.search(r"--snapshot (\S+)", rest).group(1) for _name, rest in args}
         assert snapshots == {".claude/run/sprint_meta.md"}
+
+    @pytest.mark.parametrize("path", [SKILL_TMPL, SKILL_MD], ids=["tmpl", "generated"])
+    def test_the_loop_never_writes_running_inside_an_iteration(self, path):
+        """`--status running` in the loop body would overwrite a person's
+        `paused` every iteration. It is written at start and on resume."""
+        names = _commands(path)
+        first_next_action = [name for name, _rest in names].index("next-action")
+        before = [rest for name, rest in names[:first_next_action] if name == "set-meta"]
+        after = [rest for name, rest in names[first_next_action:] if name == "set-meta"]
+        assert len(before) == 2 and all("--status running" in rest for rest in before)
+        assert after and "--status" not in after[0] and "--iteration" in after[0]
+
+    @pytest.mark.parametrize("path", [SKILL_TMPL, SKILL_MD], ids=["tmpl", "generated"])
+    def test_a_paused_sprint_is_offered_for_resume(self, path):
+        text = path.read_text(encoding="utf-8")
+        assert "exists with Status=running **or Status=paused**, ask user: resume" in text
 
     @pytest.mark.parametrize("path", [SKILL_TMPL, SKILL_MD], ids=["tmpl", "generated"])
     def test_every_documented_invocation_parses(self, path, tmp_path, capsys):
@@ -569,8 +762,13 @@ class TestTheSprintSkillRunsTheCommands:
                 rest = rest.replace(key, value)
             import shlex
 
-            assert sq.main([name] + shlex.split(rest)) == 0, (name, rest)
+            code = sq.main([name] + shlex.split(rest))
             capsys.readouterr()
+            # The resume step restores before anything was saved in this
+            # run; the skill says a non-zero exit there means "no saved
+            # block — go on".
+            first_restore = name == "meta-restore" and "meta-save" not in ran
+            assert code == (sq.META_REFUSED_EXIT if first_restore else 0), (name, rest)
             ran.append(name)
         assert ran.count("set-meta") >= 2 and "meta-save" in ran and "meta-restore" in ran
         assert "- Iteration: 3 / 20\n" in sprint.read()

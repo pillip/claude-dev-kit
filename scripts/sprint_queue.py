@@ -2921,7 +2921,7 @@ def _set_meta_field(lines: list[str], start: int, end: int, fenced: list[bool],
 def cmd_set_meta(args: argparse.Namespace) -> int:
     """Handler for 'set-meta' — change `Status` and/or `Iteration` in the one
     `## Meta` block, and nothing else in the file."""
-    out: dict = {"written": False, "changed": [], "error": None}
+    out: dict = {"written": False, "changed": [], "status": None, "error": None}
     path = Path(args.sprint_state)
     if not path.is_file():
         print(f"Error: {path} not found", file=sys.stderr)
@@ -2952,6 +2952,9 @@ def cmd_set_meta(args: argparse.Namespace) -> int:
         if error is not None:
             return _meta_refusal(out, error)
         out["changed"].append(name)
+    # What the sprint's status reads as AFTER this call — the loop stops
+    # on anything but `running`, so a person's `paused` is honoured.
+    out["status"] = sprint_status("".join(lines))[0]
     if lines == original:
         out["changed"] = []
         print(json.dumps(out))
@@ -2962,31 +2965,41 @@ def cmd_set_meta(args: argparse.Namespace) -> int:
     return 0
 
 
-def _meta_sections(lines: list[str]) -> list[tuple[int, int]]:
-    """``(heading_index, end)`` for every ``## Meta`` section outside a code
-    fence; ``end`` is the next unfenced ``## `` line or the end."""
-    fenced = _meta_fenced(lines)
-    sections = []
-    for heading in _meta_heading_lines(lines):
-        end = len(lines)
-        for index in range(heading + 1, len(lines)):
-            if not fenced[index] and lines[index].startswith("## "):
-                end = index
-                break
-        sections.append((heading, end))
-    return sections
+def _meta_block_end(lines: list[str], heading: int) -> int:
+    """The end of the MANAGED block that starts at ``heading``: the heading
+    and the lines directly under it, up to the first blank line, heading of
+    any level, or code fence.
+
+    Deliberately narrower than the section (`_meta_section_bounds`). The
+    first version replaced everything up to the next ``## `` line, so a
+    rewrite that re-levelled the following heading, or left a fence open,
+    made the Issue Progress table part of what was replaced — and deleted
+    it (ISSUE-189 review). Nothing outside this run of lines is ever
+    written or removed by `meta-restore`.
+    """
+    end = heading + 1
+    while end < len(lines):
+        line = lines[end]
+        if not line.strip() or line.lstrip().startswith("#") or _FENCE_RE.match(line.strip()):
+            break
+        end += 1
+    return end
+
+
+def _meta_blocks(lines: list[str]) -> list[tuple[int, int]]:
+    """``(heading_index, end)`` of the managed block under every ``## Meta``
+    heading that is outside a code fence."""
+    return [(heading, _meta_block_end(lines, heading))
+            for heading in _meta_heading_lines(lines)]
 
 
 def _block_body(lines: list[str]) -> list[str]:
-    """A section's lines without endings and without trailing blank lines."""
-    body = [line.rstrip("\r\n") for line in lines]
-    while body and not body[-1].strip():
-        body.pop()
-    return body
+    """Lines without their endings."""
+    return [line.rstrip("\r\n") for line in lines]
 
 
 def _saved_block_problem(text: str) -> str | None:
-    """Why ``text`` is not a plain single ``## Meta`` section, or None.
+    """Why ``text`` is not one managed ``## Meta`` block, or None.
 
     The saved block is workspace state read back later, so it is validated
     as input: being stored where the save step writes does not make it a
@@ -3001,37 +3014,78 @@ def _saved_block_problem(text: str) -> str | None:
         return "its first line is not `## Meta`"
     if len(body) > _META_SAVE_MAX_LINES:
         return f"it has more than {_META_SAVE_MAX_LINES} lines"
-    for line in body[1:]:
-        if line.startswith("#"):
-            return "it contains a second heading"
-        if _FENCE_RE.match(line.strip()):
-            return "it contains a code fence"
+    if _meta_block_end(body, 0) != len(body):
+        return ("it is more than a `## Meta` heading and the lines directly "
+                "under it (a blank line, a heading or a code fence follows)")
     return None
 
 
+def _status_lines(body: list[str]) -> list[int]:
+    return [i for i, line in enumerate(body) if _SPRINT_STATUS_FIELD_RE.match(line)]
+
+
+def _terminal_status_line(body: list[str]) -> str | None:
+    """The block's one ``Status`` line when its whole value is a terminal
+    word, else None."""
+    hits = _status_lines(body)
+    if len(hits) != 1:
+        return None
+    line = body[hits[0]]
+    value = line[_SPRINT_STATUS_FIELD_RE.match(line).end():]
+    return line if _alnum_core(value) in _SPRINT_TERMINAL_VALUES else None
+
+
+def _meta_command(handler):
+    """Turn an I/O failure inside a meta command into its documented
+    refusal: JSON with ``error`` on stdout, the same text on stderr, exit
+    `META_REFUSED_EXIT`. A traceback exits 1 too, and reads as a refusal
+    with nothing to follow."""
+    def wrapped(args: argparse.Namespace) -> int:
+        try:
+            return handler(args)
+        except (OSError, UnicodeError) as exc:
+            return _meta_refusal(
+                {"error": None},
+                f"{type(exc).__name__} while reading or writing: "
+                f"{_truncate_value(str(exc))}. Nothing was changed by this "
+                "command beyond what it already reported")
+    wrapped.__doc__ = handler.__doc__
+    return wrapped
+
+
+@_meta_command
 def cmd_meta_save(args: argparse.Namespace) -> int:
-    """Handler for 'meta-save' — copy the one `## Meta` block to a file the
-    orchestrator restores from after a phase executor has run."""
+    """Handler for 'meta-save' — copy the managed `## Meta` block to a file
+    the orchestrator restores from after a phase executor has run."""
     out: dict = {"saved": False, "lines": 0, "error": None}
     path = Path(args.sprint_state)
+    snapshot = Path(args.snapshot)
     if not path.is_file():
         print(f"Error: {path} not found", file=sys.stderr)
         return 2
+
+    def refuse(message: str) -> int:
+        # A refused save must not leave an OLDER block behind as the one
+        # the next restore trusts.
+        try:
+            if snapshot.is_file() or snapshot.is_symlink():
+                snapshot.unlink()
+        except OSError:
+            pass
+        return _meta_refusal(out, message)
+
     text = _read_exact(path)
     problem = meta_structure_problem(text)
     if problem is not None:
-        return _meta_refusal(
-            out, f"## Meta was not saved ({problem[0]}). {problem[1]}, then "
-                 "run this again")
+        return refuse(f"## Meta was not saved ({problem[0]}). {problem[1]}, "
+                      "then run this again")
     lines = text.splitlines(keepends=True)
-    heading, end = _meta_sections(lines)[0]
+    heading, end = _meta_blocks(lines)[0]
     block = "\n".join(_block_body(lines[heading:end])) + "\n"
     problem_text = _saved_block_problem(block)
     if problem_text is not None:
-        return _meta_refusal(
-            out, f"## Meta was not saved: {problem_text}. Remove that from "
-                 "## Meta, then run this again")
-    snapshot = Path(args.snapshot)
+        return refuse(f"## Meta was not saved: {problem_text}. Fix that in "
+                      "## Meta, then run this again")
     snapshot.parent.mkdir(parents=True, exist_ok=True)
     _write_atomic(snapshot, block)
     out["saved"] = True
@@ -3040,9 +3094,10 @@ def cmd_meta_save(args: argparse.Namespace) -> int:
     return 0
 
 
+@_meta_command
 def cmd_meta_restore(args: argparse.Namespace) -> int:
-    """Handler for 'meta-restore' — make the sprint_state's `## Meta` the
-    saved block again, and the only one."""
+    """Handler for 'meta-restore' — make the sprint_state's managed `## Meta`
+    block the saved one again, and the only one."""
     out: dict = {"restored": False, "changes": [], "error": None}
     path = Path(args.sprint_state)
     snapshot = Path(args.snapshot)
@@ -3055,7 +3110,7 @@ def cmd_meta_restore(args: argparse.Namespace) -> int:
         if snapshot.stat().st_size > _META_SAVE_MAX_BYTES:
             raise ValueError(f"it is larger than {_META_SAVE_MAX_BYTES} bytes")
         saved_text = _read_exact(snapshot)
-    except (OSError, ValueError, UnicodeDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         return _meta_refusal(
             out, f"the saved ## Meta block at {snapshot} cannot be used "
                  f"({_truncate_value(str(exc))}); sprint_state was not changed. "
@@ -3071,38 +3126,49 @@ def cmd_meta_restore(args: argparse.Namespace) -> int:
     text = _read_exact(path)
     lines = text.splitlines(keepends=True)
     ending = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
-    block = [line + ending for line in saved]
-    sections = _meta_sections(lines)
+    blocks = _meta_blocks(lines)
     fenced = _meta_fenced(lines)
 
-    if len(sections) == 1:
-        heading, end = sections[0]
-        if _block_body(lines[heading:end]) == saved:
-            print(json.dumps(out))
-            return 0
-    if not sections:
-        # The heading itself was rewritten. If exactly one heading still
-        # looks like it, that section is the one to replace.
-        lookalikes = [i for i, line in enumerate(lines)
-                      if not fenced[i] and _META_LOOKALIKE_RE.match(line)]
+    if not blocks:
+        # The heading itself was rewritten. A heading that still looks like
+        # it is taken for it only when it is the ONLY one and the lines
+        # under it include one of the saved field lines — `### PR Meta`
+        # over somebody's notes is not the sprint's Meta.
+        fields = set(saved[1:])
+        lookalikes = []
+        for index, line in enumerate(lines):
+            if fenced[index] or not _META_LOOKALIKE_RE.match(line):
+                continue
+            end = _meta_block_end(lines, index)
+            if fields & set(_block_body(lines[index + 1:end])):
+                lookalikes.append((index, end))
         if len(lookalikes) == 1:
-            heading = lookalikes[0]
-            end = len(lines)
-            for index in range(heading + 1, len(lines)):
-                if not fenced[index] and lines[index].startswith("## "):
-                    end = index
-                    break
-            sections = [(heading, end)]
+            blocks = lookalikes
             out["changes"].append(
                 "restored the heading `## Meta` (found "
-                f"{_truncate_value(lines[heading].strip())!r})")
+                f"{_truncate_value(lines[blocks[0][0]].strip())!r})")
 
-    if sections:
-        heading, end = sections[0]
+    if blocks:
+        heading, end = blocks[0]
         current = _block_body(lines[heading:end])
-        tail = lines[heading + len(current):end]  # the blank lines after it
-        if not tail and end < len(lines):
-            tail = [ending]
+        # A terminal Status that appeared while the saved one says running
+        # is a person (or the executor) stopping the sprint. Undoing it
+        # would restart dispatch against their word, so it is kept: the
+        # direction that stops.
+        kept = _terminal_status_line(current)
+        saved_status = _status_lines(saved)
+        if kept is not None and len(saved_status) == 1 and kept != saved[saved_status[0]] \
+                and _terminal_status_line(saved) is None:
+            saved = list(saved)
+            saved[saved_status[0]] = kept
+            out["changes"].append(
+                f"kept: {_truncate_value(kept)!r} (a terminal Status is not undone)")
+        if len(blocks) == 1 and current == saved:
+            # Nothing to write. (A look-alike heading never gets here: its
+            # first line is not `## Meta`.)
+            print(json.dumps(out))
+            return 0
+        block = [line + ending for line in saved]
         dropped = [line for line in saved if line not in current]
         added = [line for line in current if line not in saved]
         for label, group in (("put back", dropped), ("removed", added)):
@@ -3112,10 +3178,10 @@ def cmd_meta_restore(args: argparse.Namespace) -> int:
                 out["changes"].append(f"{label}: and {len(group) - 5} more line(s)")
         if not dropped and not added and current != saved:
             out["changes"].append("restored the order of the ## Meta lines")
-        new = lines[:heading] + block + tail + lines[end:]
-        # Later `## Meta` sections go, last first so indexes stay valid.
-        offset = len(block) + len(tail) - (end - heading)
-        for extra_heading, extra_end in reversed(sections[1:]):
+        new = lines[:heading] + block + lines[end:]
+        # Later `## Meta` blocks go, last first so indexes stay valid.
+        offset = len(block) - (end - heading)
+        for extra_heading, extra_end in reversed(blocks[1:]):
             first, last = extra_heading + offset, extra_end + offset
             # Take the blank line before it too when one would otherwise be
             # left doubled, or dangling at the end of the file.
@@ -3123,11 +3189,12 @@ def cmd_meta_restore(args: argparse.Namespace) -> int:
                     and (last >= len(new) or not new[last].strip())):
                 first -= 1
             del new[first:last]
-        if len(sections) > 1:
+        if len(blocks) > 1:
             out["changes"].append(
-                f"removed {len(sections) - 1} extra ## Meta block(s)")
+                f"removed {len(blocks) - 1} extra ## Meta block(s)")
     else:
-        # No section to replace: put the block under the title line.
+        # Nothing to replace: put the block under the title line.
+        block = [line + ending for line in saved]
         at = 1 if lines and lines[0].startswith("# ") else 0
         follows_blank = at < len(lines) and not lines[at].strip()
         new = (lines[:at] + ([ending] if at else []) + block
@@ -3356,7 +3423,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "validate":
         return cmd_validate(args)
     elif args.command == "set-meta":
-        return cmd_set_meta(args)
+        return _meta_command(cmd_set_meta)(args)
     elif args.command == "meta-save":
         return cmd_meta_save(args)
     elif args.command == "meta-restore":
