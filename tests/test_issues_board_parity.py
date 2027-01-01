@@ -363,6 +363,90 @@ def test_an_unclosed_fence_does_not_switch_off_the_checks_that_ran_before(tmp_pa
     assert result.stdout.count("References") >= 2 and "is never closed" in result.stdout
 
 
+@pytest.mark.parametrize("written", ["**{path}**", "_{path}_", "{path}#decision", "{path}.",
+                                     "{path}; see also x", "`{path}#decision`"])
+def test_a_bold_anchored_or_punctuated_spec_path_passes(tmp_path, written):
+    """Round 5: each of these was a warning before and failed the run."""
+    (tmp_path / "docs" / "specs").mkdir(parents=True)
+    (tmp_path / "docs" / "specs" / "SPEC-001.md").write_text("# spec\n")
+    value = written.format(path="docs/specs/SPEC-001.md")
+    text = registry([1], [1]).replace(
+        "- Status: backlog", f"- Status: done\n- Spec-Required: true\n- Spec: {value}")
+    result = run(tmp_path, text)
+    assert result.returncode == 0, result.stdout
+
+
+@pytest.mark.parametrize("written", ["docs (pending)", "docs/specs/ (TBD)", "docs/specs", "."])
+def test_a_directory_is_not_a_spec(tmp_path, written):
+    (tmp_path / "docs" / "specs").mkdir(parents=True)
+    text = registry([1], [1]).replace(
+        "- Status: backlog", f"- Status: done\n- Spec-Required: true\n- Spec: {written}")
+    assert run(tmp_path, text).returncode == 1
+
+
+def test_the_error_prints_the_values_it_decided_on(tmp_path):
+    """Round 5: the message printed the first `Status`/`Spec` anywhere in
+    the part — here the fenced example's."""
+    text = registry([1], [1]).replace(
+        "- Status: backlog",
+        "```\n- Status: backlog\n- Spec: docs/x.md\n```\n"
+        "- Status: done\n- Spec-Required: true\n- Spec: none")
+    result = run(tmp_path, text)
+    assert result.returncode == 1
+    assert "ISSUE-001: Spec-Required=true and Status=done, but Spec: 'none'" in result.stdout
+
+
+def test_a_registry_module_that_fails_to_import_does_not_crash_the_plain_run(tmp_path):
+    """Round 5: an ImportError from the sibling module escaped as a
+    traceback and exit 1, on the plain run and the listing too."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in ("validate_issues.py", "prd_section.py", "reference_paths.py"):
+        if (REPO / "scripts" / name).exists():
+            (scripts / name).write_text((REPO / "scripts" / name).read_text())
+    (scripts / "registry_regression.py").write_text("import nope_mod_for_this_test\n")
+    (tmp_path / "issues.md").write_text(registry([1], [1]))
+    cmd = [sys.executable, str(scripts / "validate_issues.py")]
+    for flags, code in (((), 0), (("--ui-without-references",), 0), (("--board-parity",), 2)):
+        result = subprocess.run([*cmd, *flags, str(tmp_path / "issues.md")],
+                                capture_output=True, text=True)
+        assert result.returncode == code, (flags, result.stdout, result.stderr)
+        assert "Traceback" not in result.stderr
+
+
+COMMENTED_DRAFT = ("<!--\n### ISSUE-001: old draft\n\n- Status: done\n"
+                   "- Spec-Required: true\n-->\n")
+
+
+def test_a_heading_inside_an_html_comment_is_not_an_issue(tmp_path):
+    """Round 5: an old draft kept in a comment failed the run as a
+    duplicate of ISSUE-001 and as done without its SPEC."""
+    text = registry([1, 2], [1, 2]).replace("Text.\n", "Text.\n\n" + COMMENTED_DRAFT, 1)
+    result = run(tmp_path, text)
+    assert result.returncode == 0, result.stdout
+
+
+def test_an_unclosed_html_comment_hides_nothing(tmp_path):
+    text = registry([1, 2], [1, 2]).replace(
+        "Text.\n", "Text.\n\n" + COMMENTED_DRAFT.replace("-->\n", ""), 1)
+    result = run(tmp_path, text)
+    assert result.returncode == 1 and "ISSUE-001: duplicate number" in result.stdout
+
+
+def test_comment_flags():
+    lines = ["a <!-- inline --> b", "<!--", "x", "--> y", "z <!-- open", "w", "-->", "v"]
+    assert vi._comment_flags(lines) == [False, False, True, True, False, True, True, False]
+    assert vi._comment_flags(["<!-- a --> <!--", "x", "-->"]) == [False, True, True]
+    assert vi._comment_flags(["<!--", "x"]) == [False, False]
+
+
+def test_a_longer_checklist_in_a_body_does_not_outvote_the_board():
+    """Round 5: "the largest Board section" picked the body's."""
+    text = registry([1], [1]).replace(
+        "Text.\n", "Text.\n\n## Board\n\n- [ ] ISSUE-008: a\n- [ ] ISSUE-009: b\n", 1)
+    assert vi.board_parity(text) == []
+
+
 def test_a_link_that_names_no_file_still_fails(tmp_path):
     text = registry([1], [1]).replace(
         "- Status: backlog",

@@ -136,23 +136,26 @@ def parse(text: str) -> tuple[dict[str, dict[str, str]], dict[str, bool]]:
 
 def board_entries(text: str) -> list[tuple[str, bool]]:
     """The lines of THE Board as `(id, checked)`, in order and with
-    repeats: the `## Board` section with the most entries, the first of
-    them on a tie. Not "the first section": the Board may sit after the
-    details, and a `## Board` heading in an issue body above it would then
-    be taken for it. Narrower than `parse`, which reads every `## Board`
+    repeats. Among the `## Board` sections ahead of the first issue when
+    there is one — a heading of that name in an issue body cannot outvote
+    it, however long its checklist — and otherwise among all of them (the
+    Board may sit after the details): the one with the most entries, the
+    first on a tie. Narrower than `parse`, which reads every `## Board`
     section — that is what `regressions` has always compared."""
     boards = _scan(text)[2]
-    return max(boards, key=len) if boards else []
+    ahead = [entries for before, entries in boards if before]
+    return max(ahead or [entries for _, entries in boards], key=len, default=[])
 
 
 def _scan(text: str) -> tuple[dict[str, dict[str, str]], list[tuple[str, bool]],
-                              list[list[tuple[str, bool]]]]:
+                              list[tuple[bool, list[tuple[str, bool]]]]]:
     wanted = ("Status", *IDENTITY_FIELDS)
     issues: dict[str, dict[str, str]] = {}
     board: list[tuple[str, bool]] = []
     current: dict[str, str] | None = None   # the issue whose metadata is open
     in_board = False
-    boards: list[list[tuple[str, bool]]] = []   # one list per `## Board`
+    # One `(ahead of the first issue, entries)` per `## Board` section.
+    boards: list[tuple[bool, list[tuple[str, bool]]]] = []
     for line, fenced in _unfenced(text):
         if fenced:
             continue
@@ -167,7 +170,7 @@ def _scan(text: str) -> tuple[dict[str, dict[str, str]], list[tuple[str, bool]],
         if line.startswith("## "):
             in_board = line.strip().lower() == "## board"
             if in_board:
-                boards.append([])
+                boards.append((not issues, []))
             current = None
             continue
         if line.startswith("#"):
@@ -181,7 +184,7 @@ def _scan(text: str) -> tuple[dict[str, dict[str, str]], list[tuple[str, bool]],
             entry = _BOARD_RE.match(line)
             if entry:
                 board.append((entry.group(2), entry.group(1).lower() == "x"))
-                boards[-1].append(board[-1])
+                boards[-1][1].append(board[-1])
     return issues, board, boards
 
 

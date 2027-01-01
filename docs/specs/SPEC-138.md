@@ -128,6 +128,22 @@ Added by PR #232's review:
 - An unclosed code fence is one warning. The two promoted checks leave
   out every issue after it; the `PRD-Ref` and `References:` checks read
   every part, fenced or not, as they did before.
+- A heading inside a multi-line `<!-- … -->` comment is an example too.
+- For the comparison, the Board is chosen among the `## Board` sections
+  ahead of the first issue when there is one, otherwise among all of them:
+  the one with the most entries.
+- A `Spec:` value must lead to a file, not a directory. Bold, italics, a
+  `#anchor` and trailing punctuation around the path are not part of it.
+
+Declined in review, and why:
+- An unclosed code fence stays a warning, not an error. The two promoted
+  checks cannot tell an example from an issue after it, and failing the
+  run there would stop four skills on a stray fence in a body.
+- Fields under a `####` sub-heading are not read by the done-without-SPEC
+  error. The merge check reads the same block (ISSUE-143), because body
+  bullets such as `- PR:` are common in this registry.
+- A `### ISSUE-N:` line at column 0 inside a fence indented four or more
+  spaces counts as a heading, as it does in the merge check.
 - `--board-parity` with `--ui-without-references`, or without a current
   `registry_regression.py` beside the script, is exit 2 (could not run).
 

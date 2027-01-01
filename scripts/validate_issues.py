@@ -80,6 +80,7 @@ def parse_issues(text: str) -> list[dict]:
     # lines and looked up by line number — never paired by position, which
     # slips as soon as the two sides count headings differently.
     flags = _fence_flags(text.split("\n"))
+    commented = _comment_flags(text.split("\n"))
     at = 0
     for part in parts:
         first, at = at, at + part.count("\n")
@@ -89,7 +90,9 @@ def parse_issues(text: str) -> list[dict]:
         # A heading inside a fenced code block is an example, not an issue.
         # It is still parsed (as it always was), and marked, so the checks
         # that fail the run can leave it out (PR #232 review).
-        fenced = flags[first]
+        # So is one inside a multi-line HTML comment (an old draft kept
+        # out of the rendered page).
+        fenced = flags[first] or commented[first]
         # The metadata block: the unfenced lines ahead of the first `####`.
         # A body that documents the format (`- Status: done` in a fenced
         # example) is not this issue's Status.
@@ -153,7 +156,7 @@ def _fence_flags(lines: list[str]) -> list[bool]:
     were considered."""
     try:
         return _registry_module().fence_flags(lines, unclosed_ok=True)
-    except (OSError, ValueError, SyntaxError, AttributeError, TypeError):
+    except (OSError, ValueError, AttributeError, TypeError):
         return [False] * len(lines)
 
 
@@ -164,9 +167,24 @@ def unclosed_fence(text: str) -> str:
     except ValueError as exc:       # UnclosedFence
         return (f"{exc}: every issue after that line is left out of the "
                 f"duplicate-number check and the done-without-its-SPEC check")
-    except (OSError, SyntaxError, AttributeError):
+    except (OSError, AttributeError):
         pass
     return ""
+
+
+def _comment_flags(lines: list[str]) -> list[bool]:
+    """Whether each line is inside a multi-line `<!-- … -->` comment (the
+    opening line itself is not: what precedes the `<!--` on it is content).
+    All False when a comment never closes — an unclosed `<!--` must not
+    hide the rest of the file from the checks."""
+    flags, inside = [], False
+    for line in lines:
+        flags.append(inside)
+        if inside:
+            inside = "-->" not in line
+        else:
+            inside = "<!--" in line and "-->" not in line.rsplit("<!--", 1)[1]
+    return [False] * len(lines) if inside else flags
 
 
 def _spec_written(value: str) -> list[str]:
@@ -178,8 +196,11 @@ def _spec_written(value: str) -> list[str]:
     a remark, not the SPEC."""
     text = value.strip()
     link = re.match(r"\[[^\]]*\]\(\s*<?([^)\s>]+)", text)
-    lead = link or re.match(r"[`<]*([^\s`,()\[\]<>]+)", text)
-    return [value] + ([lead.group(1)] if lead and lead.group(1) != value else [])
+    # Decoration around the path is not the path: `**a.md**`, `_a.md_`,
+    # `a.md#decision`, `a.md.`, `a.md; see also …`.
+    lead = link or re.match(r"[`<*_]*([^\s`,;()\[\]<>#*]+)", text)
+    path = lead.group(1).split("#")[0].rstrip("._:") if lead else ""
+    return [value] + ([path] if path and path != value else [])
 
 
 def _first_word(value: str) -> str:
@@ -212,8 +233,11 @@ def _spec_path_satisfied(spec_path: str, issues_md_dir: Path | None) -> bool:
         return False
     if issues_md_dir is None:
         return True
-    spec_file = (issues_md_dir / spec_path).resolve()
-    return spec_file.exists()
+    try:
+        # A FILE: `docs/specs/ (TBD)` names a directory, not a SPEC.
+        return (issues_md_dir / spec_path).resolve().is_file()
+    except (OSError, ValueError):
+        return False
 
 
 
@@ -343,9 +367,14 @@ def _section_ref_problem(ref: str, issues_md_dir: Path) -> str | None:
     return first.replace("prd_section.py: ", "PRD-Ref ", 1)
 
 
-def _spec_message(issue: dict) -> str:
-    spec_path = issue.get("spec_path", "")
-    return (f"{issue.get('id', '?')}: Spec-Required=true and Status={issue.get('status', '')}, "
+def _spec_message(issue: dict, status: str | None = None,
+                  spec_path: str | None = None) -> str:
+    """`status` and `spec_path` are the values the caller DECIDED on, when
+    they are not the issue's plain keys: the error reads the metadata
+    block, and printing another line's value names the wrong record state."""
+    spec_path = issue.get("spec_path", "") if spec_path is None else spec_path
+    status = issue.get("status", "") if status is None else status
+    return (f"{issue.get('id', '?')}: Spec-Required=true and Status={status}, "
             f"but Spec: '{spec_path or '<empty>'}' is missing or unreadable")
 
 
@@ -363,7 +392,14 @@ def _registry_module():
         if spec is None or spec.loader is None:  # pragma: no cover
             raise FileNotFoundError(f"cannot load {script}")
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        try:
+            spec.loader.exec_module(module)
+        except Exception as exc:
+            # One class for "the module is not usable", whatever it raised
+            # while loading (an import of its own that is missing, say):
+            # every caller already answers OSError, and a traceback here
+            # would be read as an error in issues.md.
+            raise OSError(f"{script.name} could not be loaded ({exc!r})") from exc
         _REGISTRY = module
     return _REGISTRY
 
@@ -430,7 +466,7 @@ def validate_errors(issues: list[dict], issues_md_dir: Path) -> list[str]:
         if (real and _first_word(required) == "true" and _first_word(status) == "done"
                 and not any(_spec_path_satisfied(written, issues_md_dir)
                             for written in _spec_written(spec))):
-            errors.append(_spec_message(issue))
+            errors.append(_spec_message(issue, status, spec))
 
         prd_ref = issue.get("prd_ref", "")
         for ref in _section_refs(prd_ref):
@@ -691,7 +727,7 @@ def main(argv: list[str] | None = None) -> int:
             if missing:
                 # An older copy beside a newer validator.
                 raise OSError(f"it has no {', '.join(missing)}")
-        except (OSError, SyntaxError) as exc:
+        except OSError as exc:
             # Exit 2, not 1: the comparison could not run, which says
             # nothing about issues.md.
             print(f"Error: --board-parity needs scripts/registry_regression.py ({exc})",
