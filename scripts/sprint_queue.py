@@ -2700,7 +2700,32 @@ def cmd_validate(args: argparse.Namespace) -> int:
     # exit class — which WINS over the transition exit, because a sprint whose
     # boundary is gone must not be reported merely as "a target is stuck".
     boundary_refused = boundary["checked"] and not boundary["accepted"]
-    if boundary_refused:
+    # ISSUE-188 item 8. The sprint loop calls this step only while it is
+    # dispatching, and says so with `--dispatching`. There, a status this
+    # check cannot read is not "nothing is being dispatched": the same
+    # rewrite that reworded `Status: running` is the one that drops the
+    # boundary line, and on exit 0 the loop went on to the next iteration
+    # with a stderr line as the only signal. Without the flag the state
+    # stays a warning, so a finished sprint whose status carries an
+    # annotation is never refused by a hand-run `validate`.
+    unknown_in_loop = (
+        getattr(args, "dispatching", False)
+        and boundary["state"] == "status-unknown"
+    )
+    if unknown_in_loop:
+        boundary_refused = True
+        result["valid"] = False
+        result["errors"].append(
+            "Sprint status cannot be read while the sprint is dispatching "
+            f"({boundary['detail']}), so the roster boundary was NOT checked. "
+            "Do NOT dispatch another iteration. MAKE the Status line in "
+            "## Meta one recognised word with nothing after it — 'running' "
+            "if this loop is the one dispatching; if a person paused or "
+            "finished the sprint, keep their word (paused, completed) and "
+            "stop the loop instead. Then re-run validate. No target is "
+            "retried because of this — `stuck` is unaffected."
+        )
+    elif boundary_refused:
         # The remediation branches on the CAUSE (review fix M2). One string for
         # both causes always said "restore the line", which on a REJECTED
         # boundary adds a SECOND field line and makes the state strictly worse on
@@ -2885,6 +2910,13 @@ def main(argv: list[str] | None = None) -> int:
         "--targets",
         required=True,
         help="Comma-separated issue IDs (e.g. ISSUE-001,ISSUE-002)",
+    )
+    va.add_argument(
+        "--dispatching",
+        action="store_true",
+        help="The caller is a sprint loop that is dispatching: refuse "
+             "(exit 3) when the sprint's Status cannot be read, instead of "
+             "warning",
     )
     # `default=None`, deliberately NOT "issues.md" (ISSUE-078): a CWD-dependent
     # default would make the acceptance verdict depend on where the process was

@@ -587,6 +587,7 @@ All cases are in `tests/test_sprint_queue_watermark.py`, on the harm-can-fire fi
 - TC-080d (`TestIssue080AFencedMetaIsNotTheSection`): a fenced `## Meta` example supplies no boundary to `validate` or `next-action`; a real boundary with fences elsewhere is still accepted; a fenced copy beside a real field is still the duplicate refusal.
 - TC-080e (`TestIssue080TheScanIsLinear`): one-line inputs of 80 000 characters under the module's 1 s budget.
 - TC-080f (`TestAC5BoundarySignalHasAConsumer::test_step_4f_has_one_table_row_for_every_state`): step 4f's table and the engine's state vocabulary are the same set, with the same exit class per state.
+- TC-188a (`TestIssue188TheLoopRefusesAnUnreadableStatus`, ISSUE-188 item 8): `validate --dispatching` exits 3 on `status-unknown` with advice that is replayed; without the flag it stays a warning; no other state changes with the flag. Step 4f's command carries the flag (`test_step_4f_tells_validate_it_is_dispatching`).
 
 ## ISSUE-072 — sub-agent skill invocation verified in the feature matrix, then granted on the review path (PR #135)
 

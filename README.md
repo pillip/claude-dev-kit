@@ -1165,7 +1165,9 @@ optional — the defaults are safe for local and CI runs:
   refuses a sprint_state that declares `Status: running` while its boundary is
   absent or malformed — `valid: false`, a `roster_boundary` object naming the
   cause, and the distinct exit class `3`, which `/sprint` treats as a hard stop
-  even though exit `3` does print JSON. Restoring an accepted
+  even though exit `3` does print JSON. Step 4f passes `--dispatching`, so a
+  `Status` value the check cannot read is refused the same way inside the loop;
+  a hand-run `validate` without that flag only warns. Restoring an accepted
   `Roster-Watermark` line in `## Meta` is what clears it — this knob does not.
 - `KIT_WORKTREE_FETCH_TIMEOUT` — default `60`; wall-clock seconds allowed for
   each remote consultation `scripts/worktree.sh create` makes when the branch

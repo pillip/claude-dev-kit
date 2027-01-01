@@ -307,7 +307,8 @@ class _Replay:
         self.last_stdout = capsys.readouterr().out
         return exit_code, json.loads(self.last_stdout)
 
-    def run_validate(self, capsys, action, targets, *, with_issues=True):
+    def run_validate(self, capsys, action, targets, *, with_issues=True,
+                     dispatching=False):
         """Invoke ``validate`` and return ``(exit_code, parsed_json)`` — ISSUE-078.
 
         The same shape as ``run`` above and for the same reason: the engine path
@@ -334,6 +335,8 @@ class _Replay:
         ]
         if with_issues:
             argv += ["--issues", str(self.issues_path)]
+        if dispatching:
+            argv.append("--dispatching")
         exit_code = sq.main(argv)
         captured = capsys.readouterr()
         self.last_stdout = captured.out
@@ -3248,9 +3251,27 @@ class TestAC5BoundarySignalHasAConsumer:
         assert {state for state, _exit in rows} == _ROSTER_BOUNDARY_STATES
         assert len(rows) == len(_ROSTER_BOUNDARY_STATES), "a state is listed twice"
         for state, exit_class in rows:
+            if state == "status-unknown":
+                # Refused only where the caller says it is dispatching.
+                assert exit_class.strip() == (
+                    f"**{sq.ROSTER_BOUNDARY_EXIT}** with `--dispatching`, "
+                    "else unchanged"), exit_class
+                continue
             refuses = exit_class.strip() == f"**{sq.ROSTER_BOUNDARY_EXIT}**"
             assert refuses is (state in _REFUSING_STATES), (state, exit_class)
             assert refuses or exit_class.strip() == "unchanged (0 or 1)", state
+
+    @pytest.mark.parametrize("which", ["tmpl", "generated"])
+    def test_step_4f_tells_validate_it_is_dispatching(self, which):
+        """The refusal of an unreadable status exists only behind the flag,
+        so the one command the loop runs must carry it."""
+        path = self.SKILL_TMPL if which == "tmpl" else self.SKILL_MD
+        commands = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+                    if line.strip().startswith("python3 ")
+                    and "sprint_queue.py validate" in line]
+        assert len(commands) == 1, commands
+        assert " --dispatching " in commands[0]
+        assert " --issues issues.md " in commands[0]
 
     def test_ac5_generated_skill_matches_its_template(self):
         """``skills/sprint/SKILL.md`` is GENERATED — never hand-edited.
@@ -4406,3 +4427,87 @@ class TestIssue080TheScanIsLinear:
         started = time.perf_counter()
         sq.check_roster_boundary(line + self.TAIL, {})
         assert time.perf_counter() - started < self.BUDGET_SECONDS, label
+
+
+# ── ISSUE-188 item 8: the loop refuses a status it cannot read ───────
+
+
+class TestIssue188TheLoopRefusesAnUnreadableStatus:
+    DISPATCH_ERROR = "Sprint status cannot be read while the sprint is dispatching"
+
+    @pytest.mark.parametrize("status", ["in progress", "paused -> running",
+                                        "completed — all shipped", None])
+    def test_unknown_status_is_refused_when_dispatching(self, tmp_path, capsys, status):
+        replay = _harm_b_meta_variant(tmp_path, name="i188_u", watermark=None,
+                                      status=status)
+        _exit, plain = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010",
+                                             dispatching=True)
+        assert exit_code == sq.ROSTER_BOUNDARY_EXIT and out["valid"] is False
+        # The boundary object is what it is without the flag: the flag
+        # changes the verdict, not what was observed.
+        assert out["roster_boundary"] == plain["roster_boundary"]
+        assert out["roster_boundary"]["state"] == "status-unknown"
+        assert set(out["roster_boundary"]) == _ROSTER_BOUNDARY_KEYS
+        assert out["stuck"] == [] and out["transitioned"] == ["ISSUE-010"]
+        errors = [e for e in out["errors"] if e.startswith(self.DISPATCH_ERROR)]
+        assert len(errors) == 1 and out["errors"] == errors
+        assert out["roster_boundary"]["detail"] in errors[0]
+        assert "ADD '- Roster-Watermark" not in errors[0]
+
+    def test_the_refusal_wins_over_a_stuck_target_and_leaves_it_alone(
+        self, tmp_path, capsys
+    ):
+        replay = _harm_b_meta_variant(tmp_path, name="i188_s", watermark=None,
+                                      status="in progress")
+        exit_code, out = replay.run_validate(capsys, "REVIEW", "ISSUE-010",
+                                             dispatching=True)
+        assert exit_code == sq.ROSTER_BOUNDARY_EXIT
+        assert out["stuck"] == ["ISSUE-010"]
+        assert AC3_STUCK_VERDICT[1]["errors"][0] in out["errors"]
+
+    @pytest.mark.parametrize("status", ["in progress", None])
+    def test_without_the_flag_it_is_still_a_warning(self, tmp_path, capsys, status):
+        replay = _harm_b_meta_variant(tmp_path, name="i188_w", watermark=None,
+                                      status=status)
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert (exit_code, _without_boundary(out)) == AC3_PASSING_VERDICT
+        assert replay.last_stderr.count(UNKNOWN_WARNING) == 1
+
+    @pytest.mark.parametrize("status,watermark,expected", [
+        ("paused", None, (0, "not-running")),
+        ("completed", None, (0, "not-running")),
+        ("running", "ISSUE-011", (0, "accepted")),
+        ("running", None, (sq.ROSTER_BOUNDARY_EXIT, "absent")),
+    ])
+    def test_the_flag_changes_no_other_state(self, tmp_path, capsys, status,
+                                             watermark, expected):
+        replay = _harm_b_meta_variant(tmp_path, name="i188_o", watermark=watermark,
+                                      status=status)
+        plain = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        flagged = replay.run_validate(capsys, "SHIP", "ISSUE-010", dispatching=True)
+        assert flagged == plain
+        assert (flagged[0], flagged[1]["roster_boundary"]["state"]) == expected
+
+    @pytest.mark.parametrize("watermark,expected", [
+        ("ISSUE-011", (0, "accepted")),
+        (None, (sq.ROSTER_BOUNDARY_EXIT, "absent")),
+    ])
+    def test_following_the_advice_reaches_the_boundary_check(
+        self, tmp_path, capsys, watermark, expected
+    ):
+        """Replayed: the advice is to make the Status line one recognised
+        word. Doing so is what lets the boundary be checked at all — and
+        with the boundary line gone too, that check then refuses."""
+        replay = _harm_b_meta_variant(tmp_path, name="i188_r", watermark=watermark,
+                                      status="in progress")
+        _exit, out = replay.run_validate(capsys, "SHIP", "ISSUE-010", dispatching=True)
+        assert "MAKE the Status line in ## Meta one recognised word" in out["errors"][0]
+        text = replay.sprint_path.read_text(encoding="utf-8")
+        assert text.count("- Status: in progress\n") == 1
+        replay.sprint_path.write_text(
+            text.replace("- Status: in progress\n", "- Status: running\n"),
+            encoding="utf-8")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010",
+                                             dispatching=True)
+        assert (exit_code, out["roster_boundary"]["state"]) == expected

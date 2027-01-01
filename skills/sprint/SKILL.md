@@ -234,7 +234,8 @@ Never commit these files to feature branches.
         does not disarm it. Residuals that remain, stated so you can recognise them rather than
         discover them: the running **vocabulary** is the literal `running` (keep `Status` to
         `running | paused | completed` — an off-template value such as `in progress` is
-        reported as `status-unknown` with a stderr warning, and 4f does not refuse); invoking `next-action` by hand without running 4f
+        reported as `status-unknown`, which 4f refuses at exit **3** because it passes
+        `--dispatching`; a hand-run `validate` without that flag only warns); invoking `next-action` by hand without running 4f
         gets no refusal; and an `issues.md` `Depends-On` cycle makes `next-action` return STUCK
         before it parses the boundary, so its own `[roster-watermark: …]` note is suppressed (the
         4f `validate` leg is unaffected and still refuses). Keep checking for the
@@ -312,7 +313,7 @@ Never commit these files to feature branches.
 
       Run the validation script:
       ```bash
-      python3 scripts/sprint_queue.py validate --sprint-state docs/sprint_state.md --issues issues.md --action {ACTION} --targets {COMMA_SEPARATED_TARGETS}
+      python3 scripts/sprint_queue.py validate --dispatching --sprint-state docs/sprint_state.md --issues issues.md --action {ACTION} --targets {COMMA_SEPARATED_TARGETS}
       ```
       Parse the JSON output:
       - If `valid` = true: all targets transitioned successfully (or stopped at a phase with logged error). Continue loop.
@@ -329,7 +330,7 @@ Never commit these files to feature branches.
         | `rejected` | **3** | Running, a boundary field was found and refused. | Stop dispatching. Fix the existing line per `roster_boundary.detail`. Do not add a second line. Re-run 4f. |
         | `indeterminate` | **3** | Running, and `## Meta` cannot be located: no such heading, more than one, an invisible line separator, or a fenced `## ` line inside it. | Stop dispatching. Repair the structure per `roster_boundary.detail` and the `errors` entry. Do not add a field line. Re-run 4f. |
         | `not-running` | unchanged (0 or 1) | Every `Status` value in `## Meta` is exactly one of `planning`, `paused`, `complete`, `completed`, `done`, `aborted`, `cancelled`. Nothing is being dispatched, so nothing is checked. | Continue. |
-        | `status-unknown` | unchanged (0 or 1) | The boundary was **not** checked: a `Status` value the check does not recognise, or no `Status` field. stderr carries `Warning: the roster boundary was NOT checked`. | Read `roster_boundary.detail`, then make the `Status` line in `## Meta` say what the sprint is actually doing, as one recognised word with nothing after it: `running` if this loop is dispatching, otherwise the terminal word it already meant (`completed — all shipped` → `completed`). Never write `running` on a sprint a person paused or finished. Re-run 4f. |
+        | `status-unknown` | **3** with `--dispatching`, else unchanged | The boundary was **not** checked: a `Status` value the check does not recognise, or no `Status` field in `## Meta`. | Stop dispatching. Read `roster_boundary.detail`, then make the `Status` line in `## Meta` one recognised word with nothing after it: `running` if this loop is the one dispatching. If a person paused or finished the sprint, keep their word (`completed — all shipped` → `completed`) and end the loop. Never write `running` on a sprint a person paused or finished. Re-run 4f. |
 
       - On exit **3**, `valid` is false and the exit code is **3**: the sprint has lost its
         scope boundary, so **do not dispatch another iteration** until 4f passes.
