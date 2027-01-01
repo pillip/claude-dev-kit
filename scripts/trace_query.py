@@ -46,8 +46,11 @@ access to the checkout can put anything there. So:
   the emitter's own rules, imported from ``kit_telemetry``.
 - Paths given on the command line are the caller's choice and are read
   wherever they are; they still must be regular files.
-- A record whose ``ts`` is present but is not a timestamp is left out of
-  the summary. A record with no ``ts`` is counted, as before.
+- A ``ts`` that is not a timestamp is ignored, and stderr says how many
+  records carried one. The record itself is still counted: leaving it out
+  would let a bad stamp hide an event from every count.
+- A file reached under two names (two spellings of one checkout on a
+  case-insensitive filesystem) is read once.
 - Everything skipped is reported on stderr, one ``trace_query:`` line each.
   The summary on stdout is what was read; stderr says what was not.
 
@@ -127,8 +130,12 @@ def _parse_ts(ts: object):
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def _read_regular(path: Path, cap: int, plain: bool = False):
+def _read_regular(path: Path, cap: int, plain: bool = False,
+                  seen: set | None = None):
     """``(data, note)`` — the first ``cap`` bytes of a regular file.
+
+    With ``seen``, a file already in it (by device and inode) returns
+    ``(None, None)``: read before under another name, nothing to say.
 
     ``data`` is None when the file was not read, and ``note`` says why; a
     file cut at the cap returns its data AND a note. The open never waits:
@@ -143,12 +150,19 @@ def _read_regular(path: Path, cap: int, plain: bool = False):
         fd = os.open(path, flags)
     except OSError as exc:
         return None, f"could not be opened ({exc.strerror or exc.__class__.__name__})"
+    except ValueError:
+        return None, "could not be opened (not a usable path)"  # a NUL byte
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             return None, "is not a regular file"
         if plain and info.st_nlink != 1:
             return None, f"has {info.st_nlink} links"
+        if seen is not None:
+            identity = (info.st_dev, info.st_ino)
+            if identity in seen:
+                return None, None
+            seen.add(identity)
         chunks, left = [], cap + 1
         while left > 0:
             chunk = os.read(fd, min(left, 1 << 20))
@@ -188,20 +202,45 @@ def checkout_roots(start: str | Path = Path(".")):
         data, _note = _read_regular(record, 4096)
         first = (data or b"").decode("utf-8", "replace").strip().splitlines()[:1]
         if first and first[0]:
-            candidates.append(Path(first[0]).parent)
+            # git writes this path absolute, or relative to the record's
+            # own directory (`worktree.useRelativePaths`) — never to ours.
+            candidates.append((record.parent / first[0]).parent)
+    # One directory, one root, however it is spelled: on a case-insensitive
+    # filesystem `.worktrees/feat` and `.WORKTREES/FEAT` resolve to two
+    # paths and are one place.
+    seen = {_identity(base)}
     for candidate in candidates:
         try:
             resolved = candidate.resolve()
-        except (OSError, RuntimeError):
-            continue
-        if resolved in roots:
-            continue
-        if not resolved.is_relative_to(main):
+            inside = resolved.is_relative_to(main)
+        except (OSError, RuntimeError, ValueError):
+            continue  # a loop, or a NUL byte: not a path to anywhere
+        if not inside:
             notes.append(f"not read: checkout {_safe(candidate)} is outside "
                          f"the project root {_safe(main)}")
-        elif resolved.is_dir():
-            roots.append(resolved)
+            continue
+        identity = _identity(resolved)
+        if identity is None or identity in seen:
+            continue  # gone, or already a root
+        seen.add(identity)
+        roots.append(resolved)
     return roots, notes
+
+
+def _identity(directory: Path):
+    """``(device, inode)`` of a directory, or None when it is not one."""
+    try:
+        info = os.stat(directory)
+    except (OSError, ValueError):
+        return None
+    return (info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else None
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def default_sources(start: str | Path = Path(".")):
@@ -210,13 +249,15 @@ def default_sources(start: str | Path = Path(".")):
     roots, notes = checkout_roots(start)
     paths: list[Path] = []
     for root in roots:
-        paths.append(root / DEFAULT_TRACE)
+        # Both streams' directories, not only the emitter's: a `.claude/run`
+        # linked elsewhere would bring that place's events into the summary.
+        hook_dir = (root / DEFAULT_TRACE).parent
+        if _inside(hook_dir, root):
+            paths.append(root / DEFAULT_TRACE)
+        else:
+            notes.append(f"not read: {_safe(hook_dir)} resolves outside {_safe(root)}")
         runs = root / DEFAULT_RUNS_DIR
-        try:
-            contained = runs.resolve().is_relative_to(root)
-        except (OSError, RuntimeError):
-            contained = False
-        if not contained:
+        if not _inside(runs, root):
             notes.append(f"not read: {_safe(runs)} resolves outside {_safe(root)}")
             continue
         for path in sorted(runs.glob("*.jsonl")):
@@ -233,10 +274,11 @@ def read_traces(paths: list[Path], default: bool = False):
     events: list[dict] = []
     notes: list[str] = []
     cap = _max_bytes()
+    seen: set | None = set() if default else None
     for path in paths:
         if default and not os.path.lexists(path):
             continue
-        data, note = _read_regular(path, cap, plain=default)
+        data, note = _read_regular(path, cap, plain=default, seen=seen)
         if note is not None:
             notes.append(f"{'not read' if data is None else 'cut short'}: "
                          f"{_safe(path)} {note}")
@@ -260,12 +302,12 @@ def read_traces(paths: list[Path], default: bool = False):
                 continue
             if "ts" in obj and _parse_ts(obj["ts"]) is None:
                 bad_ts.append(number)
-                continue
             events.append(obj)
         if bad_ts:
             notes.append(
-                f"skipped {len(bad_ts)} record(s) in {_safe(path)} whose ts is "
-                f"not a timestamp (first at line {bad_ts[0]})")
+                f"{len(bad_ts)} record(s) in {_safe(path)} carry a ts that is "
+                f"not a timestamp (first at line {bad_ts[0]}); counted, and "
+                "left out of the wall-clock")
     return events, notes
 
 

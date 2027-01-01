@@ -1235,8 +1235,9 @@ optional — the defaults are safe for local and CI runs:
   current directory, the main checkout and every linked worktree inside
   it, so events written from a worktree are in a summary run on main.
   Anything it does not read (a FIFO or directory at a trace path, a
-  worktree outside the project, a record whose `ts` is not a timestamp) is
-  reported on stderr in a `trace_query:` line.
+  worktree outside the project) is reported on stderr in a `trace_query:`
+  line, as is a `ts` that is not a timestamp: that record is counted and
+  left out of the wall-clock.
 - `CLAUDE_PROJECT_DIR` — set by the Claude Code runtime, never by the kit.
   The shared telemetry emitter reads it (ISSUE-070) as the **fallback**
   containment root: an emit may only write inside the main git work-tree

@@ -209,6 +209,28 @@ class TestTheWritersRulesOnTheDefaultPath:
         assert rc == 0 and _count(parsed) == 0 and parsed["s1"]["turns"] == 1, err
         assert "runs resolves outside" in err, err
 
+    def test_a_hook_trace_directory_linked_outside_is_not_read(self, tmp_path):
+        """PR #238 review: only `.claude/runs` was checked, so a linked
+        `.claude/run` brought another place's events into the summary."""
+        project = tmp_path / "project"
+        _runs(project).joinpath("good.jsonl").write_text(_lines(GOOD))
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "events.jsonl").write_text(_lines(GOOD, GOOD, GOOD))
+        (project / ".claude" / "run").symlink_to(outside, target_is_directory=True)
+        rc, parsed, err = _summary(project)
+        assert rc == 0 and _count(parsed) == 1, err
+        assert err.count("trace_query: ") == 1 and "run resolves outside" in err, err
+
+    def test_one_file_under_two_default_names_is_read_once(self, tmp_path):
+        runs = _runs(tmp_path)
+        (runs / "good.jsonl").write_text(_lines(GOOD))
+        events, notes = tq.read_traces([runs / "good.jsonl", runs / "good.jsonl"],
+                                       default=True)
+        assert (len(events), notes) == (1, [])
+        events, _notes = tq.read_traces([runs / "good.jsonl", runs / "good.jsonl"])
+        assert len(events) == 2, "paths the caller gave are read as given"
+
     def test_paths_given_by_the_caller_are_read_where_they_are(self, tmp_path):
         """The caller's choice is not the workspace's: a link, a second
         link and any name are all read when named on the command line."""
@@ -268,15 +290,25 @@ class TestTimestamps:
         from datetime import datetime, timezone
         assert tq._parse_ts(datetime.now(timezone.utc).isoformat()) is not None
 
-    def test_the_record_is_skipped_with_a_reason_and_the_rest_counted(self, tmp_path):
+    def test_the_stamp_is_ignored_with_a_reason_and_every_record_counted(self, tmp_path):
+        """The stamp is what is malformed, so the stamp is what is left
+        out. Dropping the record (the first version of this fix) let a bad
+        `ts` hide an event from every count, the unattributed one included
+        (PR #238 review)."""
         trace = tmp_path / "t.jsonl"
-        bad = [dict(GOOD, ts=v) for v in BAD_TS if v == v and v != 1e400]
-        trace.write_text(_lines(GOOD, *bad, GOOD, {"event_type": "gate_ran"}))
+        bad = [dict(GOOD, ts=v, run_id_fallback="KIT_RUN_ID unset")
+               for v in BAD_TS if v == v and v != 1e400]
+        late = dict(GOOD, ts="2026-01-01T00:00:30+00:00")
+        trace.write_text(_lines(GOOD, *bad, late, {"event_type": "gate_ran"}))
         rc, parsed, err = _summary(tmp_path, "t.jsonl")
         assert rc == 0 and "Traceback" not in err, err
-        assert _count(parsed) == 3, "two stamped records and the one with no ts"
-        assert err == (f"trace_query: skipped {len(bad)} record(s) in t.jsonl "
-                       "whose ts is not a timestamp (first at line 2)\n"), err
+        assert _count(parsed) == len(bad) + 3
+        (session,) = parsed.values()
+        assert session["unattributed_events"] == len(bad)
+        assert session["duration_seconds"] == 30
+        assert err == (f"trace_query: {len(bad)} record(s) in t.jsonl carry a ts "
+                       "that is not a timestamp (first at line 2); counted, and "
+                       "left out of the wall-clock\n"), err
 
     def test_a_stamp_with_and_without_an_offset_compare(self):
         """`aware < naive` raises TypeError; before ISSUE-097 one session
@@ -471,11 +503,70 @@ class TestEventsFromEveryCheckout:
         assert rc == 0 and _count(parsed) == 1, err
         assert f"not read: checkout {outside} is outside the project root" in err, err
 
+    def test_a_worktree_recorded_by_a_relative_path_is_read(self, tmp_path):
+        """PR #238 review: git's `worktree.useRelativePaths` records the
+        path relative to the record's directory, not to where we stand."""
+        repo, wt = _repo_with_worktree(tmp_path)
+        self._emit(wt, "from-worktree")
+        self._emit(repo, "from-main")
+        record = repo / ".git" / "worktrees" / "feat" / "gitdir"
+        assert Path(record.read_text().strip()).is_absolute(), "fixture"
+        record.write_text("../../../.worktrees/feat/.git\n")
+        assert tq.checkout_roots(repo) == ([repo, wt], [])
+        rc, parsed, err = _summary(repo)
+        assert (rc, _count(parsed), err) == (0, 2, "")
+
+    @pytest.mark.parametrize("text", ["/tmp/a\x00b/.git\n", "\x00\n", "a\x00/.git"])
+    def test_a_worktree_record_with_a_nul_byte_is_not_a_path(self, text, tmp_path):
+        repo, _wt = _repo_with_worktree(tmp_path)
+        self._emit(repo, "from-main")
+        record = repo / ".git" / "worktrees" / "planted"
+        record.mkdir()
+        (record / "gitdir").write_bytes(text.encode())
+        rc, parsed, err = _summary(repo)
+        assert rc == 0 and "Traceback" not in err, err
+        assert _count(parsed) == 1
+
+    def test_a_path_with_a_nul_byte_given_by_the_caller_is_named(self):
+        events, notes = tq.read_traces([Path("a\x00b.jsonl")])
+        assert events == [] and len(notes) == 1 and "not a usable path" in notes[0]
+
+    def test_one_checkout_under_two_spellings_is_one_root(self, tmp_path):
+        """PR #238 review. On a case-insensitive filesystem a second record
+        naming the same worktree in another case resolved to a second
+        path, and its events were counted twice."""
+        repo, wt = _repo_with_worktree(tmp_path)
+        self._emit(wt, "from-worktree")
+        shouted = repo / ".WORKTREES" / "FEAT"
+        if not shouted.is_dir():
+            pytest.skip("this filesystem tells the two spellings apart")
+        record = repo / ".git" / "worktrees" / "dup"
+        record.mkdir()
+        (record / "gitdir").write_text(f"{shouted / '.git'}\n")
+        roots, _notes = tq.checkout_roots(repo)
+        assert len(roots) == 2, roots
+        for cwd in (repo, shouted):
+            rc, parsed, err = _summary(cwd)
+            assert (rc, _count(parsed), err) == (0, 1, ""), cwd
+
+    def test_a_root_reached_by_a_link_inside_the_project_is_one_root(self, tmp_path):
+        """The same rule where every filesystem can show it."""
+        repo, wt = _repo_with_worktree(tmp_path)
+        self._emit(wt, "from-worktree")
+        (repo / "alias").symlink_to(wt, target_is_directory=True)
+        record = repo / ".git" / "worktrees" / "dup"
+        record.mkdir()
+        (record / "gitdir").write_text(f"{repo / 'alias' / '.git'}\n")
+        assert tq.checkout_roots(repo) == ([repo, wt], [])
+        rc, parsed, err = _summary(repo)
+        assert (rc, _count(parsed), err) == (0, 1, "")
+
     def test_a_worktree_that_is_gone_is_nothing_to_read(self, tmp_path):
         repo, wt = _repo_with_worktree(tmp_path)
         self._emit(repo, "from-main")
         import shutil
         shutil.rmtree(wt)
+        assert tq.checkout_roots(repo) == ([repo], [])
         rc, parsed, err = _summary(repo)
         assert (rc, _count(parsed), err) == (0, 1, "")
 
