@@ -319,6 +319,31 @@ def test_each_block_explains_one_failed_workspace(tmp_path):
     assert refusal(wt, one + lifecycle.format(name="a") + lifecycle.format(name="b")) is None
 
 
+def test_a_jest_suite_that_failed_to_load_beside_the_block_stays_red(tmp_path):
+    """PR #231 round 3: package a's config did not load, package b's jest
+    suite failed on the module the branch has not written."""
+    wt = project(tmp_path)
+    lifecycle = "npm error workspace {}@1.0.0\n"
+    output = (block(wt / "vitest.config.js") + lifecycle.format("a")
+              + "FAIL tests/b.test.js\n  \u25cf Test suite failed to run\n"
+                "Test Suites: 1 failed, 1 total\nTests:       0 total\n" + lifecycle.format("b"))
+    assert refusal(wt, output) is None
+    assert refusal(wt, output, config_load=False) is None
+
+
+def test_a_probe_that_raises_keeps_the_verdict(tmp_path, monkeypatch):
+    """PR #231 round 3: before Python 3.14 `Path.exists()` re-raises a
+    PermissionError (a root-owned `node_modules`)."""
+    wt = project(tmp_path)
+
+    def exists(self, **_):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    text = block(wt / "vitest.config.js")
+    monkeypatch.setattr(Path, "exists", exists)
+    assert refusal(wt, text) is None
+
+
 def test_without_a_worktree_nothing_is_read():
     assert vc._npm_red_refusal(block("/w/vitest.config.js"), config_load=True) is None
     assert vc._npm_no_test_ran(block("/w/vitest.config.js")) is None
@@ -418,6 +443,17 @@ def test_real_declaration_added_by_the_branch_is_red(tmp_path, capsys):
                           "devDependencies": {"left-out": "^1.0.0"}},
                {"vitest.config.js": IMPORTS_PACKAGE})
     ok, out = _red(wt, capsys, delta=(OWN, "package.json"))
+    assert ok is True, out
+
+
+@needs_vitest
+def test_real_package_the_branch_deleted_is_red(tmp_path, capsys):
+    """PR #231 round 3: the delta names a file that no longer exists."""
+    wt = _real(tmp_path, {"scripts": {"test": "vitest run"},
+                          "devDependencies": {"left-out": "^1.0.0"}},
+               {"vitest.config.js": IMPORTS_PACKAGE})
+    ok, out = _red(wt, capsys, delta=(OWN, "packages/left-out/package.json"))
+    assert not (wt / "packages").exists()
     assert ok is True, out
 
 

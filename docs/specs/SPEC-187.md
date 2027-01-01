@@ -108,14 +108,16 @@ The rule, each clause pinned by a test in
    one vitest command. Beside another command, that one may have failed
    the branch's test without a line the kit reads (SPEC-135).
 7. **The branch changed only its tests.** No JavaScript, TypeScript or
-   JSON file other than the scoped test files is in the branch's delta
+   JSON file other than the scoped test files is in the branch's delta,
+   deleted and renamed-away files included
    (PR #231 review, rounds 1-2). With the config, the manifest and whatever
    they load as the base branch has them, a config that cannot load is the
    environment's failure. A branch that touched any of them may be adding
    the package it imports — declared by it or by an earlier change,
    written or not — and keeps the verdict.
 8. **No failure evidence.** As for every SPEC-179 marker, a counted failed
-   test or file keeps the verdict.
+   test or file keeps the verdict, and so does a jest `Test Suites: N
+   failed` line (a suite that failed to load is RED under SPEC-179).
 
 A qualifying run is refused as `no-run`, quoting `failed to load config
 from <path> — Cannot find package '<name>'`. Each block counts as one

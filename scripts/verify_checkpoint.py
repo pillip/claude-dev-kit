@@ -2830,9 +2830,15 @@ def _vitest_config_not_installed(text: str, wt: Path, changed=(), scope=()
             return None
         declared = None
         for parent in (directory, *directory.parents):
-            if (parent / "node_modules" / name / "package.json").exists():
+            try:
+                # Before 3.14 `exists()` re-raises a PermissionError.
+                present = (parent / "node_modules" / name / "package.json").exists()
+                manifest = (parent / "package.json").exists()
+            except OSError:
+                return None
+            if present:
                 return None          # present: node failed for another reason
-            if declared is None and (parent / "package.json").exists():
+            if declared is None and manifest:
                 data = _package_json(parent / "package.json")
                 if data is None:
                     return None
@@ -2893,6 +2899,11 @@ def _npm_red_refusal(output: str, scope=(), wt: Path | None = None,
     # to consult.
     configs = (_vitest_config_not_installed(text, wt, changed, scope)
                if config_load and wt is not None else None) or []
+    # A jest suite that failed to load is RED (`_npm_refusal_kind` answers
+    # None for it); a config block elsewhere in the output must not turn
+    # that into a no-run (PR #231 review round 3).
+    if _JEST_FAILED_SUITES_RE.search(text):
+        configs = []
     if refusal is None and configs:
         refusal = ("no-run", configs[0])
     failed_packages = len(set(_NPM_FAILED_WORKSPACE_RE.findall(text)))
@@ -3174,7 +3185,8 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # Now verify test files exist and have real assertions. Scope to the
     # branch's own delta (merge-base diff) and keep only files that exist in the
     # worktree, so a stale base can't inject a phantom test path (ISSUE-048).
-    all_files = _existing(wt_path, _changed_files_vs_base(wt_path, base))
+    delta = _changed_files_vs_base(wt_path, base)
+    all_files = _existing(wt_path, delta)
 
     # Shared classifier (ISSUE-094): a file under tests/ counts only if it
     # DEFINES a test, so editing conftest.py no longer reddens this gate.
@@ -3784,7 +3796,10 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # exits 1 like a failing test.
     output = (result.stdout or "") + "\n" + (result.stderr or "")
     refusal = _npm_red_refusal(output, scoped if names_files else (),
-                               Path(wt_path), changed=all_files,
+                               # The whole delta, deletions included: a
+                               # package the branch REMOVED is its change
+                               # too (PR #231 review round 3).
+                               Path(wt_path), changed={f for f in delta if f},
                                mocha=mocha_alone,
                                config_load=sole == "vitest")
     if refusal is not None and refusal[0] == "failed-elsewhere":
