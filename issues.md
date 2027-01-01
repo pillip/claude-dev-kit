@@ -95,7 +95,7 @@
 - [x] ISSUE-122: The RED gate injects a jest-specific `--passWithNoTests` into every npm run — on mocha that flag alone destroys the scope and certifies a RED off a run that tested nothing _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-114's rework: mocha 10.8.2 consumes the unrecognised flag and the positional behind it, falls back to its default `./test/` spec and reports `Error: No test files found`, so a run that executed ZERO tests certifies the TDD RED phase; dash-leading filenames are not required. A scope-ENFORCEMENT route in SPEC-114's sense but not one of SPEC-103's four, and `./`-prefixing does not touch it; depends on 114)_
 - [ ] ISSUE-123: `uv` builds each checkout's `.venv` from whatever interpreter is newest at creation time, so three checkouts of one commit can test three different Pythons _(track: platform, P2, 1d — measured 2026-11-15 during ISSUE-118: main and one worktree at 3.11.13, a second worktree at 3.13.6, a series CI never exercises. ISSUE-118 removed the PATH dependency and ships VISIBILITY (every gate verdict prints its interpreter), which is a mitigation, not a closure. The obvious fix was measured WORSE and withdrawn: `.python-version` made CI's 3.12 job rebuild at 3.11 without the dev extra, so the coverage step died at exit 4 and the matrix collapsed to one series; depends on 118)_
 - [x] ISSUE-124: Generate the plugin manifests' version from `VERSION` — `marketplace.json` has advertised 0.6.0 since the 0.7.0 release _(track: platform, P2, 0.5d — measured 2026-12-10: `VERSION` and `.claude-plugin/plugin.json` say 0.7.0 while `.claude-plugin/marketplace.json` says 0.6.0. Every release 0.3.0 through 0.6.0 bumped all three; the 0.7.0 bump `16151da` touched two and nothing checks they agree. Fix by GENERATING the derived fields from `VERSION`, not by linting them — a test that re-checks a recorded number is an issue generator; depends on none)_ **SHIPPED 2026-12-11 — PR #159.** TWO review rounds. Round 1 found a High: the regex span search matched a NESTED `version`, left both real fields stale and let `--check` certify the drift. Round 2 confirmed the closure and found three Mediums of the same shape (duplicate/aliasing key, unparseable marketplace, a write failure borrowing the DRIFT exit code) — all fixed, and the read-back is now verified through `json` rather than through the scanner that wrote the bytes.
-- [ ] ISSUE-125: Detect a Board / Issue-Detail disagreement — the queue dispatches from the Detail sections, so a Board-only entry is invisible to it and a Detail-only entry is invisible to every human _(track: platform, P2, 0.5d — measured 2026-12-11 in both directions on scratchpad copies: `validate_issues.py` exits 0 and names the issue in NEITHER direction. Detail without a Board line still dispatches (ISSUE-122/123 shipped in that shape for weeks and the queue saw them); a Board line without a Detail section is omitted from the queue's roster entirely. Found by falsifying this session's own unmeasured claim that the Board drives dispatch; depends on none)_
+- [x] ISSUE-125: Detect a Board / Issue-Detail disagreement — the queue dispatches from the Detail sections, so a Board-only entry is invisible to it and a Detail-only entry is invisible to every human _(track: platform, P2, 0.5d — measured 2026-12-11 in both directions on scratchpad copies: `validate_issues.py` exits 0 and names the issue in NEITHER direction. Detail without a Board line still dispatches (ISSUE-122/123 shipped in that shape for weeks and the queue saw them); a Board line without a Detail section is omitted from the queue's roster entirely. Found by falsifying this session's own unmeasured claim that the Board drives dispatch; depends on none)_
 - [x] ISSUE-126: Resolve the canonical interpreter in `verify_checkpoint.py` and `checkpoint.sh` too — ISSUE-118 fixed `verify_gates.py` and left 12 bare `python3` call sites, three of them blocking gates _(track: platform, P1, 1d — measured 2026-12-11 on main @`ee1623c` during the ISSUE-118 review: `verify_implement_red`, `verify_implement_test` and `verify_ship_smoke` all shell `python3 -m pytest` from PATH, and `checkpoint.sh:21` is `exec python3`. Live drift on this host: `tests/test_spec_gate.py` is 5 failed / 77 passed under `/opt/homebrew/bin/python3` (3.14.7) and 83 passed under the canonical 3.11.13 — which is the episode `docs/sprint_state.md` records as a post-merge smoke failure. ISSUE-118's provenance line does not cover these paths; depends on 118)_ **SHIPPED 2026-12-12 — PR #169.** Reviewed REWORK on three Highs, two of them introduced by the change itself: a failing post-merge smoke printed the PASS line (the mutant survived a 15-test control until an output assertion existed), the wrapper exec'd an unprobed candidate so a stub venv made every blocking checkpoint exit 0 with no output, and three project shapes `main` runs were REFUSED at `implement/red`. A declared environment's failure now DEGRADES to PATH with the reason stated; AC-4 is narrowed to the KIT's interpreter, with the reason recorded.
 - [x] ISSUE-127: Report what the sprint queue could NOT dispatch — `DONE` is currently returned over work that never ran _(track: platform, P1, 0.5d — measured 2026-12-19 on a 35-issue product roster driven through the real queue: 10 iterations, 26 shipped, **9 never dispatched**, and the final verdict is `action: DONE` / `reason: "All issues are shipped, waiting, or dropped"` with no `stranded` and no `blocked` key. Two silent `continue`s in `compute_queues` cause it — `Manual: true` and an unresolved `Depends-On` — while the WATERMARK path already reports its equivalent as `stranded`/`unrostered` (ISSUE-068/069). This is restoring a symmetry, not inventing a control; depends on none)_
 - [x] ISSUE-128: Lift the sprint's `Scope:` into the `## Meta` schema — the practice invented the field and the schema never caught up _(track: platform, P1, 0.5d — measured 2026-12-19: 8 of 12 historical sprints declare a `- Scope:` line, and every one of the last 9 does, while `templates/sprint_state.md` has no such field. It is unvalidated prose, so nothing can tell a drifted scope from a correct one. REPORT ONLY — the 4 sprints with no Scope all completed 100%, so refusing an absent one would block work that succeeded; depends on none)_ **SHIPPED 2026-12-20 — PR #172.** Reviewed REWORK on two Highs. The echoed scope could FORGE a bracketed sentinel into `reason` ahead of the genuine one (reproduced at the real CLI) because the parser was mirrored and `_truncate_value` — which exists for exactly this and names the attack in its own docstring — was not. And the no-refusal evidence rested on UNTRACKED archives, so it was red in CI; measured, every tracked archive declares a Scope, so there was no tracked real input at all. Both fixed, plus the sibling parser's line-separator refusal and a DISCLOSED+pinned fence residual.
@@ -118,7 +118,7 @@
 - [ ] ISSUE-149: A trivially-true expectation satisfies `_has_real_tests`, so an `e2e/*.test.ts` containing only `expect(true).toBe(true)` passes a blocking gate _(track: platform, P2, 1d — measured 2026-12-27 against a real worktree: that file returns `PASS: 1 test file(s) with real assertions`. ISSUE-146 closed the same hole for Maestro flows (a launch-only flow now FAILS) and SPEC-146 states this one as an accepted boundary rather than closing it, because a blocklist of tautological expectations is defeated by appending — `expect(1).toBe(1)`, `expect([]).toEqual([])`, any renaming. Needs a decision about what 'real assertion' means in JS, which is why it is not folded into ISSUE-146; depends on ISSUE-146)_
 - [ ] ISSUE-147: `run_gate_load` installs k6 and locust BEFORE checking whether the project has any load script, and the locust path runs `uv add --dev locust` inside the project _(track: platform, P1, 0.5d — measured 2026-12-27: one `verify_gates.py` run on a project with no load scripts installed locust 2.48.0 into the system Python (5.2s) and then reported `SKIP: load`. Read in the code: `brew install k6` first on macOS, and `_ensure_tool(..., project_path=pp)` runs `uv add --dev locust` with `cwd` set to the project, so a gate edits the issue branch's `pyproject.toml` and `uv.lock`; depends on none)_
 - [x] ISSUE-139: `test_a_signal_mid_copy_is_HONOURED_not_swallowed` is load-flaky — it pins cleanup the signal path cannot guarantee _(track: platform, P2, 0.5d — observed 2026-12-27 while verifying ISSUE-132: FAILED once in a full-suite run (`Left contains one more item: 'wti.lCcKue'`), then passed 5/5 in isolation, 3/3 in-class, 2/2 in-file and on a second full-suite run. Its last assertion requires the temp directory to be gone after SIGTERM, but ISSUE-130 deliberately traps EXIT only — whether bash finishes the trap's `rm -rf` before dying depends on where the signal lands, so the assertion is timing-dependent by construction. The test's SUBJECT (SIGTERM is not swallowed) is pinned by the `-signal.SIGTERM` assertion above it and is not at risk; depends on none)_
-- [ ] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-006's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-006's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (17 violations when this was filed; the script prints the current count, which is why the number is not relied on elsewhere). Decide which of the remaining checks enforce, and what happens to them. Note that a caller reading the exit code ALREADY exists — `.github/workflows/ci.yml` runs the script with no `|| true` — so this issue does not need to add one; depends on none)_
+- [x] ISSUE-138: `validate_issues.py` warns but does not enforce — ISSUE-006's acceptance criterion asking for a non-zero exit on a `Spec-Required` violation is unmet _(track: platform, P2, 0.5d — measured 2026-12-26 while implementing ISSUE-132: a `Spec-Required: true` issue with `Status: done` and `Spec: none` prints its violation and exits **0**, and the script's own docstring said "Exit code is always 0 (non-blocking)". ISSUE-006's AC — "then it exits non-zero with a clear error naming the issue" — is therefore ticked on a behaviour that does not exist. ISSUE-132 introduced the error class and an exit-1 path but deliberately scoped it to section-style `PRD-Ref` only, because promoting the rest would fail this repository's own `issues.md` immediately (17 violations when this was filed; the script prints the current count, which is why the number is not relied on elsewhere). Decide which of the remaining checks enforce, and what happens to them. Note that a caller reading the exit code ALREADY exists — `.github/workflows/ci.yml` runs the script with no `|| true` — so this issue does not need to add one; depends on none)_
 - [x] ISSUE-157: Worktree dependency install rewrites the project's lockfile — install from the lock and never write it _(track: platform, P1, 1d — measured 2026-12-29 on an Expo SDK 58 project: `npm install --legacy-peer-deps` in a fresh worktree deleted 62 entries from `package-lock.json`; `npm ci` then fails `EUSAGE` while the unit gate and post-merge smoke both PASS; depends on none)_
 - [x] ISSUE-158: One run reads `docs/test_plan.md` from two checkouts — decide which copy counts, and say so when they differ _(track: platform, P1, 1.5d, Spec-Required — measured 2026-12-29: with the plan untracked, `test-plan` PASSes from the main checkout while the worktree's gates run without it, so Gate Overrides `no` rows are ignored; depends on none)_
 - [x] ISSUE-159: Below-bar findings from running 0.12.0 on an Expo (JS-only, mobile) project _(track: platform, P2, 0.5d — `/ship` documented without the issue id its checkpoints need; pytest advice in a JS-only project; `main` named literally in ship step 6 and three smoke messages; depends on none)_
@@ -8263,15 +8263,15 @@ A release bumps one file and the plugin manifests follow from it, so the three v
 - Platform: web
 - Manual: false
 - Spec-Required: false
-- Spec: none
+- Spec: docs/specs/SPEC-138.md
 - PRD-Ref: none (kit self-development; found 2026-12-11 by falsifying an unmeasured claim made earlier in the same session)
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-125-board-parity
 - GH-Issue:
-- PR:
+- PR: 232
 - Depends-On: none
 
 #### Goal
@@ -8282,11 +8282,11 @@ A registration that exists in only one of the two sections fails `validate_issue
 - Out: whether a detail's FIELDS are correct (already validated); the Board's ordering or work-order prose; `sprint_queue.py`'s roster logic — this issue makes the disagreement visible, it does not change which half is authoritative; ISSUE-124's version generation.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given an issue with a detail section and no Board line, when the validator runs, then it exits non-zero and the message names the id and which half is missing.
-- [ ] Given an issue with a Board line and no detail section, when the validator runs, then it exits non-zero and the message names the id and which half is missing.
-- [ ] Given the repository's real `issues.md` at the time this lands, when the validator runs, then it passes — any pre-existing half-registration is repaired in the same change rather than the rule being loosened to accommodate it.
-- [ ] Given a Board line inside a fenced code block or an illustrative example, when the validator runs, then it is not counted as a registration — the file already contains fenced examples and the existing fence handling is reused, not re-typed.
-- [ ] Given the check is removed or inverted, when the suite runs, then a test fails in each direction — the two directions are pinned separately, because one implementation can easily satisfy only one.
+- [x] Given an issue with a detail section and no Board line, when the validator runs, then it exits non-zero and the message names the id and which half is missing.
+- [x] Given an issue with a Board line and no detail section, when the validator runs, then it exits non-zero and the message names the id and which half is missing.
+- [x] Given the repository's real `issues.md` at the time this lands, when the validator runs, then it passes — any pre-existing half-registration is repaired in the same change rather than the rule being loosened to accommodate it.
+- [x] Given a Board line inside a fenced code block or an illustrative example, when the validator runs, then it is not counted as a registration — the file already contains fenced examples and the existing fence handling is reused, not re-typed.
+- [x] Given the check is removed or inverted, when the suite runs, then a test fails in each direction — the two directions are pinned separately, because one implementation can easily satisfy only one.
 
 #### Implementation Notes
 - Both id sets are already derivable in the module: the Board scan and the `### ISSUE-NNN:` heading scan both exist for other checks. Reuse them rather than adding a third parse — this repo has a standing lesson about re-typing an oracle instead of importing it.
@@ -8295,10 +8295,25 @@ A registration that exists in only one of the two sections fails `validate_issue
 - Report **every** disagreement in one run, not the first — a batched filing produces several at once, and a validator that stops at the first turns one fix into several round trips.
 
 #### Tests
-- [ ] One test per direction, each asserting the exit class and that the id appears in the message.
-- [ ] A fenced Board-shaped line is not a registration.
-- [ ] Multiple simultaneous disagreements are all reported in a single run.
-- [ ] The committed `issues.md` passes — a regression pin against the repair required by AC-3.
+- [x] One test per direction, each asserting the exit class and that the id appears in the message.
+- [x] A fenced Board-shaped line is not a registration.
+- [x] Multiple simultaneous disagreements are all reported in a single run.
+- [x] The committed `issues.md` passes — a regression pin against the repair required by AC-3.
+
+#### Delivered
+
+- PR #232, with ISSUE-138. `validate_issues.py --board-parity` prints one
+  error per issue that has a detail section and no Board line, or the
+  reverse, and one per id listed on the Board twice. CI runs it on this
+  registry.
+- Behind a flag on purpose (SPEC-138): on 18 other local rosters the
+  checkbox-form comparison would fail 6 of the 9 that have a Board.
+- The Board for the comparison is chosen among the `## Board` sections
+  ahead of the first issue when there is one, otherwise among all: the
+  one with the most entries. The merge check still reads every section.
+- The 28 Board lines this registry was missing were restored on main
+  before the check was switched on.
+- `tests/test_issues_board_parity.py`. Mutations all killed.
 
 #### Rollback
 `git revert`. Reverting restores a validator that cannot see a half-registration; nothing at runtime depends on the check, so the revert is safe and only the detection is lost.
@@ -10956,15 +10971,15 @@ re-run.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-138.md
 - PRD-Ref: none (kit self-development; measured 2026-12-26 while implementing ISSUE-132)
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-125-board-parity
 - GH-Issue:
-- PR:
+- PR: 232
 - Depends-On: none
 
 #### Goal
@@ -11009,11 +11024,11 @@ issue was filed, which is the strongest argument available that the decision
 matters.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a `Spec-Required: true` issue that is `done` with `Spec: none`, when `validate_issues.py` runs, then its exit code matches whatever this issue decides, and ISSUE-006's AC states the same thing — asserted by a test, not by reading.
-- [ ] Given this repository's own `issues.md`, when `validate_issues.py` runs, then it exits 0 — or the violations that stop it from doing so are fixed in the same change, so the kit does not ship failing its own validator.
-- [ ] Given a check classified as a warning, when it fires, then the exit code is unchanged — the classification is per check and is not a blanket promotion.
-- [ ] Given the caller added by this issue, when the script reports an error, then the caller fails — asserted at the caller, because an exit code nothing reads is not a control.
-- [ ] Given the per-check classification, when it is recorded, then each entry names why that check is an error or a warning; no entry is classified by default.
+- [x] Given a `Spec-Required: true` issue that is `done` with `Spec: none`, when `validate_issues.py` runs, then its exit code matches whatever this issue decides, and ISSUE-006's AC states the same thing — asserted by a test, not by reading.
+- [x] Given this repository's own `issues.md`, when `validate_issues.py` runs, then it exits 0 — or the violations that stop it from doing so are fixed in the same change, so the kit does not ship failing its own validator.
+- [x] Given a check classified as a warning, when it fires, then the exit code is unchanged — the classification is per check and is not a blanket promotion.
+- [x] Given the caller added by this issue, when the script reports an error, then the caller fails — asserted at the caller, because an exit code nothing reads is not a control.
+- [x] Given the per-check classification, when it is recorded, then each entry names why that check is an error or a warning; no entry is classified by default.
 
 #### Implementation Notes
 - The armed direction is OVER-promotion: a check that becomes an error and then
@@ -11023,6 +11038,22 @@ matters.
 - ISSUE-132's `validate_errors()` is the seam. It takes the same issues list and
   returns only errors, so a check moves between classes by moving between the
   two functions rather than by growing a flag.
+
+#### Delivered
+
+- PR #232, with ISSUE-125. Decision in `docs/specs/SPEC-138.md` (Option
+  B): each check's class is recorded in `CHECK_CLASSES` with its reason.
+- Promoted to errors: a duplicate issue number, and a `done` issue with
+  `Spec-Required: true` and no readable SPEC file. `doing` and `waiting`
+  stay warnings. This meets ISSUE-006's fourth criterion.
+- Measured first: both fire on 0 of 18 other local rosters (807 issues).
+- The new error reads the metadata block only, by first word, and accepts
+  a decorated `Spec:` value whose leading path is a file. A heading in a
+  fenced block or a multi-line HTML comment is an example.
+- Declined, with reasons in the SPEC: an unclosed fence stays a warning;
+  fields under a `####` sub-heading are not read; a column-0 heading
+  inside a fence indented four or more spaces counts.
+- ISSUE-029 now names one `Spec:` path.
 
 ---
 
