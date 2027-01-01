@@ -5,6 +5,75 @@ release tags are `claude-dev-kit--v<version>`.
 
 ## Unreleased
 
+## 0.13.9 — 2027-01-01
+
+### Added
+
+- **`/sprint` writes `## Meta` itself** (ISSUE-189). `sprint_queue.py` gains
+  `set-meta`, `meta-save` and `meta-restore`. The loop sets `Iteration` and
+  `Status` with the script, saves the block before each phase executor and
+  puts it back after, so an executor's rewrite of `## Meta` (a dropped
+  `Roster-Watermark`, a second block, a renamed heading) is undone before
+  `validate` runs.
+  - Only the `## Meta` heading and the `- name: value` lines under it are
+    written or removed.
+  - A `Status` a person changes to a stop word (`paused`,
+    `paused (until Monday)`) is kept, and the loop stops on it.
+  - An existing `docs/sprint_state.md` is never deleted without asking.
+- **`registry_regression.py`** (ISSUE-143): CI refuses a pull request whose
+  merge removes an issue, moves a `Status` out of `done`/`drop`, unchecks a
+  Board box or empties a `Spec`/`PR`/`Branch`/`GH-Issue`.
+- **`validate_issues.py --board-parity`** (ISSUE-125): an issue with a detail
+  section and no Board line, or the reverse, is an error. A duplicate issue
+  number, and `done` + `Spec-Required: true` without a readable SPEC file,
+  are errors without the flag (ISSUE-138).
+- `spec_gate.py` reports an incomplete checkout enumeration as the boolean
+  `enumeration_incomplete`; `/implement` step 0c reads the key, not a
+  sentence in `reasons` (ISSUE-111).
+
+### Fixed
+
+- **RED on the npm leg reads which test files failed** (ISSUE-135,
+  ISSUE-119). A jest or vitest run whose failed files are all outside the
+  branch's scope is refused. A mocha run in which no test file was found, or
+  whose reporter did not load, is refused.
+- RED refuses a vitest run whose config did not load because a package
+  declared in `package.json` is not installed (ISSUE-187).
+- RED finds a test file with a non-ASCII name, and counts only regular
+  files as changed (ISSUE-121).
+- **A JS/TS test file whose expectations all compare literals asserts
+  nothing** (ISSUE-149). Alone in the delta it is refused at `tests-written`
+  and RED; beside a real test file it is left out with a note.
+- GREEN and the post-merge smoke no longer hand `--passWithNoTests` to
+  `node --test` or mocha behind a quoted `$(…)` or an `npx`/`pnpm` value
+  option (ISSUE-176).
+- **A merged PR counts for an issue only when it is from that issue's own
+  branch** (ISSUE-077). `PR: #93` naming another issue's merged PR no longer
+  makes `ship-merge-decision` answer `skip`.
+- **The sprint roster-boundary check says what it could not establish**
+  (ISSUE-080). `validate` reports one of six states, and a `Status` it cannot
+  read is no longer treated as "not running". Inside the loop
+  (`validate --dispatching`) that state is refused with exit 3 (ISSUE-188).
+- `kit_telemetry` opens the event file under directory handles, so a
+  `.claude` or `runs` directory swapped for a symlink cannot move the append
+  outside the project (ISSUE-095).
+- `trace_query.py summary` no longer hangs on a FIFO or ends in a traceback
+  on a malformed record. It reads at most `KIT_TRACE_QUERY_MAX_BYTES`
+  (default 64 MiB) per file, and includes the main checkout and every linked
+  worktree (ISSUE-097).
+- The test run says which `dev` extras are missing instead of failing three
+  RED-gate tests (ISSUE-140). A flaky worktree signal test is fixed
+  (ISSUE-139).
+
+### Known limits
+
+- Nothing forces a `/sprint` run to execute the new `## Meta` steps. A run
+  that skips them behaves as in 0.13.8.
+- A phase executor that writes `completed` or `paused` into `Status` cannot
+  be told from a person doing it. The loop stops and reports the line.
+- Remaining residuals from the ISSUE-077/080/097 reviews are tracked as
+  ISSUE-188.
+
 ## 0.13.8 — 2027-01-01
 
 ### Fixed
