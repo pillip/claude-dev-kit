@@ -131,14 +131,15 @@ def test_an_empty_file_of_tests_is_still_reported_as_empty():
     "it('t1', () => {}); it('t2', () => {}); it('a', () => expect(0).toBe(0))\n",
     "describe('d', () => { it('a', () => { expect(0).toBe(0) }); it('todo', () => { /* soon */ }) })\n",
 ])
-def test_one_literal_expectation_does_not_make_a_file_of_todos_a_smoke_test(tmp_path, content):
-    """PR #235 review round 4: such a file read as "literals" and became
-    excusable beside a real test, which an empty test file never is."""
-    assert vc._js_nothing_asserted(content) == "empty"
+def test_an_empty_test_beside_a_literal_one_is_a_literal_only_file(tmp_path, content):
+    """Refused alone, excused beside a real test. Reading it as "empty"
+    (PR #235 review round 4) blocked a branch that touched such a file and
+    added a real test, which 0.13.8 passed (round 6)."""
+    assert vc._js_nothing_asserted(content) == "literals"
     assert _verdict(tmp_path, content) is False
     (tmp_path / "todo.test.ts").write_text(content)
     assert vc._excuse_literal_only(["todo.test.ts"], ["todo.test.ts", "real.test.ts"],
-                                   str(tmp_path)) == (["todo.test.ts"], [])
+                                   str(tmp_path)) == ([], ["todo.test.ts"])
 
 
 def test_a_long_literal_file_is_read_in_linear_time(tmp_path):

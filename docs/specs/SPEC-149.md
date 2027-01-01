@@ -146,8 +146,10 @@ The line states the fact and gives no advice on what to write instead.
   path (a display name, a package-relative path) keeps the old reading. Behind mocha or a compound script the exit code
   decides, so a failing literal there still certifies RED, as it does on
   main.
-- A file with an empty test and a literal one is reported as empty, and is
-  never excused.
+- A file with an empty test and a literal one is a literal-only file:
+  refused alone, excused beside a real test. Refusing it as an empty file
+  was tried and withdrawn: 0.13.8 passes that file outright, so a branch
+  that touched it and added a real test would have been blocked.
 - RED has no notion of a Maestro flow. A mobile branch whose delta is a
   flow and a literal smoke file passes `tests-written` and fails RED; on
   main it failed RED too, because the smoke test passes before the
