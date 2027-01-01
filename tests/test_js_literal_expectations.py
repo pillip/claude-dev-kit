@@ -182,13 +182,83 @@ def test_tests_written_passes_a_file_asserting_on_a_computed_value(tmp_path, cap
 
 def test_the_note_names_only_the_literal_files(tmp_path, capsys, monkeypatch):
     repo = _branch(tmp_path, {
-        "a.test.ts": TAUTOLOGICAL["numbers"], "b.test.ts": "it('todo', () => {});\n",
-        "c.test.ts": REAL["a call as the actual"]})
+        "a.test.ts": TAUTOLOGICAL["numbers"], "b.test.ts": "it('todo', () => {});\n"})
     monkeypatch.chdir(repo)
     assert vc.verify_implement_tests_written("ISSUE-001") is False
     out = capsys.readouterr().out
     assert "no real assertions: a.test.ts, b.test.ts" in out
     assert "In a.test.ts every expectation compares literals" in out
+
+
+SMOKE = "test('toolchain', () => { expect(1 + 1).toBe(2) })\n"
+
+
+def test_a_literal_smoke_test_beside_a_real_test_does_not_block(tmp_path, capsys, monkeypatch):
+    """PR #235 review round 2: a branch that touches an existing smoke test
+    and adds real tests failed on the smoke test."""
+    repo = _branch(tmp_path, {"tests/smoke.test.ts": SMOKE,
+                              "tests/feature.test.ts": REAL["a call as the actual"]})
+    monkeypatch.chdir(repo)
+    assert vc.verify_implement_tests_written("ISSUE-001") is True
+    out = capsys.readouterr().out
+    assert ("NOTE: tests/smoke.test.ts compares only literals and was not "
+            "counted as a test.") in out
+    assert "PASS: 1 test file(s) with real assertions: tests/feature.test.ts" in out
+
+
+@pytest.mark.parametrize("other", ["it('todo', () => {});\n", "test('b', () => { expect(2).toBe(2) })\n"])
+def test_a_literal_file_beside_only_hollow_files_is_refused(tmp_path, capsys, monkeypatch, other):
+    repo = _branch(tmp_path, {"tests/smoke.test.ts": SMOKE, "tests/other.test.ts": other})
+    monkeypatch.chdir(repo)
+    assert vc.verify_implement_tests_written("ISSUE-001") is False
+    out = capsys.readouterr().out
+    assert "no real assertions: tests/other.test.ts, tests/smoke.test.ts" in out
+    assert "was not counted" not in out
+
+
+def test_an_empty_test_file_is_never_excused(tmp_path, capsys, monkeypatch):
+    """ISSUE-177's rule, unchanged: the excuse is for literal-only files."""
+    repo = _branch(tmp_path, {"tests/empty.test.ts": "it('todo', () => {});\n",
+                              "tests/feature.test.ts": REAL["a call as the actual"]})
+    monkeypatch.chdir(repo)
+    assert vc.verify_implement_tests_written("ISSUE-001") is False
+    assert "no real assertions: tests/empty.test.ts" in capsys.readouterr().out
+
+
+def test_red_does_not_run_an_excused_file(tmp_path, capsys, monkeypatch):
+    """A failing literal must not be what certifies RED: the excused file
+    leaves the scope npm is handed."""
+    repo = _branch(tmp_path, {"tests/smoke.test.ts": "test('t', () => { expect(1).toBe(2) })\n",
+                              "tests/feature.test.ts": REAL["a call as the actual"]})
+    monkeypatch.chdir(repo)
+    handed = []
+    real = vc._run
+
+    def run(cmd, **kw):
+        if cmd[0] in ("npm", "npx"):
+            handed.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(vc, "_run", run)
+    vc.verify_implement_red("ISSUE-001")
+    out = capsys.readouterr().out
+    assert "NOTE: tests/smoke.test.ts compares only literals" in out
+    assert handed, out
+    words = " ".join(word for cmd in handed for word in cmd)
+    assert "feature.test.ts" in words and "smoke.test.ts" not in words, handed
+
+
+def test_excuse_literal_only_directly(tmp_path, capsys):
+    (tmp_path / "a.test.ts").write_text(SMOKE)
+    (tmp_path / "b.test.ts").write_text("it('todo', () => {});\n")
+    every = ["a.test.ts", "b.test.ts", "c.test.ts"]
+    assert vc._excuse_literal_only(["a.test.ts", "b.test.ts"], every, str(tmp_path)) == (
+        ["b.test.ts"], ["a.test.ts"])
+    assert vc._excuse_literal_only(["a.test.ts", "b.test.ts"], every[:2], str(tmp_path)) == (
+        ["a.test.ts", "b.test.ts"], [])
+    assert vc._excuse_literal_only(["b.test.ts"], every, str(tmp_path)) == (["b.test.ts"], [])
+    assert vc._excuse_literal_only([], every, str(tmp_path)) == ([], [])
 
 
 def test_red_refuses_it_before_running_anything(tmp_path, capsys, monkeypatch):

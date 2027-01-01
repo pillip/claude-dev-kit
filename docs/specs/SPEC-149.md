@@ -121,7 +121,9 @@ and Option B finds 1 of the 3 distinct placeholders.
 What "real" means after this change, for `.ts`, `.tsx`, `.js` and `.jsx` in
 the two implement gates: a file is NOT real when every test in it is empty
 or holds only expectations whose operands are all literals. Everything
-else keeps the verdict it had.
+else keeps the verdict it had. A literal-only file fails the gate only when
+no other test file in the branch's delta is real; an empty one always does
+(ISSUE-177, unchanged).
 
 The gates print one more line for such a file: that every expectation in it
 compares literals and so holds or fails whatever the code under test does.
@@ -132,8 +134,10 @@ The line states the fact and gives no advice on what to write instead.
 - A literal behind a name is not refused. `const t = true;
   expect(t).toBe(true)` passes. Closing it needs data flow through free-form
   JS, which Option C approximates at the cost of 31 real tests.
-- A smoke test that is only literal arithmetic is refused when it is the
-  branch's only content in that file. None exists in the 3131 own-source
+- A smoke test that is only literal arithmetic is refused when the branch's
+  delta holds no real test file. Beside a real test file it is excused:
+  the gate prints that it was not counted, and at RED it is left out of
+  the run, so a failing literal cannot be what certifies RED. None exists in the 3131 own-source
   files; the closest (`6duck/tests/unit/smoke.test.ts`) also checks a typed
   constant and passes.
 - A keyed object literal (`expect({a: 1}).toEqual({a: 1})`), a regex
