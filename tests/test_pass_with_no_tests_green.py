@@ -226,6 +226,30 @@ def test_the_smoke_passes_a_strict_argv_runner(tmp_path, capsys):
     ("node --test $(unclosed", True), ("node --test `ls; true`", False),
     ("c8 -c .c8rc.json mocha", False), ("c8 --config .c8rc mocha", False),
     ("nyc --cache-dir x mocha", False),
+    # ISSUE-176: quotes inside and around a substitution
+    ('node --test $(ls | grep -v "(")', False), ("node --test $(ls | grep -v '(')", False),
+    ("node --test $(ls | grep -v \\()", False), ('mocha $(echo ")")', False),
+    ('node --test $(echo "a \\" ( b")', False),
+    ("node --test --test-name-pattern '$('", False),
+    ("mocha --grep '$(' test", False), ("mocha -g 'a $( b'", False),
+    ('jest $(ls | grep -v "(")', True), ("jest -t '$('", True),
+    ('jest -t "it\'s $(x)"', True), ('node --test "it\'s $(ls)"', False),
+    ("node --test $(echo 'unclosed)", True), ('node --test $(echo "unclosed)', True),
+    ('node --test "$(ls)"', False), ("jest '$(' && node --test", False),
+    # an apostrophe inside double quotes does not open a single-quoted span
+    ('node --test "a\'b" $(ls | grep -v "(") "c\'d"', False),
+    # ISSUE-176: launcher value options
+    ("npx --registry https://r.example mocha", False),
+    ("npx --prefix ../tools mocha", False), ("npx --loglevel silent mocha", False),
+    ("npm exec --registry https://r.example -- mocha", False),
+    ("npm --loglevel error exec mocha", False),
+    ("pnpm --reporter silent exec mocha", False),
+    ("pnpm --workspace-concurrency 1 exec mocha", False),
+    ("npx --registry https://r.example jest", True),
+    ("npx --registry=https://r.example mocha", False),
+    ("pnpm --reporter silent exec jest", True),
+    ("pnpm --workspace-concurrency 1 exec jest", True),
+    ("npx --prefix mocha jest", True), ("npx --loglevel silent node --test", False),
 ])
 def test_which_last_commands_get_the_flag(tmp_path, script, sent):
     root = _project(tmp_path, script)
@@ -297,7 +321,10 @@ NODE_TEST = 'require("node:test")("a", () => {});\n'
 @pytest.mark.parametrize("script", [
     "node --env-file .env --test", "node --test-reporter spec --test",
     "node --test-concurrency 1 --test", "node --input-type module -e 1",
-    'node --test $(find test -name "*.test.js")', "c8 -r lcov node --test"])
+    'node --test $(find test -name "*.test.js")', "c8 -r lcov node --test",
+    # ISSUE-176: a quoted parenthesis inside the substitution
+    'node --test $(ls test/*.test.js | grep -v "(")',
+    "node --test $(ls test/*.test.js | grep -v '(')"])
 def test_node_behind_these_shapes_passes_GREEN(tmp_path, script):
     """AC 1: each sent the flag, so node exited 9 (`bad option`)."""
     root = _project(tmp_path, script, {"c8": LAUNCHERS["c8"]})
@@ -328,5 +355,33 @@ def test_jest_with_no_matching_tests_behind_these_launchers_still_passes(
         tmp_path, script):
     """AC 2: the flag is still sent to jest behind each launcher."""
     root = _project(tmp_path, script, {"jest": JEST_NO_TESTS, **LAUNCHERS})
+    assert _green(root) is True
+    assert _argv(root)[-1].endswith("--passWithNoTests"), _argv(root)
+
+
+#: ISSUE-176: the launcher's own value option, then (pnpm) its subcommand.
+VALUE_OPTION_LAUNCHERS = {
+    "npx --registry https://r.example {runner}": {"npx": 'shift 2; exec "$@"\n'},
+    "pnpm --reporter silent exec {runner}": {"pnpm": 'shift 3; exec "$@"\n'},
+}
+
+
+@needs_npm
+@pytest.mark.parametrize("script", sorted(VALUE_OPTION_LAUNCHERS))
+def test_mocha_behind_a_launcher_value_option_is_not_handed_the_flag(tmp_path, script):
+    """ISSUE-176 AC 2: the option's value was read as the command, so the
+    flag went to mocha."""
+    root = _project(tmp_path, script.format(runner="mocha"),
+                    {"mocha": "exit 0\n", **VALUE_OPTION_LAUNCHERS[script]})
+    assert _green(root) is True
+    assert _argv(root) and not any("--passWithNoTests" in line for line in _argv(root)), \
+        _argv(root)
+
+
+@needs_npm
+@pytest.mark.parametrize("script", sorted(VALUE_OPTION_LAUNCHERS))
+def test_jest_behind_a_launcher_value_option_still_gets_the_flag(tmp_path, script):
+    root = _project(tmp_path, script.format(runner="jest"),
+                    {"jest": JEST_NO_TESTS, **VALUE_OPTION_LAUNCHERS[script]})
     assert _green(root) is True
     assert _argv(root)[-1].endswith("--passWithNoTests"), _argv(root)
