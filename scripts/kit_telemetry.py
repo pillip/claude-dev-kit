@@ -365,6 +365,11 @@ def _dir_fd_supported() -> bool:
     )
 
 
+#: How a directory on the walk is opened: `O_SEARCH` (macOS, the BSDs),
+#: `O_PATH` (Linux), and plain `O_RDONLY` where neither exists.
+_DIR_ACCESS = getattr(os, "O_SEARCH", None) or getattr(os, "O_PATH", os.O_RDONLY)
+
+
 class _ComponentRefused(Exception):
     """A directory on the way to the event file could not be opened as a
     plain directory under its parent's handle."""
@@ -396,7 +401,10 @@ def _open_dir_under(root: Path, parts: tuple[str, ...], create_from: int) -> int
     absent — that is ``.claude/runs`` inside an existing project; nothing
     above the project is ever created.
     """
-    flags = os.O_RDONLY | os.O_DIRECTORY
+    # Search access, not read: walking through a directory by name needs
+    # only `x`, and `O_RDONLY` would refuse one that is 0o711 or 0o300
+    # where the path-based open before ISSUE-095 went through.
+    flags = _DIR_ACCESS | os.O_DIRECTORY
     flags |= getattr(os, "O_NOFOLLOW", 0)
     flags |= getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_CLOEXEC", 0)

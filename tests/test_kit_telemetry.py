@@ -1712,6 +1712,26 @@ class TestTheWalkOnTheCleanPath:
                        "directory '.claude': EACCES) — event 'test_event' NOT "
                        "written\n"), out
 
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
+    @pytest.mark.parametrize("where", ["project", ".claude", "runs"])
+    def test_a_directory_that_can_be_searched_but_not_read_still_writes(
+        self, where, kit_root, project, monkeypatch, capsys
+    ):
+        """PR #236 review: the path-based open needed only search access
+        on the way down, and so must the walk."""
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        runs = project / ".claude" / "runs"
+        runs.mkdir(parents=True)
+        node = {"project": project, ".claude": project / ".claude", "runs": runs}[where]
+        node.chmod(0o300)
+        try:
+            ok = kt.emit_event("test_event", {}, script_name="kit_test",
+                               project_path=project)
+        finally:
+            node.chmod(0o755)
+        assert (ok, capsys.readouterr().out) == (True, "")
+        assert len(_events(project, "testrun")) == 1
+
     def test_a_component_name_cannot_forge_a_second_line(
         self, kit_root, monkeypatch, capsys
     ):
