@@ -31,6 +31,17 @@ Thanks for your interest in contributing!
 5. Open a PR with a clear title and description
 6. Wait for CI checks to pass
 
+### The issues validator
+
+CI runs `scripts/validate_issues.py --board-parity issues.md` and fails on
+an error. Errors: a `done` issue marked `Spec-Required: true` without a
+readable `Spec:` file, a duplicate issue number, an unresolvable
+section-style `PRD-Ref` or `References:` entry, and (because of the flag) an
+issue registered in only one of `## Board` and `## Issue Detail`. Everything
+else it prints is a warning. The class of every check and the reason for it
+are in `CHECK_CLASSES` in the script (`docs/specs/SPEC-138.md`). When filing
+an issue, add both the Board line and the detail section.
+
 ### The registry check
 
 CI compares `issues.md` on the merge target with what the pull request's
