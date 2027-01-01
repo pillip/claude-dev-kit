@@ -1,12 +1,13 @@
-"""ISSUE-140: an unprovisioned environment says so instead of failing tests.
+"""ISSUE-140: an unprovisioned environment says so at the end of the run.
 
-The subject is ``tests/conftest.py::pytest_configure``. It is driven the way a
+The subject is ``tests/conftest.py::pytest_terminal_summary``. It is driven the way a
 contributor meets it: a real repository, a real ``scripts/worktree.sh create``,
 and a real ``pytest`` in the new worktree. The missing package is one that is
 declared in the probe's ``pyproject.toml`` and installed nowhere, so nothing
 here installs or removes anything and no network is used.
 """
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -76,24 +77,26 @@ def _suite(wt: Path) -> subprocess.CompletedProcess:
     )
 
 
-def test_a_fresh_worktree_missing_a_dev_extra_says_so_and_runs_nothing(tmp_path):
+def test_a_fresh_worktree_missing_a_dev_extra_names_it(tmp_path):
     wt = _worktree(tmp_path, ["pytest>=7.0", f"{ABSENT}>=1.0"])
     assert not (wt / ".venv").exists(), "worktree.sh copied the environment"
 
     result = _suite(wt)
     out = result.stdout + result.stderr
 
-    assert result.returncode == 4, out  # pytest's usage-error exit
-    assert "not provisioned" in result.stderr, out
-    assert ABSENT in result.stderr, out
-    assert "uv sync --all-extras" in result.stderr, out
+    # The run is not stopped: the probe's one test needs no extra and passes.
+    assert result.returncode == 0, out
+    assert "1 passed" in out, out
+    assert "environment not provisioned" in result.stdout, out
     # Only the missing one is named; pytest, which is installed, is not.
-    assert f"the suite: {ABSENT} from pyproject.toml" in result.stderr, out
-    assert "passed" not in out and "failed" not in out, out
+    said = [ln for ln in result.stdout.splitlines() if "`dev` extra" in ln]
+    assert len(said) == 1, out
+    assert said[0].startswith(f"{ABSENT} from pyproject.toml"), out
+    assert "uv sync --all-extras" in said[0], out
 
 
-def test_a_worktree_whose_dev_extras_are_installed_runs_the_suite(tmp_path):
-    """The other direction: the check stops nothing when nothing is missing."""
+def test_a_worktree_whose_dev_extras_are_installed_says_nothing(tmp_path):
+    """The other direction: a provisioned environment gets no warning."""
     wt = _worktree(tmp_path, ["pytest>=7.0"])
 
     result = _suite(wt)
@@ -105,14 +108,59 @@ def test_a_worktree_whose_dev_extras_are_installed_runs_the_suite(tmp_path):
 
 
 def test_a_missing_pyproject_is_not_reported_as_nothing_missing(tmp_path):
-    """"Could not tell" is its own answer, not "everything is installed"."""
+    """"Could not tell" is its own answer, not silence."""
     wt = _worktree(tmp_path, ["pytest>=7.0"])
     (wt / "pyproject.toml").unlink()
 
     result = _suite(wt)
     out = result.stdout + result.stderr
 
-    assert result.returncode == 4, out
-    assert "could not read" in result.stderr, out
-    assert "to check the dev extras" in result.stderr, out
-    assert "passed" not in out, out
+    assert "environment not provisioned" in result.stdout, out
+    assert "could not read" in result.stdout, out
+    assert "to check the dev extras" in result.stdout, out
+
+
+def _check():
+    spec = importlib.util.spec_from_file_location(
+        "kit_conftest_under_test", KIT_ROOT / "tests" / "conftest.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module._dev_extras_report
+
+
+def _report(tmp_path: Path, body: str) -> str:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(body)
+    return _check()(pyproject)
+
+
+def _dev(*entries: str) -> str:
+    listed = ", ".join(f'"{e}"' for e in entries)
+    return f'[project]\nname = "p"\n[project.optional-dependencies]\ndev = [{listed}]\n'
+
+
+def test_a_requirement_whose_marker_does_not_apply_is_not_expected(tmp_path):
+    body = _dev("pytest>=7.0", f"{ABSENT}; python_version < '3.0'")
+    assert _report(tmp_path, body) == ""
+
+
+def test_a_requirement_whose_marker_applies_is_expected(tmp_path):
+    body = _dev(f"{ABSENT}; python_version >= '3.0'")
+    assert _report(tmp_path, body).startswith(f"{ABSENT} from pyproject.toml")
+
+
+@pytest.mark.parametrize("body,said", [
+    (_dev("pytest>=7.0", "=not a requirement="), "could not read the dev-extra entry"),
+    ('[project]\nname = "p"\n', "declares no [project.optional-dependencies].dev"),
+    ('[project]\nname = "p"\n[project.optional-dependencies]\ndev = "pytest"\n',
+     "is not a list"),
+    ("[project\n", "could not read"),
+])
+def test_what_the_check_cannot_read_is_said(tmp_path, body, said):
+    assert said in _report(tmp_path, body)
+
+
+def test_the_kits_own_dev_extra_is_readable():
+    """The real pyproject.toml parses, so the check is not a silent no-op."""
+    report = _check()(KIT_ROOT / "pyproject.toml")
+    assert "could not" not in report and "declares no" not in report, report

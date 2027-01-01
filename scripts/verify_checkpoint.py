@@ -186,10 +186,15 @@ def _quote_child_stderr(stderr: str) -> str:
     return quoted
 
 
-def _last_stderr_lines(stderr: str, keep: int = 3) -> str:
-    """The last ``keep`` non-blank lines of child stderr, joined by newlines."""
-    lines = [ln for ln in (stderr or "").splitlines() if ln.strip()]
-    return "\n".join(lines[-keep:])
+def _stderr_cause(stderr: str, keep: int = 3) -> str:
+    """The part of child stderr most likely to name why it stopped: from the
+    last line that says `error` on, else the last lines — at most ``keep``
+    non-blank lines, each cut to 120 characters so one long line cannot push
+    the others out of `_quote_child_stderr`'s bound."""
+    lines = [ln.strip() for ln in (stderr or "").splitlines() if ln.strip()]
+    said = [i for i, ln in enumerate(lines) if re.search(r"(?i)\berror\b", ln)]
+    chosen = lines[said[-1]:said[-1] + keep] if said else lines[-keep:]
+    return "\n".join(ln[:120] for ln in chosen)
 
 
 _DEFAULT_TEST_TIMEOUT = 600  # seconds — default for test-phase subprocess runs
@@ -3356,9 +3361,8 @@ def verify_implement_red(issue_id: str, **_) -> bool:
         # ISSUE-140: a usage error names its cause on stderr (an option no
         # installed plugin registers, for one), and without this line the
         # refusal read the same for "the scope matched nothing" and "the
-        # environment cannot run this command". The tail, because pytest
-        # prints its usage synopsis first and the error after it.
-        said = _last_stderr_lines(result.stderr)
+        # environment cannot run this command".
+        said = _stderr_cause(result.stderr)
         if said:
             print(f"  The runner said: {_quote_child_stderr(said)}")
         return False

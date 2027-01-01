@@ -93,9 +93,9 @@ becomes a *tracked* obligation instead of silent rot. Every marker must carry a
 
 ## Running Tests
 
-Install the dev extras first. `tests/conftest.py` checks them before
-collection: when one is missing the run stops with exit 4, names the package,
-and runs no test. A fresh worktree needs this too — its `.venv` is created by
+Install the dev extras first. When one is missing, the run ends with an
+`environment not provisioned` section that names it, and the tests that need
+it fail or skip. A fresh worktree needs this too: its `.venv` is created by
 the first `uv run`, which installs no extras (ISSUE-140).
 
 ```bash
