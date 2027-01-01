@@ -1397,6 +1397,10 @@ _SPRINT_TERMINAL_VALUES = frozenset({
 #: `_phase_head` does. Kept because that function's notes cite it by name.
 _SPRINT_VALUE_DECORATION = " \t*_~`\u00a0\u200b"
 
+#: `sprint_status` reasons a caller branches on.
+_NO_STATUS_DETAIL = "no Status field found"
+_STATUS_OUTSIDE_PREFIX = "the only Status line"
+
 #: `sprint_status` results.
 SPRINT_RUNNING, SPRINT_TERMINAL, SPRINT_UNKNOWN = "running", "terminal", "unknown"
 
@@ -1473,10 +1477,38 @@ def sprint_status(sprint_text: str) -> tuple[str, str | None]:
         return SPRINT_TERMINAL, None
     if outside is not None:
         return SPRINT_UNKNOWN, (
-            f"the only Status line (value {_truncate_value(outside)!r}) is "
+            f"{_STATUS_OUTSIDE_PREFIX} (value {_truncate_value(outside)!r}) is "
             "outside the ## Meta section"
         )
-    return SPRINT_UNKNOWN, "no Status field found"
+    return SPRINT_UNKNOWN, _NO_STATUS_DETAIL
+
+
+def status_is_annotated_terminal(sprint_text: str) -> bool:
+    """True when every ``Status`` value in ``## Meta`` STARTS with a terminal
+    word and none mentions ``running`` (ISSUE-188).
+
+    `sprint_status` calls such a value unknown — ``completed — all shipped``
+    is not the bare word — and a hand-run ``validate`` warns. A dispatching
+    loop must not REFUSE it: the team-lead's last rewrite of a sprint that
+    finished cleanly writes exactly this, and a hard stop there reports a
+    lost boundary on a finished sprint. The ``running`` test is what keeps
+    ``paused -> running`` and ``completed (except ISSUE-011 still running)``
+    refused.
+    """
+    lines = (sprint_text or "").splitlines()
+    meta_start, meta_end = _meta_section_bounds(lines)
+    seen = False
+    for line in lines[meta_start:meta_end]:
+        field = _SPRINT_STATUS_FIELD_RE.match(line)
+        if not field:
+            continue
+        value = line[field.end():].lower()
+        head = _PHASE_HEAD_RE.match(value)
+        if (not head or head.group(1) not in _SPRINT_TERMINAL_VALUES
+                or "running" in value):
+            return False
+        seen = True
+    return seen
 
 
 def sprint_status_is_running(sprint_text: str) -> bool:
@@ -2700,7 +2732,48 @@ def cmd_validate(args: argparse.Namespace) -> int:
     # exit class — which WINS over the transition exit, because a sprint whose
     # boundary is gone must not be reported merely as "a target is stuck".
     boundary_refused = boundary["checked"] and not boundary["accepted"]
-    if boundary_refused:
+    # ISSUE-188 item 8. The sprint loop calls this step only while it is
+    # dispatching, and says so with `--dispatching`. There, a status this
+    # check cannot read is not "nothing is being dispatched": the same
+    # rewrite that reworded `Status: running` is the one that drops the
+    # boundary line, and on exit 0 the loop went on to the next iteration
+    # with a stderr line as the only signal. Without the flag the state
+    # stays a warning, so a finished sprint whose status carries an
+    # annotation is never refused by a hand-run `validate`.
+    unknown_in_loop = (
+        getattr(args, "dispatching", False)
+        and boundary["state"] == "status-unknown"
+        # A finished or paused sprint whose status carries a note is not
+        # refused: it keeps its warning and the loop reaches its own end.
+        and not status_is_annotated_terminal(sprint_text)
+    )
+    if unknown_in_loop:
+        boundary_refused = True
+        why = boundary["detail"] or ""
+        # One remedy per cause (review): "make the line one word" cannot be
+        # followed when there is no line, or when the line is one word
+        # already and merely sits outside the section.
+        if why == _NO_STATUS_DETAIL:
+            fix = "ADD one '- Status: <word>' line inside ## Meta"
+        elif why.startswith(_STATUS_OUTSIDE_PREFIX):
+            fix = ("MOVE that Status line into ## Meta, or restore the "
+                   "'## Meta' heading above it — do NOT add a second Status "
+                   "line")
+        else:
+            fix = ("MAKE the Status line in ## Meta one recognised word with "
+                   "nothing after it")
+        result["valid"] = False
+        result["errors"].append(
+            "Sprint status cannot be read while the sprint is dispatching "
+            f"({why}), so the roster boundary was NOT checked. Do NOT "
+            f"dispatch another iteration. {fix}. The word is 'running' only "
+            "if this loop is the one dispatching — then re-run validate. If "
+            "a person paused or finished the sprint, the word is theirs "
+            "(paused, completed): END the loop now and do not re-run "
+            "validate to continue. No target is retried because of this — "
+            "`stuck` is unaffected."
+        )
+    elif boundary_refused:
         # The remediation branches on the CAUSE (review fix M2). One string for
         # both causes always said "restore the line", which on a REJECTED
         # boundary adds a SECOND field line and makes the state strictly worse on
@@ -2885,6 +2958,13 @@ def main(argv: list[str] | None = None) -> int:
         "--targets",
         required=True,
         help="Comma-separated issue IDs (e.g. ISSUE-001,ISSUE-002)",
+    )
+    va.add_argument(
+        "--dispatching",
+        action="store_true",
+        help="The caller is a sprint loop that is dispatching: refuse "
+             "(exit 3) when the sprint's Status cannot be read, instead of "
+             "warning",
     )
     # `default=None`, deliberately NOT "issues.md" (ISSUE-078): a CWD-dependent
     # default would make the acceptance verdict depend on where the process was
