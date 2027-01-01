@@ -328,7 +328,7 @@ def test_no_fence_warning_on_a_file_whose_fences_close(tmp_path):
 
 
 @pytest.mark.parametrize("written", ["[SPEC-001]({path})", "{path}, docs/specs/SPEC-404.md",
-                                     "docs/specs/SPEC-404.md, {path}", "<{path}>"])
+                                     "[SPEC-001.md]({path})", "<{path}>"])
 def test_a_link_or_a_list_that_names_an_existing_spec_passes(tmp_path, written):
     (tmp_path / "docs" / "specs").mkdir(parents=True)
     (tmp_path / "docs" / "specs" / "SPEC-001.md").write_text("# spec\n")
@@ -337,6 +337,30 @@ def test_a_link_or_a_list_that_names_an_existing_spec_passes(tmp_path, written):
         "- Status: backlog", f"- Status: done\n- Spec-Required: true\n- Spec: {value}")
     result = run(tmp_path, text)
     assert result.returncode == 0, result.stdout
+
+
+@pytest.mark.parametrize("written", [
+    "none (see README.md)", "TBD, tracked in README.md", "`none` — README.md",
+    "docs/specs/SPEC-404.md, README.md", "[README.md](docs/specs/SPEC-404.md)",
+    "see README.md"])
+def test_an_existing_file_mentioned_after_the_path_is_not_the_spec(tmp_path, written):
+    """Round 4: any `.md` in the value satisfied the gate, so the reason
+    for having no SPEC could name one."""
+    (tmp_path / "README.md").write_text("# readme\n")
+    text = registry([1], [1]).replace(
+        "- Status: backlog", f"- Status: done\n- Spec-Required: true\n- Spec: {written}")
+    result = run(tmp_path, text)
+    assert result.returncode == 1, result.stdout
+
+
+def test_an_unclosed_fence_does_not_switch_off_the_checks_that_ran_before(tmp_path):
+    """Round 4: everything after the opener counted as fenced, and fenced
+    issues skipped the `References:` check too."""
+    text = registry([1, 2], [1, 2]).replace("Text.\n", "Text.\n\n```\nnever closed\n", 1)
+    text = text.replace("- Status: backlog", "- Status: backlog\n- References: design/nope.png")
+    result = run(tmp_path, text)
+    assert result.returncode == 1, result.stdout
+    assert result.stdout.count("References") >= 2 and "is never closed" in result.stdout
 
 
 def test_a_link_that_names_no_file_still_fails(tmp_path):

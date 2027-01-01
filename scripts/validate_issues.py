@@ -162,20 +162,24 @@ def unclosed_fence(text: str) -> str:
     try:
         _registry_module().fence_flags(text.split("\n"))
     except ValueError as exc:       # UnclosedFence
-        return (f"{exc}: the checks that fail the run (duplicate number, "
-                f"done without its SPEC) skip every issue after that line")
+        return (f"{exc}: every issue after that line is left out of the "
+                f"duplicate-number check and the done-without-its-SPEC check")
     except (OSError, SyntaxError, AttributeError):
         pass
     return ""
 
 
 def _spec_written(value: str) -> list[str]:
-    """The ways a `Spec:` value may name its file: as written, and each
-    `.md` path inside it — `` `docs/specs/SPEC-7.md` ``,
-    `docs/specs/SPEC-7.md (shared with ISSUE-125)`,
-    `[SPEC-7](docs/specs/SPEC-7.md)` and `a.md, b.md` all name a file."""
-    return [value] + [path for path in re.findall(r"[^\s`,()\[\]<>]+\.md\b", value)
-                      if path != value]
+    """The ways a `Spec:` value may name its ONE file: as written, and the
+    path it leads with — `` `docs/specs/SPEC-7.md` ``,
+    `docs/specs/SPEC-7.md (shared with ISSUE-125)`, the target of
+    `[SPEC-7](docs/specs/SPEC-7.md)`, the first of `a.md, b.md`. Only the
+    leading path: a `.md` file mentioned later (`none (see README.md)`) is
+    a remark, not the SPEC."""
+    text = value.strip()
+    link = re.match(r"\[[^\]]*\]\(\s*<?([^)\s>]+)", text)
+    lead = link or re.match(r"[`<]*([^\s`,()\[\]<>]+)", text)
+    return [value] + ([lead.group(1)] if lead and lead.group(1) != value else [])
 
 
 def _first_word(value: str) -> str:
@@ -401,15 +405,18 @@ def validate_errors(issues: list[dict], issues_md_dir: Path) -> list[str]:
     errors: list[str] = []
     seen_nums: dict[str, str] = {}
     for issue in issues:
-        if issue.get("fenced"):
-            continue
         iid = issue.get("id", "?")
+        # A fenced heading is an example. The two checks SPEC-138 promoted
+        # leave it out; the `PRD-Ref` and `References:` checks below read
+        # every part, as they did before fences were considered, so an
+        # unclosed fence cannot switch off a check that used to run.
+        real = not issue.get("fenced")
 
         # duplicate-number
         num = issue.get("num", "")
-        if num and num in seen_nums:
+        if real and num and num in seen_nums:
             errors.append(f"{iid}: duplicate number (also used by {seen_nums[num]})")
-        elif num:
+        elif real and num:
             seen_nums[num] = iid
 
         # done-without-spec: ISSUE-006's criterion. `doing` and `waiting`
@@ -420,7 +427,7 @@ def validate_errors(issues: list[dict], issues_md_dir: Path) -> list[str]:
         required = issue.get("spec_required_meta", issue.get("spec_required", ""))
         status = issue.get("status_meta", issue.get("status", ""))
         spec = issue.get("spec_path_meta", issue.get("spec_path", ""))
-        if (_first_word(required) == "true" and _first_word(status) == "done"
+        if (real and _first_word(required) == "true" and _first_word(status) == "done"
                 and not any(_spec_path_satisfied(written, issues_md_dir)
                             for written in _spec_written(spec))):
             errors.append(_spec_message(issue))

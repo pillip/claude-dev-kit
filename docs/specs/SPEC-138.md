@@ -118,12 +118,16 @@ Added by PR #232's review:
   `done (PR #12)` is `done`.
 - For the done-without-SPEC error, `Status`, `Spec-Required` and `Spec`
   are read from the metadata block only: the unfenced lines ahead of the
-  issue's first `####`. A `Spec:` value may be backticked or annotated; its
-  first token names the file.
+  issue's first `####`. A `Spec:` value may be backticked, annotated or a
+  markdown link; the path it leads with names the file, and a file
+  mentioned after it does not.
 - For the comparison, the Board is the first `## Board` section of the
   file. An id listed on it twice is an error under the flag. The merge
   check (`registry_regression.regressions`) still reads every `## Board`
   section, as before.
+- An unclosed code fence is one warning. The two promoted checks leave
+  out every issue after it; the `PRD-Ref` and `References:` checks read
+  every part, fenced or not, as they did before.
 - `--board-parity` with `--ui-without-references`, or without a current
   `registry_regression.py` beside the script, is exit 2 (could not run).
 
