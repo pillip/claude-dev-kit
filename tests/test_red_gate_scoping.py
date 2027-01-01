@@ -558,7 +558,7 @@ class TestRedScopeArgv:
         (wt / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
         (wt / "tests").mkdir()
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         runs: list = []
         with patch.object(
@@ -591,7 +591,7 @@ class TestRedScopeArgv:
         (wt / "pyproject.toml").write_text("[tool.pytest]\n")
         (wt / "tests").mkdir()
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         runs: list = []
         with patch.object(
@@ -1130,7 +1130,7 @@ class TestRedAttributionRequired:
         (wt / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
         (wt / "tests").mkdir()
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         runs: list = []
         with patch.object(
@@ -1179,7 +1179,7 @@ class TestRedAttributionRequired:
         (wt / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
         (wt / "tests").mkdir()
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         runs: list = []
         with patch.object(
@@ -1243,7 +1243,7 @@ def _npm_probe_worktree(
     # checkout even though it exists in the source repo.
     (wt / "tests").mkdir(exist_ok=True)
     (wt / "tests" / "feature.test.ts").write_text(
-        'it("branch feature", () => { expect(1).toBe(2); });\n'
+        'it("branch feature", () => { expect([1].length).toBe(2); });\n'
     )
     for rel, (content, mode) in (extra_files or {}).items():
         path = wt / rel
@@ -1424,7 +1424,7 @@ class TestRunnerNotExecutableIsRefused:
         for name, content in runner_files.items():
             (wt / name).write_text(content)
         (wt / changed).write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
             if changed.endswith(".ts")
             else "def test_branch_feature():\n    assert False\n"
         )
@@ -1457,7 +1457,7 @@ class TestRunnerNotExecutableIsRefused:
         (wt / "tests").mkdir(parents=True)
         (wt / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         runs: list = []
         with patch.object(
@@ -1642,7 +1642,7 @@ class TestSynthesisedVersusChosenExitCodes:
         for name, content in runner_files.items():
             (wt / name).write_text(content)
         (wt / changed).write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
             if changed.endswith(".ts")
             else "def test_branch_feature():\n    assert False\n"
         )
@@ -1700,7 +1700,7 @@ class TestSynthesisedVersusChosenExitCodes:
         (wt / "tests").mkdir(parents=True)
         (wt / "package.json").write_text('{"scripts": {"test": "mocha"}}')
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         runs: list = []
         with patch.object(
@@ -1803,7 +1803,7 @@ class TestSynthesisedVersusChosenExitCodes:
         (wt / "tests").mkdir(parents=True)
         (wt / "package.json").write_text('{"scripts": {"test": "mocha"}}')
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         runs: list = []
         with patch.object(
@@ -1858,7 +1858,7 @@ class TestSynthesisedVersusChosenExitCodes:
         (wt / "tests").mkdir(parents=True)
         (wt / "package.json").write_text('{"scripts": {"test": "mocha"}}')
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         hostile = (
             f"sh: {ABSENT_BINARY}: command not found\n"
@@ -1919,7 +1919,7 @@ class TestSynthesisedVersusChosenExitCodes:
         (wt / "tests").mkdir(parents=True)
         (wt / "package.json").write_text('{"scripts": {"test": "mocha"}}')
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         runs: list = []
         with patch.object(
@@ -2121,7 +2121,7 @@ class TestThe127FalsePassBoundary:
         (wt / "tests").mkdir(parents=True)
         (wt / "package.json").write_text('{"scripts": {"test": "mocha"}}')
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         runs: list = []
         with patch.object(
@@ -2728,7 +2728,7 @@ class TestPolyglotRepoRoutesByTheBranchDelta:
         """The mis-run protection the JS branch exists for must still hold."""
         wt = self._polyglot_worktree(tmp_path)
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         runs: list = []
         with patch.object(
@@ -2752,7 +2752,7 @@ class TestPolyglotRepoRoutesByTheBranchDelta:
         (wt / "package.json").write_text(
             '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}')
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         runs: list = []
         with patch.object(
@@ -2776,7 +2776,7 @@ class TestPolyglotRepoRoutesByTheBranchDelta:
             "def test_branch_feature():\n    assert False\n"
         )
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         runs: list = []
         with patch.object(
@@ -2818,7 +2818,7 @@ class TestPolyglotRepoRoutesByTheBranchDelta:
         (wt / "pyproject.toml").write_text("[tool.pytest]\n")
         (wt / "tests").mkdir()
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         runs: list = []
         with patch.object(
@@ -3329,7 +3329,7 @@ class TestScopeSeparatorArgvShape:
         (wt / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
         (wt / "tests").mkdir()
         (wt / "tests/feature.test.ts").write_text(
-            'it("x", () => { expect(1).toBe(2); });\n'
+            'it("x", () => { expect([1].length).toBe(2); });\n'
         )
         runs: list = []
         with patch.object(
@@ -3389,7 +3389,7 @@ class TestScopeSeparatorArgvShape:
         for rel in delta:
             target = wt / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text('it("x", () => { expect(1).toBe(2); });\n')
+            target.write_text('it("x", () => { expect([1].length).toBe(2); });\n')
 
         runs: list = []
         with patch.object(
@@ -3689,12 +3689,12 @@ def _vitest_project(tmp_path: Path) -> Path:
     (project / "nested").mkdir()
     (project / "nested" / "deep.test.ts").write_text(
         'import { test, expect } from "vitest";\n'
-        'test("x", () => { expect(1).toBe(1); });\n'
+        'test("x", () => { expect([1].length).toBe(1); });\n'
     )
     for name in ("plain", "-dash"):
         (project / f"{name}.test.ts").write_text(
             'import { test, expect } from "vitest";\n'
-            'test("x", () => { expect(1).toBe(1); });\n'
+            'test("x", () => { expect([1].length).toBe(1); });\n'
         )
     timeout = _js_probe_timeout()
     install = subprocess.run(
@@ -5096,7 +5096,7 @@ class TestPassWithNoTestsIsPerRunner:
         (wt / "src" / "feature.test.js").write_text(
             'const assert = require("assert");\n'
             'it("branch feature", function () {\n'
-            "  assert.strictEqual(1 + 1, 2);\n"
+            "  assert.strictEqual([1, 1].length, 2);\n"
             "});\n", encoding="utf-8")
         # node_modules is gitignored in the worktree but the runner needs it;
         # the real gate installs it, so symlink rather than re-download.

@@ -660,7 +660,8 @@ definition of "a Maestro flow":
   — but only if it carries an assertion command (`assertVisible`, `assertNotVisible`, `assertTrue`, `assertNoDefectsInScreenshot`, `assertWithAI`, `extendedWaitUntil`, `scrollUntilVisible`). A launch-only flow
   fails like a test function with no `expect`. This is a command-NAME check,
   not semantic validation: a flow asserting something always true passes,
-  exactly as `expect(true).toBe(true)` does in TypeScript today (ISSUE-149).
+  as a literal behind a name (`const t = true; expect(t).toBe(true)`) does in
+  TypeScript (SPEC-149).
 - A JS/TS test file is refused when it consists of nothing but imports,
   `require` bindings, comments, `describe` wrappers and empty tests
   (`test('x', () => {})`, or a body of only comments), with at least one
@@ -674,6 +675,20 @@ definition of "a Maestro flow":
   and only when its delta has a merge base; `review/test-quality`, which
   reads every test file in the worktree, does not (ISSUE-177).
   Tests: `tests/test_js_assertion_in_code.py`.
+- The same refusal covers a test whose body holds only expectations over
+  literals: `expect(true).toBe(true)`, `expect(1 + 1).toBe(2)`,
+  `expect([]).toEqual([])`, `assert.equal(1, 1)`. A literal is a keyword
+  constant, a number, a string, an array of those, or arithmetic,
+  comparison or logic between them, and the matcher must be one of jest's,
+  vitest's or chai's built-in comparisons. One identifier, call, regex or
+  unknown matcher anywhere in the statement and the file keeps its verdict, so a literal behind a name
+  (`const t = true; expect(t).toBe(true)`) is not refused. Beside a real
+  test file in the same delta, a literal-only file is not counted and does
+  not fail the gate, and RED leaves it out of the scope it hands the
+  runner. Measured on 6673
+  JS/TS test files: 29 refused, all copies of 3 placeholder files, none in
+  a project's own source (ISSUE-149, `docs/specs/SPEC-149.md`).
+  Tests: `tests/test_js_literal_expectations.py`.
 - A JS/TS test that runs code and asserts nothing
   (`test('x', () => { render(1) })`) passes this check when the file has any
   assertion word. RED reads the run, not each test: it refuses such a test

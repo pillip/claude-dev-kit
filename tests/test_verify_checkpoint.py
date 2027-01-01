@@ -2015,7 +2015,7 @@ class TestSupportModulesUnderTestsAreNotTestFiles:
             # file, which is the whole reason `_TEST_DIR_RE` exists.
             ("tests/mytests.py", "def test_hidden():\n    assert 1\n", True),
             ("tests/setup.ts", "export const x = 1;\n", False),
-            ("tests/thing.ts", "it('works', () => { expect(1).toBe(1); });\n", True),
+            ("tests/thing.ts", "it('works', () => { expect([1].length).toBe(1); });\n", True),
             ("tests/suite.ts", "describe.each([1])('x', () => {});\n", True),
         ],
     )
@@ -2184,10 +2184,10 @@ class TestTheClassifierReadsWhatPytestCollects:
     @pytest.mark.parametrize(
         "body, defines",
         [
-            ("it.skip('x', () => { expect(1).toBe(1); });\n", True),
-            ("it.each([1])('x', () => { expect(1).toBe(1); });\n", True),
-            ("describe.only('x', () => { it('y', () => expect(1).toBe(1)); });\n", True),
-            ("it.each`a`('x', () => { expect(1).toBe(1); });\n", True),
+            ("it.skip('x', () => { expect([1].length).toBe(1); });\n", True),
+            ("it.each([1])('x', () => { expect([1].length).toBe(1); });\n", True),
+            ("describe.only('x', () => { it('y', () => expect([1].length).toBe(1)); });\n", True),
+            ("it.each`a`('x', () => { expect([1].length).toBe(1); });\n", True),
             ("export const helper = 1;\n", False),
         ],
     )

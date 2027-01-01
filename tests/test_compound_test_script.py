@@ -35,7 +35,7 @@ TEST = "tests/feature.test.ts"
 def _project(tmp_path: Path, script: str, bins: dict[str, str]) -> Path:
     wt = tmp_path / "wt" / "issue" / "issue-001-slug"
     (wt / "tests").mkdir(parents=True)
-    (wt / TEST).write_text('it("x", () => { expect(1).toBe(2); });\n')
+    (wt / TEST).write_text('it("x", () => { expect([1].length).toBe(2); });\n')
     (wt / "package.json").write_text(json.dumps(
         {"name": "p", "version": "1.0.0", "scripts": {"test": script}}))
     for name, body in bins.items():

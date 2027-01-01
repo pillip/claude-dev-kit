@@ -1878,14 +1878,81 @@ _JS_STATEMENT_RES = (
                             r"\s*\(\s*" + _JS_T + r"\s*,\s*(?:" + _JS_FN + r")\s*\{")),
 )
 _JS_CLOSE_RE = re.compile(r"\}\s*(?:,\s*(?:\d{1,9}\s*,?\s*)?)?\)\s*;?")
+#: ISSUE-149 (SPEC-149): an expectation whose every operand is a LITERAL
+#: says nothing about any subject — `expect(true).toBe(true)`,
+#: `expect(1 + 1).toBe(2)`, `expect([]).toEqual([])`, `assert.equal(1, 1)`.
+#: A grammar, not a list of known tautologies: a literal is a keyword
+#: constant, a number, a string or template without `${}`, or an array of
+#: those, joined by arithmetic, comparison or logic. One identifier anywhere
+#: (`expect(x)`, `toBe(y)`, a call, a regex, a property of a literal) and
+#: the statement is not on the whitelist, so the read ends and the word
+#: search's verdict stands.
+#: The MATCHER is a closed list too (PR #235 review): a matcher this does
+#: not know may be the subject (`expect(100).toBeWithinRange(90, 110)`) or
+#: may read the world (`expect('dist/a.js').to.be.a.file()`).
+_JS_NUM = (r"(?:0[xX][\da-fA-F_]{1,40}|0[oO][0-7_]{1,40}|0[bB][01_]{1,80}"
+           r"|(?:\d[\d_]{0,40}(?:\.[\d_]{0,40})?|\.\d[\d_]{0,40})(?:[eE][-+]?\d{1,5})?)n?")
+_JS_LIT_ATOM = (r"(?:!\s*){0,3}(?:(?:true|false|null|undefined|NaN|Infinity|-?" + _JS_NUM
+                + r")(?![\w$])|" + _JS_T.replace(r"|\$\{[\w$. ]{0,100}\}", "") + r")")
+_JS_LIT_SUM = (_JS_LIT_ATOM + r"(?:\s*(?:[!=]==?|[<>]=?|&&|\|\||\?\?|[-+*/%])\s*"
+               + _JS_LIT_ATOM + r"){0,8}")
+#: No two unbounded `\s*` may sit side by side once an optional group is
+#: empty: `\[\s*(…)?\s*,?\s*\]` backtracked cubically on a run of spaces
+#: (PR #235 review round 4). Trailing whitespace lives INSIDE the group.
+_JS_LIT = (r"(?:" + _JS_LIT_SUM + r"|\[\s*(?:" + _JS_LIT_SUM + r"(?:\s*,\s*" + _JS_LIT_SUM
+           + r"){0,20}\s*(?:,\s*)?)?\]|\{\s*\})")
+_JS_LIT_ARGS = r"\(\s*(?:" + _JS_LIT + r"(?:\s*,\s*" + _JS_LIT + r"){0,3}\s*)?\)"
+#: chai's language chains and flags, and jest's `not`: words that carry no
+#: comparison of their own.
+_JS_CHAIN_WORD = (r"(?:not|to|be|been|is|that|which|and|has|have|with|at|of|same|but"
+                  r"|does|still|also|deep|nested|own|ordered|any|all)")
+#: Built-in comparisons of jest/vitest and chai, called with literals.
+_JS_COMPARISON = (
+    r"(?:toBe|toEqual|toStrictEqual|toBeTruthy|toBeFalsy|toBeNull|toBeUndefined"
+    r"|toBeDefined|toBeNaN|toBeGreaterThan|toBeGreaterThanOrEqual|toBeLessThan"
+    r"|toBeLessThanOrEqual|toBeCloseTo|toContain|toContainEqual|toHaveLength|toMatch"
+    r"|equal|equals|eq|eql|eqls|above|below|least|most|gt|gte|lt|lte|within"
+    r"|lengthOf|length|include|includes|contain|contains|string|a|an|oneOf|members)")
+#: chai's property assertions (no call).
+_JS_COMPARISON_PROPERTY = r"(?:true|false|null|undefined|NaN|ok|exist|empty)"
+_JS_ASSERT_METHOD = (
+    r"(?:ok|equal|notEqual|strictEqual|notStrictEqual|deepEqual|deepStrictEqual"
+    r"|notDeepEqual|notDeepStrictEqual|isTrue|isFalse|isOk|isNotOk|isNull|isNotNull"
+    r"|isUndefined|isDefined|isNaN|isNotNaN|isAbove|isBelow|isAtLeast|isAtMost"
+    r"|lengthOf|include|notInclude|exists|notExists|typeOf)")
+_JS_LITERAL_EXPECTATION = (
+    r"(?:await\s+)?(?:"
+    r"expect\s*\(\s*" + _JS_LIT + r"\s*\)(?:\s*\.\s*" + _JS_CHAIN_WORD + r"(?![\w$])){0,6}\s*\.\s*(?:"
+    + _JS_COMPARISON + r"\s*" + _JS_LIT_ARGS + r"|" + _JS_COMPARISON_PROPERTY + r")"
+    r"|assert(?:\s*\.\s*strict(?![\w$]))?(?:\s*\.\s*" + _JS_ASSERT_METHOD + r")?\s*" + _JS_LIT_ARGS
+    + r")")
+_JS_LITERAL_EXPECTATION_RE = re.compile(r"(?:return\s+)?" + _JS_LITERAL_EXPECTATION + r"\s*;?")
+#: A test whose whole function is one literal expectation, with no braces:
+#: `it('works', () => expect(true).toBe(true))`.
+_JS_LITERAL_ARROW_TEST_RE = re.compile(
+    r"(?:[fx]?it|test|specify)(?:\s*\.\s*(?:only|skip|concurrent)){0,2}"
+    r"\s*\(\s*" + _JS_T + r"\s*,\s*(?:async\s*)?(?:\([^()]{0,300}\)|[\w$]{1,100})\s*=>\s*"
+    + _JS_LITERAL_EXPECTATION + r"\s*(?:,\s*(?:\d{1,9}\s*(?:,\s*)?)?)?\)\s*;?")
 _JS_BLANK_RE = re.compile(r"\s+")
 
 
 def _js_only_empty_tests(content: str) -> bool:
     """True when the file is nothing but imports, `require` bindings,
-    comments, `describe` wrappers and EMPTY tests — at least one."""
+    comments, `describe` wrappers and tests that assert nothing about any
+    subject — at least one. Such a test is EMPTY, or holds only
+    expectations over literals (`_JS_LITERAL_EXPECTATION_RE`, ISSUE-149)."""
+    return _js_nothing_asserted(content) is not None
+
+
+def _js_nothing_asserted(content: str) -> str | None:
+    """Why the file asserts nothing about any subject: "empty" (every test
+    body is empty), "literals" (at least one holds an expectation, and
+    every expectation is over literals), or None when it is not such a
+    file. An empty test beside a literal one is "literals": on 0.13.8 that
+    file passed outright, so it is excused beside a real test like any
+    other literal-only file, not refused as an empty one (SPEC-149)."""
     text = content.lstrip("\ufeff")
-    pos, tests = 0, 0
+    pos, tests, literals = 0, 0, 0
     stack: list[str] = []  # "test" (an open, still empty body) or "describe"
     while True:
         while True:  # whitespace and comments
@@ -1898,28 +1965,82 @@ def _js_only_empty_tests(content: str) -> bool:
             elif text.startswith("/*", pos):
                 end = text.find("*/", pos + 2)
                 if end == -1:
-                    return False
+                    return None
                 pos = end + 2
             elif not m:
                 break
         if pos >= len(text):
-            return tests > 0 and not stack
+            if tests > 0 and not stack:
+                return "literals" if literals else "empty"
+            return None
         m = _JS_CLOSE_RE.match(text, pos)
         if stack and m:
             tests += stack.pop() == "test"
             pos = m.end()
             continue
+        m = _JS_LITERAL_ARROW_TEST_RE.match(text, pos)
+        if m and not (stack and stack[-1] == "test"):
+            pos, tests, literals = m.end(), tests + 1, literals + 1
+            continue
         if stack and stack[-1] == "test":
-            return False  # the test's body holds something
+            m = _JS_LITERAL_EXPECTATION_RE.match(text, pos)
+            if m:
+                pos, literals = m.end(), literals + 1
+                continue
+            return None  # the test's body holds something else
         for kind, rx in _JS_STATEMENT_RES:
             m = rx.match(text, pos)
             if m:
                 break
         else:
-            return False
+            return None
         if kind != "import":
             stack.append(kind)
         pos = m.end()
+
+
+def _literal_only_js_tests(files, wt_path: str) -> list[str]:
+    """Of `files`, the JS/TS ones whose expectations are all over literals."""
+    found = []
+    for name in files:
+        if not name.endswith((".ts", ".tsx", ".js", ".jsx")):
+            continue
+        try:
+            content = (Path(wt_path) / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if _js_nothing_asserted(content) == "literals":
+            found.append(name)
+    return found
+
+
+def _excuse_literal_only(shallow: list[str], all_test_files: list[str],
+                         wt_path: str, other_evidence: bool = False
+                         ) -> tuple[list[str], list[str]]:
+    """`(still shallow, excused)`. A literal-only file is excused when the
+    delta also holds a test file that is real: a branch that reformats an
+    existing toolchain smoke test (`expect(1 + 1).toBe(2)`) beside its own
+    real tests is doing correct work (PR #235 review round 2). Alone, or
+    beside only other hollow files, it is refused. An EMPTY test file is
+    never excused — that is ISSUE-177's rule, unchanged.
+    `other_evidence`: the delta holds real test evidence that is not in
+    `all_test_files` (an asserting Maestro flow at `tests-written`)."""
+    literal = _literal_only_js_tests(shallow, wt_path)
+    if literal and (other_evidence or len(all_test_files) > len(shallow)):
+        print(f"  NOTE: {', '.join(literal)} compares only literals and was not "
+              f"counted as a test.")
+        return [f for f in shallow if f not in literal], literal
+    return shallow, []
+
+
+def _print_literal_only_note(shallow, wt_path: str) -> None:
+    """States the fact and stops (SPEC-149): no advice on what to write
+    instead, which an agent would replay literally."""
+    literal = _literal_only_js_tests(shallow, wt_path)
+    if literal:
+        print(f"  In {', '.join(literal)} every expectation compares literals "
+              f"(`expect(true).toBe(true)`), which holds or fails whatever the "
+              f"code under test does.")
 
 
 def _has_real_tests(filepath: str, wt_path: str, refuse_empty_js: bool = False) -> bool:
@@ -2976,9 +3097,13 @@ def _vitest_config_not_installed(text: str, wt: Path, changed=(), scope=()
 
 def _npm_red_refusal(output: str, scope=(), wt: Path | None = None,
                      changed=(), mocha: bool = True, config_load: bool = False,
-                     delta=()) -> tuple[str, str] | None:
+                     delta=(), excused=()) -> tuple[str, str] | None:
     """Why a non-zero npm run is not RED, or None: (`no-run` | `all-pass` |
-    `all-skipped` | `failed-elsewhere`, the line or the files that said so).
+    `all-skipped` | `failed-elsewhere` | `failed-excused`, the line or the
+    files that said so). `excused` are the branch's literal-only files that
+    were not counted as tests (SPEC-149): a failed file that is exactly one
+    of those paths is left out before the rest is compared, and when every
+    failed file is one, that is the answer.
 
     A refusal FILTER (SPEC-103, SPEC-179, SPEC-180, SPEC-135): it can only
     remove a PASS. Failure evidence keeps 0.13.6's verdict unless the output
@@ -3005,6 +3130,12 @@ def _npm_red_refusal(output: str, scope=(), wt: Path | None = None,
     failed = None
     if scope and all(_RUNNER_ENTRY_RE.search(path) for path in scope):
         failed = _npm_failed_files(text)
+    if failed and excused:
+        theirs = {os.path.normpath(path) for path in excused}
+        rest = [f for f in failed if os.path.normpath(f) not in theirs]
+        if not rest:
+            return "failed-excused", ", ".join(failed)
+        failed = rest
     if failed and not _in_scope(failed, own) and (
             wt is None or _refers_to_scope(wt, failed, own) is False):
         return "failed-elsewhere", ", ".join(failed)
@@ -3315,8 +3446,20 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # Check tests have real assertions
     shallow = [f for f in all_test_files
                if not _has_real_tests(f, wt_path, refuse_empty_js=own_delta)]
+    excused: list[str] = []
+    if own_delta:
+        # An excused file leaves the SCOPE too, so a failing literal
+        # (`expect(1).toBe(2)`) is not what the scoped run reports. Where
+        # the project's script runs it anyway, `excused=` below tells its
+        # failure apart, and only when the run names its failed files (one
+        # jest or vitest command) by the path the branch changed; elsewhere
+        # the exit code decides, as it did before.
+        shallow, excused = _excuse_literal_only(shallow, all_test_files, wt_path)
+        all_test_files = [f for f in all_test_files if f not in excused]
     if shallow:
         print(f"FAIL: test files have no real assertions: {', '.join(shallow)}")
+        if own_delta:
+            _print_literal_only_note(shallow, wt_path)
         return False
 
     # Now run tests — they SHOULD FAIL (exit code != 0) — but the run is SCOPED
@@ -3917,7 +4060,17 @@ def verify_implement_red(issue_id: str, **_) -> bool:
                                # SPEC-187 needs the WHOLE delta, and
                                # refuses nothing when it is not known.
                                config_load=whole is not None,
-                               delta=whole or ())
+                               delta=whole or (), excused=excused)
+    if refusal is not None and refusal[0] == "failed-excused":
+        print(
+            f"FAIL: RED phase — {runner} exited {result.returncode} but every "
+            f"test file its output names as failed compares only literals and "
+            f"was not counted as a test — the branch's own tests did not fail "
+            f"in this run"
+        )
+        print(f"  Scope requested: {', '.join(scoped)}")
+        print(f"  Named as failed: {_quote_child_stderr(refusal[1])}.")
+        return False
     if refusal is not None and refusal[0] == "failed-elsewhere":
         print(
             f"FAIL: RED phase — {runner} exited {result.returncode} but the test "
@@ -4130,11 +4283,17 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
     # Verify test files contain real assertions (not hollow tests)
     shallow_files = [f for f in all_test_files
                      if not _has_real_tests(f, wt_path, refuse_empty_js=own_delta)]
+    if own_delta:
+        shallow_files, excused = _excuse_literal_only(
+            shallow_files, all_test_files, wt_path, other_evidence=bool(asserting))
+        all_test_files = [f for f in all_test_files if f not in excused]
     if shallow_files:
         print(f"FAIL: test files exist but contain no real assertions: {', '.join(shallow_files)}")
         print("  Each test file must contain at least one test function with assertions.")
         print("  Python: def test_*() with assert/assertEqual/raises/mock")
         print("  JS/TS: it()/test() with expect/toBe/toEqual/toThrow")
+        if own_delta:
+            _print_literal_only_note(shallow_files, wt_path)
         return False
 
     # Check test type coverage based on issue characteristics

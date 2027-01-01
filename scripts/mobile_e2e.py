@@ -480,7 +480,7 @@ def has_assertion(text: str) -> bool:
 
     A command-NAME check, not semantic validation. SPEC-146 states this
     boundary: a flow asserting something always true passes, exactly as
-    `expect(true).toBe(true)` does in TypeScript today (ISSUE-149). What this
+    a literal behind a name does in TypeScript (SPEC-149). What this
     closes is the launch-only flow.
     """
     return assertion_state(text) == "asserts"

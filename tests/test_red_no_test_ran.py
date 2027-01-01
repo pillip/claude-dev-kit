@@ -121,7 +121,7 @@ def _project(tmp_path: Path, *, stdout: str = "", stderr: str = "",
              pkg_extra: dict | None = None) -> Path:
     wt = tmp_path / "wt" / "issue" / "issue-001-slug"
     (wt / "tests").mkdir(parents=True)
-    (wt / TEST).write_text("test('x', () => { expect(1).toBe(2) })\n")
+    (wt / TEST).write_text("test('x', () => { expect([1].length).toBe(2) })\n")
     pkg = {"name": "p", "version": "1.0.0", "scripts": {"test": "jest"}}
     pkg.update(pkg_extra or {})
     (wt / "package.json").write_text(json.dumps(pkg))
@@ -227,7 +227,7 @@ def _vitest_project(tmp_path: Path, config: str | None) -> Path:
     wt = _project(tmp_path, node_modules=_VITEST_NM,
                   pkg_extra={"scripts": {"test": "vitest run"}})
     (wt / TEST).write_text(
-        "import { test, expect } from 'vitest'\ntest('x', () => { expect(1).toBe(2) })\n")
+        "import { test, expect } from 'vitest'\ntest('x', () => { expect([1].length).toBe(2) })\n")
     if config:
         (wt / "vitest.config.mjs").write_text(config)
     return wt
@@ -271,7 +271,7 @@ def test_real_vitest_missing_module_is_red(tmp_path, capsys):
 def test_real_jest_file_without_a_test_is_refused(tmp_path, capsys):
     wt = _project(tmp_path, node_modules=_JEST_NM)
     # Passes the static hollow check, defines no test when it runs.
-    (wt / TEST).write_text("describe('s', () => { if (false) test('x', () => expect(1).toBe(2)) })\n")
+    (wt / TEST).write_text("describe('s', () => { if (false) test('x', () => expect([1].length).toBe(2)) })\n")
     ok, out = _red(wt, capsys)
     assert ok is False and "but its output says no test ran" in out, out
     assert "defines no test" in out
@@ -282,7 +282,7 @@ def test_real_jest_file_without_a_test_is_refused(tmp_path, capsys):
 def test_real_vitest_file_without_a_test_is_refused_as_passing(tmp_path, capsys):
     wt = _vitest_project(tmp_path, None)
     (wt / TEST).write_text("import { describe, test, expect } from 'vitest'\n"
-                           "describe('s', () => { if (false) test('x', () => expect(1).toBe(2)) })\n")
+                           "describe('s', () => { if (false) test('x', () => expect([1].length).toBe(2)) })\n")
     ok, out = _red(wt, capsys)
     # The gate sends `--passWithNoTests`, so vitest exits 0 here and the
     # refusal is "tests passed" (0.13.4's), not the SPEC-179 filter.
