@@ -2874,12 +2874,19 @@ def _read_exact(path: Path) -> str:
 def _write_atomic(path: Path, text: str) -> None:
     """Replace ``path`` with ``text``: a temporary file beside it, then a
     rename, so a reader sees the old content or the new and never half."""
+    import stat
     import tempfile
 
+    # Through a symlink to the file it names, and with that file's mode:
+    # `mkstemp` creates 0600, and a rename over the link would leave the
+    # real file untouched and a private copy in its place.
+    path = Path(os.path.realpath(path))
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
+        if path.exists():
+            os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -2904,8 +2911,17 @@ def _set_meta_field(lines: list[str], start: int, end: int, fenced: list[bool],
                     field_re: re.Pattern, name: str, value: str) -> str | None:
     """Set one field inside ``lines[start:end]`` in place. Returns an error
     string, or None. ``lines`` keep their endings."""
-    hits = [i for i in range(start, end)
-            if not fenced[i] and field_re.match(lines[i])]
+    block_end = _meta_block_end(lines, start - 1)
+    hits = [i for i in range(start, block_end) if field_re.match(lines[i])]
+    stranded = [i for i in range(block_end, end)
+                if not fenced[i] and field_re.match(lines[i])]
+    if not hits and stranded:
+        # Rewriting it would set the status on a line `meta-save` does not
+        # cover; adding a second one would leave two.
+        return (f"the {name} line in ## Meta ({_truncate_value(lines[stranded[0]].strip())!r}) "
+                "is not among the field lines directly under the heading — "
+                "MOVE it up to directly under `## Meta`, or reword it if it "
+                "is a note, then run this again")
     if len(hits) > 1:
         return (f"{len(hits)} {name} lines found in ## Meta, expected one — "
                 f"DELETE the extra {name} line(s), then run this again")
@@ -2918,12 +2934,24 @@ def _set_meta_field(lines: list[str], start: int, end: int, fenced: list[bool],
     # No such line: add one at the end of the managed block, so that
     # `meta-save` covers it. (The end of the SECTION can be under a
     # sub-heading, which the saved block stops short of.)
-    at = _meta_block_end(lines, start - 1)
+    at = block_end
     ending = _line_ending(lines[start - 1]) or "\n"
     if at > 0 and not _line_ending(lines[at - 1]):
         lines[at - 1] += ending
     lines.insert(at, f"- {name}: {value}{ending}")
     return None
+
+
+def _managed_status(lines: list[str]) -> str:
+    """What the field lines directly under `## Meta` say the sprint's status
+    is. The loop's decision to go on reads this and nothing else: not a
+    `Status: running` in the notes, under a sub-heading, or in a fenced
+    example — none of which `set-meta` writes or `meta-save` covers."""
+    start, end = _meta_section_bounds(lines)
+    if start == end:
+        return SPRINT_UNKNOWN
+    block = lines[start - 1:_meta_block_end(lines, start - 1)]
+    return sprint_status("".join(block), meta_only=True)[0]
 
 
 def cmd_set_meta(args: argparse.Namespace) -> int:
@@ -2962,7 +2990,7 @@ def cmd_set_meta(args: argparse.Namespace) -> int:
         out["changed"].append(name)
     # What the sprint's status reads as AFTER this call — the loop stops
     # on anything but `running`, so a person's `paused` is honoured.
-    out["status"] = sprint_status("".join(lines), meta_only=True)[0]
+    out["status"] = _managed_status(lines)
     if lines == original:
         out["changed"] = []
         print(json.dumps(out))
@@ -2973,48 +3001,37 @@ def cmd_set_meta(args: argparse.Namespace) -> int:
     return 0
 
 
-def _is_field_bullet(line: str) -> bool:
-    stripped = line.lstrip()
-    return stripped[:2] in ("- ", "* ", "+ ") and ":" in stripped
-
-
-def _ends_meta_block(line: str) -> bool:
-    return line.lstrip().startswith("#") or bool(_FENCE_RE.match(line.strip()))
+#: A `## Meta` field line: `- Name: value`, the name letters, spaces and
+#: hyphens only. `- ISSUE-004: 3 consecutive failures`, a table row, a
+#: heading, a fence and a sentence without a colon are not field lines.
+_META_FIELD_LINE_RE = re.compile(
+    r"^[\s\u00a0\u200b>+*\-_~`]*[A-Za-z][A-Za-z \-]{0,40}[*_~`\s\u00a0]*:"
+)
 
 
 def _meta_block_end(lines: list[str], heading: int) -> int:
-    """The end of the MANAGED block that starts at ``heading``: the heading,
-    the lines directly under it, and any further ``- name: value`` bullets
-    that only blank lines separate from them. It ends at a heading of any
-    level, a code fence, or a blank line followed by anything that is not
-    such a bullet.
+    """The end of the MANAGED block that starts at ``heading``: the heading
+    and the field lines (`_META_FIELD_LINE_RE`) under it, with any blank
+    lines between them. It ends before the first line that is neither.
 
-    Deliberately narrower than the section (`_meta_section_bounds`). The
-    first version replaced everything up to the next ``## `` line, so a
-    rewrite that re-levelled the following heading, or left a fence open,
-    made the Issue Progress table part of what was replaced — and deleted
-    it. The second stopped at the first blank line, so a blank line an
-    executor inserted under the heading stranded every field below it and
-    the restore wrote a second copy above them (ISSUE-189 review, twice).
+    Three earlier extents each lost something (ISSUE-189 review): up to the
+    next ``## `` deleted the roster when the following heading was
+    re-levelled; up to the first blank line duplicated every field when an
+    executor put a blank line under the heading; "every line directly
+    under" swallowed a table whose heading and blank line had been dropped.
     Nothing outside this run of lines is written or removed by
     `meta-restore`.
     """
     end = index = heading + 1
     while index < len(lines):
         line = lines[index]
-        if _ends_meta_block(line):
-            break
-        if line.strip():
+        if _META_FIELD_LINE_RE.match(line):
             index += 1
             end = index
-            continue
-        ahead = index
-        while ahead < len(lines) and not lines[ahead].strip():
-            ahead += 1
-        if ahead < len(lines) and _is_field_bullet(lines[ahead]):
-            index = ahead
-            continue
-        break
+        elif not line.strip():
+            index += 1
+        else:
+            break
     return end
 
 
@@ -3053,9 +3070,11 @@ def _saved_block_problem(text: str) -> str | None:
         return "it contains a blank line"
     if len(body) > _META_SAVE_MAX_LINES:
         return f"it has more than {_META_SAVE_MAX_LINES} lines"
+    if len(body) < 2:
+        return "it has no `Name: value` line under the heading"
     if _meta_block_end(body, 0) != len(body):
-        return ("it is more than a `## Meta` heading and the lines directly "
-                "under it (a blank line, a heading or a code fence follows)")
+        return ("it is more than a `## Meta` heading and the `Name: value` "
+                "lines under it")
     return None
 
 
@@ -3064,18 +3083,17 @@ def _status_lines(body: list[str]) -> list[int]:
 
 
 def _terminal_status_line(body: list[str]) -> str | None:
-    """The block's one ``Status`` line when it says the sprint is stopped:
+    """The block's first ``Status`` line that says the sprint is stopped
+    (a person who adds ``Status: paused`` above the old line has paused it):
     its value starts with a terminal word and does not mention ``running``
     (`status_is_annotated_terminal`'s rule — ``paused (until Monday)`` is a
     pause). Else None."""
-    hits = _status_lines(body)
-    if len(hits) != 1:
-        return None
-    line = body[hits[0]]
-    value = line[_SPRINT_STATUS_FIELD_RE.match(line).end():].lower()
-    head = _PHASE_HEAD_RE.match(value)
-    if head and head.group(1) in _SPRINT_TERMINAL_VALUES and "running" not in value:
-        return line
+    for index in _status_lines(body):
+        line = body[index]
+        value = line[_SPRINT_STATUS_FIELD_RE.match(line).end():].lower()
+        head = _PHASE_HEAD_RE.match(value)
+        if head and head.group(1) in _SPRINT_TERMINAL_VALUES and "running" not in value:
+            return line
     return None
 
 
@@ -3135,6 +3153,14 @@ def cmd_meta_save(args: argparse.Namespace) -> int:
         return refuse(f"## Meta was not saved ({problem[0]}). {problem[1]}, "
                       "then run this again")
     lines = text.splitlines(keepends=True)
+    status = _managed_status(lines)
+    if status != SPRINT_RUNNING:
+        # A block is saved for a dispatch, and a dispatch needs a running
+        # sprint. Saving a stopped one would leave a block on disk that a
+        # later resume restores over whatever a person edits meanwhile.
+        return refuse(f"## Meta was not saved: its Status reads {status}, "
+                      "not running. A block is saved only right before a "
+                      "phase executor is dispatched — do not dispatch")
     heading, end = _meta_blocks(lines)[0]
     block = "\n".join(_block_body(lines[heading:end])) + "\n"
     problem_text = _saved_block_problem(block)
@@ -3238,6 +3264,9 @@ def cmd_meta_restore(args: argparse.Namespace) -> int:
         new = lines[:heading] + block + lines[end:]
         # Later `## Meta` blocks go, last first so indexes stay valid.
         offset = len(block) - (end - heading)
+        lost = [line for extra_heading, extra_end in blocks[1:]
+                for line in _block_body(lines[extra_heading + 1:extra_end])
+                if line not in saved]
         for extra_heading, extra_end in reversed(blocks[1:]):
             first, last = extra_heading + offset, extra_end + offset
             # Take the blank line before it too when one would otherwise be
@@ -3249,6 +3278,12 @@ def cmd_meta_restore(args: argparse.Namespace) -> int:
         if len(blocks) > 1:
             out["changes"].append(
                 f"removed {len(blocks) - 1} extra ## Meta block(s)")
+            for line in lost[:5]:
+                out["changes"].append(
+                    f"removed with it: {_truncate_value(line)!r}")
+            if len(lost) > 5:
+                out["changes"].append(
+                    f"removed with it: and {len(lost) - 5} more line(s)")
     else:
         # Nothing to replace: put the block under the title line.
         block = [line + ending for line in saved]

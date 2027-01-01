@@ -46,22 +46,24 @@ allowed-tools: Task, Read, Glob, Grep, Write, Edit, Bash(bash scripts/checkpoint
    - Check for planning docs (architecture.md, requirements.md) — warn if missing but continue.
 
 2) Check for existing sprint state:
-   - If `docs/sprint_state.md` exists with Status=running **or Status=paused**, ask user: resume
-     or start fresh? A paused file is a sprint that stopped early; never delete it without asking.
+   - If `docs/sprint_state.md` exists, ask user: resume or start fresh? Ask **whatever its
+     `Status` says** — running, paused, completed or unreadable — and name the `Status` and the
+     number of rows not yet `shipped` in the question. Never delete the file without asking.
    - If resuming, load existing state, then run these two in order. The first undoes a `## Meta`
      rewrite left behind by a phase that was interrupted before step 4e. A saved block exists
-     only in that case — step 4e deletes it — so a non-zero exit means no phase was in flight
-     and nothing a person edited since is touched: go on. The second re-arms the sprint:
+     only in that case — step 4c2 saves one only right before a dispatch and step 4e deletes it
+     — so a non-zero exit means no phase was in flight and nothing a person edited since is
+     touched: go on. The second re-arms the sprint:
      ```bash
      python3 scripts/sprint_queue.py meta-restore --sprint-state docs/sprint_state.md --snapshot .claude/run/sprint_meta.md
      python3 scripts/sprint_queue.py set-meta --sprint-state docs/sprint_state.md --status running
      ```
    - If fresh, delete old sprint_state.md and create a new one from `templates/sprint_state.md`,
-     pin the roster boundary (next bullet), then set the status with the script and save the
-     block, so no saved block from an earlier sprint is left for a later resume to restore:
+     pin the roster boundary (next bullet), then discard any saved block an earlier sprint left
+     behind and set the status with the script:
      ```bash
+     rm -f .claude/run/sprint_meta.md
      python3 scripts/sprint_queue.py set-meta --sprint-state docs/sprint_state.md --status running --iteration "0 / {MAX_ITERATIONS}"
-     python3 scripts/sprint_queue.py meta-save --sprint-state docs/sprint_state.md --snapshot .claude/run/sprint_meta.md
      ```
    - **Pin the roster boundary**: in the new file's `## Meta` block, replace the
      `- Roster-Watermark: ISSUE-NNN` placeholder with `ISSUE-<the highest ISSUE-NNN you just
@@ -206,18 +208,25 @@ allowed-tools: Task, Read, Glob, Grep, Write, Edit, Bash(bash scripts/checkpoint
 
    **c2) Set the iteration and save `## Meta` (deterministic — do NOT skip):**
 
+      `## Meta` is written by these commands, never by hand and never by the team-lead. Run
+      them one at a time, in this order.
+
       ```bash
       python3 scripts/sprint_queue.py set-meta --sprint-state docs/sprint_state.md --iteration "{N} / {MAX_ITERATIONS}"
+      ```
+      - Read `status` in its JSON. It does **not** set the status — it reports what the `Status`
+        line in `## Meta` says. Only `running` goes on. `terminal` or `unknown` → a person (or a
+        phase executor) changed the line to stop or annotate the sprint: do **not** dispatch, do
+        **not** write `running`, and do **not** run the next command. Leave the loop, skip step
+        5's return to step 4, and tell the user what the `Status` line says.
+
+      ```bash
       python3 scripts/sprint_queue.py meta-save --sprint-state docs/sprint_state.md --snapshot .claude/run/sprint_meta.md
       ```
-      `## Meta` is written by these commands, never by hand and never by the team-lead.
-      - Read `status` in the first command's JSON. It does **not** set the status — it reports
-        what the `Status` line in `## Meta` says. Only `running` goes on. `terminal` or
-        `unknown` → a person (or a phase executor) changed the line to stop or annotate the
-        sprint: do **not** dispatch and do **not** write `running`. Leave the loop, skip step 5's
-        return to step 4, and tell the user what the `Status` line says.
+      - Run this only when the dispatch in 4d is the very next thing. It refuses a sprint that
+        is not running.
       - If either command exits non-zero, nothing was written: follow the `error` it prints, run
-        both again, and do not dispatch until both exit 0.
+        it again, and do not dispatch until both have exited 0.
 
    **d) Invoke team-lead agent via Task tool** with this exact prompt structure:
       ```
@@ -274,7 +283,7 @@ allowed-tools: Task, Read, Glob, Grep, Write, Edit, Bash(bash scripts/checkpoint
         ```
         `restored: true` means the team-lead's rewrite changed `## Meta` and the change was
         undone; report the `changes` list in the iteration log. Only the `## Meta` heading and
-        the lines directly under it are ever replaced. A `kept: …` entry means `Status` became a
+        the `Name: value` lines under it are ever replaced. A `kept: …` entry means `Status` became a
         line that stops the sprint (`paused`, `completed — all shipped`) during the iteration and
         was left that way — step 4c2 of the next iteration stops the loop on it. The saved block
         is deleted once it has been applied. A non-zero exit means the saved
@@ -320,12 +329,8 @@ allowed-tools: Task, Read, Glob, Grep, Write, Edit, Bash(bash scripts/checkpoint
 
    **Continue loop from step 4a** — unless step 4f exited **3** (boundary refused): STOP and report.
 
-   **When the loop ends**, record it with the script, never by editing `## Meta`:
-   `python3 scripts/sprint_queue.py set-meta --sprint-state docs/sprint_state.md --status completed`
-   when every rostered issue shipped or was escalated, and `--status paused` when iterations
-   ran out or the user interrupted. **After an exit 3 at 4f, or when 4c2 reported `terminal`,
-   leave `Status` exactly as it is**: writing `paused` over a refused boundary would make the
-   next `validate` pass without the boundary having been fixed.
+   **When the loop ends**, do not record it yet: step 5 may return to the loop, and step 4c2
+   goes on only while the status reads `running`. The status is written at the end of step 5.
 
 5) **Pipeline completion gate** (before exiting):
    - Read final `docs/sprint_state.md`
@@ -334,6 +339,13 @@ allowed-tools: Task, Read, Glob, Grep, Write, Edit, Bash(bash scripts/checkpoint
      **unless** the loop ended because step 4c2 reported a `status` other than `running`, or
      step 4f exited **3**. Then do not return: report those issues as **INCOMPLETE PIPELINE**.
    - If count > 0 AND iterations exhausted: report as **INCOMPLETE PIPELINE** items
+   - **Then, and only when not returning to step 4**, record the end with the script, never by
+     editing `## Meta`:
+     `python3 scripts/sprint_queue.py set-meta --sprint-state docs/sprint_state.md --status completed`
+     when every rostered issue shipped or was escalated, and `--status paused` when iterations
+     ran out or the user interrupted. **After an exit 3 at 4f, or when 4c2 reported a status
+     other than `running`, leave `Status` exactly as it is**: writing `paused` over a refused
+     boundary would make the next `validate` pass without the boundary having been fixed.
 
 6) Report sprint results to user:
    - Issues shipped (completed)
