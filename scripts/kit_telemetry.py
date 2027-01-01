@@ -55,8 +55,7 @@ Behavior (see docs/telemetry_schema.md for the event catalog):
   any existing writable directory could be given ``.claude/runs`` and an
   appended event. A linked worktree resolves to the MAIN repo root, so
   ``<main-root>/.worktrees/<slug>`` and the main root admit each other.
-- ``<project>/.claude/runs/`` is auto-created (mkdir parents, exist_ok)
-  INSIDE that root — dir absence is no longer a silent-skip path; mere
+- ``<project>/.claude/runs/`` is auto-created INSIDE that root — dir absence is no longer a silent-skip path; mere
   creation is not announced. The project ROOT itself is never created: a
   contained ``project_path`` that is not an existing directory is refused
   with an announcement (review fix, PR #123 security finding F1 — the
@@ -84,10 +83,19 @@ Behavior (see docs/telemetry_schema.md for the event catalog):
   file (FIFO, socket, device node, directory, hardlink) is refused with a
   named reason. It does NOT re-validate LOCATION — ``fstat`` answers "what
   kind of file is this", not "where is it" — and ``O_NOFOLLOW`` binds only
-  the FINAL path component. A ``.claude/`` swapped for a directory symlink
-  between the containment check and the open therefore still redirects the
-  append outside the root (demonstrated in review, PR #141; carried, not
-  closed here — closing it needs an ``openat``/``dir_fd`` walk).
+  the FINAL path component.
+- Location (ISSUE-095): the event file is opened relative to a directory
+  handle, and that handle is reached from the containment root one
+  component at a time, each opened ``O_NOFOLLOW | O_DIRECTORY`` under the
+  handle before it. ``.claude/runs`` is created the same way. A component
+  swapped for a symlink after the path checks is refused with a
+  containment reason and nothing is written or created outside the root.
+  Cost on the clean path: one ``open`` and one ``close`` per directory
+  between the root and ``runs`` (6 calls when the project is the root),
+  in place of the ``mkdir -p``. Where the platform has no handle-relative
+  ``open`` (Windows), the path checks are all there is, as before.
+  Components ABOVE the containment root are not walked: replacing one
+  needs write access outside the project.
 - ``emit_event`` NEVER raises — telemetry is a non-blocking instrument and
   the parent must never fail because of it. This is the contract ISSUE-075
   adopts, so it is pinned by tests rather than merely advertised: the catch
@@ -125,12 +133,15 @@ Env knobs (documented here and in README's environment-variable list):
         runtime; the kit never sets it). It is a fallback, not an override:
         the git work-tree root wins, because from inside a linked worktree
         only the git answer is the main root. When neither is available the
-        root is the process CWD.
+        root is the process CWD. When the CWD itself has been removed, this
+        variable is the only root there is: set, the emit goes ahead under
+        it; unset, the emit is skipped with a line saying so.
 """
 
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -296,7 +307,16 @@ def _main_repo_root(start: Path) -> Path | None:
     return None
 
 
-def _containment_root() -> Path:
+def _cwd() -> Path | None:
+    """The process CWD, or None when it has been removed under the process
+    (``os.getcwd`` raises there — GAP-070f)."""
+    try:
+        return Path.cwd()
+    except OSError:
+        return None
+
+
+def _containment_root() -> Path | None:
     """The one directory tree this emitter may write under.
 
     Derived WITHOUT consulting the caller's ``project_path`` — that is the
@@ -309,6 +329,11 @@ def _containment_root() -> Path:
     2. ``CLAUDE_PROJECT_DIR``, when it names an existing directory;
     3. the process CWD.
 
+    A CWD that no longer exists drops out of 1 and 3, leaving
+    ``CLAUDE_PROJECT_DIR`` as it stands (not raised to its git root: that
+    step belongs to the CWD). With neither, there is no root and the
+    answer is None — the caller refuses, and says so.
+
     Under a plugin install this is the USER's project — the git root of the
     CWD the runtime launched the command in — never the kit's install
     directory, so events keep landing exactly where ISSUE-067 put them.
@@ -316,16 +341,109 @@ def _containment_root() -> Path:
     project the process runs in, so it does not defend a project root that
     is itself ``$HOME``.
     """
-    cwd = Path.cwd().resolve()
-    root = _main_repo_root(cwd)
-    if root is not None:
-        return root.resolve()
+    cwd = _cwd()
+    if cwd is not None:
+        cwd = cwd.resolve()
+        root = _main_repo_root(cwd)
+        if root is not None:
+            return root.resolve()
     raw = os.environ.get(PROJECT_DIR_ENV, "").strip()
     if raw:
         candidate = Path(raw)
         if candidate.is_dir():
             return candidate.resolve()
     return cwd
+
+
+def _dir_fd_supported() -> bool:
+    """Whether this platform can open and create relative to a directory
+    handle. False on Windows; True on Linux and macOS."""
+    return (
+        hasattr(os, "O_DIRECTORY")
+        and os.open in os.supports_dir_fd
+        and os.mkdir in os.supports_dir_fd
+    )
+
+
+#: How a directory on the walk is opened: `O_SEARCH` (macOS, the BSDs),
+#: `O_PATH` (Linux), and plain `O_RDONLY` where neither exists.
+_DIR_ACCESS = getattr(os, "O_SEARCH", None) or getattr(os, "O_PATH", os.O_RDONLY)
+
+
+def _searchable(dir_fd: int) -> bool:
+    """Whether names can be looked up under this directory handle."""
+    try:
+        return os.access(".", os.X_OK, dir_fd=dir_fd)
+    except (OSError, NotImplementedError):
+        return True  # cannot tell: leave the blame where the error was
+
+
+class _ComponentRefused(Exception):
+    """A directory on the way to the event file could not be opened as a
+    plain directory under its parent's handle."""
+
+    def __init__(self, component: str, cause: OSError):
+        super().__init__(component)
+        self.component = component
+        self.cause = cause
+        # A symlink answers ELOOP (or ENOTDIR on Linux), any other
+        # non-directory ENOTDIR. Everything else (EACCES, ENOENT above the
+        # project, EMFILE) is an ordinary failure, not an escape attempt.
+        self.is_escape = cause.errno in (errno.ELOOP, errno.ENOTDIR)
+
+
+def _open_dir_under(root: Path, parts: tuple[str, ...], create_from: int) -> int:
+    """A descriptor for ``root/parts…``, reached one component at a time.
+
+    Each component is opened relative to the handle of the one before it,
+    with ``O_NOFOLLOW | O_DIRECTORY``. A path check answers where a name
+    pointed when it was asked; this answers where the write goes. A
+    component swapped for a symlink at any moment is either seen here and
+    refused, or not seen, in which case the handle already held is the
+    real directory under the root (ISSUE-095).
+
+    ``O_NONBLOCK`` is carried so a FIFO planted at a component cannot
+    stall the open. On macOS and Linux ``O_DIRECTORY`` alone already
+    answers ENOTDIR there without waiting; the flag costs nothing and does
+    not depend on that. Components at index ``create_from`` and later are created when
+    absent — that is ``.claude/runs`` inside an existing project; nothing
+    above the project is ever created.
+    """
+    # Search access, not read: walking through a directory by name needs
+    # only `x`, and `O_RDONLY` would refuse one that is 0o711 or 0o300
+    # where the path-based open before ISSUE-095 went through.
+    flags = _DIR_ACCESS | os.O_DIRECTORY
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(root, flags)
+    except OSError as exc:
+        raise _ComponentRefused(str(root), exc) from exc
+    for index, name in enumerate(parts):
+        try:
+            try:
+                nxt = os.open(name, flags, dir_fd=fd)
+            except FileNotFoundError:
+                if index < create_from:
+                    raise
+                try:
+                    os.mkdir(name, 0o777, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                nxt = os.open(name, flags, dir_fd=fd)
+        except OSError as exc:
+            # EACCES on a name means the directory HOLDING it cannot be
+            # searched. Where the holder itself opened (an `O_PATH` open
+            # needs no permission on its target), it is the one to name.
+            blamed = name
+            if exc.errno == errno.EACCES and index and not _searchable(fd):
+                blamed = parts[index - 1]
+            os.close(fd)
+            raise _ComponentRefused(blamed, exc) from exc
+        os.close(fd)
+        fd = nxt
+    return fd
 
 
 def runs_dir(project: str | Path) -> Path:
@@ -385,6 +503,14 @@ def emit_event(
     (the skip is always announced). Never raises.
     """
     try:
+        cwd_gone = _cwd() is None
+        if cwd_gone and (project_path is None or not Path(project_path).is_absolute()):
+            _announce(
+                "skipped: the working directory no longer exists and the "
+                f"project path ({_quote(project_path)}) is not absolute; "
+                f"event {_quote(event_type)} NOT written"
+            )
+            return False
         project = Path(project_path) if project_path is not None else Path.cwd()
         run_id, fallback_reason, announce_fallback = _resolve_run_id()
 
@@ -397,6 +523,13 @@ def emit_event(
         # caller's path first also means a symlink inside the root that
         # points out of it cannot launder the destination.
         root = _containment_root()
+        if root is None:
+            _announce(
+                "skipped: no containment root — the working directory no "
+                f"longer exists and {PROJECT_DIR_ENV} does not name an "
+                f"existing directory; event {_quote(event_type)} NOT written"
+            )
+            return False
         resolved_project = project.resolve()
         if not resolved_project.is_relative_to(root):
             _announce(
@@ -429,13 +562,23 @@ def emit_event(
         # project's, not this subtree's (ISSUE-058 / lesson 12 — the control's
         # POSITION before the mkdir is what the test pins).
         target_dir = runs_dir(project)
-        if not target_dir.resolve().is_relative_to(resolved_project):
+        resolved_target = target_dir.resolve()
+        if not resolved_target.is_relative_to(resolved_project):
             _announce(
                 "skipped: containment violation — resolved .claude/runs "
                 f"escapes the project root; event {_quote(event_type)} NOT written"
             )
             return False
-        target_dir.mkdir(parents=True, exist_ok=True)
+        # No mkdir here. Both legs above asked where the names pointed at
+        # this moment; the directory is created, and the file opened, under
+        # directory handles at the open below (ISSUE-095).
+        walk = _dir_fd_supported()
+        if not walk:
+            # No handle-relative open on this platform (Windows). The path
+            # checks above are then all there is, as before ISSUE-095 —
+            # chosen over refusing every emit, which would silence the
+            # instrument on the whole platform.
+            target_dir.mkdir(parents=True, exist_ok=True)
 
         body = dict(payload) if payload else {}
         detail = body.get("detail")
@@ -473,14 +616,41 @@ def emit_event(
         #     TOCTOU window for the NODE, because it interrogates the
         #     descriptor actually opened rather than a path that may have
         #     been swapped since. Refuses FIFOs, sockets, device nodes,
-        #     directories and hardlinks. It does NOT re-check location; see
-        #     the module docstring for the directory-symlink gap that
-        #     remains open.
+        #     directories and hardlinks. It does NOT re-check location;
+        #     location is what the handle walk just above the open answers.
         flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY
         flags |= getattr(os, "O_NOFOLLOW", 0)
         flags |= getattr(os, "O_NONBLOCK", 0)
         try:
-            fd = os.open(event_path(project, run_id), flags, 0o644)
+            if walk:
+                try:
+                    dir_fd = _open_dir_under(
+                        root,
+                        resolved_target.relative_to(root).parts,
+                        len(resolved_project.relative_to(root).parts),
+                    )
+                except _ComponentRefused as refused:
+                    code = errno.errorcode.get(refused.cause.errno, "error")
+                    if refused.is_escape:
+                        _announce(
+                            "skipped: containment violation — "
+                            f"{_quote(refused.component)} on the way to the "
+                            "event file is not a plain directory "
+                            f"({code}); event {_quote(event_type)} NOT written"
+                        )
+                    else:
+                        _announce(
+                            "skipped: write failed (could not open directory "
+                            f"{_quote(refused.component)}: {code}) — event "
+                            f"{_quote(event_type)} NOT written"
+                        )
+                    return False
+                try:
+                    fd = os.open(f"{run_id}.jsonl", flags, 0o644, dir_fd=dir_fd)
+                finally:
+                    os.close(dir_fd)
+            else:
+                fd = os.open(event_path(project, run_id), flags, 0o644)
         except OSError as exc:
             _announce(
                 f"skipped: write failed ({exc}) — event {_quote(event_type)} "

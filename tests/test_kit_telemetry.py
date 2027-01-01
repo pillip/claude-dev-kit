@@ -108,6 +108,21 @@ def _hermetic_project_dir_env(monkeypatch):
     monkeypatch.delenv(kt.PROJECT_DIR_ENV, raising=False)
 
 
+#: git reads these in place of discovering the repository from the CWD, so
+#: one exported in the developer's shell (a hook, a `git rebase --exec`)
+#: points every `git` and `worktree.sh root` call in this file at some
+#: other repository.
+GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_git_location_env(monkeypatch):
+    """GAP-070g. A workaround in this file, not the preferred placement:
+    the same `delenv` belongs in `tests/conftest.py` once ISSUE-094 lands."""
+    for name in GIT_LOCATION_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture()
 def kit_root(tmp_path: Path, monkeypatch) -> Path:
     """The independently-derived containment root for a test (ISSUE-070).
@@ -1433,6 +1448,482 @@ class TestToctou:
         assert "[kit-telemetry]" in out
         assert "non-regular" in out
         assert "NOT written" in out
+
+
+def _swap_inside_the_window(monkeypatch, victim: Path, points_at: Path) -> list:
+    """Replace the directory ``victim`` with a symlink to ``points_at`` at
+    the ``datetime.now()`` call — the same seam ``TestToctou`` uses, which
+    sits after both path checks and before the open. The real directory is
+    moved aside, not deleted, so a write that followed a handle would still
+    be findable."""
+    real_datetime = kt.datetime
+    done: list = []
+
+    class _SwapInsideTheWindow:
+        @staticmethod
+        def now(tz=None):
+            if not done:
+                victim.rename(victim.with_name(victim.name + ".moved"))
+                victim.symlink_to(points_at, target_is_directory=True)
+                done.append(True)
+            return real_datetime.now(tz)
+
+    monkeypatch.setattr(kt, "datetime", _SwapInsideTheWindow)
+    return done
+
+
+def _open_fds() -> set[str]:
+    return set(os.listdir("/dev/fd"))
+
+
+needs_dir_fd = pytest.mark.skipif(
+    not kt._dir_fd_supported(), reason="no handle-relative open on this platform"
+)
+
+
+@needs_dir_fd
+class TestDirectoryComponentSwap:
+    """ISSUE-095 — a DIRECTORY component swapped for a symlink between the
+    path checks and the open. Against the module as of `bcc174e` the two
+    `exists` rows return True and the event lands in `<outside>/runs/`."""
+
+    COMPONENTS = {
+        ".claude": (lambda project: project / ".claude", lambda outside: outside),
+        "runs": (lambda project: project / ".claude" / "runs",
+                 lambda outside: outside / "runs"),
+    }
+
+    @pytest.mark.parametrize("component", sorted(COMPONENTS))
+    def test_a_swapped_directory_is_refused_and_nothing_lands_outside(
+        self, component, project, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        (project / ".claude" / "runs").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        (outside / "runs").mkdir(parents=True)
+        victim, target = (f(x) for f, x in zip(self.COMPONENTS[component],
+                                               (project, outside)))
+        done = _swap_inside_the_window(monkeypatch, victim, target)
+
+        ok = kt.emit_event("test_event", {}, script_name="kit_test",
+                           project_path=project)
+
+        assert done, "the swap never ran — the window moved"
+        assert victim.is_symlink(), "the fixture did not plant the symlink"
+        assert ok is False
+        out = capsys.readouterr().out
+        assert out.count("\n") == 1 and out.count("[kit-telemetry]") == 1, out
+        assert "containment violation" in out and "NOT written" in out, out
+        assert f"'{victim.name}'" in out, out
+        assert sorted(outside.rglob("*")) == [outside / "runs"]
+        assert list(project.rglob("*.jsonl")) == []
+
+    def test_a_swapped_claude_dir_gains_no_directory_outside(
+        self, project, tmp_path, monkeypatch, capsys
+    ):
+        """The other half: with no `runs` outside, none is created there."""
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        (project / ".claude").mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        done = _swap_inside_the_window(monkeypatch, project / ".claude", outside)
+        assert kt.emit_event("test_event", {}, script_name="kit_test",
+                             project_path=project) is False
+        assert done
+        assert list(outside.iterdir()) == []
+        assert "containment violation" in capsys.readouterr().out
+
+    def test_a_directory_between_the_root_and_the_project_is_walked_too(
+        self, kit_root, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        deep = kit_root / "apps" / "web"
+        (deep / ".claude" / "runs").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        (outside / "web" / ".claude" / "runs").mkdir(parents=True)
+        done = _swap_inside_the_window(monkeypatch, kit_root / "apps", outside)
+        assert kt.emit_event("test_event", {}, script_name="kit_test",
+                             project_path=deep) is False
+        assert done
+        assert list(outside.rglob("*.jsonl")) == []
+        out = capsys.readouterr().out
+        assert "containment violation" in out and "'apps'" in out, out
+
+    def test_a_swap_after_the_walk_writes_under_the_handle_not_the_name(
+        self, kit_root, tmp_path
+    ):
+        """The handle is what makes this more than a later path check: once
+        it is held, renaming the directory and planting a symlink at its old
+        name moves nothing."""
+        real = kit_root / ".claude" / "runs"
+        real.mkdir(parents=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        fd = kt._open_dir_under(kit_root.resolve(), (".claude", "runs"), 0)
+        try:
+            (kit_root / ".claude").rename(kit_root / "moved")
+            (kit_root / ".claude").symlink_to(outside, target_is_directory=True)
+            os.close(os.open("x.jsonl", os.O_CREAT | os.O_WRONLY, 0o644, dir_fd=fd))
+        finally:
+            os.close(fd)
+        assert (kit_root / "moved" / "runs" / "x.jsonl").is_file()
+        assert list(outside.iterdir()) == []
+
+    def test_the_event_file_is_opened_under_the_handle(
+        self, project, tmp_path, monkeypatch, capsys
+    ):
+        """The same, through `emit_event`: the swap lands after the walk
+        returned and before the file is opened."""
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        (project / ".claude" / "runs").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        (outside / "runs").mkdir(parents=True)
+        real_walk = kt._open_dir_under
+
+        def walk_then_swap(*args):
+            fd = real_walk(*args)
+            (project / ".claude").rename(project / "moved")
+            (project / ".claude").symlink_to(outside, target_is_directory=True)
+            return fd
+
+        monkeypatch.setattr(kt, "_open_dir_under", walk_then_swap)
+        assert kt.emit_event("test_event", {}, script_name="kit_test",
+                             project_path=project) is True
+        assert (project / "moved" / "runs" / "testrun.jsonl").is_file()
+        assert list(outside.rglob("*.jsonl")) == []
+
+    def test_a_swapped_component_name_cannot_forge_a_second_line(
+        self, kit_root, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        odd = kit_root / "a\n[kit-telemetry] forged"
+        (odd / "web").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        (outside / "web").mkdir(parents=True)
+        done = _swap_inside_the_window(monkeypatch, odd, outside)
+        assert kt.emit_event("test_event", {}, script_name="kit_test",
+                             project_path=odd / "web") is False
+        assert done
+        out = capsys.readouterr().out
+        assert out.count("\n") == 1 and out.startswith("[kit-telemetry] skipped: "), out
+        assert "forged" in out
+
+    def test_the_walk_creates_only_from_the_given_depth(self, kit_root):
+        with pytest.raises(kt._ComponentRefused) as caught:
+            kt._open_dir_under(kit_root.resolve(), ("gone", ".claude", "runs"), 1)
+        assert caught.value.component == "gone"
+        assert caught.value.is_escape is False
+        assert list(kit_root.iterdir()) == []
+        os.close(kt._open_dir_under(kit_root.resolve(), (".claude", "runs"), 0))
+        assert (kit_root / ".claude" / "runs").is_dir()
+
+    def test_a_symlink_at_the_root_itself_is_refused(self, kit_root, tmp_path):
+        link = tmp_path / "rootlink"
+        link.symlink_to(kit_root, target_is_directory=True)
+        with pytest.raises(kt._ComponentRefused) as caught:
+            kt._open_dir_under(link, (), 0)
+        assert caught.value.is_escape is True
+
+    def test_no_descriptor_is_left_open(self, project, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        before = _open_fds()
+        assert kt.emit_event("test_event", {}, script_name="kit_test",
+                             project_path=project) is True
+        assert _open_fds() == before
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        _swap_inside_the_window(monkeypatch, project / ".claude" / "runs", outside)
+        assert kt.emit_event("test_event", {}, script_name="kit_test",
+                             project_path=project) is False
+        assert _open_fds() == before
+        (project / ".claude" / "runs").unlink()
+        (project / ".claude" / "runs").write_text("a file, not a directory")
+        assert kt.emit_event("test_event", {}, script_name="kit_test",
+                             project_path=project) is False
+        assert _open_fds() == before
+
+
+@needs_dir_fd
+class TestTheWalkOnTheCleanPath:
+    """The disarm direction: nothing planted, the emit still lands."""
+
+    @pytest.mark.parametrize("where", ["main checkout", "linked worktree"])
+    def test_the_line_lands_under_the_project_given(
+        self, where, tmp_path, monkeypatch, capsys
+    ):
+        repo, wt = _make_repo_with_worktree(tmp_path)
+        here = repo if where == "main checkout" else wt
+        monkeypatch.chdir(here)
+        monkeypatch.setenv(kt.RUN_ID_ENV, "cleanrun")
+        assert kt.emit_event("test_event", {}, script_name="kit_test",
+                             project_path=here) is True
+        assert capsys.readouterr().out == ""
+        assert len(_events(here, "cleanrun")) == 1
+
+    def test_a_claude_dir_linked_inside_the_project_still_writes(
+        self, project, monkeypatch, capsys
+    ):
+        """Admitted before ISSUE-095 (it resolves inside the project), and
+        still: the walk follows the RESOLVED path, so a link that was there
+        at the check is not what it refuses."""
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        (project / "conf" / "claude").mkdir(parents=True)
+        (project / ".claude").symlink_to(project / "conf" / "claude",
+                                         target_is_directory=True)
+        assert kt.emit_event("test_event", {}, script_name="kit_test",
+                             project_path=project) is True
+        assert capsys.readouterr().out == ""
+        assert (project / "conf" / "claude" / "runs" / "testrun.jsonl").is_file()
+
+    def test_a_project_reached_through_a_link_inside_the_root_still_writes(
+        self, kit_root, project, monkeypatch, capsys
+    ):
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        (kit_root / "alias").symlink_to(project, target_is_directory=True)
+        assert kt.emit_event("test_event", {}, script_name="kit_test",
+                             project_path=kit_root / "alias") is True
+        assert capsys.readouterr().out == ""
+        assert len(_events(project, "testrun")) == 1
+
+    def test_an_oversize_event_creates_no_directory(self, project, monkeypatch, capsys):
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        payload = {f"k{i}": "v" * 100 for i in range(60)}
+        assert kt.emit_event("test_event", payload, script_name="kit_test",
+                             project_path=project) is False
+        assert list(project.iterdir()) == []
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
+    def test_an_unreadable_directory_is_a_write_failure_not_an_escape(
+        self, project, monkeypatch, capsys
+    ):
+        """The message branches on why the open failed: naming an escape
+        for a permissions problem would send the reader the wrong way."""
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        (project / ".claude" / "runs").mkdir(parents=True)
+        (project / ".claude").chmod(0o000)
+        try:
+            ok = kt.emit_event("test_event", {}, script_name="kit_test",
+                               project_path=project)
+        finally:
+            (project / ".claude").chmod(0o755)
+        out = capsys.readouterr().out
+        assert ok is False
+        assert out == ("[kit-telemetry] skipped: write failed (could not open "
+                       "directory '.claude': EACCES) — event 'test_event' NOT "
+                       "written\n"), out
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
+    @pytest.mark.parametrize("where", ["project", ".claude", "runs"])
+    def test_a_directory_that_can_be_searched_but_not_read_still_writes(
+        self, where, kit_root, project, monkeypatch, capsys
+    ):
+        """PR #236 review: the path-based open needed only search access
+        on the way down, and so must the walk."""
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        runs = project / ".claude" / "runs"
+        runs.mkdir(parents=True)
+        node = {"project": project, ".claude": project / ".claude", "runs": runs}[where]
+        node.chmod(0o300)
+        try:
+            ok = kt.emit_event("test_event", {}, script_name="kit_test",
+                               project_path=project)
+        finally:
+            node.chmod(0o755)
+        assert (ok, capsys.readouterr().out) == (True, "")
+        assert len(_events(project, "testrun")) == 1
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
+    def test_the_directory_that_cannot_be_searched_is_the_one_named(
+        self, project, monkeypatch, capsys
+    ):
+        """PR #236 review: where the unsearchable directory itself opens
+        (Linux `O_PATH`; here a readable one opened `O_RDONLY`), the error
+        arrives on the NEXT name, and that is not the directory to fix."""
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        monkeypatch.setattr(kt, "_DIR_ACCESS", os.O_RDONLY)
+        (project / ".claude" / "runs").mkdir(parents=True)
+        (project / ".claude").chmod(0o400)
+        try:
+            ok = kt.emit_event("test_event", {}, script_name="kit_test",
+                               project_path=project)
+        finally:
+            (project / ".claude").chmod(0o755)
+        out = capsys.readouterr().out
+        assert ok is False
+        assert "could not open directory '.claude': EACCES" in out, out
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
+    def test_an_unopenable_child_of_a_searchable_directory_is_named_itself(
+        self, project, monkeypatch, capsys
+    ):
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        monkeypatch.setattr(kt, "_DIR_ACCESS", os.O_RDONLY)
+        (project / ".claude" / "runs").mkdir(parents=True)
+        (project / ".claude" / "runs").chmod(0o300)
+        try:
+            ok = kt.emit_event("test_event", {}, script_name="kit_test",
+                               project_path=project)
+        finally:
+            (project / ".claude" / "runs").chmod(0o755)
+        assert ok is False
+        assert "could not open directory 'runs': EACCES" in capsys.readouterr().out
+
+    def test_a_component_name_cannot_forge_a_second_line(
+        self, kit_root, monkeypatch, capsys
+    ):
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        parent = kit_root / "a\n[kit-telemetry] forged"
+        parent.mkdir()
+        (parent / ".claude").write_text("a file, not a directory")
+        assert kt.emit_event("test_event", {}, script_name="kit_test",
+                             project_path=parent) is False
+        out = capsys.readouterr().out
+        assert out.count("\n") == 1 and out.startswith("[kit-telemetry] skipped: "), out
+
+    def test_without_handle_relative_open_the_emit_still_writes(
+        self, project, monkeypatch, capsys
+    ):
+        """The platform arm, chosen: fall back to the path-based open that
+        shipped before ISSUE-095, not refuse every emit."""
+        monkeypatch.setenv(kt.RUN_ID_ENV, "testrun")
+        monkeypatch.setattr(kt, "_dir_fd_supported", lambda: False)
+        monkeypatch.setattr(kt, "_open_dir_under", None)
+        assert kt.emit_event("test_event", {}, script_name="kit_test",
+                             project_path=project) is True
+        assert capsys.readouterr().out == ""
+        assert len(_events(project, "testrun")) == 1
+
+    def test_the_capability_is_read_from_the_platform(self, monkeypatch):
+        assert kt._dir_fd_supported() is True
+        monkeypatch.setattr(os, "supports_dir_fd", set(os.supports_dir_fd) - {os.open})
+        assert kt._dir_fd_supported() is False
+        monkeypatch.setattr(os, "supports_dir_fd",
+                            (set(os.supports_dir_fd) | {os.open}) - {os.mkdir})
+        assert kt._dir_fd_supported() is False
+
+
+@needs_dir_fd
+class TestFifoAtADirectoryComponent:
+    """The anti-hang contract survives the new opens: an `O_DIRECTORY` open
+    of a readerless FIFO must answer, not wait. Out of process and bounded,
+    because a regression here is a stall, not an exception."""
+
+    @pytest.mark.parametrize("component", [".claude", "runs"])
+    def test_refused_without_hanging(self, component, kit_root, project):
+        node = project / ".claude"
+        if component == "runs":
+            node.mkdir()
+            node = node / "runs"
+        os.mkfifo(node)
+        rc, out, err = _run_cli_bounded(
+            ["--script", "kit_test", "--event", "test_event",
+             "--project-path", str(project)],
+            _cli_env("testrun", kit_root),
+            kit_root,
+        )
+        assert rc != TIMEOUT_RC, (
+            f"HANG: no answer within {_probe_timeout()}s with a FIFO at {node}. "
+            f"Raise {PROBE_TIMEOUT_ENV} only if this machine is merely slow."
+        )
+        assert rc == 0, err
+        assert "Traceback" not in err
+        assert out.count("[kit-telemetry]") == 1 and "NOT written" in out, out
+        assert f"'{component}' on the way to the event file is not a plain directory" in out, out
+        assert stat.S_ISFIFO(os.lstat(node).st_mode)
+
+
+class TestGitLocationEnvIsHermetic:
+    def test_the_oracle_tests_pass_with_git_pointed_elsewhere(self, tmp_path):
+        """GAP-070g, run the way it was found: the derivation tests in a
+        child pytest whose environment names a repository that is not one."""
+        nowhere = tmp_path / "not-a-repo"
+        env = dict(os.environ, GIT_DIR=str(nowhere), GIT_WORK_TREE=str(nowhere),
+                   GIT_INDEX_FILE=str(nowhere / "index"))
+        oracle = subprocess.run(["bash", str(WORKTREE_SH), "root"], env=env,
+                                capture_output=True, text=True,
+                                cwd=str(SCRIPTS_DIR), timeout=_probe_timeout())
+        assert oracle.returncode == 128, "fixture: the exported values must break git"
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+             "-p", "no:xdist", str(Path(__file__)), "-k", "ContainmentRootDerivation"],
+            env=env, capture_output=True, text=True,
+            cwd=str(SCRIPTS_DIR.parent), timeout=300,
+        )
+        assert result.returncode == 0, result.stdout[-1500:]
+        assert " passed" in result.stdout and "error" not in result.stdout.lower()
+
+    def test_the_fixture_clears_every_name(self):
+        assert [n for n in GIT_LOCATION_ENV if n in os.environ] == []
+
+
+class TestDeletedWorkingDirectory:
+    """GAP-070f — `Path.cwd()` raises once the CWD is removed, and before
+    ISSUE-095 that disabled every emit, rooted or not, behind
+    `skipped: emit failed ([Errno 2] No such file or directory)`."""
+
+    PROBE = (
+        "import os, sys, tempfile\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import kit_telemetry as kt\n"
+        "gone = tempfile.mkdtemp()\n"
+        "os.chdir(gone); os.rmdir(gone)\n"
+        "assert kt._cwd() is None\n"
+        "target = None if sys.argv[2] == '-' else sys.argv[2]\n"
+        "ok = kt.emit_event('test_event', {}, script_name='kit_test', project_path=target)\n"
+        "print('RESULT', ok)\n"
+    )
+
+    def _run(self, target: str, env: dict, cwd: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-c", self.PROBE, str(SCRIPTS_DIR), target],
+            capture_output=True, text=True, env=env, cwd=str(cwd),
+            timeout=_probe_timeout(),
+        )
+
+    def test_an_explicitly_rooted_emit_goes_ahead(self, kit_root, project):
+        result = self._run(str(project), _cli_env("testrun", kit_root), kit_root)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "RESULT True\n"
+        assert len(_events(project, "testrun")) == 1
+
+    def test_with_no_root_at_all_the_skip_names_its_reason(self, kit_root, project):
+        result = self._run(str(project), _cli_env("testrun"), kit_root)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "[kit-telemetry] skipped: no containment root — the working "
+            "directory no longer exists and CLAUDE_PROJECT_DIR does not name "
+            "an existing directory; event 'test_event' NOT written\n"
+            "RESULT False\n"
+        )
+        assert list(project.iterdir()) == []
+
+    def test_the_root_still_contains(self, kit_root, project, tmp_path):
+        """The env root is a root, not a pass: a path outside it is refused."""
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        result = self._run(str(outside), _cli_env("testrun", kit_root), kit_root)
+        assert "containment violation" in result.stdout
+        assert result.stdout.endswith("RESULT False\n")
+        assert list(outside.iterdir()) == []
+
+    @pytest.mark.parametrize("target", ["-", "proj"])
+    def test_a_path_that_needs_the_working_directory_is_named(
+        self, target, kit_root, project
+    ):
+        result = self._run(target, _cli_env("testrun", kit_root), kit_root)
+        assert result.returncode == 0, result.stderr
+        shown = "'None'" if target == "-" else "'proj'"
+        assert result.stdout == (
+            "[kit-telemetry] skipped: the working directory no longer exists "
+            f"and the project path ({shown}) is not absolute; event "
+            "'test_event' NOT written\nRESULT False\n"
+        )
+
+    def test_the_root_is_none_only_when_there_is_nothing(self, kit_root, monkeypatch):
+        monkeypatch.setattr(kt, "_cwd", lambda: None)
+        assert kt._containment_root() == kit_root.resolve()
+        monkeypatch.delenv(kt.PROJECT_DIR_ENV)
+        assert kt._containment_root() is None
 
 
 class TestNeverRaisesContract:
