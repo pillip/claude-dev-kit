@@ -238,6 +238,15 @@ def test_the_smoke_passes_a_strict_argv_runner(tmp_path, capsys):
     ('node --test "$(ls)"', False), ("jest '$(' && node --test", False),
     # an apostrophe inside double quotes does not open a single-quoted span
     ('node --test "a\'b" $(ls | grep -v "(") "c\'d"', False),
+    # PR #234 review: backslashes, nesting and backticks
+    (r'''node --test "a \" b" --test-name-pattern '$(' '''.strip(), False),
+    (r"jest -t it\'s $(ls)", True), (r"node --test it\'s $(ls)", False),
+    ('jest $(echo "$(echo ")")")', True),
+    ('node --test $(grep -l "$(echo "f(")" -r test)', False),
+    ("mocha `echo '` $(ls) `echo '`", False), ("jest `echo '` $(ls) `echo '`", True),
+    ("mocha -g '`x`'", False), ("node --test `ls | grep -v \"(\"`", False),
+    (r"node --test \`not a span", False), ("node --test $(ls) `unpaired", False),
+    ("jest `unpaired && node --test", False),
     # ISSUE-176: launcher value options
     ("npx --registry https://r.example mocha", False),
     ("npx --prefix ../tools mocha", False), ("npx --loglevel silent mocha", False),

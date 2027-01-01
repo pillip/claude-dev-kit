@@ -5182,7 +5182,17 @@ def _substitution_end(text: str, start: int) -> int | None:
         if ch == '"':
             j += 1
             while j < len(text) and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
+                if text[j] == "\\":
+                    j += 2
+                elif text.startswith("$(", j):
+                    # A substitution inside the quotes has quotes of its
+                    # own: `$(echo "$(echo ")")")`.
+                    inner = _substitution_end(text, j + 2)
+                    if inner is None:
+                        return None
+                    j = inner
+                else:
+                    j += 1
             if j >= len(text):
                 return None
             j += 1
@@ -5199,15 +5209,25 @@ def _drop_substitutions(text: str) -> str | None:
     parentheses behind, read as a subshell).
 
     A `$(` inside single quotes is text, not a substitution (ISSUE-176:
-    `--test-name-pattern '$('`); inside double quotes it still is one."""
+    `--test-name-pattern '$('`); inside double quotes it still is one. A
+    backslash before a quote, a backtick or a backslash keeps that
+    character from opening or closing anything (`it\\'s`, `"a \\" b"`).
+    A backtick span is dropped in the same pass, so a quote inside one is
+    never paired with a quote outside it."""
     out, i, double = [], 0, False
     while i < len(text):
         ch = text[i]
-        if ch == "'" and not double:
+        if ch == "\\" and text[i + 1:i + 2] in ('"', "'", "`", "\\"):
+            out.append(text[i:i + 2])
+            i += 2
+        elif ch == "'" and not double:
             close = text.find("'", i + 1)
             close = len(text) - 1 if close < 0 else close
             out.append(text[i:close + 1])
             i = close + 1
+        elif ch == "`" and "`" in text[i + 1:]:
+            out.append(" __subst__ ")
+            i = text.index("`", i + 1) + 1
         elif text.startswith("$(", i):
             end = _substitution_end(text, i + 2)
             if end is None:
@@ -5218,7 +5238,7 @@ def _drop_substitutions(text: str) -> str | None:
             double ^= ch == '"'
             out.append(ch)
             i += 1
-    return re.sub(r"`[^`]*`", " __subst__ ", "".join(out))
+    return "".join(out)
 
 
 def _unreadable_last_command_words(script: str) -> list[str] | None:
