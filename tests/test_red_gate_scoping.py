@@ -406,6 +406,27 @@ def _fail_if_the_child_lacks_pytest_cov(out: str) -> None:
         )
 
 
+@pytest.mark.parametrize("stderr,expected", [
+    # pytest prints its usage synopsis first and the cause after it.
+    ("ERROR: usage: x [options]\nx: error: unrecognized arguments: --cov\n"
+     "  inifile: /a\n  rootdir: /b\n",
+     "x: error: unrecognized arguments: --cov\ninifile: /a\nrootdir: /b"),
+    # A path that merely contains the word is not the cause (PR #228 review).
+    ("x: error: unrecognized arguments: --cov\n  rootdir: /home/u/error-tracker\n",
+     "x: error: unrecognized arguments: --cov\nrootdir: /home/u/error-tracker"),
+    # Noise after the cause does not push it out.
+    ("x: error: no such option\nwarn 1\nwarn 2\nwarn 3\nwarn 4\n",
+     "x: error: no such option\nwarn 1\nwarn 2"),
+    # Nothing says `error`: the last lines.
+    ("a\nb\n\nc\nd\n", "b\nc\nd"),
+    # One long line is cut, so the lines after it still fit the quote.
+    ("error: " + "x" * 300 + "\nnext\n", "error: " + "x" * 113 + "\nnext"),
+    ("", ""),
+])
+def test_the_stderr_cause_is_the_error_line_on_or_the_tail(stderr, expected):
+    assert vc._stderr_cause(stderr) == expected
+
+
 class TestRedScopeRealConsumer:
     """AC-1/AC-2/AC-3 through `bash scripts/checkpoint.sh` on a real worktree."""
 
@@ -709,24 +730,6 @@ class TestRedScopeLegacyRoutes:
         said = [ln for ln in out.splitlines() if "The runner said:" in ln]
         assert len(said) == 1, out
         assert "unrecognized arguments: --kit-140-no-such-option" in said[0], out
-
-
-@pytest.mark.parametrize("stderr,expected", [
-    # pytest prints its usage synopsis first and the cause after it.
-    ("ERROR: usage: x [options]\nx: error: unrecognized arguments: --cov\n"
-     "  inifile: /a\n  rootdir: /b\n",
-     "x: error: unrecognized arguments: --cov\ninifile: /a\nrootdir: /b"),
-    # Noise after the cause does not push it out.
-    ("x: error: no such option\nwarn 1\nwarn 2\nwarn 3\nwarn 4\n",
-     "x: error: no such option\nwarn 1\nwarn 2"),
-    # Nothing says `error`: the last lines.
-    ("a\nb\n\nc\nd\n", "b\nc\nd"),
-    # One long line is cut, so the lines after it still fit the quote.
-    ("error: " + "x" * 300 + "\nnext\n", "error: " + "x" * 113 + "\nnext"),
-    ("", ""),
-])
-def test_the_stderr_cause_is_the_error_line_on_or_the_tail(stderr, expected):
-    assert vc._stderr_cause(stderr) == expected
 
     def test_uncomputable_delta_is_distinct_from_an_empty_delta(
         self, tmp_path, capsys

@@ -188,11 +188,11 @@ def _quote_child_stderr(stderr: str) -> str:
 
 def _stderr_cause(stderr: str, keep: int = 3) -> str:
     """The part of child stderr most likely to name why it stopped: from the
-    last line that says `error` on, else the last lines — at most ``keep``
+    last line that says `error:` on, else the last lines — at most ``keep``
     non-blank lines, each cut to 120 characters so one long line cannot push
     the others out of `_quote_child_stderr`'s bound."""
     lines = [ln.strip() for ln in (stderr or "").splitlines() if ln.strip()]
-    said = [i for i, ln in enumerate(lines) if re.search(r"(?i)\berror\b", ln)]
+    said = [i for i, ln in enumerate(lines) if re.search(r"(?i)\berror:", ln)]
     chosen = lines[said[-1]:said[-1] + keep] if said else lines[-keep:]
     return "\n".join(ln[:120] for ln in chosen)
 
