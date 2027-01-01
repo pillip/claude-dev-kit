@@ -7112,24 +7112,64 @@ def verify_ship_checks(issue_id: str, **_) -> bool:
     return True
 
 
+
 def verify_ship_merge(issue_id: str, **_) -> bool:
-    """PR is in merged state."""
+    """PR is in merged state, and is the issue's own.
+
+    A PR number proves nothing about whose PR it is: the Board `PR:` field
+    is written by hand or by a model, and any merged PR of the repository
+    satisfied this gate for any issue that carried its number (ISSUE-077).
+    The PR's branch arrives in the same `gh` call. It must name the issue
+    (`issue/ISSUE-007-…`) or be the Board's `Branch:` — the rule and the
+    measurement behind it are `sprint_queue.pr_is_issues_own`. A row with no
+    `Branch:` whose PR is from a branch that does not name it (a `fix/…`
+    branch shipped by hand) has nothing to be compared with: the gate
+    answers as it did before, and says the PR was not checked.
+    """
+    from sprint_queue import pr_is_another_issues, pr_is_issues_own
+
     pr_num = _extract_pr_number(issue_id)
     if pr_num is None:
         return False
 
-    result = _run_with_retry(["gh", "pr", "view", pr_num, "--json", "state", "-q", ".state"])
+    result = _run_with_retry(
+        ["gh", "pr", "view", pr_num, "--json", "state,headRefName"])
     if result.returncode != 0:
         print("FAIL: gh pr view failed")
         return False
 
-    state = result.stdout.strip()
+    try:
+        data = json.loads(result.stdout)
+    except (ValueError, TypeError):
+        data = None
+    if not isinstance(data, dict):
+        print("FAIL: gh pr view did not return a JSON object")
+        return False
+
+    state = str(data.get("state") or "")
     if state != "MERGED":
         print(f"FAIL: PR #{pr_num} state is '{state}', expected 'MERGED'")
         return False
 
-    print(f"PASS: PR #{pr_num} is merged")
-    return True
+    branch = _extract_field(_find_issue_block(issue_id) or "", "Branch").strip()
+    head = data.get("headRefName")
+    if pr_is_issues_own(head, issue_id, branch):
+        print(f"PASS: PR #{pr_num} is merged (from {head})")
+        return True
+    if not branch and pr_is_another_issues(head, issue_id):
+        print(f"FAIL: PR #{pr_num} is merged, but from branch {repr(head)[:120]}, "
+              f"which names another issue — not {issue_id}'s PR")
+        return False
+    if not branch:
+        print(f"PASS: PR #{pr_num} is merged")
+        print(f"  NOTE: its branch {repr(head)[:120]} does not name {issue_id}, "
+              "and the issue records no `Branch:` in issues.md, so this PR was "
+              "not checked against the issue.")
+        return True
+    print(f"FAIL: PR #{pr_num} is merged, but from branch {repr(head)[:120]}; "
+          f"{issue_id}'s `Branch:` is {repr(branch)[:120]} — not this issue's PR")
+    print("  The issue's `PR:` and `Branch:` fields in issues.md disagree.")
+    return False
 
 
 def _read_text_or_empty(path: Path) -> str:

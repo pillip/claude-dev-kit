@@ -140,13 +140,13 @@ For each target issue:
 Crash-recovery only (ISSUE-052): the queue detected a `reviewed` issue whose PR is **already merged** — a ship-phase interruption between the squash-merge and the post-merge smoke checkpoint left `sprint_state` at `reviewed`/`shipping` while the PR is MERGED and the GH issue CLOSED. Only smoke + registry remain; a re-merge must NEVER be attempted.
 
 For each target issue:
-1. Read `skills/ship/SKILL.md` and follow its algorithm, but treat the merge step as a no-op: run `python3 scripts/sprint_queue.py ship-merge-decision --pr <pr_number>` and confirm it returns `{"action": "skip", ...}`. Do NOT run `gh pr merge`.
+1. Read `skills/ship/SKILL.md` and follow its algorithm, but treat the merge step as a no-op: run `python3 scripts/sprint_queue.py ship-merge-decision --pr <pr_number> --issue <ISSUE-ID>` and confirm it returns `{"action": "skip", ...}`. Do NOT run `gh pr merge`.
 2. Run the remaining ship checkpoints — cleanup, then the **BLOCKING** post-merge smoke checkpoint on main — exactly as in SHIP.
 3. Complete registry finalization (issues.md Status=done + backlog [x], CHANGELOG) via `registry_edit.sh`, then the post-ship test-gap check (same as SHIP step 5).
 4. On success: update Phase to `shipped` in sprint_state.md.
 5. On failure: log error, increment Attempts. If Attempts ≥ 2, escalate to human.
 
-If `ship-merge-decision` unexpectedly returns `merge` (the PR is NOT actually merged — stale classification), fall back to the normal **SHIP** handler: perform the merge, then continue. The idempotent guard makes this safe either way.
+If `ship-merge-decision` unexpectedly returns `merge` (the PR is NOT actually merged — stale classification), fall back to the normal **SHIP** handler: perform the merge, then continue. The idempotent guard makes this safe either way. If it returns `stop` (the PR is another issue's, or nothing ties it to this one), do NOT merge and do NOT finalize: treat it as a failure of this issue (step 5) and log the `reason` it gave.
 
 ### After ANY phase completes
 
