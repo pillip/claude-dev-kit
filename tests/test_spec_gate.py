@@ -1495,6 +1495,35 @@ class TestForgedIncompleteMarkerCannotSynthesiseTheControlSignal:
         assert rows == [("plain, complete", False), ("forged, complete", False),
                         ("plain, incomplete", True), ("forged, incomplete", True)]
 
+    def test_a_spec_that_was_found_is_not_an_incomplete_answer(self, tmp_path: Path):
+        """PR #237 review: git unavailable, SPEC in the checkout that was
+        read. The gate is satisfied; a true key here would have step 0c
+        report an environment problem for an issue that may proceed. The
+        key is true exactly where the sentence is written."""
+        main_ck, _wt = _two_checkouts(tmp_path, write_spec=False)
+        spec = main_ck / "docs" / "specs" / "SPEC-500.md"
+        spec.parent.mkdir(parents=True, exist_ok=True)
+        spec.write_text("# spec\n", encoding="utf-8")
+        empty = tmp_path / "no-git"
+        empty.mkdir()
+        out = _assert_decided_within_contract(
+            _gate_cli_raw(main_ck, env_extra={"PATH": str(empty)}), "proceed")
+        assert out[INCOMPLETE_KEY] is False
+        assert INCOMPLETE_MARKER not in " ".join(out["reasons"])
+
+    def test_the_key_and_the_sentence_always_agree(self, tmp_path: Path):
+        empty = tmp_path / "no-git"
+        empty.mkdir()
+        for label, broken in (("complete", False), ("incomplete", True)):
+            base = tmp_path / label
+            base.mkdir()
+            main_ck, _wt = _two_checkouts(base, write_spec=False)
+            out = _assert_decided_within_contract(
+                _gate_cli_raw(main_ck, **({"env_extra": {"PATH": str(empty)}}
+                                          if broken else {})), "auto_spec")
+            said = any(INCOMPLETE_MARKER in r for r in out["reasons"])
+            assert (out[INCOMPLETE_KEY], said) == (broken, broken), label
+
     def test_the_result_key_is_a_boolean_on_every_decision(self, tmp_path: Path):
         main_ck, _wt = _two_checkouts(tmp_path, write_spec=True)
         out = _assert_decided_within_contract(_gate_cli_raw(main_ck), "proceed")

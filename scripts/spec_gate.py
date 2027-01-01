@@ -549,8 +549,9 @@ def decide(
             # asserts a SPEC exists, so it is the only one with a claim to
             # bound.
             reasons.append(PRESENCE_ONLY_NOTICE)
-            return _result("proceed", reasons, signals, issue, sprint_mode,
-                           incomplete=lookup["incomplete"] is not None)
+            # Found: what could not be enumerated no longer matters, and
+            # the key stays False, as the marker was never written here.
+            return _result("proceed", reasons, signals, issue, sprint_mode)
 
         reasons.extend(_spec_missing_reasons(lookup, sprint_mode))
         decision = "auto_spec" if sprint_mode else "hold"
@@ -593,8 +594,9 @@ def _result(
         "spec_path": issue["spec_path"],
         "sprint_mode": sprint_mode,
         "issue_id": issue["id"],
-        # True only when the checkouts were enumerated and the enumeration
-        # could not be completed. Never derived from the issue's text.
+        # True only when the SPEC was NOT found and the checkouts could not
+        # all be enumerated — exactly where the marker sentence is written.
+        # Never derived from the issue's text.
         INCOMPLETE_KEY: incomplete,
     }
 
