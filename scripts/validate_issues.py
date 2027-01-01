@@ -75,10 +75,15 @@ def parse_issues(text: str) -> list[dict]:
     # Split on issue headers: ### ISSUE-NNN: ...
     parts = re.split(r"(?=^### ISSUE-\d+:)", text, flags=re.MULTILINE)
 
+    fences = iter(_header_fences(text))
     for part in parts:
         header_match = re.match(r"^### (ISSUE-(\d+)):\s*(.+)", part)
         if not header_match:
             continue
+        # A heading inside a fenced code block is an example, not an issue.
+        # It is still parsed (as it always was), and marked, so the checks
+        # that fail the run can leave it out (PR #232 review).
+        fenced = next(fences, False)
 
         issue_id = header_match.group(1)
         issue_num = header_match.group(2)
@@ -112,10 +117,28 @@ def parse_issues(text: str) -> list[dict]:
                 "spec_required": spec_required,
                 "spec_path": spec_path,
                 "ui": ui,
+                "fenced": fenced,
             }
         )
 
     return issues
+
+
+def _header_fences(text: str) -> list[bool]:
+    """`registry_regression.header_fences`, or all-unfenced when that
+    module or the text's fences cannot be read: the parse then behaves as
+    it did before fences were considered."""
+    try:
+        return _registry_module().header_fences(text)
+    except (OSError, ValueError, SyntaxError, AttributeError):
+        return []
+
+
+def _first_word(value: str) -> str:
+    """The leading word of a field value, lowercased, without decoration:
+    `done (PR #12)` is `done`, `true <!-- why -->` is `true`."""
+    match = re.match(r"[^a-z]*([a-z]+)", value.lower())
+    return match.group(1) if match else ""
 
 
 def _extract_field(text: str, field_name: str) -> str:
@@ -313,7 +336,10 @@ def board_parity(text: str) -> list[str]:
         return [f"Board and Issue Detail cannot be compared: {why}"]
     details, board = registry.parse(text)
     number = lambda iid: int(iid.split("-")[1])
-    problems = [f"{iid}: has a `### {iid}:` detail section and no Board line "
+    listed = [iid for iid, _ in registry.board_entries(text)]
+    problems = [f"{iid}: is on the Board {listed.count(iid)} times"
+                for iid in sorted({i for i in listed if listed.count(i) > 1}, key=number)]
+    problems += [f"{iid}: has a `### {iid}:` detail section and no Board line "
                 f"(`- [ ] {iid}: …` under `## Board`)"
                 for iid in sorted(set(details) - set(board), key=number)]
     problems += [f"{iid}: has a Board line and no `### {iid}:` detail section"
@@ -330,6 +356,8 @@ def validate_errors(issues: list[dict], issues_md_dir: Path) -> list[str]:
     errors: list[str] = []
     seen_nums: dict[str, str] = {}
     for issue in issues:
+        if issue.get("fenced"):
+            continue
         iid = issue.get("id", "?")
 
         # duplicate-number
@@ -342,8 +370,8 @@ def validate_errors(issues: list[dict], issues_md_dir: Path) -> list[str]:
         # done-without-spec: ISSUE-006's criterion. `doing` and `waiting`
         # stay warnings in `validate()` — the SPEC is written after the
         # status moves.
-        if (issue.get("spec_required", "") == "true"
-                and issue.get("status", "") == "done"
+        if (_first_word(issue.get("spec_required", "")) == "true"
+                and _first_word(issue.get("status", "")) == "done"
                 and not _spec_path_satisfied(issue.get("spec_path", ""), issues_md_dir)):
             errors.append(_spec_message(issue))
 
@@ -415,7 +443,7 @@ def validate(issues: list[dict], issues_md_dir: Path | None = None) -> list[str]
         status = issue.get("status", "")
         spec_path = issue.get("spec_path", "")
         # `done` is an ERROR and lives in `validate_errors` (SPEC-138).
-        if spec_required == "true" and status in SPEC_WARNED_STATUSES:
+        if _first_word(spec_required) == "true" and _first_word(status) in SPEC_WARNED_STATUSES:
             if not _spec_path_satisfied(spec_path, issues_md_dir):
                 warnings.append(_spec_message(issue))
 
@@ -593,10 +621,21 @@ def main(argv: list[str] | None = None) -> int:
     listing_only = "--ui-without-references" in args
     parity = "--board-parity" in args
     args = [a for a in args if a not in ("--ui-without-references", "--board-parity")]
-    if not args:
+    if not args or (listing_only and parity):
+        # The two flags are alternatives: the listing always returns 0 and
+        # the comparison is a gate.
         print("Usage: validate_issues.py [--ui-without-references | --board-parity] <issues.md>",
               file=sys.stderr)
         return 2
+    if parity:
+        try:
+            _registry_module()
+        except (OSError, SyntaxError) as exc:
+            # Exit 2, not 1: the comparison could not run, which says
+            # nothing about issues.md.
+            print(f"Error: --board-parity needs scripts/registry_regression.py ({exc})",
+                  file=sys.stderr)
+            return 2
 
     path = Path(args[0])
     if not path.exists():

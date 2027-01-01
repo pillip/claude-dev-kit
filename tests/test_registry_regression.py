@@ -201,6 +201,34 @@ def test_a_checklist_line_in_a_body_is_not_a_board_entry():
     assert rr.regressions(registry(body), registry(reworded)) == []
 
 
+def test_only_the_first_board_section_ahead_of_the_issues_is_the_board():
+    """PR #232 review: a `## Board` heading in an issue body switched Board
+    mode on, and the checklist under it read as Board entries."""
+    body = issue(1).replace("Text.\n", "Text.\n\n## Board\n\n- [x] ISSUE-007: a sub-task\n")
+    assert rr.parse(registry(body))[1] == {}
+    assert rr.board_entries(registry(body)) == []
+
+
+def test_a_second_board_heading_ahead_of_the_issues_is_not_the_board():
+    text = ("## Board\n\n- [ ] ISSUE-001: a\n\n## Notes\n\n## Board\n\n"
+            "- [ ] ISSUE-009: quoted from an old plan\n\n## Issue Detail\n\n" + issue(1))
+    assert rr.board_entries(text) == [("ISSUE-001", False)]
+
+
+def test_a_board_heading_that_first_appears_after_an_issue_is_not_the_board():
+    text = "## Issue Detail\n\n" + issue(1) + "## Board\n\n- [ ] ISSUE-009: in a body\n"
+    assert rr.board_entries(text) == []
+
+
+def test_board_entries_keeps_repeats_and_header_fences_marks_examples():
+    text = ("## Board\n\n- [ ] ISSUE-001: a\n- [x] ISSUE-001: a again\n\n## Issue Detail\n\n"
+            + issue(1).replace("Text.\n", "Text.\n\n```\n### ISSUE-002: example\n```\n")
+            + issue(2))
+    assert rr.board_entries(text) == [("ISSUE-001", False), ("ISSUE-001", True)]
+    assert rr.parse(text)[1] == {"ISSUE-001": False}
+    assert rr.header_fences(text) == [False, True, False]
+
+
 def test_an_annotated_none_shortened_to_none_is_not_an_emptied_field():
     base = registry(issue(106, Spec="none (a measurement is not a design)"))
     assert rr.regressions(base, registry(issue(106, Spec="none"))) == []

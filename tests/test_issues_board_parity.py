@@ -120,6 +120,98 @@ def test_a_file_that_cannot_be_compared_is_an_error_not_a_pass(tmp_path, text, w
     assert why in result.stdout
 
 
+# ── PR #232 review ────────────────────────────────────────────────────────
+
+FENCED_DONE = ("```markdown\n### ISSUE-001: Example\n\n- Status: done\n"
+               "- Spec-Required: true\n- Spec: none\n```\n\n")
+
+
+def test_a_fenced_example_heading_does_not_fail_the_run(tmp_path):
+    """An issue body documents the format: the example is not a duplicate
+    of ISSUE-001 and not a done issue without its SPEC."""
+    text = registry([1, 2], [1]) + detail(2).replace("Text.\n", "Text.\n\n" + FENCED_DONE)
+    for flags in ((), ("--board-parity",)):
+        result = run(tmp_path, text, *flags)
+        assert result.returncode == 0, result.stdout
+        assert "error(s)" not in result.stdout
+
+
+def test_the_same_lines_outside_a_fence_do_fail_it(tmp_path):
+    """The control for the test above: it is the fence that excuses them."""
+    unfenced = FENCED_DONE.replace("```markdown\n", "").replace("```\n", "")
+    text = registry([1, 2], [1]) + detail(2).replace("Text.\n", "Text.\n\n" + unfenced)
+    result = run(tmp_path, text)
+    assert result.returncode == 1
+    assert "duplicate number" in result.stdout and "Status=done" in result.stdout
+
+
+def test_parse_issues_marks_a_fenced_heading():
+    text = registry([1, 2], [1]) + detail(2).replace("Text.\n", "Text.\n\n" + FENCED_DONE)
+    assert [(i["id"], i["fenced"]) for i in vi.parse_issues(text)] == [
+        ("ISSUE-001", False), ("ISSUE-002", False), ("ISSUE-001", True)]
+
+
+@pytest.mark.parametrize("status,required", [
+    ("done (PR #12)", "true"), ("done", "true <!-- decided in review -->"),
+    ("**done**", "true"), ("Done.", "TRUE"),
+])
+def test_an_annotated_done_or_true_is_still_done_and_true(tmp_path, status, required):
+    text = registry([1], [1]).replace(
+        "- Status: backlog", f"- Status: {status}\n- Spec-Required: {required}\n- Spec: none")
+    result = run(tmp_path, text)
+    assert result.returncode == 1, result.stdout
+    assert "ISSUE-001: Spec-Required=true and Status=" in result.stdout
+
+
+def test_an_annotated_doing_is_still_warned_not_failed(tmp_path):
+    text = registry([1], [1]).replace(
+        "- Status: backlog", "- Status: doing (since Monday)\n- Spec-Required: true\n- Spec: none")
+    result = run(tmp_path, text)
+    assert result.returncode == 0 and "Spec-Required" in result.stdout
+
+
+@pytest.mark.parametrize("text", [registry([1], []), registry([1], [1, 2])])
+def test_the_two_flags_together_are_a_usage_error(tmp_path, text):
+    result = run(tmp_path, text, "--ui-without-references", "--board-parity")
+    assert result.returncode == 2, result.stdout
+    assert "Usage:" in result.stderr and result.stdout == ""
+
+
+def test_the_flag_without_the_registry_module_is_exit_2(tmp_path):
+    """Not exit 1: the skills read 1 as an error in issues.md, and this is
+    a comparison that could not run."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in ("validate_issues.py", "prd_section.py", "reference_paths.py"):
+        if (REPO / "scripts" / name).exists():
+            (scripts / name).write_text((REPO / "scripts" / name).read_text())
+    (tmp_path / "issues.md").write_text(registry([1], [1]))
+    flagged = subprocess.run([sys.executable, str(scripts / "validate_issues.py"),
+                              "--board-parity", str(tmp_path / "issues.md")],
+                             capture_output=True, text=True)
+    assert flagged.returncode == 2, flagged.stdout + flagged.stderr
+    assert "registry_regression.py" in flagged.stderr and "Traceback" not in flagged.stderr
+    plain = subprocess.run([sys.executable, str(scripts / "validate_issues.py"),
+                            str(tmp_path / "issues.md")], capture_output=True, text=True)
+    assert plain.returncode == 0, plain.stdout + plain.stderr
+
+
+def test_an_issue_on_the_board_twice_is_an_error(tmp_path):
+    text = registry([1, 2], [1, 2]).replace("### Done\n\n", "### Done\n\n- [x] ISSUE-001: Title 1\n")
+    result = run(tmp_path, text, "--board-parity")
+    assert result.returncode == 1, result.stdout
+    assert "ISSUE-001: is on the Board 2 times" in result.stdout
+    assert "ISSUE-002" not in result.stdout
+
+
+def test_a_board_heading_inside_an_issue_body_is_not_the_board():
+    body = "Text.\n\n## Board\n\n- [ ] ISSUE-009: a sub-task\n"
+    text = registry([1], [1]).replace("Text.\n", body, 1)
+    assert vi.board_parity(text) == []
+    second = registry([1], [1]) + "## Board\n\n- [ ] ISSUE-009: later\n"
+    assert vi.board_parity(second) == []
+
+
 # ── scoped to the flag (SPEC-138) ─────────────────────────────────────────
 
 @pytest.mark.parametrize("board,details", [([1], [1, 2]), ([1, 2], [1]), ([], [1, 2])])

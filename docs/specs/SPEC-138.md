@@ -111,6 +111,16 @@ entries from the `## Board` section, detail headings outside fences. A file
 that module cannot compare (an unclosed fence, an id with two sections) is
 an error under the flag, not a pass.
 
+Added by PR #232's review:
+- A `### ISSUE-N:` heading inside a fenced code block is an example. It is
+  left out of every check that fails the run.
+- `Status` and `Spec-Required` are compared by their first word, so
+  `done (PR #12)` is `done`.
+- The Board is the first `## Board` section, ahead of the first issue. An
+  id listed on it twice is an error under the flag.
+- `--board-parity` with `--ui-without-references`, or without
+  `registry_regression.py` beside the script, is exit 2 (could not run).
+
 ## Trade-offs Accepted
 
 - A project whose `done` issue lost its SPEC file now stops `/issue`,
