@@ -561,6 +561,76 @@ class TestEventsFromEveryCheckout:
         rc, parsed, err = _summary(repo)
         assert (rc, _count(parsed), err) == (0, 1, "")
 
+    @pytest.mark.parametrize("kind", ["fifo", "directory", "unreadable"])
+    def test_a_worktree_whose_record_cannot_be_read_is_named(self, kind, tmp_path):
+        """PR #238 review: the note from reading the record was discarded,
+        so the worktree's events were missing and stderr was empty."""
+        if kind == "unreadable" and os.geteuid() == 0:
+            pytest.skip("root reads anything")
+        repo, wt = _repo_with_worktree(tmp_path)
+        self._emit(wt, "from-worktree")
+        self._emit(repo, "from-main")
+        record = repo / ".git" / "worktrees" / "feat" / "gitdir"
+        record.unlink()
+        if kind == "fifo":
+            os.mkfifo(record)
+        elif kind == "directory":
+            record.mkdir()
+        else:
+            record.write_text(str(wt / ".git") + "\n")
+            record.chmod(0)
+        try:
+            rc, parsed, err = _summary(repo)
+        finally:
+            if kind == "unreadable":
+                record.chmod(0o644)
+        assert rc != TIMEOUT_RC
+        assert rc == 0 and _count(parsed) == 1, err
+        assert err.count("trace_query: ") == 1, err
+        assert "not read: worktree record" in err and "gitdir" in err, err
+
+    def test_a_record_that_cannot_be_resolved_is_named(self, tmp_path):
+        repo, _wt = _repo_with_worktree(tmp_path)
+        record = repo / ".git" / "worktrees" / "planted"
+        record.mkdir()
+        (record / "gitdir").write_bytes(b"/tmp/a\x00b/.git\n")
+        _roots, notes = tq.checkout_roots(repo)
+        assert len(notes) == 1 and "cannot be resolved" in notes[0], notes
+        assert "\x00" not in notes[0]
+
+    def test_a_removed_working_directory_is_an_answer_not_a_traceback(self, tmp_path):
+        """PR #238 review: main globbed a relative path there and said
+        `no events found`."""
+        gone = tmp_path / "gone"
+        gone.mkdir()
+        probe = ("import os, runpy, sys\n"
+                 "os.chdir(sys.argv[1]); os.rmdir(sys.argv[1])\n"
+                 "sys.argv = [sys.argv[2], 'summary']\n"
+                 "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+        done = subprocess.run([sys.executable, "-c", probe, str(gone), str(CLI)],
+                              capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+        assert done.returncode == 1 and "Traceback" not in done.stderr, done.stderr
+        assert done.stderr == ("trace_query: not read: the working directory no "
+                               "longer exists\nno events found\n")
+
+    def test_worktrees_of_a_checkout_whose_git_is_a_file_are_found(self, tmp_path):
+        """`--separate-git-dir` (and a submodule) leave a `.git` FILE in the
+        main checkout; the worktree records live where it points."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main", "--separate-git-dir",
+             str(tmp_path / "store.git"))
+        (repo / "f.txt").write_text("x", encoding="utf-8")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-qm", "init", "--no-verify")
+        wt = repo / ".worktrees" / "feat"
+        _git(repo, "worktree", "add", "-q", "-b", "feat", str(wt))
+        assert (repo / ".git").is_file(), "fixture"
+        _runs(wt).joinpath("from-worktree.jsonl").write_text(_lines(GOOD))
+        _runs(repo).joinpath("from-main.jsonl").write_text(_lines(GOOD))
+        roots, notes = tq.checkout_roots(repo.resolve())
+        assert notes == [] and wt.resolve() in roots, (roots, notes)
+
     def test_a_worktree_that_is_gone_is_nothing_to_read(self, tmp_path):
         repo, wt = _repo_with_worktree(tmp_path)
         self._emit(repo, "from-main")

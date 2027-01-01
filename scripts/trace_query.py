@@ -51,8 +51,13 @@ access to the checkout can put anything there. So:
   would let a bad stamp hide an event from every count.
 - A file reached under two names (two spellings of one checkout on a
   case-insensitive filesystem) is read once.
-- Everything skipped is reported on stderr, one ``trace_query:`` line each.
-  The summary on stdout is what was read; stderr says what was not.
+- What is skipped is reported on stderr, one ``trace_query:`` line each.
+  The summary on stdout is what was read; stderr says what was not. Two
+  things are not worth a line: a default trace file that does not exist,
+  and a worktree whose directory is gone (a record git has not pruned).
+- Not closed: a directory swapped for a symlink between the containment
+  check and the open. The emitter opens under directory handles
+  (ISSUE-095); this reader checks by name.
 
 Env knobs:
     KIT_TRACE_QUERY_MAX_BYTES — most bytes read from one trace file
@@ -191,16 +196,26 @@ def checkout_roots(start: str | Path = Path(".")):
     A worktree outside the main checkout's tree is not read, and is named
     in ``notes``: the emitter would not have written there either.
     """
-    base = Path(start).resolve()
+    try:
+        base = Path(start).resolve()
+    except OSError:
+        # The working directory was removed under us (a cleaned-up
+        # worktree). There is nowhere to read from, and that is an answer.
+        return [], ["not read: the working directory no longer exists"]
     roots, notes = [base], []
     main = kit_telemetry._main_repo_root(base)
     if main is None:
         return roots, notes
     main = main.resolve()
     candidates = [main]
-    for record in sorted((main / ".git" / "worktrees").glob("*/gitdir")):
-        data, _note = _read_regular(record, 4096)
-        first = (data or b"").decode("utf-8", "replace").strip().splitlines()[:1]
+    for record in sorted((_git_dir(main) / "worktrees").glob("*/gitdir")):
+        data, note = _read_regular(record, 4096)
+        if data is None:
+            # A worktree git knows of and we cannot locate: its events are
+            # missing from the summary, so it is said.
+            notes.append(f"not read: worktree record {_safe(record)} {note}")
+            continue
+        first = data.decode("utf-8", "replace").strip().splitlines()[:1]
         if first and first[0]:
             # git writes this path absolute, or relative to the record's
             # own directory (`worktree.useRelativePaths`) — never to ours.
@@ -214,17 +229,39 @@ def checkout_roots(start: str | Path = Path(".")):
             resolved = candidate.resolve()
             inside = resolved.is_relative_to(main)
         except (OSError, RuntimeError, ValueError):
-            continue  # a loop, or a NUL byte: not a path to anywhere
+            # A loop, or a NUL byte: not a path to anywhere.
+            notes.append(f"not read: checkout {_safe(candidate)} cannot be resolved")
+            continue
         if not inside:
             notes.append(f"not read: checkout {_safe(candidate)} is outside "
                          f"the project root {_safe(main)}")
             continue
         identity = _identity(resolved)
         if identity is None or identity in seen:
-            continue  # gone, or already a root
+            # Already a root; or gone — a worktree removed without
+            # `git worktree prune` leaves its record behind and holds
+            # nothing to read, which is not worth a line on every run.
+            continue
         seen.add(identity)
         roots.append(resolved)
     return roots, notes
+
+
+def _git_dir(main: Path) -> Path:
+    """Where the main checkout keeps its worktree records: ``.git``, or
+    the directory a ``.git`` FILE points at (a submodule, or
+    ``--separate-git-dir``)."""
+    dot_git = main / ".git"
+    if dot_git.is_dir():
+        return dot_git
+    data, _note = _read_regular(dot_git, 4096)
+    for line in (data or b"").decode("utf-8", "replace").splitlines():
+        if line.startswith("gitdir:"):
+            try:
+                return (main / line.split(":", 1)[1].strip()).resolve()
+            except (OSError, RuntimeError, ValueError):
+                break
+    return dot_git
 
 
 def _identity(directory: Path):
