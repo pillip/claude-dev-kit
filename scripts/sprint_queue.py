@@ -1405,7 +1405,7 @@ _STATUS_OUTSIDE_PREFIX = "the only Status line"
 SPRINT_RUNNING, SPRINT_TERMINAL, SPRINT_UNKNOWN = "running", "terminal", "unknown"
 
 
-def sprint_status(sprint_text: str) -> tuple[str, str | None]:
+def sprint_status(sprint_text: str, *, meta_only: bool = False) -> tuple[str, str | None]:
     """``(kind, why)`` — what sprint_state says the sprint is doing, read
     ANYWHERE in the document.
 
@@ -1431,6 +1431,12 @@ def sprint_status(sprint_text: str) -> tuple[str, str | None]:
     the window moves; a status scoped the same way failed OPEN, and both
     failures come from the same rewrite of the same block.
 
+    ``meta_only`` reads nothing outside ``## Meta`` (ISSUE-189). Arming is
+    document-wide so that a stray ``Status: running`` can only make the
+    boundary check run; the sprint loop's decision to STOP is the other
+    direction, and a ``Status: running`` in somebody's notes must not
+    outvote the ``paused`` a person wrote in ``## Meta``.
+
     Never raises; total for any ``str``.
     """
     terminal = False
@@ -1441,6 +1447,8 @@ def sprint_status(sprint_text: str) -> tuple[str, str | None]:
     outside: str | None = None
     for index, line in enumerate(lines):
         in_meta = meta_start <= index < meta_end
+        if meta_only and not in_meta:
+            continue
         # The broad shapes are a field's shapes, so they are read where the
         # fields are. Outside `## Meta` a notes line such as `**State:** PR
         # stays a draft` or `- 12:00 state: running review` is prose, and
@@ -2907,10 +2915,10 @@ def _set_meta_field(lines: list[str], start: int, end: int, fenced: list[bool],
         head = line[:field_re.match(line).end()]
         lines[index] = f"{head} {value}{_line_ending(line) or chr(10)}"
         return None
-    # No such line: add one after the last non-blank line of the section.
-    at = end
-    while at > start and not lines[at - 1].strip():
-        at -= 1
+    # No such line: add one at the end of the managed block, so that
+    # `meta-save` covers it. (The end of the SECTION can be under a
+    # sub-heading, which the saved block stops short of.)
+    at = _meta_block_end(lines, start - 1)
     ending = _line_ending(lines[start - 1]) or "\n"
     if at > 0 and not _line_ending(lines[at - 1]):
         lines[at - 1] += ending
@@ -2954,7 +2962,7 @@ def cmd_set_meta(args: argparse.Namespace) -> int:
         out["changed"].append(name)
     # What the sprint's status reads as AFTER this call — the loop stops
     # on anything but `running`, so a person's `paused` is honoured.
-    out["status"] = sprint_status("".join(lines))[0]
+    out["status"] = sprint_status("".join(lines), meta_only=True)[0]
     if lines == original:
         out["changed"] = []
         print(json.dumps(out))
@@ -2965,24 +2973,48 @@ def cmd_set_meta(args: argparse.Namespace) -> int:
     return 0
 
 
+def _is_field_bullet(line: str) -> bool:
+    stripped = line.lstrip()
+    return stripped[:2] in ("- ", "* ", "+ ") and ":" in stripped
+
+
+def _ends_meta_block(line: str) -> bool:
+    return line.lstrip().startswith("#") or bool(_FENCE_RE.match(line.strip()))
+
+
 def _meta_block_end(lines: list[str], heading: int) -> int:
-    """The end of the MANAGED block that starts at ``heading``: the heading
-    and the lines directly under it, up to the first blank line, heading of
-    any level, or code fence.
+    """The end of the MANAGED block that starts at ``heading``: the heading,
+    the lines directly under it, and any further ``- name: value`` bullets
+    that only blank lines separate from them. It ends at a heading of any
+    level, a code fence, or a blank line followed by anything that is not
+    such a bullet.
 
     Deliberately narrower than the section (`_meta_section_bounds`). The
     first version replaced everything up to the next ``## `` line, so a
     rewrite that re-levelled the following heading, or left a fence open,
     made the Issue Progress table part of what was replaced — and deleted
-    it (ISSUE-189 review). Nothing outside this run of lines is ever
-    written or removed by `meta-restore`.
+    it. The second stopped at the first blank line, so a blank line an
+    executor inserted under the heading stranded every field below it and
+    the restore wrote a second copy above them (ISSUE-189 review, twice).
+    Nothing outside this run of lines is written or removed by
+    `meta-restore`.
     """
-    end = heading + 1
-    while end < len(lines):
-        line = lines[end]
-        if not line.strip() or line.lstrip().startswith("#") or _FENCE_RE.match(line.strip()):
+    end = index = heading + 1
+    while index < len(lines):
+        line = lines[index]
+        if _ends_meta_block(line):
             break
-        end += 1
+        if line.strip():
+            index += 1
+            end = index
+            continue
+        ahead = index
+        while ahead < len(lines) and not lines[ahead].strip():
+            ahead += 1
+        if ahead < len(lines) and _is_field_bullet(lines[ahead]):
+            index = ahead
+            continue
+        break
     return end
 
 
@@ -2994,8 +3026,10 @@ def _meta_blocks(lines: list[str]) -> list[tuple[int, int]]:
 
 
 def _block_body(lines: list[str]) -> list[str]:
-    """Lines without their endings."""
-    return [line.rstrip("\r\n") for line in lines]
+    """The block's lines without endings and without blank lines. Blank
+    lines inside the block are layout: they are neither saved nor restored,
+    and a block that differs only in them is not a changed block."""
+    return [line.rstrip("\r\n") for line in lines if line.strip()]
 
 
 def _saved_block_problem(text: str) -> str | None:
@@ -3009,9 +3043,14 @@ def _saved_block_problem(text: str) -> str | None:
         return f"it is larger than {_META_SAVE_MAX_BYTES} bytes"
     if any(sep in text for sep in _AMBIGUOUS_LINE_SEPARATORS):
         return "it contains a non-newline line separator"
-    body = _block_body(text.splitlines())
-    if not body or body[0].rstrip() != "## Meta":
+    raw = text.splitlines()
+    while raw and not raw[-1].strip():
+        raw.pop()
+    body = _block_body(raw)
+    if not raw or raw[0].rstrip() != "## Meta":
         return "its first line is not `## Meta`"
+    if len(raw) != len(body):
+        return "it contains a blank line"
     if len(body) > _META_SAVE_MAX_LINES:
         return f"it has more than {_META_SAVE_MAX_LINES} lines"
     if _meta_block_end(body, 0) != len(body):
@@ -3025,14 +3064,30 @@ def _status_lines(body: list[str]) -> list[int]:
 
 
 def _terminal_status_line(body: list[str]) -> str | None:
-    """The block's one ``Status`` line when its whole value is a terminal
-    word, else None."""
+    """The block's one ``Status`` line when it says the sprint is stopped:
+    its value starts with a terminal word and does not mention ``running``
+    (`status_is_annotated_terminal`'s rule — ``paused (until Monday)`` is a
+    pause). Else None."""
     hits = _status_lines(body)
     if len(hits) != 1:
         return None
     line = body[hits[0]]
-    value = line[_SPRINT_STATUS_FIELD_RE.match(line).end():]
-    return line if _alnum_core(value) in _SPRINT_TERMINAL_VALUES else None
+    value = line[_SPRINT_STATUS_FIELD_RE.match(line).end():].lower()
+    head = _PHASE_HEAD_RE.match(value)
+    if head and head.group(1) in _SPRINT_TERMINAL_VALUES and "running" not in value:
+        return line
+    return None
+
+
+def _consume(snapshot: Path) -> None:
+    """Delete the saved block once it has been applied. A saved block that
+    is still on disk then means exactly one thing — a phase was dispatched
+    and its restore never ran — which is what lets a resume restore from
+    it without undoing edits a person made after the loop stopped."""
+    try:
+        snapshot.unlink()
+    except OSError:
+        pass
 
 
 def _meta_command(handler):
@@ -3162,10 +3217,12 @@ def cmd_meta_restore(args: argparse.Namespace) -> int:
             saved = list(saved)
             saved[saved_status[0]] = kept
             out["changes"].append(
-                f"kept: {_truncate_value(kept)!r} (a terminal Status is not undone)")
+                f"kept: {_truncate_value(kept)!r} (a Status that stops the "
+                "sprint is not undone)")
         if len(blocks) == 1 and current == saved:
             # Nothing to write. (A look-alike heading never gets here: its
             # first line is not `## Meta`.)
+            _consume(snapshot)
             print(json.dumps(out))
             return 0
         block = [line + ending for line in saved]
@@ -3203,6 +3260,7 @@ def cmd_meta_restore(args: argparse.Namespace) -> int:
             "inserted the ## Meta block — none was found, so if an old block "
             "remains under another heading, delete it")
     _write_atomic(path, "".join(new))
+    _consume(snapshot)
     out["restored"] = True
     print(json.dumps(out))
     return 0

@@ -244,7 +244,7 @@ Bold phases = pipeline bottleneck. Must be cleared before new implements.
 - ISSUE-004: 3 consecutive failures — needs human intervention. Last error: ...
 ```
 
-**Do not edit `## Meta`.** The sprint orchestrator writes that block with `scripts/sprint_queue.py set-meta` and puts its saved copy back after you return, so anything you change there — `Status`, `Iteration`, `Roster-Watermark`, the heading — is discarded. When rewriting `docs/sprint_state.md`, leave the block exactly as you found it and never add a second `## Meta`. Record what you did in the Issue Progress table and the sections below it.
+**Do not edit `## Meta`.** The sprint orchestrator writes that block with `scripts/sprint_queue.py set-meta` and puts its saved copy back after you return, so anything you change there — `Iteration`, `Roster-Watermark`, the heading, a reworded `Status` — is discarded. The one exception works against you: a `Status` of `paused`, `completed` or another stop word is kept and **stops the sprint** at the next iteration, so never write one. Finishing your phase does not finish the sprint. When rewriting `docs/sprint_state.md`, leave the block exactly as you found it and never add a second `## Meta`. Record what you did in the Issue Progress table and the sections below it.
 
 ## Output
 - `docs/sprint_state.md` — checkpoint file, updated each iteration

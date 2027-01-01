@@ -110,8 +110,9 @@ Never commit these files to feature branches.
    - If `docs/sprint_state.md` exists with Status=running **or Status=paused**, ask user: resume
      or start fresh? A paused file is a sprint that stopped early; never delete it without asking.
    - If resuming, load existing state, then run these two in order. The first undoes a `## Meta`
-     rewrite left behind by a phase that was interrupted before step 4e (a non-zero exit only
-     means there is no saved block — go on); the second re-arms the sprint:
+     rewrite left behind by a phase that was interrupted before step 4e. A saved block exists
+     only in that case — step 4e deletes it — so a non-zero exit means no phase was in flight
+     and nothing a person edited since is touched: go on. The second re-arms the sprint:
      ```bash
      python3 scripts/sprint_queue.py meta-restore --sprint-state docs/sprint_state.md --snapshot .claude/run/sprint_meta.md
      python3 scripts/sprint_queue.py set-meta --sprint-state docs/sprint_state.md --status running
@@ -271,11 +272,11 @@ Never commit these files to feature branches.
       python3 scripts/sprint_queue.py meta-save --sprint-state docs/sprint_state.md --snapshot .claude/run/sprint_meta.md
       ```
       `## Meta` is written by these commands, never by hand and never by the team-lead.
-      - Read `status` in the first command's JSON. It does **not** set the status — it reports it.
-        `running` → go on. `terminal` → a person paused or finished this sprint by editing
-        `Status`: do **not** dispatch, do **not** write `running`, leave the loop and go to
-        step 5. `unknown` → do not dispatch; the `Status` line was reworded — if this loop is the
-        one dispatching, run `set-meta --status running` and repeat this step.
+      - Read `status` in the first command's JSON. It does **not** set the status — it reports
+        what the `Status` line in `## Meta` says. Only `running` goes on. `terminal` or
+        `unknown` → a person (or a phase executor) changed the line to stop or annotate the
+        sprint: do **not** dispatch and do **not** write `running`. Leave the loop, skip step 5's
+        return to step 4, and tell the user what the `Status` line says.
       - If either command exits non-zero, nothing was written: follow the `error` it prints, run
         both again, and do not dispatch until both exit 0.
 
@@ -335,8 +336,9 @@ Never commit these files to feature branches.
         `restored: true` means the team-lead's rewrite changed `## Meta` and the change was
         undone; report the `changes` list in the iteration log. Only the `## Meta` heading and
         the lines directly under it are ever replaced. A `kept: …` entry means `Status` became a
-        terminal word (`paused`, `completed`) during the iteration and was left that way — step
-        4c2 of the next iteration stops the loop on it. A non-zero exit means the saved
+        line that stops the sprint (`paused`, `completed — all shipped`) during the iteration and
+        was left that way — step 4c2 of the next iteration stops the loop on it. The saved block
+        is deleted once it has been applied. A non-zero exit means the saved
         block could not be used and the file was left as the team-lead wrote it — go on to 4f,
         which checks it.
       - Re-read `docs/sprint_state.md` to confirm phase transitions happened
@@ -389,7 +391,9 @@ Never commit these files to feature branches.
 5) **Pipeline completion gate** (before exiting):
    - Read final `docs/sprint_state.md`
    - Count issues still in `implemented` or `reviewed` (not shipped)
-   - If count > 0 AND iteration < max-iterations: **return to step 4** to drain the pipeline
+   - If count > 0 AND iteration < max-iterations: **return to step 4** to drain the pipeline —
+     **unless** the loop ended because step 4c2 reported a `status` other than `running`, or
+     step 4f exited **3**. Then do not return: report those issues as **INCOMPLETE PIPELINE**.
    - If count > 0 AND iterations exhausted: report as **INCOMPLETE PIPELINE** items
 
 6) Report sprint results to user:
