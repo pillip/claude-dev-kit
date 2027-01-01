@@ -1559,6 +1559,31 @@ def _merge_base(wt_path: str, base: str) -> str | None:
     return None
 
 
+def _unquoted_paths_env() -> dict[str, str]:
+    """The environment that makes git print a non-ASCII path as itself
+    (`core.quotePath=false`) instead of C-quoted octal (ISSUE-121). Under
+    git's default a branch whose only test is `tests/test_한글.py` arrived as
+    `"tests/test_\355…"`, was not found on disk, and RED answered "no test
+    files found".
+
+    Through the environment, not `-c` or `-z`, on purpose:
+    - git STILL C-quotes a path holding a control character, a double quote
+      or a backslash with `quotePath=false`. That quoting is what keeps a
+      newline or an ESC in a file name out of the gates' own output, and
+      `-z` would hand those bytes over raw.
+    - the commands stay the ones every caller and test double matches on.
+    A git older than 2.31 ignores these variables and behaves as before."""
+    env = dict(os.environ)
+    try:
+        count = int(env.get("GIT_CONFIG_COUNT", "0") or 0)
+    except ValueError:
+        count = 0
+    env[f"GIT_CONFIG_KEY_{count}"] = "core.quotePath"
+    env[f"GIT_CONFIG_VALUE_{count}"] = "false"
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
+    return env
+
+
 def _changed_files_vs_base(wt_path: str, base: str) -> set[str]:
     """Files the branch itself changed, diffed against its merge-base with <base>.
 
@@ -1572,16 +1597,17 @@ def _changed_files_vs_base(wt_path: str, base: str) -> set[str]:
     Returns committed + staged + unstaged + untracked paths as a set.
     """
     diff_base = _merge_base(wt_path, base) or base
+    env = _unquoted_paths_env()
 
     # Committed changes vs the branch's fork point (its own delta only)
-    diff_committed = _run(["git", "diff", "--name-only", diff_base], cwd=wt_path)
+    diff_committed = _run(["git", "diff", "--name-only", diff_base], cwd=wt_path, env=env)
     # Staged but not yet committed
-    diff_staged = _run(["git", "diff", "--name-only", "--cached"], cwd=wt_path)
+    diff_staged = _run(["git", "diff", "--name-only", "--cached"], cwd=wt_path, env=env)
     # Unstaged modifications
-    diff_unstaged = _run(["git", "diff", "--name-only"], cwd=wt_path)
+    diff_unstaged = _run(["git", "diff", "--name-only"], cwd=wt_path, env=env)
     # Untracked files
     untracked = _run(
-        ["git", "ls-files", "--others", "--exclude-standard"], cwd=wt_path
+        ["git", "ls-files", "--others", "--exclude-standard"], cwd=wt_path, env=env
     )
 
     all_files: set[str] = set()
@@ -1617,6 +1643,20 @@ def _whole_delta(wt_path: str, base: str) -> set[str] | None:
     return paths
 
 
+def _is_own_regular_file(wt_path: str, rel: str) -> bool:
+    """A regular file, and the worktree's own. The symlink policy, stated:
+    a link is followed (a linked test file is still a test file), and what
+    it leads to must be a regular file INSIDE the worktree — a directory,
+    a dangling link and a file outside the tree are not the branch's test
+    content."""
+    try:
+        root = Path(wt_path).resolve()
+        target = (root / rel).resolve()
+        return target.is_file() and target.is_relative_to(root)
+    except (OSError, ValueError):
+        return False
+
+
 def _existing(wt_path: str, files) -> set[str]:
     """Restrict a changed-file set to paths that exist in the worktree tree.
 
@@ -1624,9 +1664,15 @@ def _existing(wt_path: str, files) -> set[str]:
     (ISSUE-048): a path that <base> added after the fork point (absent from
     HEAD's tree) or a path renamed away must not be classified (e.g. mis-flagged
     as a hollow test just because it can't be read).
+
+    "Exists" means a REGULAR FILE inside the worktree (ISSUE-121): a
+    directory named `tests/test_x.py`, and a symlink to one, used to be
+    returned and were kept out of the scope only by `_has_real_tests`
+    failing to read them. All three consumers (`implement/red`,
+    `implement/tests-written`, the hollow-test check) classify file
+    content, so none of them has a use for anything else.
     """
-    wt = Path(wt_path)
-    return {f for f in files if f and (wt / f).exists()}
+    return {f for f in files if f and _is_own_regular_file(wt_path, f)}
 
 
 def verify_implement_code(issue_id: str, **_) -> bool:
