@@ -141,7 +141,9 @@ The line states the fact and gives no advice on what to write instead.
   hands the runner.
 - Where the project's script runs an excused file anyway, RED tells its
   failure apart only when the run names its failed files (one jest or
-  vitest command). Behind mocha or a compound script the exit code
+  vitest command) by the path the branch changed. When every failed file
+  is an excused one, RED is refused; a failed file printed under another
+  path (a display name, a package-relative path) keeps the old reading. Behind mocha or a compound script the exit code
   decides, so a failing literal there still certifies RED, as it does on
   main.
 - A file with an empty test and a literal one is reported as empty, and is

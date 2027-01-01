@@ -3100,9 +3100,13 @@ def _vitest_config_not_installed(text: str, wt: Path, changed=(), scope=()
 
 def _npm_red_refusal(output: str, scope=(), wt: Path | None = None,
                      changed=(), mocha: bool = True, config_load: bool = False,
-                     delta=()) -> tuple[str, str] | None:
+                     delta=(), excused=()) -> tuple[str, str] | None:
     """Why a non-zero npm run is not RED, or None: (`no-run` | `all-pass` |
-    `all-skipped` | `failed-elsewhere`, the line or the files that said so).
+    `all-skipped` | `failed-elsewhere` | `failed-excused`, the line or the
+    files that said so). `excused` are the branch's literal-only files that
+    were not counted as tests (SPEC-149): a failed file that is exactly one
+    of those paths is left out before the rest is compared, and when every
+    failed file is one, that is the answer.
 
     A refusal FILTER (SPEC-103, SPEC-179, SPEC-180, SPEC-135): it can only
     remove a PASS. Failure evidence keeps 0.13.6's verdict unless the output
@@ -3129,6 +3133,12 @@ def _npm_red_refusal(output: str, scope=(), wt: Path | None = None,
     failed = None
     if scope and all(_RUNNER_ENTRY_RE.search(path) for path in scope):
         failed = _npm_failed_files(text)
+    if failed and excused:
+        theirs = {os.path.normpath(path) for path in excused}
+        rest = [f for f in failed if os.path.normpath(f) not in theirs]
+        if not rest:
+            return "failed-excused", ", ".join(failed)
+        failed = rest
     if failed and not _in_scope(failed, own) and (
             wt is None or _refers_to_scope(wt, failed, own) is False):
         return "failed-elsewhere", ", ".join(failed)
@@ -3439,17 +3449,16 @@ def verify_implement_red(issue_id: str, **_) -> bool:
     # Check tests have real assertions
     shallow = [f for f in all_test_files
                if not _has_real_tests(f, wt_path, refuse_empty_js=own_delta)]
+    excused: list[str] = []
     if own_delta:
         # An excused file leaves the SCOPE too, so a failing literal
         # (`expect(1).toBe(2)`) is not what the scoped run reports. Where
-        # the project's script runs it anyway, its failure is told apart
-        # only when the run names its failed files (one jest or vitest
-        # command); elsewhere the exit code decides, as it did before.
+        # the project's script runs it anyway, `excused=` below tells its
+        # failure apart, and only when the run names its failed files (one
+        # jest or vitest command) by the path the branch changed; elsewhere
+        # the exit code decides, as it did before.
         shallow, excused = _excuse_literal_only(shallow, all_test_files, wt_path)
         all_test_files = [f for f in all_test_files if f not in excused]
-        # ...and the set of files whose failure counts as the branch's own
-        # (`changed=` below): the project's script may still run it.
-        all_files = {f for f in all_files if f not in excused}
     if shallow:
         print(f"FAIL: test files have no real assertions: {', '.join(shallow)}")
         if own_delta:
@@ -4054,7 +4063,17 @@ def verify_implement_red(issue_id: str, **_) -> bool:
                                # SPEC-187 needs the WHOLE delta, and
                                # refuses nothing when it is not known.
                                config_load=whole is not None,
-                               delta=whole or ())
+                               delta=whole or (), excused=excused)
+    if refusal is not None and refusal[0] == "failed-excused":
+        print(
+            f"FAIL: RED phase — {runner} exited {result.returncode} but every "
+            f"test file its output names as failed compares only literals and "
+            f"was not counted as a test — the branch's own tests did not fail "
+            f"in this run"
+        )
+        print(f"  Scope requested: {', '.join(scoped)}")
+        print(f"  Named as failed: {_quote_child_stderr(refusal[1])}.")
+        return False
     if refusal is not None and refusal[0] == "failed-elsewhere":
         print(
             f"FAIL: RED phase — {runner} exited {result.returncode} but the test "

@@ -300,17 +300,42 @@ def test_red_does_not_run_an_excused_file(tmp_path, capsys, monkeypatch):
     assert "feature.test.ts" in words and "smoke.test.ts" not in words, handed
 
 
-def test_an_excused_failing_literal_cannot_certify_red(tmp_path, capsys, monkeypatch):
-    """PR #235 review round 3: the project's script (`jest tests`) still
-    ran the excused file, and its failure counted as the branch's own."""
-    repo = _branch(tmp_path, {"tests/smoke.test.ts": "test('t', () => { expect(1).toBe(2) })\n",
-                              "tests/feature.test.ts": REAL["a call as the actual"]})
+EXCUSED_RED = {
+    # delta, changed source, what jest names as failed, certified?
+    "the excused file alone fails":
+        ({"tests/smoke.test.ts": "test('t', () => { expect(1).toBe(2) })\n"},
+         ["tests/smoke.test.ts"], False),
+    "its name matches a real test in another directory":
+        ({"e2e/feature.test.ts": "test('t', () => { expect(1).toBe(2) })\n"},
+         ["e2e/feature.test.ts"], False),
+    "its text names a changed source file":
+        ({"tests/smoke.test.ts": "describe('chat', () => { test('t', () => { expect(1).toBe(2) }) })\n",
+          "src/chat.ts": "export const chat = 1\n"},
+         ["tests/smoke.test.ts"], False),
+    "the real test fails beside it":
+        ({"tests/smoke.test.ts": "test('t', () => { expect(1).toBe(2) })\n"},
+         ["tests/feature.test.ts", "tests/smoke.test.ts"], True),
+    "only the real test fails":
+        ({"tests/smoke.test.ts": "test('t', () => { expect(1).toBe(1) })\n"},
+         ["tests/feature.test.ts"], True),
+}
+
+
+@pytest.mark.parametrize("case", sorted(EXCUSED_RED))
+def test_an_excused_failing_literal_cannot_certify_red(case, tmp_path, capsys, monkeypatch):
+    """PR #235 review rounds 3 and 4: the project's script (`jest tests`,
+    `jest`) still ran the excused file, and its failure counted as the
+    branch's own — by path, by file name, or by a word in its text."""
+    files, failed, certified = EXCUSED_RED[case]
+    repo = _branch(tmp_path, {**files, "tests/feature.test.ts": REAL["a call as the actual"]})
     wt = tmp_path / "wt" / "issue-001-x"
-    (wt / "package.json").write_text('{"name": "p", "scripts": {"test": "jest tests"}}\n')
+    (wt / "package.json").write_text('{"name": "p", "scripts": {"test": "jest"}}\n')
     monkeypatch.chdir(repo)
-    jest = ("FAIL tests/smoke.test.ts\n  \u25cf t\n\n    expect(received).toBe(expected)\n\n"
-            "PASS tests/feature.test.ts\n\nTest Suites: 1 failed, 1 passed, 2 total\n"
-            "Tests:       1 failed, 1 passed, 2 total\n")
+    everything = sorted(f for f in [*files, "tests/feature.test.ts"] if ".test." in f)
+    jest = "".join(f"{'FAIL' if f in failed else 'PASS'} {f}\n" for f in everything)
+    jest += (f"\nTest Suites: {len(failed)} failed, "
+             + (f"{len(everything) - len(failed)} passed, " if len(everything) > len(failed) else "")
+             + f"{len(everything)} total\nTests:       {len(failed)} failed, {len(everything)} total\n")
     real = vc._run
 
     def run(cmd, **kw):
@@ -321,8 +346,23 @@ def test_an_excused_failing_literal_cannot_certify_red(tmp_path, capsys, monkeyp
     monkeypatch.setattr(vc, "_run", run)
     verdict = vc.verify_implement_red("ISSUE-001")
     out = capsys.readouterr().out
-    assert verdict is False, out
-    assert "tests/smoke.test.ts" in out
+    assert verdict is certified, out
+    if not certified:
+        assert ("every test file its output names as failed compares only "
+                "literals and was not counted as a test") in out, out
+        assert f"Named as failed: '{failed[0]}'." in out, out
+
+
+def test_the_refusal_needs_the_exact_excused_path():
+    """A failed file that is not exactly an excused path keeps the old
+    reading: this filter may only remove a PASS it can attribute."""
+    out = ("FAIL packages/a/tests/smoke.test.ts\n\nTest Suites: 1 failed, 1 total\n"
+           "Tests:       1 failed, 1 total\n")
+    scope = ("tests/feature.test.ts",)
+    assert vc._npm_red_refusal(out, scope, excused=["tests/smoke.test.ts"]) == \
+        vc._npm_red_refusal(out, scope)
+    assert vc._npm_red_refusal(out.replace("packages/a/", "./"), scope,
+                               excused=["tests/smoke.test.ts"])[0] == "failed-excused"
 
 
 def test_excuse_literal_only_counts_other_evidence(tmp_path, capsys):
