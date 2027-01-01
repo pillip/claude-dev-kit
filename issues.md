@@ -110,7 +110,7 @@
 - [ ] ISSUE-136: The GREEN leg and the post-merge ship smoke still inject `--passWithNoTests` unconditionally, and a `node -e` test script exits 9 on it _(track: platform, P1, 0.5d — ISSUE-122 made only the RED leg per-runner; the `npm test` calls inside `_run_js_tests_in_worktree` and `verify_ship_smoke` are unchanged (named, not line-cited: three rounds re-derived these numbers and all three were stale when read). Measured: `"test": "node -e \"process.exit(0)\""` exits 0 bare and **9** with the flag — `node: bad option`. This is the BLOCKING direction, which the governing rule never licenses, unlike the RED leg's false-pass direction; depends on ISSUE-122)_
 - [ ] ISSUE-137: A compound `scripts.test` misdelivers the gate's scope, and a pipeline replaces the runner's exit status _(track: platform, P1, 1d — measured at npm 11.5.2 during ISSUE-122's reviews: npm appends the forwarded argv to the END of the script string, so for `./runner.sh | ./formatter.sh` the formatter receives the scope and **the runner receives nothing**, running its full default suite; and `npm test` exits with the pipeline's last status, so a runner exiting 1 reads as exit 0 and every genuine RED in such a project is REFUSED — the blocking direction. A trailing `&` or `;` exits 127 and a subshell exits 2, both because the appended argv becomes its own command. ISSUE-122 reads the LAST RUNNER NAMED to decide one FLAG — it does not parse the script; nothing acts on the scope being misdelivered. Pre-existing and flag-independent; depends on none)_
 - [ ] ISSUE-142: `/uiux`, `/mobile-uiux` and `/desktop-uiux` list `docs/requirements.md` and `docs/architecture.md` as REQUIRED Phase 1 reading, and `/kickoff --issues-only` does not produce them _(track: platform, P2, 0.5d — measured 2026-12-27 during ISSUE-134's review: all three skills' Phase 1 says "Read kickoff outputs (required)" and names `docs/ux_spec.md`, `docs/requirements.md` and `docs/architecture.md`, while their hard stop keys on `ux_spec.md` ALONE — so nothing blocks, and the skills run with two of three "required" inputs permanently absent with no instruction saying they are absent by design. Their remedy for missing kickoff outputs is "guide the user to run /kickoff", whose default re-run overwrites everything and resets issue Status/GH-Issue/PR. Changing those skills was stated Out of ISSUE-134's scope, which licenses the gap but not the silence; depends on ISSUE-134)_
-- [ ] ISSUE-140: A fresh worktree's `.venv` lacks the dev extras, so three tests fail for environmental reasons and read as a regression _(track: platform, P2, 0.5d — measured 2026-12-27 while writing SPEC-133/134: a worktree created by `scripts/worktree.sh create` got a `.venv` WITHOUT `pytest-cov`, and `tests/test_red_gate_scoping.py` reported 3 failures whose messages name coverage behaviour, while the same three passed on `main`. `uv sync --all-extras` in the worktree took it to 243 passed. `worktree.sh` contains zero `uv sync` calls, so every fresh worktree starts in this state and the first full-suite run of any new issue looks like it broke something. This repo already has a lesson that numbers must be generated from the canonical dev-extras environment; this is the same hazard one step earlier, at attribution rather than at measurement; depends on none)_
+- [x] ISSUE-140: A fresh worktree's `.venv` lacks the dev extras, so three tests fail for environmental reasons and read as a regression _(track: platform, P2, 0.5d — measured 2026-12-27 while writing SPEC-133/134: a worktree created by `scripts/worktree.sh create` got a `.venv` WITHOUT `pytest-cov`, and `tests/test_red_gate_scoping.py` reported 3 failures whose messages name coverage behaviour, while the same three passed on `main`. `uv sync --all-extras` in the worktree took it to 243 passed. `worktree.sh` contains zero `uv sync` calls, so every fresh worktree starts in this state and the first full-suite run of any new issue looks like it broke something. This repo already has a lesson that numbers must be generated from the canonical dev-extras environment; this is the same hazard one step earlier, at attribution rather than at measurement; depends on none)_
 - [ ] ISSUE-143: A squash merge from a branch behind `main` silently REVERTS `issues.md` registry work, and nothing detects it _(track: platform, P1, 1d — observed THREE times in one merge sequence on 2026-12-27. PR #183's rebase dropped its own `issues.md` changes, so ISSUE-140 was never filed; PR #181's squash reverted `d811118`'s ISSUE-133/134 `Spec:` fields; PR #184's squash reverted `a4b2dde` wholesale — ISSUE-131 back to `backlog`, ISSUE-140 gone again, ISSUE-134's Goal and Scope amendments gone. Each time the branch did not contain the registry commit, so its diff against the merge base legitimately removed those lines. CI was green every time: `validate_issues.py` checks each issue's SHAPE and cannot know that ISSUE-131 was `done` an hour ago. All three were found by grepping `main` after the merge, never by reading a diff; depends on none)_
 - [ ] ISSUE-144: `_numeric_key` reads only dot-separated numbers, so a PRD that numbers subsections with hyphens cannot be cited by number _(track: platform, P1, 1d — measured 2026-12-27 on a 9-chapter × 5-subsection fixture: 9 of 54 short refs resolve (the chapters), all 45 subsection refs fail, every full slug resolves. `validate_issues.py` then exits 1 and `implement/prd-refs` blocks. Reported from a real 878-line PRD where 17 of 59 short refs resolved; depends on none)_
 - [ ] ISSUE-145: `References:` has five consumers and no producer: `agents/planner.md`'s output format omits it _(track: platform, P1, 1d — measured 2026-12-27: the template's detail block has Spec-Required, Spec and References; `agents/planner.md` omits all three, and neither `skills/kickoff/SKILL.md` nor `skills/issue/SKILL.md` mentions References at all. So every UI issue from `/kickoff` ships without design references and ISSUE-133's delivery path is unused unless a person edits `issues.md` by hand; depends on ISSUE-133)_
@@ -10209,7 +10209,7 @@ the current state.
 
 ### ISSUE-140: A fresh worktree's `.venv` lacks the dev extras
 
-- Status: todo
+- Status: done
 - Track: platform
 - Priority: P2
 - Estimate: 0.5d
@@ -10293,9 +10293,32 @@ did this". This session spent a round on exactly that shape with `NODE_OPTIONS`.
 - Copying `.venv` into worktrees.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a worktree created by `scripts/worktree.sh create` and no manual sync, when the suite runs, then either it passes or it reports that the environment is unprovisioned and names the missing package — asserted by creating a real worktree, not by mocking.
-- [ ] Given a provisioned worktree, when the suite runs, then the verdict is identical to `main`'s.
-- [ ] Given the fix, when `worktree.sh create` runs, then it does not copy `.venv` and does not block the caller on a multi-minute install without saying so.
+- [x] Given a worktree created by `scripts/worktree.sh create` and no manual sync, when the suite runs, then either it passes or it reports that the environment is unprovisioned and names the missing package — asserted by creating a real worktree, not by mocking.
+- [x] Given a provisioned worktree, when the suite runs, then the verdict is identical to `main`'s.
+- [x] Given the fix, when `worktree.sh create` runs, then it does not copy `.venv` and does not block the caller on a multi-minute install without saying so.
+
+#### Delivered
+
+- Decision: detect and say; do not provision and do not stop the run.
+  `worktree.sh` is unchanged (no `.venv` copy, no install).
+- `tests/conftest.py`: `pytest_terminal_summary` prints an `environment not
+  provisioned` section naming each `dev`-extra distribution that is missing
+  or too old for its specifier, the interpreter it checked, and `uv sync
+  --all-extras` / `uv run pytest`. Markers are evaluated; what it cannot
+  read is reported; an error inside the check cannot fail the run.
+- The three probes of the `cov` worktree share one detector and fail with
+  `pytest-cov is absent from the child runner`.
+- `verify_implement_red`: the exit-4/5 refusal prints `The runner said:`
+  with stderr from the last `error:` line on (`_stderr_cause`). This is
+  what made the existing detector reachable.
+- `CONTRIBUTING.md`: `uv sync --all-extras`, and run with that interpreter.
+- AC-1 as delivered: the suite RUNS and reports at its end; it does not
+  refuse to start. A first version that stopped the session (exit 4) was
+  withdrawn in review: the kit's own gates print only stdout on failure, so
+  the message was lost there and a smoke run advised a revert.
+- Measured: a worktree `.venv` after plain `uv sync` — three probes fail
+  with the detector's message and the section lists pytest-cov, pytest-mock,
+  pytest-xdist, pyyaml; after `uv sync --all-extras` they pass.
 
 #### Rollback
 
