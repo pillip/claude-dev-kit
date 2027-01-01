@@ -177,7 +177,7 @@ If none of the planning docs exist, warn the user but proceed with `issues.md` +
 
 8) Run `python3 scripts/validate_issues.py issues.md`.
    - If violations are found: re-invoke the agent (issue-writer or planner, matching Phase 3) once with the violation list to fix them. **Re-send the field list in the retry prompt** — the agents hold no copy of it, so a retry without it asks them to emit fields they have not been shown (ISSUE-145). Then re-validate.
-   - Exit 1 means at least one **ERROR** (today: a section-style `PRD-Ref` that cannot be resolved to one PRD section). STOP and report it — `/implement` quotes that section to a developer as authoritative, so there is nothing to proceed with.
+   - Exit 1 means at least one **ERROR** (each printed line names the issue and what is wrong). STOP and report it — for a section-style `PRD-Ref`, `/implement` quotes that section to a developer as authoritative, so there is nothing to proceed with.
    - Exit 0 with violations printed means WARNINGS only: if they remain after retry, log them and proceed.
 
 8.5) **Design references — information, not a gate.** Run

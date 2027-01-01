@@ -1,0 +1,263 @@
+"""ISSUE-125 / ISSUE-138 / SPEC-138: a registration present in only one of
+`## Board` and `## Issue Detail` is an error under `--board-parity`, and
+every check in `validate_issues.py` has a recorded class.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+import validate_issues as vi  # noqa: E402
+
+SCRIPT = REPO / "scripts" / "validate_issues.py"
+AC = ("#### Acceptance Criteria (DoD)\n- [ ] Given a, when b, then c.\n"
+      "- [ ] Given d, when e, then f.\n")
+
+
+def detail(n: int, status: str = "backlog", extra: str = "") -> str:
+    return (f"### ISSUE-{n:03d}: Title {n}\n\n- Track: platform\n- Estimate: 1d\n"
+            f"- Status: {status}\n- PRD-Ref: none (test)\n- Depends-On: none\n{extra}\n"
+            f"#### Goal\n\nText.\n\n{AC}\n---\n\n")
+
+
+def registry(board: list[int], details: list[int], body: str = "") -> str:
+    lines = "".join(f"- [ ] ISSUE-{n:03d}: Title {n}\n" for n in board)
+    return ("# Issues\n\n## Board\n\n### Backlog\n\n" + lines + "\n### Done\n\n---\n\n"
+            "## Issue Detail\n\n" + body + "".join(detail(n) for n in details))
+
+
+def run(tmp_path: Path, text: str, *flags: str) -> subprocess.CompletedProcess:
+    path = tmp_path / "issues.md"
+    path.write_text(text, encoding="utf-8")
+    return subprocess.run([sys.executable, str(SCRIPT), *flags, str(path)],
+                          capture_output=True, text=True)
+
+
+# ── each direction, pinned separately (ISSUE-125 AC-1, AC-2, AC-5) ────────
+
+def test_a_detail_with_no_board_line_is_an_error(tmp_path):
+    result = run(tmp_path, registry([1], [1, 2]), "--board-parity")
+    assert result.returncode == 1, result.stdout
+    assert ("ISSUE-002: has a `### ISSUE-002:` detail section and no Board line"
+            in result.stdout)
+    assert "ISSUE-001" not in result.stdout
+
+
+def test_a_board_line_with_no_detail_is_an_error(tmp_path):
+    result = run(tmp_path, registry([1, 2], [1]), "--board-parity")
+    assert result.returncode == 1, result.stdout
+    assert ("ISSUE-002: has a Board line and no `### ISSUE-002:` detail section"
+            in result.stdout)
+    assert "ISSUE-001" not in result.stdout
+
+
+def test_the_two_directions_are_two_messages():
+    found = vi.board_parity(registry([1, 3], [1, 2]))
+    assert len(found) == 2
+    assert "ISSUE-002" in found[0] and "no Board line" in found[0]
+    assert "ISSUE-003" in found[1] and "no `### ISSUE-003:` detail section" in found[1]
+
+
+def test_every_disagreement_is_reported_in_one_run(tmp_path):
+    result = run(tmp_path, registry([1, 7, 8, 9], [1, 2, 3, 10]), "--board-parity")
+    assert result.returncode == 1
+    assert "Found 6 error(s):" in result.stdout
+    listed = re.findall(r"^  - (ISSUE-\d+):", result.stdout, re.M)
+    # Detail-only first, then Board-only, each in number order.
+    assert listed == ["ISSUE-002", "ISSUE-003", "ISSUE-010",
+                      "ISSUE-007", "ISSUE-008", "ISSUE-009"]
+
+
+def test_agreement_is_clean(tmp_path):
+    result = run(tmp_path, registry([1, 2], [2, 1]), "--board-parity")
+    assert result.returncode == 0, result.stdout
+    assert "error(s)" not in result.stdout
+
+
+def test_a_checked_box_is_a_registration():
+    text = registry([1], [1]).replace("- [ ] ISSUE-001", "- [x] ISSUE-001")
+    assert vi.board_parity(text) == []
+
+
+# ── what is not a registration (AC-4) ─────────────────────────────────────
+
+def test_a_fenced_board_line_or_heading_is_not_a_registration():
+    fenced = ("```markdown\n- [ ] ISSUE-009: an example Board line\n"
+              "### ISSUE-008: an example heading\n```\n\n")
+    text = registry([1], [1], body=fenced)
+    board_example = text.replace("### Backlog\n\n", "### Backlog\n\n" + fenced)
+    assert vi.board_parity(text) == []
+    assert vi.board_parity(board_example) == []
+
+
+def test_a_checklist_line_in_an_issue_body_is_not_a_board_line():
+    text = registry([1], [1]).replace("Text.\n", "Text.\n\n- [ ] ISSUE-009: a sub-task\n", 1)
+    assert vi.board_parity(text) == []
+
+
+def test_the_fence_reading_is_the_registry_modules_own():
+    """Reused, not re-typed: the validator holds no fence pattern."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert "_registry_module()" in source
+    assert not re.search(r"`\{3|~\{3", source)
+
+
+@pytest.mark.parametrize("text,why", [
+    (registry([1], [1]).replace("Text.\n", "Text.\n\n```\nnever closed\n", 1),
+     "is never closed"),
+    (registry([1], [1, 1]), "ISSUE-001 has more than one section"),
+])
+def test_a_file_that_cannot_be_compared_is_an_error_not_a_pass(tmp_path, text, why):
+    result = run(tmp_path, text, "--board-parity")
+    assert result.returncode == 1, result.stdout
+    assert "Board and Issue Detail cannot be compared" in result.stdout
+    assert why in result.stdout
+
+
+# ── scoped to the flag (SPEC-138) ─────────────────────────────────────────
+
+@pytest.mark.parametrize("board,details", [([1], [1, 2]), ([1, 2], [1]), ([], [1, 2])])
+def test_without_the_flag_the_comparison_does_not_run(tmp_path, board, details):
+    """Measured on 18 other rosters: 6 of the 9 that have a Board keep it in
+    another shape (a table, plain bullets, a range) and would fail."""
+    result = run(tmp_path, registry(board, details))
+    assert result.returncode == 0, result.stdout
+    assert "Board" not in result.stdout
+
+
+@pytest.mark.parametrize("board_text", [
+    "| Backlog | Done |\n|---|---|\n| ISSUE-001 | |\n",
+    "- ISSUE-001 \u2014 Scaffold\n",
+    "- [x] ISSUE-001 ~ ISSUE-026: done\n",
+])
+def test_another_rosters_board_shape_passes_without_the_flag(tmp_path, board_text):
+    text = "## Board\n\n" + board_text + "\n## Issue Detail\n\n" + detail(1) + detail(2)
+    assert run(tmp_path, text).returncode == 0
+    assert run(tmp_path, text, "--board-parity").returncode == 1
+
+
+def test_the_flag_reports_a_board_with_no_detail_section_at_all(tmp_path):
+    result = run(tmp_path, registry([1], []), "--board-parity")
+    assert result.returncode == 1, result.stdout
+    assert "ISSUE-001: has a Board line and no" in result.stdout
+
+
+def test_the_flag_keeps_the_other_checks(tmp_path):
+    text = registry([1], [1]).replace("- Estimate: 1d", "- Estimate: 9d")
+    result = run(tmp_path, text, "--board-parity")
+    assert result.returncode == 0
+    assert "invalid estimate" in result.stdout
+
+
+# ── this repository's own registry, and its caller (AC-3; ISSUE-138 AC-2, AC-4) ──
+
+def test_this_repositorys_registry_passes_with_the_flag():
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--board-parity", str(REPO / "issues.md")],
+        capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout[-2000:]
+    assert "error(s)" not in result.stdout
+
+
+def _ci_command() -> str:
+    text = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    lines = [line.strip() for line in text.splitlines() if "validate_issues.py" in line]
+    assert len(lines) == 1, lines
+    return lines[0]
+
+
+def test_ci_runs_the_validator_with_the_flag_and_reads_its_exit_code():
+    command = _ci_command()
+    assert command == "uv run python3 scripts/validate_issues.py --board-parity issues.md"
+
+
+@pytest.mark.parametrize("text,code", [
+    (registry([1], [1]), 0),
+    (registry([1], [1, 2]), 1),
+    (registry([1, 2], [1]), 1),
+    (registry([1], [1]).replace("- Status: backlog",
+                                "- Status: done\n- Spec-Required: true\n- Spec: none"), 1),
+])
+def test_the_ci_steps_own_command_fails_on_an_error(tmp_path, text, code):
+    """Asserted at the caller: the command is read from ci.yml, with `uv
+    run python3` replaced by this interpreter."""
+    words = _ci_command().split()
+    assert words[:3] == ["uv", "run", "python3"]
+    (tmp_path / "issues.md").write_text(text, encoding="utf-8")
+    result = subprocess.run([sys.executable, str(REPO / words[3]), *words[4:]],
+                            cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == code, result.stdout
+
+
+# ── the classification (ISSUE-138 AC-3, AC-5) ─────────────────────────────
+
+TRIGGERS = {
+    "done-without-spec": "- Status: done\n- Spec-Required: true\n- Spec: none",
+    "spec-not-yet-written": "- Status: doing\n- Spec-Required: true\n- Spec: none",
+    "estimate": "- Estimate: 9d",
+    "prd-ref-empty": "- PRD-Ref:",
+    "depends-on-empty": "- Depends-On:",
+    "dangling-dependency": "- Depends-On: ISSUE-777",
+    "cycle": "- Depends-On: ISSUE-001",
+    "references": "- References: design/nope.png",
+    "section-prd-ref": "- PRD-Ref: PRD.md#nope",
+}
+FIELD = {"done-without-spec": "- Status: backlog", "spec-not-yet-written": "- Status: backlog",
+         "estimate": "- Estimate: 1d", "prd-ref-empty": "- PRD-Ref: none (test)",
+         "depends-on-empty": "- Depends-On: none", "dangling-dependency": "- Depends-On: none",
+         "cycle": "- Depends-On: none", "references": "- Depends-On: none",
+         "section-prd-ref": "- PRD-Ref: none (test)"}
+
+
+def _trigger(name: str) -> str:
+    base = registry([1], [1])
+    if name == "references":
+        return base.replace(FIELD[name], FIELD[name] + "\n" + TRIGGERS[name])
+    if name == "duplicate-number":
+        return registry([1], [1, 1])
+    if name == "ac-count":
+        return base.replace("- [ ] Given d, when e, then f.\n", "")
+    if name == "ac-format":
+        return base.replace("- [ ] Given d, when e, then f.", "- [ ] It works.")
+    if name == "chain-depth":
+        text = registry([1, 2, 3, 4, 5], [1, 2, 3, 4, 5])
+        for n in range(2, 6):
+            text = text.replace(f"Title {n}\n\n- Track: platform\n- Estimate: 1d\n"
+                                "- Status: backlog\n- PRD-Ref: none (test)\n- Depends-On: none",
+                                f"Title {n}\n\n- Track: platform\n- Estimate: 1d\n"
+                                "- Status: backlog\n- PRD-Ref: none (test)\n"
+                                f"- Depends-On: ISSUE-{n - 1:03d}")
+        return text
+    if name == "board-parity":
+        return registry([1], [1, 2])
+    return base.replace(FIELD[name], TRIGGERS[name], 1)
+
+
+def test_every_check_has_a_class_and_a_reason():
+    assert set(vi.CHECK_CLASSES) == set(TRIGGERS) | {
+        "duplicate-number", "ac-count", "ac-format", "chain-depth", "board-parity"}
+    for name, (klass, why) in vi.CHECK_CLASSES.items():
+        assert klass in ("error", "warning", "error, only with --board-parity"), name
+        assert len(why) > 20, name
+
+
+@pytest.mark.parametrize("name", sorted(
+    ["duplicate-number", "ac-count", "ac-format", "chain-depth", "board-parity", *TRIGGERS]))
+def test_each_check_exits_as_its_class_says(tmp_path, name):
+    """The table is not prose: a check that fires alone exits 1 exactly when
+    `CHECK_CLASSES` calls it an error. A warning leaves the exit code at 0
+    (not a blanket promotion)."""
+    klass = vi.CHECK_CLASSES[name][0]
+    (tmp_path / "PRD.md").write_text("# P\n\n## 5. A\n\nx\n", encoding="utf-8")
+    plain = run(tmp_path, _trigger(name))
+    flagged = run(tmp_path, _trigger(name), "--board-parity")
+    fired = "error(s)" in flagged.stdout or "violation(s)" in flagged.stdout
+    assert fired, f"{name} did not fire: {flagged.stdout}"
+    assert plain.returncode == (1 if klass == "error" else 0), plain.stdout
+    assert flagged.returncode == (0 if klass == "warning" else 1), flagged.stdout

@@ -46,7 +46,7 @@ jobs:
       - name: Validate issues.md (if exists)
         run: |
           if [ -f issues.md ]; then
-            uv run python3 scripts/validate_issues.py issues.md
+            uv run python3 scripts/validate_issues.py --board-parity issues.md
           fi
 
       # On a pull request HEAD is the merge of the branch into its target,

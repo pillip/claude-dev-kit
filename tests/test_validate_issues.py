@@ -140,8 +140,10 @@ class TestValidate:
     def test_duplicate_issue_numbers(self):
         text = _make_issue(num="001") + "\n" + _make_issue(num="001", title="Other task")
         issues = parse_issues(text)
-        warnings = validate(issues)
-        assert any("duplicate number" in w for w in warnings)
+        # An ERROR since SPEC-138, so it is not also a warning.
+        assert not any("duplicate number" in w for w in validate(issues))
+        assert validate_errors(issues, Path(".")) == [
+            "ISSUE-001: duplicate number (also used by ISSUE-001)"]
 
     def test_depends_on_none_is_valid(self):
         text = _make_issue(depends_on="none")
@@ -177,12 +179,29 @@ class TestSpecRequired:
         warnings = validate(issues)
         assert any("Spec-Required" in w and "ISSUE-001" in w for w in warnings)
 
-    def test_warns_when_done_and_spec_empty(self):
-        # Field present but empty.
-        text = _make_issue(spec_required="true", status="done", spec="")
-        issues = parse_issues(text)
-        warnings = validate(issues)
-        assert any("Spec-Required" in w for w in warnings)
+    @pytest.mark.parametrize("spec", ["", "none", "docs/specs/SPEC-404.md", None])
+    def test_done_without_a_spec_is_an_error_not_a_warning(self, tmp_path, spec):
+        """ISSUE-006's criterion, met by SPEC-138."""
+        issues = parse_issues(_make_issue(spec_required="true", status="done", spec=spec))
+        assert not any("Spec-Required" in w for w in validate(issues, tmp_path))
+        errors = validate_errors(issues, tmp_path)
+        assert len(errors) == 1 and errors[0].startswith(
+            "ISSUE-001: Spec-Required=true and Status=done, but Spec: "), errors
+
+    @pytest.mark.parametrize("status", ["doing", "waiting"])
+    def test_a_spec_not_yet_written_stays_a_warning(self, tmp_path, status):
+        """The SPEC is written on the branch after the status moves: an
+        error here would stop the flow that writes it."""
+        issues = parse_issues(_make_issue(spec_required="true", status=status, spec="none"))
+        assert any("Spec-Required" in w for w in validate(issues, tmp_path))
+        assert validate_errors(issues, tmp_path) == []
+
+    @pytest.mark.parametrize("status,required", [
+        ("backlog", "true"), ("todo", "true"), ("drop", "true"), ("done", "false")])
+    def test_other_statuses_are_neither(self, tmp_path, status, required):
+        issues = parse_issues(_make_issue(spec_required=required, status=status, spec="none"))
+        assert not any("Spec-Required" in w for w in validate(issues, tmp_path))
+        assert validate_errors(issues, tmp_path) == []
 
     def test_warns_when_waiting_and_spec_missing_file(self, tmp_path: Path):
         # File path is given but does not exist on disk.
@@ -324,16 +343,20 @@ class TestExitCode:
         assert "error(s)" in result.stdout
         assert "PRD.md#nope" in result.stdout
 
-    def test_a_SPEC_REQUIRED_violation_still_exits_0(self, tmp_path: Path):
-        """Deliberately NOT promoted. ISSUE-006's acceptance criterion asking
-        for a non-zero exit here is still unmet and belongs to its own carrier —
-        promoting it inside ISSUE-132 would widen the scope silently and fail
-        this repo's own `issues.md`.
-        """
+    def test_a_done_issue_without_its_spec_exits_1(self, tmp_path: Path):
+        """ISSUE-006's acceptance criterion, promoted by SPEC-138 (ISSUE-132
+        had left it unpromoted, and then merged in exactly this state)."""
         result = self._run(self._write(
             tmp_path, "FR-001", spec_required="true", status="done", spec="none"))
+        assert result.returncode == 1, result.stdout
+        assert "error(s)" in result.stdout
+        assert "ISSUE-001: Spec-Required=true and Status=done" in result.stdout
+
+    def test_a_doing_issue_without_its_spec_still_exits_0(self, tmp_path: Path):
+        result = self._run(self._write(
+            tmp_path, "FR-001", spec_required="true", status="doing", spec="none"))
         assert result.returncode == 0, result.stdout
-        assert "Spec-Required" in result.stdout, result.stdout
+        assert "Spec-Required" in result.stdout and "error(s)" not in result.stdout
 
     def test_a_clean_file_exits_0(self, tmp_path: Path):
         (tmp_path / "PRD.md").write_text("# P\n\n## 5. A\n\nx\n", encoding="utf-8")

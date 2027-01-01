@@ -16,33 +16,18 @@ Checks each issue for (References included since ISSUE-133):
   authoritative and a ref that cannot be quoted has nothing to offer in its
   place.
 
+Which checks are errors and which are warnings is decided per check in
+`docs/specs/SPEC-138.md`, with the count each one produced on this repository
+and on 18 other rosters. `CHECK_CLASSES` below is that table.
+
 Exit codes:
 
-* **0** — no errors. Warnings may still have been printed; they are advisory and
-  always have been.
-* **1** — at least one ERROR. Introduced by ISSUE-132 for the section-ref check
-  and extended by ISSUE-133 to `References:`; both share one reason —
-  `/implement` hands the named thing to a developer as authoritative, so a
-  name that cannot be resolved has nothing behind it. The narrowness is still
-  deliberate: every other check here warns and does
-  not enforce, and promoting those would fail this repository's own `issues.md`
-  immediately — run `python3 scripts/validate_issues.py issues.md` for the
-  current count; it is not written down here because a number with no generator
-  in a document drifts and this repo keeps finding that defect in its own
-  records.
+* **0** — no ERROR. Warnings may still have been printed; they are advisory.
+* **1** — at least one ERROR.
+* **2** — the script could not run (no argument, unreadable file).
 
-  The old "always 0" contract DID have a reader, and the first version of this
-  change said otherwise. `.github/workflows/ci.yml` runs this script with no
-  `|| true`, so its exit code gates the job — the claim that `scripts/` holds no
-  caller was true and the conclusion drawn from it was false, because the audit
-  grepped one directory and was written up as if it had covered the repository.
-  Nothing breaks today only because `issues.md` has no section-style ref to
-  fail on, which is a fact about the data and not a property of the change.
-
-  ISSUE-006's acceptance criterion asking for a non-zero exit on a
-  `Spec-Required` violation is still unmet and belongs to its own carrier, not
-  to this change. (ISSUE-007 is the SPEC skill; the criterion is ISSUE-006's,
-  and attributing it to 007 was an error this change shipped in four places.)
+`.github/workflows/ci.yml` runs this script with no `|| true`, so its exit code
+gates the job; `tests/test_validate_issues.py` runs that step's own command.
 """
 
 from __future__ import annotations
@@ -53,9 +38,35 @@ import subprocess
 import sys
 from pathlib import Path
 
+#: Every check, its class, and why (SPEC-138). A check changes class by moving
+#: between `validate()` (warnings) and `validate_errors()` / `board_parity()`
+#: (errors); `tests/test_validate_issues.py` pins that each name here is
+#: produced by the function its class says.
+CHECK_CLASSES = {
+    "section-prd-ref": ("error", "/implement quotes the section as authoritative (ISSUE-132)"),
+    "references": ("error", "the named design file is handed to a developer (ISSUE-133)"),
+    "done-without-spec": (
+        "error", "ISSUE-006's criterion; ISSUE-132 merged this way. 0 of 18 other rosters fire"),
+    "duplicate-number": (
+        "error", "every reader keeps one of the two sections. 0 of 19 rosters fire"),
+    "board-parity": (
+        "error, only with --board-parity",
+        "6 of 9 other rosters with a Board would fail: the Board line shape is this kit's own"),
+    "spec-not-yet-written": (
+        "warning", "doing/waiting: the SPEC is written on the branch, after the status moves"),
+    "estimate": ("warning", "an annotated value (`0.5d (re-scoped)`) still reads to a person"),
+    "ac-count": ("warning", "authoring style; no consumer reads the count"),
+    "ac-format": ("warning", "authoring style; this repository's own registry has some"),
+    "prd-ref-empty": ("warning", "a roster without a PRD is legitimate"),
+    "depends-on-empty": ("warning", "the queue reads an empty value as none"),
+    "dangling-dependency": ("warning", "7 fire on one other roster; promotion would block it"),
+    "cycle": ("warning", "0 of 19 fire; no harm observed to justify a new refusal"),
+    "chain-depth": ("warning", "planning advice, not a defect in the record"),
+}
+
 VALID_ESTIMATES = {"0.5d", "1d", "1.5d"}
 GWT_PATTERN = re.compile(r"given\s+.+,\s*when\s+.+,\s*then\s+", re.IGNORECASE)
-SPEC_ENFORCED_STATUSES = {"doing", "waiting", "done"}
+SPEC_WARNED_STATUSES = {"doing", "waiting"}
 
 
 def parse_issues(text: str) -> list[dict]:
@@ -261,21 +272,81 @@ def _section_ref_problem(ref: str, issues_md_dir: Path) -> str | None:
     return first.replace("prd_section.py: ", "PRD-Ref ", 1)
 
 
+def _spec_message(issue: dict) -> str:
+    spec_path = issue.get("spec_path", "")
+    return (f"{issue.get('id', '?')}: Spec-Required=true and Status={issue.get('status', '')}, "
+            f"but Spec: '{spec_path or '<empty>'}' is missing or unreadable")
+
+
+_REGISTRY = None
+
+
+def _registry_module():
+    """`registry_regression`, loaded once by path: its `parse` already reads
+    the Board section and the detail headings fence-aware (ISSUE-143), and
+    a second parse here would be the re-typed oracle this repo forbids."""
+    global _REGISTRY
+    if _REGISTRY is None:
+        script = Path(__file__).resolve().parent / "registry_regression.py"
+        spec = importlib.util.spec_from_file_location("_registry_regression", script)
+        if spec is None or spec.loader is None:  # pragma: no cover
+            raise FileNotFoundError(f"cannot load {script}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _REGISTRY = module
+    return _REGISTRY
+
+
+def board_parity(text: str) -> list[str]:
+    """One ERROR per issue registered in only one of the two places: a
+    `### ISSUE-N:` detail section with no `- [ ] ISSUE-N:` line under
+    `## Board`, or the reverse (ISSUE-125). Every disagreement, not the
+    first. The queue dispatches from the detail sections and people read
+    the Board, so each direction hides the issue from someone.
+
+    Run only with `--board-parity`: the Board line shape is this kit's own
+    registry's, and other rosters keep theirs as a table, as plain bullets
+    or not at all (SPEC-138)."""
+    registry = _registry_module()
+    why = registry.unreadable(text)
+    if why:
+        return [f"Board and Issue Detail cannot be compared: {why}"]
+    details, board = registry.parse(text)
+    number = lambda iid: int(iid.split("-")[1])
+    problems = [f"{iid}: has a `### {iid}:` detail section and no Board line "
+                f"(`- [ ] {iid}: …` under `## Board`)"
+                for iid in sorted(set(details) - set(board), key=number)]
+    problems += [f"{iid}: has a Board line and no `### {iid}:` detail section"
+                 for iid in sorted(set(board) - set(details), key=number)]
+    return problems
+
+
 def validate_errors(issues: list[dict], issues_md_dir: Path) -> list[str]:
     """Return ERROR messages — violations that make the exit code non-zero.
 
-    One check lives here, and the narrowness is the design. Every other check in
-    this file warns and does not enforce; promoting those would fail this
-    repository's own `issues.md` immediately — the script prints the count on
-    every run, so it is not duplicated here — which is
-    the blocking direction this repo's rule never licenses. A section-style
-    `PRD-Ref` is different in kind: `/implement` quotes the section it names to
-    a developer as AUTHORITATIVE, so a ref that cannot be quoted has nothing to
-    offer in its place.
+    The checks `CHECK_CLASSES` marks `error` (SPEC-138), apart from
+    `board-parity`, which needs the file's text and a flag.
     """
     errors: list[str] = []
+    seen_nums: dict[str, str] = {}
     for issue in issues:
         iid = issue.get("id", "?")
+
+        # duplicate-number
+        num = issue.get("num", "")
+        if num and num in seen_nums:
+            errors.append(f"{iid}: duplicate number (also used by {seen_nums[num]})")
+        elif num:
+            seen_nums[num] = iid
+
+        # done-without-spec: ISSUE-006's criterion. `doing` and `waiting`
+        # stay warnings in `validate()` — the SPEC is written after the
+        # status moves.
+        if (issue.get("spec_required", "") == "true"
+                and issue.get("status", "") == "done"
+                and not _spec_path_satisfied(issue.get("spec_path", ""), issues_md_dir)):
+            errors.append(_spec_message(issue))
+
         prd_ref = issue.get("prd_ref", "")
         for ref in _section_refs(prd_ref):
             problem = _section_ref_problem(ref, issues_md_dir)
@@ -309,17 +380,9 @@ def validate(issues: list[dict], issues_md_dir: Path | None = None) -> list[str]
     (unit tests).
     """
     warnings: list[str] = []
-    seen_nums: dict[str, str] = {}
 
     for issue in issues:
         iid = issue["id"]
-
-        # Duplicate check
-        if issue["num"] in seen_nums:
-            warnings.append(
-                f"{iid}: duplicate number (also used by {seen_nums[issue['num']]})"
-            )
-        seen_nums[issue["num"]] = iid
 
         # Estimate
         if issue["estimate"] not in VALID_ESTIMATES:
@@ -351,12 +414,10 @@ def validate(issues: list[dict], issues_md_dir: Path | None = None) -> list[str]
         spec_required = issue.get("spec_required", "")
         status = issue.get("status", "")
         spec_path = issue.get("spec_path", "")
-        if spec_required == "true" and status in SPEC_ENFORCED_STATUSES:
+        # `done` is an ERROR and lives in `validate_errors` (SPEC-138).
+        if spec_required == "true" and status in SPEC_WARNED_STATUSES:
             if not _spec_path_satisfied(spec_path, issues_md_dir):
-                warnings.append(
-                    f"{iid}: Spec-Required=true and Status={status}, "
-                    f"but Spec: '{spec_path or '<empty>'}' is missing or unreadable"
-                )
+                warnings.append(_spec_message(issue))
 
     # Cross-issue validations
     all_ids = {issue["id"] for issue in issues}
@@ -509,11 +570,10 @@ def main(argv: list[str] | None = None) -> int:
     on it, so each code means exactly one thing:
 
     * **0** — no ERROR. Warnings may still have been printed.
-    * **1** — at least one ERROR. Two classes today: a section-style
-      `PRD-Ref` that cannot be resolved to one PRD section (or
-      `prd_section.py` missing, so it cannot be checked at all), and a
-      `References:` entry that does not resolve to a file inside the
-      project.
+    * **1** — at least one ERROR: a check `CHECK_CLASSES` marks `error`
+      fired (or `prd_section.py` is missing, so a section-style `PRD-Ref`
+      cannot be checked at all). `--board-parity` adds the Board / Issue
+      Detail comparison to them; without the flag it does not run.
     `--ui-without-references` switches to a LISTING: it prints the `UI: true`
     issues whose `References:` is unset and returns **0** whether or not it
     listed any. It is information for `/kickoff` Phase 4 and `/issue` step 8.5,
@@ -531,9 +591,10 @@ def main(argv: list[str] | None = None) -> int:
     """
     args = argv if argv is not None else sys.argv[1:]
     listing_only = "--ui-without-references" in args
-    args = [a for a in args if a != "--ui-without-references"]
+    parity = "--board-parity" in args
+    args = [a for a in args if a not in ("--ui-without-references", "--board-parity")]
     if not args:
-        print("Usage: validate_issues.py [--ui-without-references] <issues.md>",
+        print("Usage: validate_issues.py [--ui-without-references | --board-parity] <issues.md>",
               file=sys.stderr)
         return 2
 
@@ -553,6 +614,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     issues = parse_issues(text)
 
+    if not issues and parity and board_parity(text):
+        # No detail section at all, and a Board that lists issues.
+        problems = board_parity(text)
+        print(f"Found {len(problems)} error(s):")
+        for problem in problems:
+            print(f"  - {problem}")
+        return 1
     if not issues:
         # The listing has its own sentence here. Falling through to
         # "Warning: no issues found" left its three-answer contract with an
@@ -628,6 +696,8 @@ def main(argv: list[str] | None = None) -> int:
               f"checked: {exc}")
         return 1
 
+    if parity:
+        errors += board_parity(text)
     if errors:
         print(f"Found {len(errors)} error(s):")
         for e in errors:
