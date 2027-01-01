@@ -116,9 +116,15 @@ Added by PR #232's review:
   left out of every check that fails the run.
 - `Status` and `Spec-Required` are compared by their first word, so
   `done (PR #12)` is `done`.
-- The Board is the first `## Board` section, ahead of the first issue. An
-  id listed on it twice is an error under the flag.
-- `--board-parity` with `--ui-without-references`, or without
+- For the done-without-SPEC error, `Status`, `Spec-Required` and `Spec`
+  are read from the metadata block only: the unfenced lines ahead of the
+  issue's first `####`. A `Spec:` value may be backticked or annotated; its
+  first token names the file.
+- For the comparison, the Board is the first `## Board` section of the
+  file. An id listed on it twice is an error under the flag. The merge
+  check (`registry_regression.regressions`) still reads every `## Board`
+  section, as before.
+- `--board-parity` with `--ui-without-references`, or without a current
   `registry_regression.py` beside the script, is exit 2 (could not run).
 
 ## Trade-offs Accepted

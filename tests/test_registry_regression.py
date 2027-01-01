@@ -201,32 +201,47 @@ def test_a_checklist_line_in_a_body_is_not_a_board_entry():
     assert rr.regressions(registry(body), registry(reworded)) == []
 
 
-def test_only_the_first_board_section_ahead_of_the_issues_is_the_board():
-    """PR #232 review: a `## Board` heading in an issue body switched Board
-    mode on, and the checklist under it read as Board entries."""
-    body = issue(1).replace("Text.\n", "Text.\n\n## Board\n\n- [x] ISSUE-007: a sub-task\n")
-    assert rr.parse(registry(body))[1] == {}
-    assert rr.board_entries(registry(body)) == []
+BODY_BOARD = "Text.\n\n## Board\n\n- [x] ISSUE-007: a sub-task\n"
 
 
-def test_a_second_board_heading_ahead_of_the_issues_is_not_the_board():
-    text = ("## Board\n\n- [ ] ISSUE-001: a\n\n## Notes\n\n## Board\n\n"
-            "- [ ] ISSUE-009: quoted from an old plan\n\n## Issue Detail\n\n" + issue(1))
+def test_board_entries_is_the_first_board_section_only():
+    """PR #232 review: for the Board/detail comparison a `## Board` heading
+    in an issue body must not add entries to the Board."""
+    text = registry(issue(1).replace("Text.\n", BODY_BOARD), board="- [ ] ISSUE-001: a\n")
     assert rr.board_entries(text) == [("ISSUE-001", False)]
+    second = ("## Board\n\n- [ ] ISSUE-001: a\n\n## Notes\n\n## Board\n\n"
+              "- [ ] ISSUE-009: quoted from an old plan\n\n## Issue Detail\n\n" + issue(1))
+    assert rr.board_entries(second) == [("ISSUE-001", False)]
 
 
-def test_a_board_heading_that_first_appears_after_an_issue_is_not_the_board():
-    text = "## Issue Detail\n\n" + issue(1) + "## Board\n\n- [ ] ISSUE-009: in a body\n"
-    assert rr.board_entries(text) == []
+def test_a_board_that_comes_after_the_issues_is_still_the_board():
+    """Round 2: scoping the Board to "ahead of the first issue" emptied it
+    for a roster laid out the other way, and the merge check then saw no
+    Board regression at all."""
+    base = "## Issue Detail\n\n" + issue(1) + "## Board\n\n- [x] ISSUE-001: T\n"
+    merged = "## Issue Detail\n\n" + issue(1) + "## Board\n\n"
+    assert rr.board_entries(base) == [("ISSUE-001", True)]
+    assert rr.parse(base)[1] == {"ISSUE-001": True}
+    assert rr.regressions(base, merged) != []
 
 
-def test_board_entries_keeps_repeats_and_header_fences_marks_examples():
+def test_parse_still_reads_every_board_section():
+    """What `regressions` compares is unchanged by `board_entries`."""
+    text = registry(issue(1).replace("Text.\n", BODY_BOARD), board="- [ ] ISSUE-001: a\n")
+    assert rr.parse(text)[1] == {"ISSUE-001": False, "ISSUE-007": True}
+
+
+def test_board_entries_keeps_repeats_and_fence_flags_follow_the_callers_lines():
     text = ("## Board\n\n- [ ] ISSUE-001: a\n- [x] ISSUE-001: a again\n\n## Issue Detail\n\n"
-            + issue(1).replace("Text.\n", "Text.\n\n```\n### ISSUE-002: example\n```\n")
-            + issue(2))
+            + issue(1))
     assert rr.board_entries(text) == [("ISSUE-001", False), ("ISSUE-001", True)]
     assert rr.parse(text)[1] == {"ISSUE-001": False}
-    assert rr.header_fences(text) == [False, True, False]
+    assert rr.fence_flags(["a", "```", "### ISSUE-002: example", "```", "b"]) == [
+        False, True, True, True, False]
+    # A form feed is a line break to `splitlines()` and not to the caller.
+    assert rr.fence_flags(["x\x0c```", "y"]) == [False, False]
+    with pytest.raises(rr.UnclosedFence):
+        rr.fence_flags(["```", "never closed"])
 
 
 def test_an_annotated_none_shortened_to_none_is_not_an_emptied_field():

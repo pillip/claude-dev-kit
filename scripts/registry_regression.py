@@ -60,8 +60,19 @@ def _unfenced(text: str):
     a line of only the same character, at least as many as opened it, so a
     longer fence can hold a shorter one. Raises `UnclosedFence` when the
     text ends inside one."""
+    yield from _walk(text.splitlines())
+
+
+def fence_flags(lines: list[str]) -> list[bool]:
+    """Whether each of `lines` is inside a fenced code block. The caller
+    chooses how the text was split, so its line numbers and these flags
+    cannot disagree. Raises `UnclosedFence` like `_unfenced`."""
+    return [fenced for _, fenced in _walk(lines)]
+
+
+def _walk(lines):
     opened, at = "", 0
-    for number, line in enumerate(text.splitlines(), 1):
+    for number, line in enumerate(lines, 1):
         fence = _FENCE_RE.match(line)
         marker = (fence.group(1) or fence.group(2)) if fence else ""
         if opened:
@@ -98,10 +109,8 @@ def parse(text: str) -> tuple[dict[str, dict[str, str]], dict[str, bool]]:
     A field is read from the issue's metadata block only — the lines between
     its `### ISSUE-N:` header and its first `####` sub-heading — so a `- PR:`
     bullet in the body is not the field. Board entries are read from the
-    `## Board` section only — the first one, and only ahead of the first
-    issue — so a checklist line in a body is not one, with or without a
-    `## Board` heading of its own above it. Nothing inside a fenced code
-    block is read."""
+    `## Board` section only, so a checklist line in a body is not one.
+    Nothing inside a fenced code block is read."""
     issues, entries = _scan(text)
     board: dict[str, bool] = {}
     for iid, checked in entries:
@@ -110,18 +119,17 @@ def parse(text: str) -> tuple[dict[str, dict[str, str]], dict[str, bool]]:
 
 
 def board_entries(text: str) -> list[tuple[str, bool]]:
-    """Every Board line as `(id, checked)`, in order and with repeats —
-    `parse` keeps the first of an id listed twice."""
-    return _scan(text)[1]
+    """The lines of THE Board as `(id, checked)`, in order and with
+    repeats: the first `## Board` section of the file, wherever it sits.
+    Narrower than `parse`, which reads every `## Board` section — that is
+    what `regressions` has always compared, and a later heading of that
+    name (in an issue body, say) must not make this a stricter file for
+    the merge check than it was."""
+    return _scan(text, first_board_only=True)[1]
 
 
-def header_fences(text: str) -> list[bool]:
-    """For each `### ISSUE-N:` line in order, whether it sits inside a
-    fenced code block (an example, not an issue)."""
-    return [fenced for line, fenced in _unfenced(text) if _HEADER_RE.match(line)]
-
-
-def _scan(text: str) -> tuple[dict[str, dict[str, str]], list[tuple[str, bool]]]:
+def _scan(text: str, first_board_only: bool = False
+          ) -> tuple[dict[str, dict[str, str]], list[tuple[str, bool]]]:
     wanted = ("Status", *IDENTITY_FIELDS)
     issues: dict[str, dict[str, str]] = {}
     board: list[tuple[str, bool]] = []
@@ -141,7 +149,7 @@ def _scan(text: str) -> tuple[dict[str, dict[str, str]], list[tuple[str, bool]]]
             continue
         if line.startswith("## "):
             in_board = (line.strip().lower() == "## board"
-                        and not board_seen and not issues)
+                        and not (first_board_only and board_seen))
             board_seen = board_seen or in_board
             current = None
             continue

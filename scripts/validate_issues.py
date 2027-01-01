@@ -75,15 +75,32 @@ def parse_issues(text: str) -> list[dict]:
     # Split on issue headers: ### ISSUE-NNN: ...
     parts = re.split(r"(?=^### ISSUE-\d+:)", text, flags=re.MULTILINE)
 
-    fences = iter(_header_fences(text))
+    # One split for both readings: the parts above break at "\n" (that is
+    # what `^` matches after), so the fence flags are asked for the same
+    # lines and looked up by line number — never paired by position, which
+    # slips as soon as the two sides count headings differently.
+    flags = _fence_flags(text.split("\n"))
+    at = 0
     for part in parts:
+        first, at = at, at + part.count("\n")
         header_match = re.match(r"^### (ISSUE-(\d+)):\s*(.+)", part)
         if not header_match:
             continue
         # A heading inside a fenced code block is an example, not an issue.
         # It is still parsed (as it always was), and marked, so the checks
         # that fail the run can leave it out (PR #232 review).
-        fenced = next(fences, False)
+        fenced = flags[first]
+        # The metadata block: the unfenced lines ahead of the first `####`.
+        # A body that documents the format (`- Status: done` in a fenced
+        # example) is not this issue's Status.
+        meta_lines = []
+        for offset, line in enumerate(part.split("\n")):
+            if flags[first + offset]:
+                continue
+            if line.startswith("####"):
+                break
+            meta_lines.append(line)
+        meta = "\n".join(meta_lines)
 
         issue_id = header_match.group(1)
         issue_num = header_match.group(2)
@@ -118,20 +135,31 @@ def parse_issues(text: str) -> list[dict]:
                 "spec_path": spec_path,
                 "ui": ui,
                 "fenced": fenced,
+                "status_meta": _extract_field(meta, "Status").lower(),
+                "spec_required_meta": _extract_field(meta, "Spec-Required").lower(),
+                "spec_path_meta": _extract_field(meta, "Spec"),
             }
         )
 
     return issues
 
 
-def _header_fences(text: str) -> list[bool]:
-    """`registry_regression.header_fences`, or all-unfenced when that
-    module or the text's fences cannot be read: the parse then behaves as
-    it did before fences were considered."""
+def _fence_flags(lines: list[str]) -> list[bool]:
+    """`registry_regression.fence_flags`, or all-unfenced when that module
+    is missing or too old, or a fence never closes: the parse then behaves
+    as it did before fences were considered."""
     try:
-        return _registry_module().header_fences(text)
+        return _registry_module().fence_flags(lines)
     except (OSError, ValueError, SyntaxError, AttributeError):
-        return []
+        return [False] * len(lines)
+
+
+def _spec_written(value: str) -> list[str]:
+    """The ways a `Spec:` value may name its file: as written, and its
+    first token without backticks — `` `docs/specs/SPEC-7.md` `` and
+    `docs/specs/SPEC-7.md (shared with ISSUE-125)` both name that file."""
+    token = re.match(r"`?([^\s`]+)", value.strip())
+    return [value] + ([token.group(1)] if token and token.group(1) != value else [])
 
 
 def _first_word(value: str) -> str:
@@ -334,9 +362,10 @@ def board_parity(text: str) -> list[str]:
     why = registry.unreadable(text)
     if why:
         return [f"Board and Issue Detail cannot be compared: {why}"]
-    details, board = registry.parse(text)
+    details = registry.parse(text)[0]
     number = lambda iid: int(iid.split("-")[1])
     listed = [iid for iid, _ in registry.board_entries(text)]
+    board = set(listed)
     problems = [f"{iid}: is on the Board {listed.count(iid)} times"
                 for iid in sorted({i for i in listed if listed.count(i) > 1}, key=number)]
     problems += [f"{iid}: has a `### {iid}:` detail section and no Board line "
@@ -370,9 +399,14 @@ def validate_errors(issues: list[dict], issues_md_dir: Path) -> list[str]:
         # done-without-spec: ISSUE-006's criterion. `doing` and `waiting`
         # stay warnings in `validate()` — the SPEC is written after the
         # status moves.
-        if (_first_word(issue.get("spec_required", "")) == "true"
-                and _first_word(issue.get("status", "")) == "done"
-                and not _spec_path_satisfied(issue.get("spec_path", ""), issues_md_dir)):
+        # From the metadata block when the issue was parsed from a file
+        # (`*_meta`); a hand-built dict has only the plain keys.
+        required = issue.get("spec_required_meta", issue.get("spec_required", ""))
+        status = issue.get("status_meta", issue.get("status", ""))
+        spec = issue.get("spec_path_meta", issue.get("spec_path", ""))
+        if (_first_word(required) == "true" and _first_word(status) == "done"
+                and not any(_spec_path_satisfied(written, issues_md_dir)
+                            for written in _spec_written(spec))):
             errors.append(_spec_message(issue))
 
         prd_ref = issue.get("prd_ref", "")
@@ -629,7 +663,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if parity:
         try:
-            _registry_module()
+            missing = [name for name in ("parse", "unreadable", "board_entries")
+                       if not hasattr(_registry_module(), name)]
+            if missing:
+                # An older copy beside a newer validator.
+                raise OSError(f"it has no {', '.join(missing)}")
         except (OSError, SyntaxError) as exc:
             # Exit 2, not 1: the comparison could not run, which says
             # nothing about issues.md.

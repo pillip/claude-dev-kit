@@ -204,6 +204,101 @@ def test_an_issue_on_the_board_twice_is_an_error(tmp_path):
     assert "ISSUE-002" not in result.stdout
 
 
+FENCED_FIELDS = "```\n- Status: done\n- Spec-Required: true\n- Spec: none\n```\n"
+
+
+def test_fields_quoted_in_a_fenced_block_are_not_the_issues_fields(tmp_path):
+    """Round 2: a done issue whose body documents the field format, with
+    no example heading, failed as done without its SPEC."""
+    text = registry([1], [1]).replace("- Status: backlog", "- Status: done").replace(
+        "Text.\n", "Text.\n\n" + FENCED_FIELDS, 1)
+    result = run(tmp_path, text)
+    assert result.returncode == 0, result.stdout
+    assert "Spec-Required" not in result.stdout
+
+
+def test_fields_fenced_inside_the_metadata_block_are_not_the_issues_fields(tmp_path):
+    """Ahead of the first `####`, where only the fence excuses them."""
+    text = registry([1], [1]).replace(
+        "- Status: backlog",
+        "- Status: done\n\n```\n- Spec-Required: true\n- Spec: none\n```\n")
+    result = run(tmp_path, text)
+    assert result.returncode == 0, result.stdout
+
+
+def test_fields_below_the_first_sub_heading_are_not_the_issues_fields(tmp_path):
+    text = registry([1], [1]).replace("- Status: backlog", "- Status: done").replace(
+        "Text.\n", "Text.\n\n#### Notes\n\n- Spec-Required: true\n- Spec: none\n", 1)
+    assert run(tmp_path, text).returncode == 0
+
+
+def test_the_same_fields_in_the_metadata_block_do_fail(tmp_path):
+    """The control for the two tests above."""
+    text = registry([1], [1]).replace(
+        "- Status: backlog", "- Status: done\n- Spec-Required: true\n- Spec: none")
+    assert run(tmp_path, text).returncode == 1
+
+
+def test_the_fenced_flag_is_looked_up_by_line_not_by_position():
+    """Round 2: a titleless heading (skipped by the parse) and a form feed
+    (a line break to `splitlines()` only) each shifted the flags by one, so
+    the example read as a real issue and the real one after it as fenced."""
+    text = (registry([1], [1])
+            + "### ISSUE-002:\n\n- Status: backlog\n\n---\n\n"
+            + detail(3).replace("Text.\n", "Text.\n\nx\x0c\x0c\x0cy\n\n```\n### ISSUE-001: example\n```\n")
+            + detail(4))
+    assert [(i["id"], i["fenced"]) for i in vi.parse_issues(text)] == [
+        ("ISSUE-001", False), ("ISSUE-002", False), ("ISSUE-003", False),
+        ("ISSUE-001", True), ("ISSUE-004", False)]
+
+
+@pytest.mark.parametrize("written", ["`{path}`", "{path} (shared with ISSUE-125)",
+                                     "`{path}` <!-- note -->", "{path}"])
+def test_a_decorated_spec_value_that_names_an_existing_file_passes(tmp_path, written):
+    (tmp_path / "docs" / "specs").mkdir(parents=True)
+    (tmp_path / "docs" / "specs" / "SPEC-001.md").write_text("# spec\n")
+    value = written.format(path="docs/specs/SPEC-001.md")
+    text = registry([1], [1]).replace(
+        "- Status: backlog", f"- Status: done\n- Spec-Required: true\n- Spec: {value}")
+    result = run(tmp_path, text)
+    assert result.returncode == 0, result.stdout
+
+
+def test_a_decorated_spec_value_that_names_no_file_still_fails(tmp_path):
+    text = registry([1], [1]).replace(
+        "- Status: backlog",
+        "- Status: done\n- Spec-Required: true\n- Spec: `docs/specs/SPEC-404.md` (soon)")
+    assert run(tmp_path, text).returncode == 1
+
+
+def test_an_older_registry_module_is_exit_2(tmp_path):
+    """Round 2: a copy without `board_entries` gave a traceback and exit 1."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in ("validate_issues.py", "prd_section.py", "reference_paths.py"):
+        if (REPO / "scripts" / name).exists():
+            (scripts / name).write_text((REPO / "scripts" / name).read_text())
+    (scripts / "registry_regression.py").write_text(
+        "def parse(text):\n    return {}, {}\n\ndef unreadable(text):\n    return ''\n")
+    (tmp_path / "issues.md").write_text(registry([1], [1]))
+    flagged = subprocess.run([sys.executable, str(scripts / "validate_issues.py"),
+                              "--board-parity", str(tmp_path / "issues.md")],
+                             capture_output=True, text=True)
+    assert flagged.returncode == 2, flagged.stdout + flagged.stderr
+    assert "board_entries" in flagged.stderr and "Traceback" not in flagged.stderr
+    plain = subprocess.run([sys.executable, str(scripts / "validate_issues.py"),
+                            str(tmp_path / "issues.md")], capture_output=True, text=True)
+    assert plain.returncode == 0, plain.stdout + plain.stderr
+
+
+def test_a_board_that_comes_after_the_details_is_compared():
+    text = "# Issues\n\n## Issue Detail\n\n" + detail(1) + detail(2) + (
+        "## Board\n\n- [ ] ISSUE-001: Title 1\n")
+    assert vi.board_parity(text) == [
+        "ISSUE-002: has a `### ISSUE-002:` detail section and no Board line "
+        "(`- [ ] ISSUE-002: …` under `## Board`)"]
+
+
 def test_a_board_heading_inside_an_issue_body_is_not_the_board():
     body = "Text.\n\n## Board\n\n- [ ] ISSUE-009: a sub-task\n"
     text = registry([1], [1]).replace("Text.\n", body, 1)
