@@ -4107,12 +4107,96 @@ class TestIssue080StructuralAmbiguityIsRefused:
             lambda t: t.replace("- Iteration: 1 / 20\n",
                                 "- Iteration: 1 / 20\n```x``` inline ```\n"),
             name="i080_inline", watermark="ISSUE-011")
+        _exit, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        # The boundary leg only: the roster scan keeps its own fence rule,
+        # unchanged from main, and reads this line as a fence.
+        assert out["roster_boundary"]["state"] == "accepted"
+
+    @pytest.mark.parametrize("closer", ["``` (end of example)", "~~~"])
+    def test_a_loosely_closed_fence_above_meta_changes_nothing(
+        self, tmp_path, capsys, monkeypatch, closer
+    ):
+        """The roster scan's fence rule is main's: a fence "closed" by a line
+        the strict rule rejects still ends there, so the roster is read and
+        the real `## Meta` is found."""
+        monkeypatch.delenv(KNOB, raising=False)
+        block = f"```\nfoo\n{closer}\n\n"
+        replay = _rewritten(tmp_path, lambda t: t.replace("## Meta\n", block + "## Meta\n", 1),
+                            name="i080_loose", watermark="ISSUE-011")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert (exit_code, out["valid"]) == (0, True)
+        assert out["roster_boundary"]["state"] == "accepted"
+        assert out["transitioned"] == ["ISSUE-010"]
+        _exit, na = replay.run(capsys)
+        assert "pinned at ISSUE-011" in na["reason"]
+
+    def test_an_unclosed_fence_above_meta_is_named_as_that(self, tmp_path, capsys):
+        """Replayed: deleting the fence line clears it. "Restore the heading"
+        would add a second `## Meta` inside the same open fence."""
+        replay = _rewritten(tmp_path, lambda t: t.replace("## Meta\n", "```\n## Meta\n", 1),
+                            name="i080_open", watermark="ISSUE-011")
+        out = self._refused(
+            replay, capsys,
+            "every `## Meta` heading line is inside a code fence — a fence "
+            "above it may never have been closed")
+        advice = self._advice(out)
+        assert "CLOSE or DELETE the unclosed fence line" in advice
+        assert "RESTORE the heading" not in advice
+        text = replay.sprint_path.read_text(encoding="utf-8")
+        replay.sprint_path.write_text(text.replace("```\n## Meta\n", "## Meta\n"),
+                                      encoding="utf-8")
         exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
         assert (exit_code, out["roster_boundary"]["state"]) == (0, "accepted")
 
-    def test_unfenced_closes_a_fence_only_on_its_own_kind(self):
-        def fenced(lines):
-            return [line is None for line in sq._unfenced(lines)]
+    def test_a_separator_in_a_roster_cell_is_deleted_not_split(self, tmp_path, capsys):
+        """Replayed: the advice must not break the row it is repairing."""
+        replay = _rewritten(
+            tmp_path, lambda t: t.replace("| 1 | — | shipped |", "| 1 | x\u2028y | shipped |", 1),
+            name="i080_cell", watermark="ISSUE-011")
+        _exit, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert out["roster_boundary"]["state"] == "rejected"
+        replay2 = _rewritten(
+            tmp_path, lambda t: t.replace("| 1 | — | shipped |", "| 1 | x\u2028y | shipped |", 1),
+            name="i080_cell2")
+        _exit, out = replay2.run_validate(capsys, "SHIP", "ISSUE-010")
+        advice = self._advice(out)
+        assert "DELETE each such character" in advice
+        assert "with an ordinary newline" not in advice
+        text = replay2.sprint_path.read_text(encoding="utf-8")
+        replay2.sprint_path.write_text(text.replace("\u2028", ""), encoding="utf-8")
+        exit_code, out = replay2.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert out["roster_boundary"]["state"] == "absent"
+        assert out["transitioned"] == ["ISSUE-010"] and out["stuck"] == []
+
+    @pytest.mark.parametrize("line", RUNNING_SHAPES + ["- State: running"])
+    def test_a_lost_heading_does_not_narrow_what_arms(self, tmp_path, capsys, line):
+        """With no section located the broad shapes are read everywhere."""
+        replay = _rewritten(
+            tmp_path,
+            lambda t: t.replace("## Meta\n", "## Sprint Meta\n").replace(
+                "- Status: running\n", line + "\n"),
+            name="i080_lost")
+        self._refused(replay, capsys,
+                      "no `## Meta` heading line found outside a code fence")
+
+    @pytest.mark.parametrize("value", ["paused", "active"])
+    def test_a_status_line_outside_meta_is_reported_as_that(
+        self, tmp_path, capsys, value
+    ):
+        replay = _rewritten(
+            tmp_path,
+            lambda t: t.replace("## Meta\n", "## Sprint Meta\n").replace(
+                "- Status: running\n", f"- Status: {value}\n"),
+            name="i080_outside")
+        exit_code, out = replay.run_validate(capsys, "SHIP", "ISSUE-010")
+        assert exit_code == 0
+        assert out["roster_boundary"]["state"] == "status-unknown"
+        assert out["roster_boundary"]["detail"] == (
+            f"the only Status line (value {value!r}) is outside the ## Meta section")
+        assert "no Status field found" not in replay.last_stderr
+
+    def test_the_strict_rule_closes_a_fence_only_on_its_own_kind(self):
+        fenced = sq._fenced_strict
         assert fenced(["~~~", "```", "a", "~~~", "b"]) == [True] * 4 + [False]
         assert fenced(["````", "```", "a", "````", "b"]) == [True] * 4 + [False]
         assert fenced(["```", "a", "``` not a close", "b", "```", "c"]) == (
@@ -4211,8 +4295,8 @@ class TestIssue080StructuralAmbiguityIsRefused:
                      lambda t: t.replace("## Sprint Meta\n", "## Meta\n")),
             "two": ("DELETE the other(s)",
                     lambda t: t.replace("\n## Meta\n- Status: paused\n", "\n")),
-            "separator": ("REPLACE each such character with an ordinary newline",
-                          lambda t: t.replace("\u2028", "\n")),
+            "separator": ("DELETE each such character, or replace it with a space",
+                          lambda t: t.replace("\u2028", " ")),
             "fenced": ("MOVE that fenced block out of the ## Meta section",
                        lambda t: t.replace("```\n## Example\n```\n", "")
                        + "\n```\n## Example\n```\n"),

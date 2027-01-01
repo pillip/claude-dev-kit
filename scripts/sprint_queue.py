@@ -128,31 +128,63 @@ def _unfenced(lines: list[str]) -> list[str | None]:
     GFM renderer does with it.
     """
     out: list[str | None] = []
-    # The open fence's character and length, or None outside one. A fence is
-    # closed only by a run of the SAME character at least as long, with
-    # nothing after it, and a backtick fence cannot carry a backtick in its
-    # info string (CommonMark). Toggling on every fence-shaped line made a
-    # `~~~` block containing a ``` line, or a line that merely starts with
-    # inline code, flip the rest of the document — harmless while this fed
-    # only table parsing, a refusal once ISSUE-080 counted headings with it.
+    in_fence = False
+    for line in lines:
+        stripped = line.strip()
+        if _FENCE_RE.match(stripped):
+            in_fence = not in_fence
+            out.append(None)
+        else:
+            out.append(None if in_fence else stripped)
+    return out
+
+
+def _fenced_strict(lines: list[str]) -> list[bool]:
+    """Which lines are fenced, by CommonMark's rule rather than `_unfenced`'s
+    toggle: a fence is closed only by a run of the SAME character at least as
+    long, with nothing after it, and a backtick fence cannot carry a backtick
+    in its info string.
+
+    Separate from `_unfenced` on purpose (ISSUE-080 review, twice). The
+    toggle reads a `~~~` block containing a ``` line as closed halfway; this
+    rule reads a fence "closed" by ```` ``` (end of example) ```` as open to
+    the end. Each is wrong about documents the other gets right, and the
+    roster scan has always used the toggle — so it keeps it, and only the
+    `## Meta` locator consults both (`_meta_fenced`).
+    """
+    out: list[bool] = []
     opened: tuple[str, int] | None = None
     for line in lines:
         stripped = line.strip()
         fence = _FENCE_RE.match(stripped)
         if fence is None:
-            out.append(None if opened else stripped)
+            out.append(opened is not None)
             continue
         char, length = stripped[0], fence.end()
         rest = stripped[length:]
         if opened is None:
             if char == "`" and "`" in rest:
-                out.append(stripped)  # inline code, not a fence
+                out.append(False)  # inline code, not a fence
                 continue
             opened = (char, length)
         elif char == opened[0] and length >= opened[1] and not rest.strip():
             opened = None
-        out.append(None)
+        out.append(True)
     return out
+
+
+def _meta_fenced(lines: list[str]) -> list[bool]:
+    """Which lines the ``## Meta`` locator treats as fenced.
+
+    The strict rule when it leaves a ``## Meta`` heading standing; otherwise
+    the toggle. So a document is refused for having no readable ``## Meta``
+    only when NEITHER reading of its fences finds one.
+    """
+    strict = _fenced_strict(lines)
+    if any(not strict[i] and line.rstrip() == "## Meta"
+           for i, line in enumerate(lines)):
+        return strict
+    return [entry is None for entry in _unfenced(lines)]
 
 
 def _scan_issue_progress(text: str) -> tuple[list[str], list[str]]:
@@ -937,11 +969,11 @@ def _meta_section_bounds(lines: list[str]) -> tuple[int, int]:
     if not headings:
         return 0, 0
     start = headings[0]
-    plain = _unfenced(lines)
+    fenced = _meta_fenced(lines)
     for end in range(start + 1, len(lines)):
         # A `## ` line inside a fence is an example, not a sibling heading:
         # it neither opens the section nor closes it (ISSUE-080).
-        if plain[end] is not None and lines[end].startswith("## "):
+        if not fenced[end] and lines[end].startswith("## "):
             return start + 1, end
     return start + 1, len(lines)
 
@@ -958,10 +990,10 @@ def _meta_heading_lines(lines: list[str]) -> list[int]:
     example. While the locator was fence-blind, a copy of that example
     pasted above the live section WAS the section: its
     ``- Roster-Watermark:`` line supplied the boundary. Fences are found
-    with `_unfenced`, the module's one fence guard; the heading test itself
-    is the raw line, so nothing else about what counts as the heading moves.
+    with `_meta_fenced`; the heading test itself is the raw line, so nothing
+    else about what counts as the heading moves.
     """
-    plain = _unfenced(lines)
+    fenced = _meta_fenced(lines)
     # ``rstrip()`` (review fix): ``parse_sprint_table``'s heading match is
     # ``r"## Issue Progress\s*\n"``, i.e. it tolerates trailing whitespace.
     # An exact ``==`` here was stricter than that oracle, so a cosmetic
@@ -969,7 +1001,7 @@ def _meta_heading_lines(lines: list[str]) -> list[int]:
     # ## Meta" and cost the sprint its pin on every run (announced, and the
     # gate stays closed — degradation, not unsafety, but needless).
     return [index for index, line in enumerate(lines)
-            if plain[index] is not None and line.rstrip() == "## Meta"]
+            if not fenced[index] and line.rstrip() == "## Meta"]
 
 
 def meta_structure_problem(sprint_text: str) -> tuple[str, str] | None:
@@ -997,10 +1029,20 @@ def meta_structure_problem(sprint_text: str) -> tuple[str, str] | None:
         return (
             f"document contains a non-newline line separator ({named}), so its "
             "line structure is ambiguous",
-            "REPLACE each such character with an ordinary newline",
+            # Not "replace with a newline": inside a table cell that splits
+            # the row in two and the roster stops parsing.
+            "DELETE each such character, or replace it with a space",
         )
     lines = text.splitlines()
     headings = _meta_heading_lines(lines)
+    if not headings and any(line.rstrip() == "## Meta" for line in lines):
+        return (
+            "every `## Meta` heading line is inside a code fence — a fence "
+            "above it may never have been closed",
+            "CLOSE or DELETE the unclosed fence line above `## Meta`, or "
+            "move the `## Meta` section out of the fence; do NOT add another "
+            "`## Meta` heading",
+        )
     if not headings:
         return (
             "no `## Meta` heading line found outside a code fence",
@@ -1017,7 +1059,8 @@ def meta_structure_problem(sprint_text: str) -> tuple[str, str] | None:
     if any(lines[index].startswith("## ") for index in range(start, end)):
         return (
             "a `## ` line inside a code fence sits within the ## Meta section",
-            "MOVE that fenced block out of the ## Meta section",
+            "MOVE that fenced block out of the ## Meta section — or, if a "
+            "lone fence line was left open inside ## Meta, DELETE that line",
         )
     return None
 
@@ -1390,13 +1433,17 @@ def sprint_status(sprint_text: str) -> tuple[str, str | None]:
     unrecognised: str | None = None
     lines = (sprint_text or "").splitlines()
     meta_start, meta_end = _meta_section_bounds(lines)
+    no_meta = meta_start == meta_end
+    outside: str | None = None
     for index, line in enumerate(lines):
         in_meta = meta_start <= index < meta_end
         # The broad shapes are a field's shapes, so they are read where the
         # fields are. Outside `## Meta` a notes line such as `**State:** PR
         # stays a draft` or `- 12:00 state: running review` is prose, and
         # only the plain `Status:` shape ISSUE-078 made document-wide is read.
-        field = (_SPRINT_STATUS_FIELD_RE if in_meta
+        # With NO section located there is no "inside" to read them in, so
+        # the broad shapes are read everywhere — still only to arm.
+        field = (_SPRINT_STATUS_FIELD_RE if in_meta or no_meta
                  else _SPRINT_STATUS_PLAIN_RE).match(line)
         if not field:
             continue
@@ -1407,6 +1454,8 @@ def sprint_status(sprint_text: str) -> tuple[str, str | None]:
         if not in_meta:
             # Out of the section a line can ARM the check and nothing else:
             # it neither certifies the sprint finished nor makes it unknown.
+            if outside is None and _SPRINT_STATUS_PLAIN_RE.match(line):
+                outside = value.strip()
             continue
         # The WHOLE value must be the terminal word. A leading word is not
         # enough: `paused -> running` and `completed (except ISSUE-011 still
@@ -1422,6 +1471,11 @@ def sprint_status(sprint_text: str) -> tuple[str, str | None]:
         )
     if terminal:
         return SPRINT_TERMINAL, None
+    if outside is not None:
+        return SPRINT_UNKNOWN, (
+            f"the only Status line (value {_truncate_value(outside)!r}) is "
+            "outside the ## Meta section"
+        )
     return SPRINT_UNKNOWN, "no Status field found"
 
 
