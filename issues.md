@@ -146,7 +146,7 @@
 - [x] ISSUE-173: The GREEN/smoke `--passWithNoTests` decision misses node and mocha behind separate-value options, substitution and more launchers _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on ISSUE-136)_
 - [x] ISSUE-174: The RED leg's direct route misses a runner before a trailing separator, and ignores npm's `script-shell` _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on ISSUE-137)_
 - [x] ISSUE-175: The api gate's remaining 0.13.3-equivalent blind spots after ISSUE-150 _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on ISSUE-150)_
-- [ ] ISSUE-176: GREEN `--passWithNoTests` — quoted parentheses in a substitution, and launcher value options the table lacks _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on ISSUE-173)_
+- [x] ISSUE-176: GREEN `--passWithNoTests` — quoted parentheses in a substitution, and launcher value options the table lacks _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on ISSUE-173)_
 - [x] ISSUE-177: `_has_real_tests` accepts a JS test whose only `expect` is in an import or a comment _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on none)_
 - [x] ISSUE-178: The AC-to-test check skips an AC it can extract no keyword from without saying so — every short-word (e.g. Korean) AC _(track: platform, P2, 0.5d — Board line restored by ISSUE-125; depends on none)_
 - [x] ISSUE-179: The RED gate's npm leg certifies a jest/vitest run that executed no test — a broken config exits 1 like a failing test _(track: platform, P1, 1d — Board line restored by ISSUE-125; depends on none)_
@@ -13463,11 +13463,11 @@ Delivered (PR #215, recorded in SPEC-150 Open Questions). The collect pins `--ve
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-176-green-flag-shapes
 - GH-Issue:
-- PR:
+- PR: 234
 - Depends-On: ISSUE-173
 
 #### Goal
@@ -13499,9 +13499,31 @@ tool's `--help`.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given `node --test $(ls | grep -v "(")` or a single-quoted `$(`, when the decision is made, then the flag is withheld.
-- [ ] Given `npx --registry <url> mocha` and `pnpm --reporter silent exec mocha`, when the decision is made, then the flag is withheld, and jest behind the same launchers still gets it.
-- [ ] Given the change, when the test suite runs, then it is green.
+- [x] Given `node --test $(ls | grep -v "(")` or a single-quoted `$(`, when the decision is made, then the flag is withheld.
+- [x] Given `npx --registry <url> mocha` and `pnpm --reporter silent exec mocha`, when the decision is made, then the flag is withheld, and jest behind the same launchers still gets it.
+- [x] Given the change, when the test suite runs, then it is green.
+
+#### Delivered
+
+- PR #234. Quotes are read while a `$(…)` is matched, so
+  `node --test $(ls | grep -v "(")` is one closed substitution and the
+  flag is withheld. A `$(` inside single quotes is text. Backslashes,
+  nested `"$(…)"`, backtick spans and bash's `$'…'` are read in the same
+  pass.
+- Where the quote-reading match gives no answer (a quote with no partner,
+  more than 30 nested levels), the plain parenthesis count decides, as
+  before, so no script is read worse than on main.
+- npx and `npm exec` share `--prefix`, `--registry`, `--loglevel`,
+  `--node-options` and `--script-shell`; pnpm gains `--reporter`,
+  `--workspace-concurrency`, `--loglevel` and `--registry`.
+  `npx --registry <url> mocha` no longer reads the URL as the command, and
+  jest behind the same launchers still gets the flag.
+- Decision the issue asked for: the tables are written out, not generated
+  from each tool's `--help` (that would spawn the tool on every decision
+  and vary with its version). A gap only ever sends the flag.
+- `tests/test_pass_with_no_tests_green.py`: 60 new decision rows and
+  real-npm runs for both shapes. 24 mutations: 23 killed, 1 equivalent.
+  Four review rounds; the last found nothing.
 
 #### Rollback
 
