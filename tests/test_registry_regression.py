@@ -159,6 +159,33 @@ def test_a_longer_fence_holds_a_shorter_one():
     assert sorted(rr.parse(registry(body))[0]) == ["ISSUE-001"]
 
 
+@pytest.mark.parametrize("prose", [
+    "```code``` is inline, not a fence",
+    "``` and then `this` on the same line",
+])
+def test_a_prose_line_that_starts_with_backticks_does_not_open_a_fence(prose):
+    """PR #230 review: read as an opener, it hid every issue below it."""
+    body = issue(1).replace("Text.\n", f"Text.\n\n{prose}\n")
+    base = registry(body, issue(2, "done"))
+    assert sorted(rr.parse(base)[0]) == ["ISSUE-001", "ISSUE-002"]
+    assert rr.regressions(base, registry(body)) == [
+        "ISSUE-002: the target has this issue (Status: done) and the merged "
+        "file does not"]
+
+
+def test_a_tilde_fence_and_an_info_string_are_fences():
+    for opener, closer in (("~~~", "~~~"), ("```markdown title", "```"), ("~~~ a`b", "~~~~")):
+        fenced = f"{opener}\n### ISSUE-002: quoted\n{closer}\n"
+        body = issue(1).replace("Text.\n", "Text.\n\n" + fenced)
+        assert sorted(rr.parse(registry(body))[0]) == ["ISSUE-001"], opener
+
+
+def test_a_fence_that_never_closes_cannot_be_compared():
+    body = issue(1, "done").replace("Text.\n", "Text.\n\n```\nnever closed\n")
+    with pytest.raises(rr.UnclosedFence, match="opened on line"):
+        rr.parse(registry(body, issue(2, "done")))
+
+
 @pytest.mark.parametrize("was", ["done.", "done, PR #5", "**done**", "`done`", "DONE"])
 def test_a_decorated_terminal_status_is_terminal(was):
     found = rr.regressions(registry(issue(1, was)), registry(issue(1, "backlog")))
@@ -239,6 +266,21 @@ def test_cli_exits_2_when_it_could_not_compare(tmp_path, make_base):
     merged = _write(tmp_path, "merged.md", registry(issue(1)))
     result = _cli(make_base(tmp_path), merged)
     assert result.returncode == 2, result.stdout + result.stderr
+    assert "no record moved backwards" not in result.stdout
+
+
+@pytest.mark.parametrize("unclosed", ["base", "merged"])
+def test_cli_exits_2_when_a_fence_never_closes(tmp_path, unclosed):
+    """PR #230 review: the issues after it would be skipped, and a deleted
+    ISSUE-002 read as a clean pass."""
+    broken = registry(issue(1, "done").replace("Text.\n", "Text.\n\n```\nopen\n"),
+                      issue(2, "done"))
+    whole = registry(issue(1, "done"), issue(2, "done"))
+    base = _write(tmp_path, "base.md", broken if unclosed == "base" else whole)
+    merged = _write(tmp_path, "merged.md", broken if unclosed == "merged" else whole)
+    result = _cli(base, merged)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "is never closed" in result.stderr
     assert "no record moved backwards" not in result.stdout
 
 

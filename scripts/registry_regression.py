@@ -23,7 +23,8 @@ Text the target added inside an issue body and the merge dropped is NOT
 detected (SPEC-143, Trade-offs).
 
 Exit 0: nothing moved backwards. Exit 1: something did. Exit 2: a file
-could not be read, or the base holds no issue at all.
+could not be read, a code fence in one is never closed, or the base holds
+no issue at all.
 """
 from __future__ import annotations
 
@@ -39,30 +40,41 @@ IDENTITY_FIELDS = ("Spec", "PR", "Branch", "GH-Issue")
 
 _HEADER_RE = re.compile(r"^### (ISSUE-\d+):")
 _BOARD_RE = re.compile(r"^- \[([ xX])\] (ISSUE-\d+):")
-_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+#: A fence opener (CommonMark): three or more backticks with no backtick
+#: after them on the line, or three or more tildes. "```code``` is inline"
+#: is prose, and read as an opener it hid every issue below it (PR #230).
+_FENCE_RE = re.compile(r"^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
+
+
+class UnclosedFence(ValueError):
+    """A fenced block opened and never closed: everything after it would be
+    skipped, so the file cannot be compared."""
+
 
 
 def _unfenced(text: str):
     """Yield `(line, fenced)` for each line. A fenced code block quotes
     registry syntax without being registry content: an issue that documents
     the format in its body must not be read as two issues. A fence closes on
-    a line of the same character at least as long as the one that opened
-    it, so a longer fence can hold a shorter one."""
-    opened = ""
-    for line in text.splitlines():
+    a line of only the same character, at least as many as opened it, so a
+    longer fence can hold a shorter one. Raises `UnclosedFence` when the
+    text ends inside one."""
+    opened, at = "", 0
+    for number, line in enumerate(text.splitlines(), 1):
         fence = _FENCE_RE.match(line)
+        marker = (fence.group(1) or fence.group(2)) if fence else ""
         if opened:
-            closing = fence and fence.group(1)[0] == opened[0] \
-                and len(fence.group(1)) >= len(opened) \
-                and not line.strip().strip(opened[0])
             yield line, True
-            if closing:
+            if (marker and marker[0] == opened[0] and len(marker) >= len(opened)
+                    and not line.strip().strip(opened[0])):
                 opened = ""
-        elif fence:
-            opened = fence.group(1)
+        elif marker:
+            opened, at = marker, number
             yield line, True
         else:
             yield line, False
+    if opened:
+        raise UnclosedFence(f"a code fence opened on line {at} is never closed")
 
 
 def _state(status: str) -> str:
@@ -165,6 +177,14 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, UnicodeDecodeError) as exc:
         print(f"registry_regression: could not read a file: {exc}", file=sys.stderr)
         return 2
+    for name, text in zip(args, (base_text, merged_text)):
+        try:
+            parse(text)
+        except UnclosedFence as exc:
+            # Everything after the fence would be skipped: not a pass.
+            print(f"registry_regression: {name}: {exc}, so the issues after "
+                  "it cannot be compared", file=sys.stderr)
+            return 2
     if not parse(base_text)[0]:
         # "Nothing moved backwards" and "there was nothing to compare" are
         # different answers; a wrong path must not read as a pass.
