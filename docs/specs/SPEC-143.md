@@ -88,8 +88,9 @@ a new issue (Option C refuses both; Option A catches 0 of 4).
 - Leaving a non-terminal state backwards (`doing` → `backlog`) is not
   reported: unassigning work is ordinary.
 - `done` → `drop` is not reported: both are terminal.
-- Exit 0 clean, 1 a record moved backwards, 2 a file could not be read, a
-  code fence in one is never closed, or the target holds no issue section.
+- Exit 0 clean, 1 a record moved backwards, 2 a file could not be read or
+  compared (a code fence never closed, an issue id with two sections, a
+  merge conflict marker), or the target holds no issue section.
   Exit 2 exists so a wrong path or a half-read file cannot read as a pass.
 - Fields are read from an issue's metadata block (before its first `####`),
   Board entries from the `## Board` section, and nothing from a fenced code

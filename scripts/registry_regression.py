@@ -23,7 +23,8 @@ Text the target added inside an issue body and the merge dropped is NOT
 detected (SPEC-143, Trade-offs).
 
 Exit 0: nothing moved backwards. Exit 1: something did. Exit 2: a file
-could not be read, a code fence in one is never closed, or the base holds
+could not be read or compared record by record (a code fence never closed,
+an issue id with two sections, a merge conflict marker), or the base holds
 no issue at all.
 """
 from __future__ import annotations
@@ -110,8 +111,8 @@ def parse(text: str) -> tuple[dict[str, dict[str, str]], dict[str, bool]]:
         header = _HEADER_RE.match(line)
         if header:
             in_board = False
-            # A duplicated id keeps its first section, as `validate_issues`
-            # reads it; the later one's fields go nowhere.
+            # A duplicated id keeps its first section here; `unreadable`
+            # is what refuses such a file before it is compared.
             current = {name: "" for name in wanted}
             issues.setdefault(header.group(1), current)
             continue
@@ -131,6 +132,28 @@ def parse(text: str) -> tuple[dict[str, dict[str, str]], dict[str, bool]]:
             if entry:
                 board.setdefault(entry.group(2), entry.group(1).lower() == "x")
     return issues, board
+
+
+def unreadable(text: str) -> str:
+    """Why this text cannot be compared record by record, or `""`: a fence
+    that never closes, an issue id with two sections, or a conflict marker.
+    Each means one record has two candidate values (or none), and picking
+    one would let the other go unchecked (PR #230 review)."""
+    seen: set[str] = set()
+    try:
+        for line, fenced in _unfenced(text):
+            if fenced:
+                continue
+            header = _HEADER_RE.match(line)
+            if header and header.group(1) in seen:
+                return f"{header.group(1)} has more than one section"
+            if header:
+                seen.add(header.group(1))
+            if line.startswith(("<<<<<<< ", ">>>>>>> ")):
+                return f"it holds a merge conflict marker ({line.strip()[:40]!r})"
+    except UnclosedFence as exc:
+        return f"{exc}, so the issues after it cannot be compared"
+    return ""
 
 
 def regressions(base_text: str, merged_text: str) -> list[str]:
@@ -178,12 +201,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"registry_regression: could not read a file: {exc}", file=sys.stderr)
         return 2
     for name, text in zip(args, (base_text, merged_text)):
-        try:
-            parse(text)
-        except UnclosedFence as exc:
-            # Everything after the fence would be skipped: not a pass.
-            print(f"registry_regression: {name}: {exc}, so the issues after "
-                  "it cannot be compared", file=sys.stderr)
+        why = unreadable(text)
+        if why:
+            print(f"registry_regression: {name} cannot be compared: {why}",
+                  file=sys.stderr)
             return 2
     if not parse(base_text)[0]:
         # "Nothing moved backwards" and "there was nothing to compare" are

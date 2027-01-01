@@ -284,6 +284,32 @@ def test_cli_exits_2_when_a_fence_never_closes(tmp_path, unclosed):
     assert "no record moved backwards" not in result.stdout
 
 
+@pytest.mark.parametrize("merged_text,why", [
+    # The stale copy second: the first copy alone would read as intact.
+    (registry(issue(1, "done"), issue(1, "backlog")), "ISSUE-001 has more than one section"),
+    (registry("<<<<<<< HEAD\n" + issue(1, "done") + "=======\n"
+              + issue(1, "backlog") + ">>>>>>> b\n"), "merge conflict marker"),
+    (registry(issue(1, "done")) + ">>>>>>> branch\n", "merge conflict marker"),
+])
+def test_cli_exits_2_on_a_record_with_two_candidate_values(tmp_path, merged_text, why):
+    base = _write(tmp_path, "base.md", registry(issue(1, "done")))
+    merged = _write(tmp_path, "merged.md", merged_text)
+    result = _cli(base, merged)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert why in result.stderr
+    assert "no record moved backwards" not in result.stdout
+
+
+def test_a_conflict_marker_or_second_header_quoted_in_a_fence_is_readable():
+    quoted = "```\n<<<<<<< HEAD\n### ISSUE-001: quoted\n>>>>>>> b\n```\n"
+    text = registry(issue(1).replace("Text.\n", "Text.\n\n" + quoted))
+    assert rr.unreadable(text) == ""
+
+
+def test_this_repositorys_registry_is_readable():
+    assert rr.unreadable((REPO / "issues.md").read_text(encoding="utf-8")) == ""
+
+
 def test_cli_exits_2_on_the_wrong_number_of_arguments():
     assert _cli("one").returncode == 2
 
