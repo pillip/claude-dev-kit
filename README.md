@@ -880,6 +880,19 @@ and `vite build` failing on its own config all keep the previous verdict,
 as does any `scripts.test` that is not one vitest command. Decision:
 `docs/specs/SPEC-187.md`. Tests: `tests/test_red_vitest_config_load.py`.
 
+The branch's changed files are read from git with `core.quotePath=false`,
+so a test file with a non-ASCII name (`tests/test_한글.py`) is found; before,
+git printed it C-quoted and RED answered "no test files found". A name
+holding a control character, a double quote or a backslash is still
+C-quoted by git and is not found, and the kit escapes the few that git
+leaves alone (C1 controls, line separators, and format characters other
+than the joiners and the soft hyphen). This needs a UTF-8 locale: under
+another one (`LANG=en_US.ISO-8859-1` on Linux) a UTF-8 name decodes to
+control characters, is escaped, and is not found — as before this change. Only
+regular files count as changed test files: a directory, or a symlink that
+leads to one or to nothing, does not (ISSUE-121;
+`tests/test_existing_scope_paths.py`).
+
 `implement/red` and `implement/tests-written` both read the branch's own
 test files against the default branch, or against `origin/<base>` when the
 clone has no local copy of it (a fresh clone of a `develop`-default repo).
