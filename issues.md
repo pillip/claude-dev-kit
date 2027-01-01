@@ -106,7 +106,7 @@
 - [x] ISSUE-141: `verify_implement_test_plan`'s Risk Matrix check matches ACROSS LINES, so an unrelated two-column table anywhere in the document satisfies it _(track: platform, P2, 0.5d — measured 2026-12-27 while writing ISSUE-134's tests: the pattern `^\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|` uses `[^|]+`, which matches NEWLINES, so two three-column rows read as one five-column row. Reproduced in both directions: a `test_plan.md` whose Risk Matrix is EMPTY (header and separator only) plus an unrelated `| key | value |` table elsewhere PASSES the blocking `implement/test-plan` gate, and a document with no Risk Matrix section at all passes on any two-row table; meanwhile a correct three-column matrix with ONE data row FAILS. Found because SPEC-134's measurement table recorded this gate as passing on a fixture whose matrix was malformed — the row was right about the mode and right for the wrong reason; depends on none)_
 - [x] ISSUE-133: `References:` issue field — local design reference files for /implement and /review _(track: platform, P2, 1d — UI context for implement/review is limited to kit-generated docs, prototypes or Figma URLs; a project whose design exists as local PNGs or static HTML has no first-class way to make the developer and `ui-reviewer` consult them. ISSUE-011 made references image-grounded for `/uiux` only; depends on ISSUE-132)_
 - [x] ISSUE-134: `/kickoff --issues-only` — plan from a detailed PRD without regenerating the derived docs _(track: platform, P2, 1.5d — `/kickoff` always runs six subagents and re-running overwrites every output, so a PRD that is already a full spec gets paraphrased into four derived docs that can drift from it. Mode-aware checkpoints are the risk: the mode marker lives in author-writable `STATUS.md`; depends on ISSUE-132)_
-- [ ] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
+- [x] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
 - [ ] ISSUE-136: The GREEN leg and the post-merge ship smoke still inject `--passWithNoTests` unconditionally, and a `node -e` test script exits 9 on it _(track: platform, P1, 0.5d — ISSUE-122 made only the RED leg per-runner; the `npm test` calls inside `_run_js_tests_in_worktree` and `verify_ship_smoke` are unchanged (named, not line-cited: three rounds re-derived these numbers and all three were stale when read). Measured: `"test": "node -e \"process.exit(0)\""` exits 0 bare and **9** with the flag — `node: bad option`. This is the BLOCKING direction, which the governing rule never licenses, unlike the RED leg's false-pass direction; depends on ISSUE-122)_
 - [ ] ISSUE-137: A compound `scripts.test` misdelivers the gate's scope, and a pipeline replaces the runner's exit status _(track: platform, P1, 1d — measured at npm 11.5.2 during ISSUE-122's reviews: npm appends the forwarded argv to the END of the script string, so for `./runner.sh | ./formatter.sh` the formatter receives the scope and **the runner receives nothing**, running its full default suite; and `npm test` exits with the pipeline's last status, so a runner exiting 1 reads as exit 0 and every genuine RED in such a project is REFUSED — the blocking direction. A trailing `&` or `;` exits 127 and a subshell exits 2, both because the appended argv becomes its own command. ISSUE-122 reads the LAST RUNNER NAMED to decide one FLAG — it does not parse the script; nothing acts on the scope being misdelivered. Pre-existing and flag-independent; depends on none)_
 - [ ] ISSUE-142: `/uiux`, `/mobile-uiux` and `/desktop-uiux` list `docs/requirements.md` and `docs/architecture.md` as REQUIRED Phase 1 reading, and `/kickoff --issues-only` does not produce them _(track: platform, P2, 0.5d — measured 2026-12-27 during ISSUE-134's review: all three skills' Phase 1 says "Read kickoff outputs (required)" and names `docs/ux_spec.md`, `docs/requirements.md` and `docs/architecture.md`, while their hard stop keys on `ux_spec.md` ALONE — so nothing blocks, and the skills run with two of three "required" inputs permanently absent with no instruction saying they are absent by design. Their remedy for missing kickoff outputs is "guide the user to run /kickoff", whose default re-run overwrites everything and resets issue Status/GH-Issue/PR. Changing those skills was stated Out of ISSUE-134's scope, which licenses the gap but not the silence; depends on ISSUE-134)_
@@ -9874,15 +9874,15 @@ differently.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-135.md
 - PRD-Ref: none (kit self-development; measured 2026-12-23 during the independent review of PR #176)
 - Priority: P1
 - Estimate: 1.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-135-npm-red-which-tests-ran
 - GH-Issue:
-- PR:
+- PR: 229
 - Depends-On: ISSUE-122
 
 #### Goal
@@ -9924,13 +9924,13 @@ injection defaults license a false pass).
 - Watch-mode detection — ISSUE-131.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given a jest project and a scope matching nothing, when the RED checkpoint runs, then it does not report PASS — asserted at a real jest, with the flag sent, since that is the shipped behaviour.
-- [ ] Given a mocha project and a scope it cannot load, when the RED checkpoint runs, then it does not report PASS — asserted at a real mocha, which is the row ISSUE-122 left open.
-- [ ] Given a project whose runner emits no readable test count, when the RED checkpoint runs, then the gate states which direction it chose and why, in its output, rather than resolving silently.
-- [ ] Given a mocha project that names mocha NOWHERE in `package.json` (behind a wrapper script) and whose default spec carries a standing failure, when the RED checkpoint runs with the branch's own scoped test PASSING, then it does not report PASS — the case the first framing of this issue could not see, because tests DID run.
-- [ ] Given that same project with the branch's own scoped test genuinely FAILING, when the checkpoint runs, then it reports PASS — the blocking direction, measured to be refused today, which the governing rule never licenses.
-- [ ] Given a scope that DOES match a genuinely failing test, when the checkpoint runs, then it still reports PASS — the disarm direction, so the control is not a blanket refusal.
-- [ ] Given the per-runner no-run matrix, when it is recorded, then every row is measured at a real runner or labelled unmeasured; no row is inferred from another runner.
+- [x] Given a jest project and a scope matching nothing, when the RED checkpoint runs, then it does not report PASS — asserted at a real jest, with the flag sent, since that is the shipped behaviour.
+- [x] Given a mocha project and a scope it cannot load, when the RED checkpoint runs, then it does not report PASS — asserted at a real mocha, which is the row ISSUE-122 left open.
+- [x] Given a project whose runner emits no readable test count, when the RED checkpoint runs, then the gate states which direction it chose and why, in its output, rather than resolving silently.
+- [x] Given a mocha project that names mocha NOWHERE in `package.json` (behind a wrapper script) and whose default spec carries a standing failure, when the RED checkpoint runs with the branch's own scoped test PASSING, then it does not report PASS — the case the first framing of this issue could not see, because tests DID run.
+- [x] Given that same project with the branch's own scoped test genuinely FAILING, when the checkpoint runs, then it reports PASS — the blocking direction, measured to be refused today, which the governing rule never licenses.
+- [x] Given a scope that DOES match a genuinely failing test, when the checkpoint runs, then it still reports PASS — the disarm direction, so the control is not a blanket refusal.
+- [x] Given the per-runner no-run matrix, when it is recorded, then every row is measured at a real runner or labelled unmeasured; no row is inferred from another runner.
 
 #### Implementation Notes
 - The armed direction is "a no-run is certified". A probe built only from a
@@ -9944,6 +9944,16 @@ injection defaults license a false pass).
   presentation is not ours to assume: vitest emits SGR markup whenever it
   believes a human is watching, which on CI it does. This leg already carries
   two defences for that; any new parse needs them too.
+
+#### Delivered
+
+PR #229 (with ISSUE-119). The npm RED leg reads which test files jest and vitest name as failed. When that set is complete and none is the branch's own, RED is refused as "failed elsewhere" — the `"test": "jest #"` case, where npm appends the scope after the `#` and the whole suite runs. When a scoped file is named, the PASS says so; otherwise the PASS says per-file attribution was unavailable and the verdict rests on the exit code. mocha's `Error: No test files found` and `✖ ERROR: … Could not load reporter` are refused as a run in which no test ran, when `scripts.test` is one mocha command. Decision and measurements: docs/specs/SPEC-135.md.
+
+The refusal is narrow on purpose. It applies only when `scripts.test` is one jest or vitest command that ran every file (no `--bail`, no skipped vitest file), every scoped file has a `.test.`/`.spec.` name, every named file can be read inside the worktree, and none is, or names in its source, a file the branch changed. Three review rounds each found genuine REDs a wider rule refused; everything outside those conditions keeps 0.13.8's verdict.
+
+Declined, recorded in SPEC-135: AC-2 for mocha (a scoped file that fails to load under mocha stays RED, as on jest and vitest under SPEC-179), and per-file attribution for mocha/TAP/node:test output, which names no file per failure.
+
+Checked with real jest 30.5.2, vitest 4.1.10, mocha 10.8.2 and 12.0.3; 34 mutations of the change, all killed by `tests/test_red_which_tests_ran.py`.
 
 ---
 
