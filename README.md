@@ -884,9 +884,11 @@ The branch's changed files are read from git with `core.quotePath=false`,
 so a test file with a non-ASCII name (`tests/test_한글.py`) is found; before,
 git printed it C-quoted and RED answered "no test files found". A name
 holding a control character, a double quote or a backslash is still
-C-quoted by git and is not found. Only regular files inside the worktree
-count as changed test files: a directory, or a symlink that leads to one or
-outside the tree, does not (ISSUE-121; `tests/test_existing_scope_paths.py`).
+C-quoted by git and is not found, and the kit escapes the few that git
+leaves alone (C1 controls, bidirectional controls, line separators). Only
+regular files count as changed test files: a directory, or a symlink that
+leads to one or to nothing, does not (ISSUE-121;
+`tests/test_existing_scope_paths.py`).
 
 `implement/red` and `implement/tests-written` both read the branch's own
 test files against the default branch, or against `origin/<base>` when the

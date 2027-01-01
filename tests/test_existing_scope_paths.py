@@ -63,17 +63,22 @@ def test_a_symlink_to_a_directory_is_not_returned(tmp_path):
 
 
 def test_the_symlink_policy(tmp_path):
-    """Followed; what it leads to must be a regular file inside the tree."""
+    """Followed; what it leads to must be a regular file. A link to a file
+    outside the tree stays in scope — pytest collects it, so the hollow-test
+    check must read it (PR #233 review round 2)."""
     wt = tmp_path / "wt"
     (wt / "tests").mkdir(parents=True)
     (wt / "shared.py").write_text(PY_FAIL)
-    (tmp_path / "outside.py").write_text(PY_FAIL)
+    (tmp_path / "outside.py").write_text("def test_hollow():\n    pass\n")
     os.symlink(wt / "shared.py", wt / "tests" / "test_inside.py")
     os.symlink(tmp_path / "outside.py", wt / "tests" / "test_outside.py")
     os.symlink(wt / "nowhere.py", wt / "tests" / "test_dangling.py")
-    names = {"tests/test_inside.py", "tests/test_outside.py", "tests/test_dangling.py",
-             "../outside.py", str(tmp_path / "outside.py")}
-    assert vc._existing(str(wt), names) == {"tests/test_inside.py"}
+    names = {"tests/test_inside.py", "tests/test_outside.py", "tests/test_dangling.py"}
+    kept = vc._existing(str(wt), names)
+    assert kept == {"tests/test_inside.py", "tests/test_outside.py"}
+    # And the hollow file behind the outside link is still read as hollow.
+    assert vc._has_real_tests("tests/test_outside.py", str(wt)) is False
+    assert vc._has_real_tests("tests/test_inside.py", str(wt)) is True
 
 
 def test_containment_does_not_rest_on_has_real_tests(tmp_path):
@@ -160,7 +165,8 @@ def test_a_unicode_line_separator_in_a_name_does_not_split_it(repo, sep):
     assert vc._existing(str(wt), changed) == set()
 
 
-@pytest.mark.parametrize("ch", ["\u009b", "\u202e", "\u200b", "\u2028", "\x7f"])
+@pytest.mark.parametrize("ch", ["\u009b", "\u202e", "\u2066", "\u200f", "\u061c",
+                                "\u2028", "\x7f"])
 def test_a_control_or_format_character_git_does_not_quote_is_escaped(repo, ch):
     """PR #233 review: git quotes bytes below 0x20, 0x7f, `"` and `\\`
     only. U+009B is a one-character CSI and U+202E reverses the text after
@@ -176,7 +182,16 @@ def test_a_control_or_format_character_git_does_not_quote_is_escaped(repo, ch):
 
 def test_printable_path_leaves_ordinary_names_alone():
     for name in ("tests/test_a.py", UNI, "tests/\u00e9 \U0001f600.py", "a b/- c.js",
-                 "tests/\u4e2d\u6587/test_\u3042.ts"):
+                 "tests/\u4e2d\u6587/test_\u3042.ts",
+                 # Round 2: format characters that are ordinary spelling
+                 # (ZWNJ in Persian, ZWJ in an emoji sequence, a soft hyphen),
+                 "tests/test_\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645.py",
+                 "tests/test_\U0001f468\u200d\U0001f469\u200d\U0001f467.py",
+                 "tests/test_co\u00adop.py",
+                 # and code points an older interpreter calls unassigned or
+                 # private: the answer must not depend on its Unicode tables.
+                 "tests/test_\U0001fae8.py", "tests/test_\ue000.py",
+                 "tests/test_\U000e0100.py"):
         assert vc._printable_path(name) == name
     assert vc._printable_path("a\udce9.py") == '"a\\udce9.py"'
 
@@ -218,17 +233,41 @@ def test_a_symlink_loop_is_not_a_file(tmp_path):
     assert vc._existing(str(tmp_path), {"tests/test_loop.py"}) == set()
 
 
-def test_a_resolve_that_raises_runtime_error_is_not_a_file(tmp_path, monkeypatch):
+@pytest.mark.parametrize("error", [RuntimeError("Symlink loop"), ValueError("embedded null")])
+def test_a_probe_that_raises_is_not_a_file(tmp_path, monkeypatch, error):
     (tmp_path / "a.py").write_text("x")
-    real = Path.resolve
 
-    def resolve(self, *a, **k):
-        if self.name == "a.py":
-            raise RuntimeError("Symlink loop from 'a.py'")
-        return real(self, *a, **k)
+    def is_file(self, *a, **k):
+        raise error
 
-    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(Path, "is_file", is_file)
     assert vc._existing(str(tmp_path), {"a.py"}) == set()
+
+
+@pytest.mark.parametrize("name", [
+    "tests/test_\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645.py",
+    "tests/test_\U0001f468\u200d\U0001f469.py"])
+def test_a_name_with_a_joiner_is_found(repo, name):
+    wt = _branch(repo, {name: PY_FAIL})
+    changed = vc._changed_files_vs_base(str(wt), "main")
+    assert vc._existing(str(wt), changed) == {name}
+
+
+@pytest.mark.parametrize("encoding", ["latin-1", "ascii", "cp949", "utf-8"])
+def test_a_gate_prints_its_verdict_whatever_stdout_can_encode(repo, encoding):
+    """PR #233 review round 2: naming tests/test_한글.py on a latin-1 stdout
+    raised UnicodeEncodeError instead of printing PASS or FAIL. The real
+    CLI, real git."""
+    _branch(repo, {UNI: PY_FAIL})
+    script = Path(__file__).resolve().parents[1] / "scripts" / "verify_checkpoint.py"
+    env = {**os.environ, "PYTHONIOENCODING": encoding, "PYTHONUTF8": "0"}
+    result = subprocess.run(
+        [sys.executable, str(script), "--skill", "implement", "--phase", "tests-written",
+         "--issue", "ISSUE-001"], cwd=repo, env=env, capture_output=True)
+    out = result.stdout.decode(encoding, "replace") + result.stderr.decode(encoding, "replace")
+    assert "Traceback" not in out and "UnicodeEncodeError" not in out, out
+    assert result.returncode == 0, out
+    assert "PASS" in out and "test_uni_" in out, out
 
 
 def test_the_setting_is_appended_to_an_existing_git_config_env(monkeypatch):

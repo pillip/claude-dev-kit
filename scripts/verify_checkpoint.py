@@ -1585,20 +1585,27 @@ def _unquoted_paths_env() -> dict[str, str]:
     return env
 
 
-#: Unicode categories a path may not carry into a gate's output as itself:
-#: controls (C0 and C1 — U+009B is a one-character CSI), format characters
-#: (U+202E, the right-to-left override), line and paragraph separators,
-#: lone surrogates (an undecodable byte) and unassigned code points.
-_UNPRINTABLE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs", "Cn", "Co"})
+#: What a path may not carry into a gate's output as itself: controls (C0
+#: and C1 — U+009B is a one-character CSI), line and paragraph separators,
+#: lone surrogates (an undecodable byte), and the bidirectional controls,
+#: which reorder the text printed after them. Named, not "every format
+#: character": U+200C and U+200D are `Cf` too and are ordinary spelling in
+#: Persian, Indic scripts and emoji sequences. Unassigned and private-use
+#: code points are left alone, so the answer does not depend on how new
+#: the interpreter's Unicode tables are (PR #233 review round 2).
+_UNPRINTABLE_CATEGORIES = frozenset({"Cc", "Zl", "Zp", "Cs"})
+_BIDI_CONTROLS = frozenset(
+    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 
 
 def _printable_path(path: str) -> str:
     """`path`, or its JSON-escaped form when it holds a character of
-    `_UNPRINTABLE_CATEGORIES`. git quotes only bytes below 0x20, 0x7f, `"`
+    `_UNPRINTABLE_CATEGORIES` or `_BIDI_CONTROLS`. git quotes only bytes below 0x20, 0x7f, `"`
     and `\\`; the rest of that class arrives raw with `quotePath=false`.
     The escaped form names nothing on disk and prints as ASCII, which is
     what git's own octal quoting gave such a name before ISSUE-121."""
-    if any(unicodedata.category(ch) in _UNPRINTABLE_CATEGORIES for ch in path):
+    if any(ch in _BIDI_CONTROLS or unicodedata.category(ch) in _UNPRINTABLE_CATEGORIES
+           for ch in path):
         return json.dumps(path)
     return path
 
@@ -1669,18 +1676,16 @@ def _whole_delta(wt_path: str, base: str) -> set[str] | None:
     return paths
 
 
-def _is_own_regular_file(wt_path: str, rel: str) -> bool:
-    """A regular file, and the worktree's own. The symlink policy, stated:
-    a link is followed (a linked test file is still a test file), and what
-    it leads to must be a regular file INSIDE the worktree — a directory,
-    a dangling link and a file outside the tree are not the branch's test
-    content."""
+def _is_regular_file(wt_path: str, rel: str) -> bool:
+    """A regular file. The symlink policy, stated: a link is followed, and
+    what it leads to must be a regular file — a directory and a dangling
+    link are not test content. A link to a file OUTSIDE the worktree stays
+    in: pytest collects it, so the hollow-test check has to read it, and
+    dropping it would shrink the scope silently (PR #233 review round 2)."""
     try:
-        root = Path(wt_path).resolve()
-        target = (root / rel).resolve()
-        return target.is_file() and target.is_relative_to(root)
+        return (Path(wt_path) / rel).is_file()
     except (OSError, ValueError, RuntimeError):
-        # RuntimeError: `resolve()` on a symlink loop, Python 3.11 and 3.12.
+        # Before 3.14 a PermissionError propagates out of `is_file()`.
         return False
 
 
@@ -1692,14 +1697,14 @@ def _existing(wt_path: str, files) -> set[str]:
     HEAD's tree) or a path renamed away must not be classified (e.g. mis-flagged
     as a hollow test just because it can't be read).
 
-    "Exists" means a REGULAR FILE inside the worktree (ISSUE-121): a
+    "Exists" means a REGULAR FILE (ISSUE-121): a
     directory named `tests/test_x.py`, and a symlink to one, used to be
     returned and were kept out of the scope only by `_has_real_tests`
     failing to read them. All three consumers (`implement/red`,
     `implement/tests-written`, the hollow-test check) classify file
     content, so none of them has a use for anything else.
     """
-    return {f for f in files if f and _is_own_regular_file(wt_path, f)}
+    return {f for f in files if f and _is_regular_file(wt_path, f)}
 
 
 def verify_implement_code(issue_id: str, **_) -> bool:
@@ -7497,5 +7502,18 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if ok else 1
 
 
+def _tolerant_output() -> None:
+    """A verdict must be printable whatever stdout's encoding is. Changed
+    files now arrive with their real non-ASCII names (ISSUE-121), and a
+    gate that names one on a latin-1 stdout died with UnicodeEncodeError
+    instead of answering."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 if __name__ == "__main__":
+    _tolerant_output()
     raise SystemExit(main())
