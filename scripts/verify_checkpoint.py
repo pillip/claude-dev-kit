@@ -80,6 +80,10 @@ def _run(cmd: list[str], timeout: int = 30, **kwargs) -> subprocess.CompletedPro
         cmd: Command and arguments to run.
         timeout: Maximum seconds to wait (default 30). 0 means no timeout.
     """
+    # A byte the locale cannot decode becomes U+FFFD instead of an uncaught
+    # UnicodeDecodeError out of the gate (a runner printing UTF-8 under a
+    # euc-kr locale). Lossy only where the call used to die.
+    kwargs.setdefault("errors", "replace")
     try:
         t = timeout if timeout > 0 else None
         return subprocess.run(cmd, capture_output=True, text=True, timeout=t, **kwargs)
@@ -1559,6 +1563,60 @@ def _merge_base(wt_path: str, base: str) -> str | None:
     return None
 
 
+def _unquoted_paths_env() -> dict[str, str]:
+    """The environment that makes git print a non-ASCII path as itself
+    (`core.quotePath=false`) instead of C-quoted octal (ISSUE-121). Under
+    git's default a branch whose only test is `tests/test_한글.py` arrived as
+    `"tests/test_\355…"`, was not found on disk, and RED answered "no test
+    files found".
+
+    Through the environment, not `-c` or `-z`, on purpose:
+    - git STILL C-quotes a path holding a byte below 0x20, 0x7f, a double
+      quote or a backslash with `quotePath=false`. That quoting is what
+      keeps a newline or an ESC in a file name out of the gates' own
+      output, and `-z` would hand those bytes over raw. (The non-ASCII
+      characters git does not quote are escaped by `_printable_path`.)
+    - the commands stay the ones every caller and test double matches on.
+    A git older than 2.31 ignores these variables and behaves as before."""
+    env = dict(os.environ)
+    try:
+        count = int(env.get("GIT_CONFIG_COUNT", "0") or 0)
+    except ValueError:
+        count = 0
+    env[f"GIT_CONFIG_KEY_{count}"] = "core.quotePath"
+    env[f"GIT_CONFIG_VALUE_{count}"] = "false"
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
+    return env
+
+
+#: What a path may not carry into a gate's output as itself: controls (C0
+#: and C1 — U+009B is a one-character CSI), line and paragraph separators,
+#: lone surrogates (an undecodable byte) and format characters — the
+#: bidirectional controls reorder the text printed after them, and the tag
+#: block, U+200B, U+2060 and U+FEFF are invisible, so a name can carry
+#: text nobody sees or print exactly like a sibling file. git octal-quoted
+#: every one of these before ISSUE-121.
+#: Unassigned and private-use code points are left alone, so the answer
+#: does not depend on how new the interpreter's Unicode tables are.
+_UNPRINTABLE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
+#: The format characters that are ordinary spelling: the zero-width
+#: non-joiner and joiner (Persian, Indic scripts, emoji sequences) and the
+#: soft hyphen.
+_SPELLING_FORMAT = frozenset("\u200c\u200d\u00ad")
+
+
+def _printable_path(path: str) -> str:
+    """`path`, or its JSON-escaped form when it holds a character of
+    `_UNPRINTABLE_CATEGORIES` that is not in `_SPELLING_FORMAT`. git quotes only bytes below 0x20, 0x7f, `"`
+    and `\\`; the rest of that class arrives raw with `quotePath=false`.
+    The escaped form names nothing on disk and prints as ASCII, which is
+    what git's own octal quoting gave such a name before ISSUE-121."""
+    if any(ch not in _SPELLING_FORMAT
+           and unicodedata.category(ch) in _UNPRINTABLE_CATEGORIES for ch in path):
+        return json.dumps(path)
+    return path
+
+
 def _changed_files_vs_base(wt_path: str, base: str) -> set[str]:
     """Files the branch itself changed, diffed against its merge-base with <base>.
 
@@ -1572,22 +1630,33 @@ def _changed_files_vs_base(wt_path: str, base: str) -> set[str]:
     Returns committed + staged + unstaged + untracked paths as a set.
     """
     diff_base = _merge_base(wt_path, base) or base
+    # Raw path bytes now arrive, so the decoding is stated: the FILESYSTEM
+    # encoding and its error handler, i.e. `os.fsdecode`. A name decoded
+    # this way encodes back to the same bytes when it is looked up on
+    # disk, whatever the locale; a byte outside the encoding becomes a
+    # lone surrogate (escaped below) instead of a UnicodeDecodeError.
+    read = {"cwd": wt_path, "env": _unquoted_paths_env(),
+            "encoding": sys.getfilesystemencoding(),
+            "errors": sys.getfilesystemencodeerrors()}
 
     # Committed changes vs the branch's fork point (its own delta only)
-    diff_committed = _run(["git", "diff", "--name-only", diff_base], cwd=wt_path)
+    diff_committed = _run(["git", "diff", "--name-only", diff_base], **read)
     # Staged but not yet committed
-    diff_staged = _run(["git", "diff", "--name-only", "--cached"], cwd=wt_path)
+    diff_staged = _run(["git", "diff", "--name-only", "--cached"], **read)
     # Unstaged modifications
-    diff_unstaged = _run(["git", "diff", "--name-only"], cwd=wt_path)
+    diff_unstaged = _run(["git", "diff", "--name-only"], **read)
     # Untracked files
-    untracked = _run(
-        ["git", "ls-files", "--others", "--exclude-standard"], cwd=wt_path
-    )
+    untracked = _run(["git", "ls-files", "--others", "--exclude-standard"], **read)
 
     all_files: set[str] = set()
     for r in (diff_committed, diff_staged, diff_unstaged, untracked):
         if r.returncode == 0 and r.stdout.strip():
-            all_files.update(r.stdout.strip().splitlines())
+            # On "\n" only: `splitlines()` also breaks on U+2028, U+2029 and
+            # U+0085, which git now prints raw, and would cut one name into
+            # two paths — the second possibly a real file the branch never
+            # touched (PR #233 review).
+            all_files.update(_printable_path(line)
+                             for line in r.stdout.strip("\n").split("\n") if line)
     return all_files
 
 
@@ -1617,6 +1686,19 @@ def _whole_delta(wt_path: str, base: str) -> set[str] | None:
     return paths
 
 
+def _is_regular_file(wt_path: str, rel: str) -> bool:
+    """A regular file. The symlink policy, stated: a link is followed, and
+    what it leads to must be a regular file — a directory and a dangling
+    link are not test content. A link to a file OUTSIDE the worktree stays
+    in: pytest collects it, so the hollow-test check has to read it, and
+    dropping it would shrink the scope silently (PR #233 review round 2)."""
+    try:
+        return (Path(wt_path) / rel).is_file()
+    except (OSError, ValueError, RuntimeError):
+        # Before 3.14 a PermissionError propagates out of `is_file()`.
+        return False
+
+
 def _existing(wt_path: str, files) -> set[str]:
     """Restrict a changed-file set to paths that exist in the worktree tree.
 
@@ -1624,9 +1706,15 @@ def _existing(wt_path: str, files) -> set[str]:
     (ISSUE-048): a path that <base> added after the fork point (absent from
     HEAD's tree) or a path renamed away must not be classified (e.g. mis-flagged
     as a hollow test just because it can't be read).
+
+    "Exists" means a REGULAR FILE (ISSUE-121): a
+    directory named `tests/test_x.py`, and a symlink to one, used to be
+    returned and were kept out of the scope only by `_has_real_tests`
+    failing to read them. All three consumers (`implement/red`,
+    `implement/tests-written`, the hollow-test check) classify file
+    content, so none of them has a use for anything else.
     """
-    wt = Path(wt_path)
-    return {f for f in files if f and (wt / f).exists()}
+    return {f for f in files if f and _is_regular_file(wt_path, f)}
 
 
 def verify_implement_code(issue_id: str, **_) -> bool:
@@ -7473,5 +7561,18 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if ok else 1
 
 
+def _tolerant_output() -> None:
+    """A verdict must be printable whatever stdout's encoding is. Changed
+    files now arrive with their real non-ASCII names (ISSUE-121), and a
+    gate that names one on a latin-1 stdout died with UnicodeEncodeError
+    instead of answering."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 if __name__ == "__main__":
+    _tolerant_output()
     raise SystemExit(main())
