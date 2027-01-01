@@ -14259,16 +14259,16 @@ and one run's two blocks count as two.
 - Platform: web
 - Manual: false
 - Spec-Required: true
-- Spec: none
+- Spec: docs/specs/SPEC-187.md
 - PRD-Ref: none (kit self-development; split from ISSUE-186, PR #226 review)
 - References: none
 - Priority: P2
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-187-vitest-config-load
 - GH-Issue:
-- PR:
+- PR: 231
 - Depends-On: none
 
 #### Goal
@@ -14315,11 +14315,11 @@ Startup Error block; or keep 0.13.7's verdict and document it.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given a vitest config importing a package declared in package.json but not installed, when implement/red runs, then RED is refused as a run in which no test ran.
-- [ ] Given a vitest config importing `./src/plugin.js` that the branch has not written, when implement/red runs, then RED is certified as in 0.13.7.
-- [ ] Given a vitest config importing a workspace package the branch is adding, when implement/red runs, then RED is certified as in 0.13.7.
-- [ ] Given `vite build` failing to load its own config in the test script, when implement/red runs, then the verdict is 0.13.7's.
-- [ ] Given the existing suite, when it runs with KIT_VITEST_NODE_MODULES set, then it is green with the new cases.
+- [x] Given a vitest config importing a package declared in package.json but not installed, when implement/red runs, then RED is refused as a run in which no test ran.
+- [x] Given a vitest config importing `./src/plugin.js` that the branch has not written, when implement/red runs, then RED is certified as in 0.13.7.
+- [x] Given a vitest config importing a workspace package the branch is adding, when implement/red runs, then RED is certified as in 0.13.7.
+- [x] Given `vite build` failing to load its own config in the test script, when implement/red runs, then the verdict is 0.13.7's.
+- [x] Given the existing suite, when it runs with KIT_VITEST_NODE_MODULES set, then it is green with the new cases.
 
 #### Notes
 
@@ -14328,6 +14328,16 @@ Startup Error block; or keep 0.13.7's verdict and document it.
   with a missing dependency, which `npm ci` in the worktree usually
   prevents. That is why this is P2 and was split out rather than fixed
   under review.
+
+#### Delivered
+
+PR #231. `implement/red` refuses a vitest run whose config did not load because a dependency declared in `package.json` is not installed: no test ran. The output alone cannot decide this (PR #226 withdrew that attempt), so the gate also reads the project. Decision: docs/specs/SPEC-187.md.
+
+The refusal applies only when all of these hold: the output has vitest's three-line block naming a package; every `Startup Error` in the output is such a block; the nearest `package.json` declares the package with a registry range; no package in the worktree carries that name; no `node_modules` between the config and the worktree root holds it; `scripts.test` is one vitest command; and the branch's whole delta (deletions and both sides of a rename included) holds no JavaScript, TypeScript or JSON file besides its scoped tests. The FAIL names the package and says to run `npm ci`.
+
+Kept as in 0.13.8: an undeclared package, a `workspace:`/`file:` dependency, a package the branch is adding or removing, an unwritten file, `vite build` failing on its own config, a delta that cannot be computed. Five review rounds each narrowed the rule; the last residual (a stray untracked JSON file keeps the false RED) is recorded in the SPEC and declined.
+
+Checked with real vitest 4.1.10 (9 gate rows); 37 mutations, 33 killed and 4 equivalent behind a second guard.
 
 #### Rollback
 
