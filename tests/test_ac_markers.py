@@ -159,3 +159,79 @@ def test_the_implement_instructions_name_the_marker():
     for rel in ("skills/implement/SKILL.md.tmpl", "skills/implement/SKILL.md", "agents/developer.md"):
         text = (root / rel).read_text(encoding="utf-8")
         assert "`<ISSUE-ID> AC-<n>`" in text, rel
+
+
+def _units(text, path):
+    return {name: (skipped, asserts) for name, _t, skipped, asserts in vc._test_units(text, path)}
+
+
+class TestReviewRound1:
+    """PR #250 review: skipped tests, assertion-less tests and flows."""
+
+    @pytest.mark.parametrize("deco", [
+        "@pytest.mark.skipif(\n    sys.platform != 'nope',\n    reason='x',\n)\n",
+        "@unittest.skipIf(True, 'x')\n",
+        "@unittest.skipUnless(False, 'x')\n",
+        "@pytest.mark.skip\n\n",
+        "@skip('x')\n",
+    ])
+    def test_python_skip_decorators_are_read(self, deco):
+        # ISSUE-195 AC-2
+        text = f"import sys, unittest, pytest\n\n{deco}def test_x():\n    # ISSUE-9 AC-1\n    assert 1\n"
+        assert _units(text, "t.py") == {"test_x": (True, True)}
+
+    def test_a_skipped_class_skips_its_methods(self):
+        # ISSUE-195 AC-2
+        text = ("import pytest\n\n@pytest.mark.skip\nclass TestA:\n    def test_a(self):\n        assert 1\n\n"
+                "class TestB:\n    pytestmark = pytest.mark.skip\n    def test_b(self):\n        assert 1\n\n"
+                "class TestC:\n    def test_c(self):\n        pytest.skip('later')\n        assert 1\n\n"
+                "class TestD:\n    async def test_d(self):\n        assert 1\n")
+        assert _units(text, "t.py") == {"test_a": (True, True), "test_b": (True, True),
+                                        "test_c": (True, True), "test_d": (False, True)}
+
+    def test_a_python_assert_in_prose_or_comment_is_not_an_assertion(self):
+        # ISSUE-195 AC-2
+        text = ('def test_x():\n    """ISSUE-9 AC-1 — asserts the banner shows."""\n'
+                '    # assert banner\n    render()\n\n'
+                'def test_y():\n    with pytest.raises(ValueError):\n        f()\n\n'
+                'def test_z(m):\n    m.assert_called_once()\n')
+        assert _units(text, "t.py") == {"test_x": (False, False), "test_y": (False, True),
+                                        "test_z": (False, True)}
+
+    def test_a_python_test_spans_its_triple_quoted_string(self):
+        # ISSUE-195 AC-2
+        text = 'def test_x():\n    doc = """\nnot indented\n"""\n    assert doc\n'
+        assert _units(text, "t.py") == {"test_x": (False, True)}
+
+    def test_js_units_end_at_their_own_paren_and_inherit_a_skipped_describe(self):
+        # ISSUE-195 AC-2
+        text = ("test('no assert ISSUE-9 AC-1', () => { compute(); });\n"
+                "function helper() { expect(1).toBe(1); }\n"
+                "describe.skip('off', () => {\n  it('inner', () => { expect(1).toBe(1); });\n});\n"
+                "xdescribe('off2', () => {\n  it('inner2', () => { expect(1).toBe(1); });\n});\n"
+                "it.each([[1], [2]])('each %s', (n) => { expect(n).toBeTruthy(); });\n"
+                "it('says expect( in a string', () => { log('expect(x)'); });\n")
+        assert _units(text, "a.test.ts") == {
+            "no assert ISSUE-9 AC-1": (False, False), "inner": (True, True),
+            "inner2": (True, True), "each %s": (False, True),
+            "says expect( in a string": (False, False)}
+
+    def test_a_delegating_flow_counts_by_the_mobile_verdict(self, repo, capsys):
+        # ISSUE-195 AC-1
+        flow = "appId: x\n---\n# ISSUE-007 AC-1\n# ISSUE-007 AC-2\n- runFlow: sub.yaml\n"
+        (Path(vc._repo_root()) / "wt" / "e2e").mkdir(parents=True, exist_ok=True)
+        (Path(vc._repo_root()) / "wt" / "e2e" / "flow.yaml").write_text(flow)
+        failed = vc._check_ac_test_coverage(
+            "ISSUE-007", str(Path(vc._repo_root()) / "wt"), ["e2e/flow.yaml"],
+            flow_asserts=lambda p: p == "e2e/flow.yaml")
+        assert failed is False, capsys.readouterr().out
+
+    def test_a_colon_after_the_id_is_a_marker(self, repo, capsys):
+        # ISSUE-195 AC-1
+        text = PY_BOTH.replace("ISSUE-007 AC-2", "ISSUE-007: AC-2")
+        assert repo({"tests/test_cart.py": text}) is False
+
+    def test_the_pass_says_a_marker_is_a_claim(self, repo, capsys):
+        # ISSUE-195 AC-1
+        repo({"tests/test_cart.py": PY_BOTH})
+        assert "A marker is the author's claim" in capsys.readouterr().out

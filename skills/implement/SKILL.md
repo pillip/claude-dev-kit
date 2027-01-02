@@ -267,6 +267,10 @@ The script reads `issues.md`, detects sprint mode via `KIT_SPRINT_MODE=1`, scans
      Acceptance Criteria from 1. The `tests-written` checkpoint reads these names and
      fails when a behavioural AC is named by no test that asserts (ISSUE-195). A process
      AC (a gate command expected to pass) needs no name: implement/test runs it.
+     A marker is YOUR claim that the test checks that AC — the checkpoint verifies only
+     that the test runs and asserts; the reviewer checks the claim. Numbers follow the
+     issue's current AC order: if an AC is inserted or reordered while the branch is open,
+     renumber the markers (only a number past the last AC is caught).
    - Cover the happy path AND at least one error/edge case per AC.
    - Test files must follow project conventions (e.g., `test_*.py` in `tests/`).
    - Tests must contain **real assertions** — empty test functions, `pass`-only bodies, or tests without `assert`/`expect` will be rejected at checkpoint.

@@ -2187,50 +2187,182 @@ _HANGUL_COMMON_STEMS = frozenset(k for w in _HANGUL_COMMON_WORDS for k in _ac_ke
 #: ISSUE-195. A test says which AC it covers with `<ISSUE-ID> AC-<n>` inside
 #: it — its title, docstring, or a comment in its body. `n` counts the issue's
 #: `#### Acceptance Criteria` items from 1, as `validate_issues` numbers them.
-_PY_TEST_START_RE = re.compile(
-    r"(?m)^(?P<deco>(?:[ \t]*@[^\n]*\n)*)(?P<indent>[ \t]*)(?:async[ \t]+)?def[ \t]+(?P<name>test\w*)")
-_JS_TEST_START_RE = re.compile(
-    r"""(?m)^[ \t]*(?:it|test)(?P<chain>(?:\.\w+)*)\(\s*(?P<q>['"`])(?P<name>(?:(?!(?P=q))[^\n])*)""")
-_JS_BLOCK_START_RE = re.compile(r"(?m)^[ \t]*(?:it|test|describe)(?:\.\w+)*\(")
-_PY_SKIP_RE = re.compile(r"@(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.skip)\b")
-_JS_SKIP_CHAIN_RE = re.compile(r"\.(?:skip|todo|fixme)\b")
 _ASSERTS_RE = re.compile(
     r"\bassert\w*\b|\bexpect\s*[.(]|pytest\.raises\b|\.should\b|\bself\.fail\(")
+#: Code-only assertion shapes for JS, searched with strings and comments
+#: blanked out (PR #250 review: prose in a title said "asserts").
+_JS_ASSERT_CODE_RE = re.compile(r"\bexpect\s*[.(]|\bassert\w*\s*[.(]|\.should\b")
+_PY_SKIP_DECO_RE = re.compile(
+    r"(?:\bmark\.(?:skip|skipif|xfail)|\bunittest\.skip\w*|^skip(?:If|Unless)?)\b")
 
 
-def _test_units(text: str, path: str) -> list[tuple[str, str, bool]]:
-    """`(name, text, skipped)` per test in one file; a file that is not
-    Python or JS/TS (a Maestro flow) is one unit named by its path."""
+def _py_test_units(text: str) -> list[tuple[str, str, bool, bool]] | None:
+    """`(name, text, skipped, asserts)` per Python test, read with `ast`; None
+    when the file does not parse. A test spans its decorators through its
+    last line. It is skipped by a skip/skipif/xfail decorator on it or on an
+    enclosing class, a `pytestmark` skip at module or class level, or a
+    `pytest.skip(...)` statement in its body. It asserts when its CODE has an
+    `assert`, a `pytest.raises`/`warns`, or an `assert*`/`expect` call —
+    never a word in a docstring or a comment (PR #250 review)."""
+    import ast
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    lines = text.splitlines(keepends=True)
+
+    def seg(node) -> str:
+        return ast.get_source_segment(text, node) or ""
+
+    def skip_deco(decos) -> bool:
+        return any(_PY_SKIP_DECO_RE.search(seg(d).split("(", 1)[0].strip()) for d in decos)
+
+    def pytestmark_skip(body) -> bool:
+        return any(isinstance(n, ast.Assign)
+                   and any(isinstance(tg, ast.Name) and tg.id == "pytestmark" for tg in n.targets)
+                   and re.search(r"\b(?:skip|skipif|xfail)\b", seg(n.value))
+                   for n in body)
+
+    def asserts(fn) -> bool:
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Assert):
+                return True
+            if isinstance(n, ast.Call):
+                f = n.func
+                name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+                if (name.startswith("assert") or name in ("expect", "fail")
+                        or (name in ("raises", "warns") and isinstance(f, ast.Attribute))):
+                    return True
+        return False
+
+    def body_skips(fn) -> bool:
+        for n in fn.body:
+            if (isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
+                    and re.fullmatch(r"(?:pytest\.)?skip", seg(n.value.func))):
+                return True
+        return False
+
+    units: list[tuple[str, str, bool, bool]] = []
+
+    def visit(body, skipped: bool) -> None:
+        for n in body:
+            if isinstance(n, ast.ClassDef):
+                visit(n.body, skipped or skip_deco(n.decorator_list) or pytestmark_skip(n.body))
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test"):
+                start = min([d.lineno for d in n.decorator_list] + [n.lineno])
+                src = "".join(lines[start - 1:n.end_lineno])
+                units.append((n.name, src,
+                              skipped or skip_deco(n.decorator_list) or body_skips(n),
+                              asserts(n)))
+
+    visit(tree.body, pytestmark_skip(tree.body))
+    return units
+
+
+def _js_blank(text: str) -> str:
+    """`text` with the insides of strings, template literals and comments
+    replaced by spaces, same length — so brackets and code can be found."""
+    out = list(text)
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "/" and text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j == -1 else j
+            out[i:j] = " " * (j - i)
+            i = j
+        elif c == "/" and text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j == -1 else j + 2
+            out[i:j] = [ch if ch == "\n" else " " for ch in text[i:j]]
+            i = j
+        elif c in "'\"`":
+            j = i + 1
+            while j < n and text[j] != c:
+                if text[j] == "\\":
+                    j += 1
+                elif c != "`" and text[j] == "\n":
+                    break
+                j += 1
+            for k in range(i + 1, min(j, n)):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j + 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _js_close(blank: str, open_at: int) -> int:
+    """Index of the `)` matching the `(` at `open_at` in blanked text, or the
+    end of the text."""
+    depth = 0
+    for k in range(open_at, len(blank)):
+        ch = blank[k]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                return k
+    return len(blank) - 1
+
+
+_JS_CALL_RE = re.compile(r"(?m)^[ \t]*(?P<x>x?)(?P<kind>it|test|describe)(?P<chain>(?:\.\w+)*)\s*\(")
+
+
+def _js_test_units(text: str) -> list[tuple[str, str, bool, bool]]:
+    """`(title, text, skipped, asserts)` per JS/TS test. A test spans its call
+    to the matching `)`; `.each(table)(…)` is followed to its real call. It
+    is skipped by `.skip`/`.todo`/`.fixme`, an `x` prefix, or an enclosing
+    `describe` that is (PR #250 review)."""
+    blank = _js_blank(text)
+    calls = []
+    for m in _JS_CALL_RE.finditer(blank):
+        open_at = m.end() - 1
+        close = _js_close(blank, open_at)
+        if ".each" in m.group("chain"):
+            nxt = re.match(r"\s*\(", blank[close + 1:])
+            if not nxt:
+                continue
+            open_at = close + 1 + nxt.end() - 1
+            close = _js_close(blank, open_at)
+        skipped = bool(m.group("x") or _JS_SKIP_CHAIN_RE.search(m.group("chain")))
+        title = re.match(r"\s*(['\"`])((?:(?!\1)[^\n])*)", text[open_at + 1:])
+        calls.append((m.group("kind"), m.start(), close, skipped,
+                      title.group(2) if title else f"line {text.count(chr(10), 0, m.start()) + 1}"))
+    units = []
+    for kind, start, end, skipped, title in calls:
+        if kind == "describe":
+            continue
+        inherited = any(k == "describe" and sk and s <= start and end <= e
+                        for k, s, e, sk, _t in calls)
+        units.append((title, text[start:end + 1], skipped or inherited,
+                      bool(_JS_ASSERT_CODE_RE.search(blank[start:end + 1]))))
+    return units
+
+
+_JS_SKIP_CHAIN_RE = re.compile(r"\.(?:skip|todo|fixme)\b")
+
+
+def _test_units(text: str, path: str, flow_asserts=None) -> list[tuple[str, str, bool, bool]]:
+    """`(name, text, skipped, asserts)` per test in one file. A file that is
+    not Python or JS/TS (a Maestro flow) is one unit named by its path; it
+    asserts as `flow_asserts(path)` says when given — the mobile path's own
+    verdict, which counts a flow that delegates (PR #250 review)."""
     suffix = Path(path).suffix
-    units: list[tuple[str, str, bool]] = []
     if suffix == ".py":
-        module_skip = bool(re.search(r"(?m)^pytestmark\s*=.*\bskip", text))
-        lines_end = len(text)
-        for m in _PY_TEST_START_RE.finditer(text):
-            indent = len(m.group("indent").expandtabs())
-            body_start = text.find("\n", m.end())
-            end = lines_end
-            if body_start != -1:
-                for ln in re.finditer(r"(?m)^([ \t]*)(\S)", text[body_start + 1:]):
-                    if len(ln.group(1).expandtabs()) <= indent and ln.group(2) not in ")]}":
-                        end = body_start + 1 + ln.start()
-                        break
-            else:
-                end = lines_end
-            units.append((m.group("name"), text[m.start():end],
-                          module_skip or bool(_PY_SKIP_RE.search(m.group("deco")))))
-        return units
-    if suffix in (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"):
-        starts = [m.start() for m in _JS_BLOCK_START_RE.finditer(text)] + [len(text)]
-        for m in _JS_TEST_START_RE.finditer(text):
-            end = next(s for s in starts if s > m.start())
-            units.append((m.group("name"), text[m.start():end],
-                          bool(_JS_SKIP_CHAIN_RE.search(m.group("chain")))))
-        return units
-    return [(path, text, False)]
+        units = _py_test_units(text)
+        if units is not None:
+            return units
+        return []
+    if suffix in (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"):
+        return _js_test_units(text)
+    asserts = flow_asserts(path) if flow_asserts is not None else bool(_ASSERTS_RE.search(text))
+    return [(path, text, False, asserts)]
 
 
-def _ac_markers(issue_id: str, wt_path: str, test_files: list[str]):
+def _ac_markers(issue_id: str, wt_path: str, test_files: list[str], flow_asserts=None):
     """Read every `<issue_id> AC-<n>` marker in the branch's test files.
 
     Returns `(named, refused, outside)`: `named` maps an AC number to the
@@ -2240,7 +2372,7 @@ def _ac_markers(issue_id: str, wt_path: str, test_files: list[str]):
     """
     marker_re = re.compile(
         # `AC-` must follow the id directly, so `ISSUE-0071` is not `ISSUE-007`.
-        r"(?<![\w-])" + re.escape(issue_id) + r"((?:[ \t]*[,/&]?[ \t]*AC-\d+\b)+)")
+        r"(?<![\w-])" + re.escape(issue_id) + r"((?:[ \t]*[:,/&]?[ \t]*AC-\d+\b)+)")
 
     def numbers(text: str) -> list[int]:
         return [int(n) for m in marker_re.finditer(text)
@@ -2260,18 +2392,19 @@ def _ac_markers(issue_id: str, wt_path: str, test_files: list[str]):
         if not all_numbers:
             continue
         in_units: list[int] = []
-        for name, unit, skipped in _test_units(text, tf):
+        for name, unit, skipped, asserts in _test_units(text, tf, flow_asserts):
             where = tf if name == tf else f"{tf}::{name}"
             for n in numbers(unit):
                 in_units.append(n)
                 if skipped:
                     refused.append((where, n, "the test is skipped"))
-                elif not _ASSERTS_RE.search(unit):
+                elif not asserts:
                     refused.append((where, n, "the test asserts nothing"))
                 else:
                     named.setdefault(n, []).append(where)
         for n in in_units:
-            all_numbers.remove(n)
+            if n in all_numbers:   # a nested unit (a test in a test) counts once
+                all_numbers.remove(n)
         outside.extend((tf, n) for n in all_numbers)
     return named, refused, outside
 
@@ -2311,12 +2444,14 @@ def _check_ac_markers(issue_id: str, acs: list[str], named, refused, outside) ->
         print(f"PASS: every behavioural AC of {issue_id} is named by a test (ISSUE-195):")
         for i in behavioural:
             print(f"  - AC-{i}: {', '.join(named[i])}")
+        print("  A marker is the author's claim that the test checks that AC — "
+              "review that each named test does.")
     return failed
 
 
 def _check_ac_test_coverage(issue_id: str, wt_path: str,
                             test_files: list[str],
-                            strip_text_of=None) -> bool:
+                            strip_text_of=None, flow_asserts=None) -> bool:
     """Check if AC items have corresponding tests. Returns True if coverage is insufficient.
 
     Matching strategy: `_ac_keywords` extracts each AC line's keywords (a
@@ -2334,7 +2469,7 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
     acs = re.findall(r"^- \[[ x]\] (.+)$",
                      validate_issues._extract_section(block, "Acceptance Criteria"),
                      re.MULTILINE)
-    named, refused, outside = _ac_markers(issue_id, wt_path, test_files)
+    named, refused, outside = _ac_markers(issue_id, wt_path, test_files, flow_asserts)
     if acs and (named or refused):
         return _check_ac_markers(issue_id, acs, named, refused, outside)
     if outside:
@@ -4617,7 +4752,10 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
     ac_fail = _check_ac_test_coverage(
         issue_id, wt_path, sorted(set(all_test_files + asserting)),
         strip_text_of=lambda text, _path=None: (
-            mobile_e2e.strip_commands(text) if _path in flow_set else text))
+            mobile_e2e.strip_commands(text) if _path in flow_set else text),
+        # A counted flow asserts by the mobile verdict (it may delegate to a
+        # sub-flow); a YAML file it did not count does not (ISSUE-195).
+        flow_asserts=lambda _path: _path in flow_set)
     if ac_fail:
         return False
 
