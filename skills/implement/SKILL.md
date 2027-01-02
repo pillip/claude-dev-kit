@@ -262,13 +262,22 @@ The script reads `issues.md`, detects sprint mode via `KIT_SPRINT_MODE=1`, scans
    - **Read test_plan.md first**: If `docs/test_plan.md` exists, read it. Use the Risk Matrix and Critical Flows to prioritize which scenarios to test. Map your tests to the test cases defined there (TC-NNN).
    - Every new behavior MUST have at least one test. No exceptions.
    - Each AC (Acceptance Criterion) in the issue maps to at least one test case.
+   - **Name the AC in its test**: put `<ISSUE-ID> AC-<n>` (e.g. `ISSUE-042 AC-2`) inside the
+     test — its title, docstring or a comment in its body; `n` counts the issue's
+     Acceptance Criteria from 1. The `tests-written` checkpoint reads these names and
+     fails when a behavioural AC is named by no test that asserts (ISSUE-195). A process
+     AC (a gate command expected to pass) needs no name: implement/test runs it.
+     A marker is YOUR claim that the test checks that AC — the checkpoint verifies only
+     that the test runs and asserts; the reviewer checks the claim. Numbers follow the
+     issue's current AC order: if an AC is inserted or reordered while the branch is open,
+     renumber the markers (only a number past the last AC is caught).
    - Cover the happy path AND at least one error/edge case per AC.
    - Test files must follow project conventions (e.g., `test_*.py` in `tests/`).
    - Tests must contain **real assertions** — empty test functions, `pass`-only bodies, or tests without `assert`/`expect` will be rejected at checkpoint.
    - **E2E tests**: If the issue involves a critical user journey (as defined in `docs/test_plan.md` Risk Matrix), write an E2E test. Web: `tests/e2e/*.spec.ts`. Mobile: `e2e/*.yaml` or `e2e/*.test.ts`.
    - Do NOT skip this step. Code without meaningful tests will be rejected at checkpoint.
 6b) **Verify test coverage** (self-check before checkpoint):
-   - Cross-reference your test files against the issue's AC list. Each AC should have a corresponding test.
+   - Cross-reference your test files against the issue's AC list. Each behavioural AC should be named (`<ISSUE-ID> AC-<n>`) by a test that asserts it.
    - If `docs/test_plan.md` exists, check that any High-risk flows affected by your changes have test coverage.
    - The checkpoint will warn about potential AC coverage gaps.
 
