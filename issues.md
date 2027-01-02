@@ -109,7 +109,7 @@
 - [x] ISSUE-135: The npm RED leg cannot establish WHICH tests ran, so a run that executed nothing — or executed a different set — certifies the TDD RED phase _(track: platform, P1, 1.5d — measured during ISSUE-122's review: `no_run_codes = ()` on this leg, and jest exits 1 on a scope matching nothing, vitest the same, mocha 10.8.2 the same on a path it cannot load or that does not exist. `--passWithNoTests` only coerces that exit code for the runners that have it, which is why BOTH injection defaults license a false pass; the discriminator the gate needs is the runner's own "0 tests" report. Supersedes ISSUE-122's residual; depends on ISSUE-122)_
 - [x] ISSUE-136: The GREEN leg and the post-merge ship smoke still inject `--passWithNoTests` unconditionally, and a `node -e` test script exits 9 on it _(track: platform, P1, 0.5d — ISSUE-122 made only the RED leg per-runner; the `npm test` calls inside `_run_js_tests_in_worktree` and `verify_ship_smoke` are unchanged (named, not line-cited: three rounds re-derived these numbers and all three were stale when read). Measured: `"test": "node -e \"process.exit(0)\""` exits 0 bare and **9** with the flag — `node: bad option`. This is the BLOCKING direction, which the governing rule never licenses, unlike the RED leg's false-pass direction; depends on ISSUE-122)_
 - [x] ISSUE-137: A compound `scripts.test` misdelivers the gate's scope, and a pipeline replaces the runner's exit status _(track: platform, P1, 1d — measured at npm 11.5.2 during ISSUE-122's reviews: npm appends the forwarded argv to the END of the script string, so for `./runner.sh | ./formatter.sh` the formatter receives the scope and **the runner receives nothing**, running its full default suite; and `npm test` exits with the pipeline's last status, so a runner exiting 1 reads as exit 0 and every genuine RED in such a project is REFUSED — the blocking direction. A trailing `&` or `;` exits 127 and a subshell exits 2, both because the appended argv becomes its own command. ISSUE-122 reads the LAST RUNNER NAMED to decide one FLAG — it does not parse the script; nothing acts on the scope being misdelivered. Pre-existing and flag-independent; depends on none)_
-- [ ] ISSUE-142: `/uiux`, `/mobile-uiux` and `/desktop-uiux` list `docs/requirements.md` and `docs/architecture.md` as REQUIRED Phase 1 reading, and `/kickoff --issues-only` does not produce them _(track: platform, P2, 0.5d — measured 2026-12-27 during ISSUE-134's review: all three skills' Phase 1 says "Read kickoff outputs (required)" and names `docs/ux_spec.md`, `docs/requirements.md` and `docs/architecture.md`, while their hard stop keys on `ux_spec.md` ALONE — so nothing blocks, and the skills run with two of three "required" inputs permanently absent with no instruction saying they are absent by design. Their remedy for missing kickoff outputs is "guide the user to run /kickoff", whose default re-run overwrites everything and resets issue Status/GH-Issue/PR. Changing those skills was stated Out of ISSUE-134's scope, which licenses the gap but not the silence; depends on ISSUE-134)_
+- [x] ISSUE-142: `/uiux`, `/mobile-uiux` and `/desktop-uiux` list `docs/requirements.md` and `docs/architecture.md` as REQUIRED Phase 1 reading, and `/kickoff --issues-only` does not produce them _(track: platform, P2, 0.5d — measured 2026-12-27 during ISSUE-134's review: all three skills' Phase 1 says "Read kickoff outputs (required)" and names `docs/ux_spec.md`, `docs/requirements.md` and `docs/architecture.md`, while their hard stop keys on `ux_spec.md` ALONE — so nothing blocks, and the skills run with two of three "required" inputs permanently absent with no instruction saying they are absent by design. Their remedy for missing kickoff outputs is "guide the user to run /kickoff", whose default re-run overwrites everything and resets issue Status/GH-Issue/PR. Changing those skills was stated Out of ISSUE-134's scope, which licenses the gap but not the silence; depends on ISSUE-134)_
 - [x] ISSUE-140: A fresh worktree's `.venv` lacks the dev extras, so three tests fail for environmental reasons and read as a regression _(track: platform, P2, 0.5d — measured 2026-12-27 while writing SPEC-133/134: a worktree created by `scripts/worktree.sh create` got a `.venv` WITHOUT `pytest-cov`, and `tests/test_red_gate_scoping.py` reported 3 failures whose messages name coverage behaviour, while the same three passed on `main`. `uv sync --all-extras` in the worktree took it to 243 passed. `worktree.sh` contains zero `uv sync` calls, so every fresh worktree starts in this state and the first full-suite run of any new issue looks like it broke something. This repo already has a lesson that numbers must be generated from the canonical dev-extras environment; this is the same hazard one step earlier, at attribution rather than at measurement; depends on none)_
 - [x] ISSUE-143: A squash merge from a branch behind `main` silently REVERTS `issues.md` registry work, and nothing detects it _(track: platform, P1, 1d — observed THREE times in one merge sequence on 2026-12-27. PR #183's rebase dropped its own `issues.md` changes, so ISSUE-140 was never filed; PR #181's squash reverted `d811118`'s ISSUE-133/134 `Spec:` fields; PR #184's squash reverted `a4b2dde` wholesale — ISSUE-131 back to `backlog`, ISSUE-140 gone again, ISSUE-134's Goal and Scope amendments gone. Each time the branch did not contain the registry commit, so its diff against the merge base legitimately removed those lines. CI was green every time: `validate_issues.py` checks each issue's SHAPE and cannot know that ISSUE-131 was `done` an hour ago. All three were found by grepping `main` after the merge, never by reading a diff; depends on none)_
 - [x] ISSUE-144: `_numeric_key` reads only dot-separated numbers, so a PRD that numbers subsections with hyphens cannot be cited by number _(track: platform, P1, 1d — measured 2026-12-27 on a 9-chapter × 5-subsection fixture: 9 of 54 short refs resolve (the chapters), all 45 subsection refs fail, every full slug resolves. `validate_issues.py` then exits 1 and `implement/prd-refs` blocks. Reported from a real 878-line PRD where 17 of 59 short refs resolved; depends on none)_
@@ -170,6 +170,7 @@
 - [x] ISSUE-197: `--board-parity` warns when an issue's Status and its Board box disagree _(track: platform, P2, 0.5d — owner request 2027-01-02; 7 issues drift today; depends on none)_
 - [x] ISSUE-198: A reconcile command finishes the record of a PR merged outside `/ship` _(track: platform, P1, 1d — owner request 2027-01-02, after ISSUE-105; depends on none)_
 - [ ] ISSUE-199: `ship/registry` and `registry_reconcile` read a different PR from the same `PR:` field _(track: platform, P2, 0.5d — measured 2027-01-02: 9 of 138 recorded PR fields read differently; `ship/registry` cannot read `#185 (squash eb4ad85)` and reads the SPEC PR #183 for ISSUE-133/134; depends on ISSUE-198)_
+- [ ] ISSUE-200: `/kickoff` says a re-run overwrites all outputs; `agents/planner.md` forbids regenerating an existing `issues.md` _(track: platform, P2, 0.5d — found in PR #253's review, 2027-01-02: the two documents disagree on what a re-run does to a live registry, and the `*-uiux` skills now cite the conflict instead of asserting one side; depends on none)_
 
 ### Doing
 
@@ -10345,7 +10346,7 @@ AC 4 closed by ISSUE-174 (PR #217): a trailing separator no longer reaches the s
 
 ### ISSUE-142: The `*-uiux` skills require two documents `--issues-only` does not produce
 
-- Status: doing
+- Status: done
 - Branch: issue/ISSUE-142-uiux-optional-inputs
 - PR: https://github.com/pillip/claude-dev-kit/pull/253
 - Track: platform
@@ -10405,6 +10406,10 @@ run these skills, so the skills are where the absence has to be explained.
 - [ ] Given a project planned with `/kickoff --issues-only`, when `/uiux` runs, then its Phase 1 names `docs/requirements.md` and `docs/architecture.md` as optional and states the fallback source — asserted against the GENERATED `SKILL.md`, not the template.
 - [ ] Given the same project, when any of the three skills reaches its missing-outputs fallback, then the text does not recommend a bare `/kickoff` without saying what a default re-run overwrites.
 - [ ] Given no change to the gate, when `*-uiux/context` runs on that project, then it still passes — unchanged from today.
+
+#### Delivered
+
+In all three `*-uiux` skills, from one text: `docs/ux_spec.md` is the one required input; `docs/requirements.md` and `docs/architecture.md` are optional (not written by `--issues-only`), with the PRD as fallback, and their absence is told to the user once before Phase 2. The missing-outputs remedy is mode-aware. Scope changes from the review: `/kickoff` step 8 no longer reports the inputs as required; the claim that a re-run resets Status/GH-Issue/PR was not asserted, because `agents/planner.md` step 10 contradicts it — the remedy cites the conflict, carried by ISSUE-200; mobile/desktop no longer offer a `/kickoff` re-run for new UI issues. The text is pinned verbatim by position (a keyword predicate let 9 of 12 mutations through). `*-uiux/context` is unchanged.
 
 #### Rollback
 
@@ -15340,11 +15345,11 @@ Since ISSUE-105, `/implement` leaves `Status: doing` with the PR recorded and `/
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-199-one-pr-reader
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/254
 - Depends-On: ISSUE-198
 
 #### Goal
@@ -15388,6 +15393,66 @@ and refuses a field naming more than one. Over this registry's 138 recorded
 - [ ] Given `PR: #184 (squash c6ef0b1); SPEC in #183`, when `ship/registry` and `registry_reconcile` read it, then both read PR 184.
 - [ ] Given a pull URL, when `ship/registry` runs, then `gh` is given the URL as written.
 - [ ] Given this registry, when every recorded `PR:` field is read by the one parser, then `verify_checkpoint` and `registry_reconcile` return the same PR for all of them — asserted in a test over the real `issues.md`.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-200: `/kickoff` says a re-run overwrites all outputs; `agents/planner.md` forbids regenerating an existing `issues.md`
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; PR #253 review, owner request 2027-01-02)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+One answer to "what does re-running `/kickoff` do to an existing `issues.md`",
+stated once and true in both documents.
+
+#### Measured 2027-01-02
+
+- `skills/kickoff/SKILL.md.tmpl` Rollback: "re-running `/kickoff` overwrites all
+  outputs — safe to retry". Its Modes table runs the planner (Step 5) in both
+  modes, and Step 5 says nothing about an `issues.md` that already exists.
+- `agents/planner.md` step 10: writing `issues.md` is "the only single-writer
+  path" and applies "only when no `issues.md` exists yet"; otherwise changes go
+  through Append Mode's hand-off, because regenerating "would clobber a live
+  registry you cannot lock".
+- The `*-uiux` skills (ISSUE-142, PR #253) used to assert that a re-run "resets
+  issue numbering, Status, GH-Issue and PR" — a claim older than planner step 10.
+  They now cite this conflict instead.
+
+#### Scope
+
+**In**
+- Decide what `/kickoff` Step 5 does when `issues.md` exists (refuse and point
+  at `/issue`, hand off to Append Mode, or require an explicit overwrite), and
+  make the Rollback line, Step 5 and planner step 10 say the same.
+- Update the `*-uiux` Phase 1 step 3 remedy to the decided behaviour (its text
+  is pinned in `tests/test_uiux_optional_inputs.py`).
+
+**Out**
+- The other outputs' overwrite behaviour (`docs/ux_spec.md`, `docs/test_plan.md`).
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a project with an `issues.md`, when `/kickoff`'s Step 5 text is read, then it states what happens to the existing file, and `agents/planner.md` step 10 states the same.
+- [ ] Given the decision, when the Rollback section is read, then it no longer says a re-run overwrites `issues.md` unless Step 5 does.
+- [ ] Given the `*-uiux` skills, when Phase 1 step 3's existing-project remedy is read, then it states the decided behaviour and no longer cites ISSUE-200 as unsettled.
 
 #### Rollback
 

@@ -307,10 +307,10 @@ class TestTheGeneratedSkillCarriesTheMode:
         step8 = skill[skill.index("8) Report summary"):]
         flat = _flat(step8)
         assert "context` gate" in flat or "`context` gate" in flat, flat
-        assert "ISSUE-142" in flat, (
-            "the residual must name its carrier, or it is a disclosure with no "
-            "owner:\n" + flat
-        )
+        # ISSUE-142 closed the residual: the skills name the two documents
+        # optional. The report must say so, not the old "required" claim.
+        assert "ISSUE-142" in flat and "as optional" in flat, flat
+        assert "as required reading" not in flat, flat
 
     def test_the_required_outputs_list_does_not_demand_the_four(self, skill):
         verify = skill[skill.index("7) Verify all required outputs exist:"):]
