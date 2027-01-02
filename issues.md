@@ -160,6 +160,11 @@
 - [x] ISSUE-187: RED certifies a vitest run whose config did not load (a package that is not installed), but the same line can mean the implementation is not written yet _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on none)_
 - [ ] ISSUE-188: Residuals disclosed in the reviews of ISSUE-077, ISSUE-080 and ISSUE-097 _(track: platform, P2, 1.5d; depends on none)_
 - [x] ISSUE-189: The sprint's `## Meta` block is written by the script, not by the agent — so there is always exactly one _(track: platform, P1, 1.5d; depends on none)_
+- [ ] ISSUE-190: A process AC ("typecheck, lint and test pass") blocks `tests-written` — and whether it blocks is decided by chance _(track: platform, P1, 1d — 0.13.9 field report 2027-01-02 item 1; depends on none)_
+- [ ] ISSUE-191: `contributor_report.py` drops a new report as a duplicate of an unrelated old one with the same step name and rating _(track: platform, P1, 0.5d — field report item 2; depends on none)_
+- [ ] ISSUE-192: The dependency-depth warning fires once per issue, and kickoff retries the planner on a warning it cannot fix _(track: platform, P2, 0.5d — field report item 3; depends on none)_
+- [ ] ISSUE-193: The "no integration tests" warning ignores `integration: no` in Gate Overrides _(track: platform, P2, 0.5d — field report item 4; depends on none)_
+- [ ] ISSUE-194: The autotest hook reports a new test's RED failure as a blocking error _(track: platform, P2, 1d — field report item 6, second observation; depends on none)_
 
 ### Doing
 
@@ -6751,6 +6756,8 @@ Delivered (PR #216). Route 1: `validate_spec.py` now exits 1 on any violation, w
 > **Observed on ISSUE-088, 2026-10-31.** `skills/implement/SKILL.md` step 12 instructs: "Record PR URL in issues.md; set Status=done". `agents/team-lead.md`'s quality criteria instruct: "Never mark an issue as 'done' unless it has been shipped (PR merged)". Both are mandatory, they contradict each other, and an implement sub-task following its own skill faithfully leaves `Status: done` on main's `issues.md` while the PR is still open and unreviewed.
 >
 > That is what happened: ISSUE-088 was marked `done` at the end of IMPLEMENT with PR #145 open, and team-lead reverted it to `doing` under `registry_edit.sh` before dispatching review. **The cost is only visible if the session dies in between** — a crash between implement and ship would have left a merged-looking `done` on an unmerged PR, and the sprint queue's next-action logic reads exactly that field. Fifteen infrastructure deaths occurred in the session that observed this, so the window is not hypothetical.
+>
+> **Observed again 2027-01-02 (0.13.9 field report, item 5), standalone `/implement` on an Expo project.** Step 12 set `Status: done` right after `gh pr create`, before review or merge, and the `registry` checkpoint requires it — so a reader of `issues.md` or `STATUS.md` sees `done` for unreviewed, unmerged work. This is the standalone caller class this issue already names. The reporter proposed a `review` status until merge, with `/ship` or `/review` setting `done`, or documenting that `done` means "PR opened". Adding a Status value is Out of scope here unless the Decision concludes the vocabulary is the problem — this observation is evidence for that question, not a decision.
 >
 > The deliverable is a decision about which document yields, not a patch to whichever one is noticed first. Note that `/implement` is also used **standalone**, outside a sprint, where there is no ship phase to finalise the registry — so "just delete step 12's status write" may strand the non-sprint caller.
 
@@ -14719,5 +14726,295 @@ owner's decision on ISSUE-188 item 7 is to stop the damage at its source.
 #### Rollback
 
 `git revert`, then `python3 scripts/gen_skills.py`.
+
+---
+
+### ISSUE-190: A process AC ("typecheck, lint and test pass") blocks `tests-written` — and whether it blocks is decided by chance
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; 0.13.9 field report 2027-01-02, item 1 — Expo project, 36 of 41 issues)
+- References: none
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+The planner does not write a gate command as an acceptance criterion, and
+`validate_issues.py` says so when one is written anyway — before
+`/implement`'s mandatory `tests-written` gate meets it.
+
+#### Context
+
+Measured on an Expo project: the planner wrote "Given the finished working
+tree, when `npx @expo/agent-cli typecheck`, `npx @expo/agent-cli lint`,
+`npm test` are run, then all three pass and the commands and output are in
+the PR" into 36 of 41 issues. The kickoff prompt asked for typecheck, lint
+and test in the done criteria; `agents/planner.md` has no rule keeping them
+out of the AC list. `implement/tests-written` then FAILed with "1 AC item(s)
+have no corresponding test coverage". No honest test covers a process step:
+the ways past were a comment carrying the words, or a test that shells out
+to the type checker. With the human's approval the line was moved under
+`#### Tests` in all 36 issues.
+
+The verdict is also luck. `_ac_old_keywords` takes the AC's first seven
+5+-letter words (`finished, working, agent, typecheck, agent, three,
+commands`) and `_check_ac_test_coverage` calls the AC covered when ANY one
+is in the test text. A test file containing `working` or `three` makes the
+same AC PASS. So a checker-side skip for "the project's gate commands" is
+not the fix: the AC's other words still decide it by chance.
+
+#### Scope
+
+- In:
+  - `agents/planner.md`: gate commands (typecheck, lint, the test command, build, deploy) are not acceptance criteria. They go in `#### Tests` as a done check; `/implement`'s `test` checkpoint runs the test gate already.
+  - `validate_issues.py`: a WARNING naming the issue and the AC line when an AC line names a gate command — read from a fixed vocabulary plus the project's `package.json` `scripts` names where present.
+- Out:
+  - Changing `_check_ac_test_coverage`'s matching (the any-keyword rule is a separate, larger decision).
+  - Rewriting existing issues in user projects.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given an issues.md whose AC line reads "when `npm run typecheck`, `npm run lint` and `npm test` are run, then all pass", when `validate_issues.py` runs, then it prints a warning naming the issue id and saying a gate command is not an acceptance criterion, and the exit code is unchanged from today.
+- [ ] Given an AC line that describes behaviour and contains none of the gate-command words, when `validate_issues.py` runs, then no such warning is printed.
+- [ ] Given `agents/planner.md`, when it is read, then it states that gate commands go under `#### Tests`, not in `#### Acceptance Criteria`.
+
+#### Tests
+
+- [ ] `validate_issues` warning fires on the measured AC and on a `package.json` script name; stays silent on a behavioural AC that mentions a word like "test" in prose (e.g. "the test user").
+- [ ] Planner text contains the rule.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-191: `contributor_report.py` drops a new report as a duplicate of an unrelated old one with the same step name and rating
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; 0.13.9 field report 2027-01-02, item 2)
+- References: none
+- Priority: P1
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+A report is dropped as a duplicate only when it says the same thing.
+
+#### Context
+
+`_has_duplicate(path, step, rating)` looks for `Step: {step} | Rating:
+{rating}` in `~/.claude-kit/contributor-logs/<skill>-<step>.md`, one file
+shared by every project. The 2027-01-02 report (`--skill implement --step
+"tests-written checkpoint" --rating 6`, about process ACs) printed
+`Duplicate report … Skipping.` because the file held a 2026-08-13 report
+with the same step and rating about an unrelated JUCE e2e requirement. The
+finding was only recorded because it was re-sent under another step name.
+
+#### Scope
+
+- In: the duplicate key includes the notes (normalised whitespace and case).
+- Out: the session cap, the log layout.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a log file holding a report with step S, rating R and notes A, when a report with step S, rating R and different notes B is written, then it is appended and the function reports success.
+- [ ] Given the same file, when a report with step S, rating R and notes A (differing only in surrounding whitespace or letter case) is written, then it is skipped as a duplicate.
+- [ ] Given a log file written before this change, when a report identical to one of its entries is written, then it is still detected as a duplicate (the notes line format is unchanged).
+
+#### Tests
+
+- [ ] The three cases above, against a temporary `LOGS_DIR`.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-192: The dependency-depth warning fires once per issue, and kickoff retries the planner on a warning it cannot fix
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; 0.13.9 field report 2027-01-02, item 3)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+A deep dependency chain is reported once, and it does not by itself make
+`/kickoff` re-invoke the planner.
+
+#### Context
+
+`validate_issues.py` loops over every issue and warns `ISSUE-N: dependency
+chain depth is D (warning: > 3)`. A PRD whose stages must run in order gave
+35 such lines (ISSUE-007 to ISSUE-041). The chain is the spec; it cannot be
+shortened. `skills/kickoff/SKILL.md.tmpl` Phase 4 step 6 re-invokes the
+planner on any violation, so every such project pays one planner retry that
+cannot succeed.
+
+#### Scope
+
+- In:
+  - One warning for the whole file: the maximum depth, the issue at the end of the deepest chain, and how many issues exceed 3.
+  - Kickoff Phase 4: the depth warning is information — logged to `STATUS.md ## Warnings`, not a reason to retry the planner.
+- Out: the threshold value; a per-stage depth measure.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given an issues.md with a linear chain of 10 issues, when `validate_issues.py` runs, then exactly one depth warning is printed, it names the maximum depth and the count of issues deeper than 3, and the exit code is 0.
+- [ ] Given an issues.md with no chain deeper than 3, when it runs, then no depth warning is printed.
+- [ ] Given `skills/kickoff/SKILL.md.tmpl` and its generated file, when read, then Phase 4 says the depth warning is not retried.
+
+#### Tests
+
+- [ ] Count of depth warnings is 1 on the linear chain; 0 on a shallow graph; existing depth tests updated.
+- [ ] Skill text in template and generated file.
+
+#### Rollback
+
+`git revert`, then `python3 scripts/gen_skills.py`.
+
+---
+
+### ISSUE-193: The "no integration tests" warning ignores `integration: no` in Gate Overrides
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; 0.13.9 field report 2027-01-02, item 4)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+When the project has turned the integration gate off, `tests-written` does
+not advise adding an `integration/` directory.
+
+#### Context
+
+`verify_checkpoint.py` `tests-written` prints `WARN: High-risk flows in
+test_plan.md but no integration tests found` plus "Consider adding a test
+file under an `integration/` directory" whenever the plan has high-risk
+flows and no file matches `integration/`. The same `docs/test_plan.md` set
+`integration | no` in Gate Overrides, and ran its integration checks as
+scripts. The e2e requirement already follows Gate Overrides through
+`_e2e_gate_disabled` (SPEC-146 Option B); this warning does not.
+
+#### Scope
+
+- In: read the worktree's Gate Overrides with `verify_gates.read_gate_config`, as `_e2e_gate_disabled` does; when `integration` is disabled, print one line saying the integration gate is disabled in Gate Overrides instead of the advice.
+- Out: the e2e path; whether the integration gate itself runs.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a test_plan with high-risk flows and `| integration | no | … |` in Gate Overrides, and no integration test file, when `tests-written` runs, then the "Consider adding a test file under an `integration/` directory" advice is not printed and a line names the disabled gate.
+- [ ] Given the same plan without the override, when it runs, then the existing warning and advice are printed unchanged.
+- [ ] Given an unreadable Gate Overrides, when it runs, then the existing warning is printed (fail to the old behaviour).
+
+#### Tests
+
+- [ ] The three cases above through the real `tests-written` entry point.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-194: The autotest hook reports a new test's RED failure as a blocking error
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; second observation — contributor log `implement-phase-67-tdd-red-tests-written-red-checkpoints.md` and 0.13.9 field report 2027-01-02, item 6)
+- References: none
+- Priority: P2
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+Writing the failing tests `/implement` step 6 requires does not produce a
+blocking "Test failed" error for each new test file.
+
+#### Context
+
+`project/.claude/hooks/autotest.py` returns `{"decision": "block", "reason":
+"Test failed: …"}` for every failing test run, whatever the phase. During
+RED a failing new test is the expected result. Observed twice (a Python
+kit session, and an Expo/jest project). The writes succeed, so it is noise,
+but it is noise shaped as a blocking error the agent is told to act on.
+
+#### Scope
+
+- In: when the failing test file is NEW — not present in `HEAD` (untracked, or added and never committed) — the hook reports the failure as information (no `"decision": "block"`), saying a new test failing is expected before the implementation exists. A failing test file that exists in `HEAD` still blocks as today.
+- Out: a phase marker file (workspace state an auto-running hook would have to trust); the e2e leg's timeouts.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given a git repo and an untracked failing test file, when the hook runs on it, then its output carries no `"decision": "block"` and says the new test is failing.
+- [ ] Given a failing test file that is committed in `HEAD`, when the hook runs on it, then it blocks with "Test failed" as today.
+- [ ] Given a directory that is not a git repo, or git is unavailable, when the hook runs on a failing test, then it blocks as today (fail to the old behaviour).
+
+#### Tests
+
+- [ ] The three cases above, with a real temporary git repo and a real failing pytest file.
+
+#### Rollback
+
+`git revert`.
 
 ---
