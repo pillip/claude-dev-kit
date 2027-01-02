@@ -160,11 +160,11 @@
 - [x] ISSUE-187: RED certifies a vitest run whose config did not load (a package that is not installed), but the same line can mean the implementation is not written yet _(track: platform, P2, 1d — Board line restored by ISSUE-125; depends on none)_
 - [ ] ISSUE-188: Residuals disclosed in the reviews of ISSUE-077, ISSUE-080 and ISSUE-097 _(track: platform, P2, 1.5d; depends on none)_
 - [x] ISSUE-189: The sprint's `## Meta` block is written by the script, not by the agent — so there is always exactly one _(track: platform, P1, 1.5d; depends on none)_
-- [ ] ISSUE-190: A process AC ("typecheck, lint and test pass") blocks `tests-written` — and whether it blocks is decided by chance _(track: platform, P1, 1d — 0.13.9 field report 2027-01-02 item 1; depends on none)_
-- [ ] ISSUE-191: `contributor_report.py` drops a new report as a duplicate of an unrelated old one with the same step name and rating _(track: platform, P1, 0.5d — field report item 2; depends on none)_
-- [ ] ISSUE-192: The dependency-depth warning fires once per issue, and kickoff retries the planner on a warning it cannot fix _(track: platform, P2, 0.5d — field report item 3; depends on none)_
-- [ ] ISSUE-193: The "no integration tests" warning ignores `integration: no` in Gate Overrides _(track: platform, P2, 0.5d — field report item 4; depends on none)_
-- [ ] ISSUE-194: The autotest hook reports a new test's RED failure as a blocking error _(track: platform, P2, 1d — field report item 6, second observation; depends on none)_
+- [x] ISSUE-190: A process AC ("typecheck, lint and test pass") blocks `tests-written` — and whether it blocks is decided by chance _(track: platform, P1, 1d — 0.13.9 field report 2027-01-02 item 1; depends on none)_
+- [x] ISSUE-191: `contributor_report.py` drops a new report as a duplicate of an unrelated old one with the same step name and rating _(track: platform, P1, 0.5d — field report item 2; depends on none)_
+- [x] ISSUE-192: The dependency-depth warning fires once per issue, and kickoff retries the planner on a warning it cannot fix _(track: platform, P2, 0.5d — field report item 3; depends on none)_
+- [x] ISSUE-193: The "no integration tests" warning ignores `integration: no` in Gate Overrides _(track: platform, P2, 0.5d — field report item 4; depends on none)_
+- [x] ISSUE-194: The autotest hook reports a new test's RED failure as a blocking error _(track: platform, P2, 1d — field report item 6, second observation; depends on none)_
 
 ### Doing
 
@@ -14741,11 +14741,11 @@ owner's decision on ISSUE-188 item 7 is to stop the damage at its source.
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-190-gate-command-ac
 - GH-Issue:
-- PR:
+- PR: 243
 - Depends-On: none
 
 #### Goal
@@ -14785,14 +14785,18 @@ not the fix: the AC's other words still decide it by chance.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given an issues.md with an AC line whose action is running the project's typecheck, lint and test commands and whose outcome is that they pass (the measured line in Context), when `validate_issues.py` runs, then it prints a warning naming the issue id and saying a gate command is not an acceptance criterion, and the exit code is unchanged from today.
-- [ ] Given an AC line that describes behaviour and contains none of the gate-command words, when `validate_issues.py` runs, then no such warning is printed.
-- [ ] Given `agents/planner.md`, when it is read, then it states that gate commands go under `#### Tests`, not in `#### Acceptance Criteria`.
+- [x] Given an issues.md with an AC line whose action is running the project's typecheck, lint and test commands and whose outcome is that they pass (the measured line in Context), when `validate_issues.py` runs, then it prints a warning naming the issue id and saying a gate command is not an acceptance criterion, and the exit code is unchanged from today.
+- [x] Given an AC line that describes behaviour and contains none of the gate-command words, when `validate_issues.py` runs, then no such warning is printed.
+- [x] Given `agents/planner.md`, when it is read, then it states that gate commands go under `#### Tests`, not in `#### Acceptance Criteria`.
 
 #### Tests
 
-- [ ] `validate_issues` warning fires on the measured AC and on its Korean and pytest forms; stays silent on a behavioural AC that mentions a word like "test" in prose (e.g. "the test user"), and on one that names a test tool outside its action.
-- [ ] Planner text contains the rule.
+- [x] `validate_issues` warning fires on the measured AC and on its Korean and pytest forms; stays silent on a behavioural AC that mentions a word like "test" in prose (e.g. "the test user"), and on one that names a test tool outside its action.
+- [x] Planner text contains the rule.
+
+#### Delivered
+
+`agents/planner.md` says gate commands are not acceptance criteria; `validate_issues.py` has a `gate-command-ac` warning. It fires when the AC's action is a gate command — a backticked command starting with the gate tool or a launcher plus it, naming no test file, or an unquoted `npm test`-style phrase, or typecheck/타입체크/린트 with a run verb — and its outcome says it passes. Two review rounds: the first detector matched product behaviour (`mycli lint`, `ruff.toml`); the second missed `npm run test:unit`, `cd app && npm test`, launcher flags, config-file arguments, "exits 0" and 성공. 23 detector mutations, each killed. One hit on this registry's 866 ACs (ISSUE-021 AC #2). Stated limit: `npx mycli lint` has the measured shape and is matched. Deviation from Scope: a fixed vocabulary, not `package.json` script names.
 
 #### Rollback
 
@@ -14812,11 +14816,11 @@ not the fix: the AC's other words still decide it by chance.
 - References: none
 - Priority: P1
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-191-report-dedupe-notes
 - GH-Issue:
-- PR:
+- PR: 244
 - Depends-On: none
 
 #### Goal
@@ -14840,13 +14844,17 @@ finding was only recorded because it was re-sent under another step name.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given a log file holding a report with step S, rating R and notes A, when a report with step S, rating R and different notes B is written, then it is appended and the function reports success.
-- [ ] Given the same file, when a report with step S, rating R and notes A (differing only in surrounding whitespace or letter case) is written, then it is skipped as a duplicate.
-- [ ] Given a log file written before this change, when a report identical to one of its entries is written, then it is still detected as a duplicate (the notes line format is unchanged).
+- [x] Given a log file holding a report with step S, rating R and notes A, when a report with step S, rating R and different notes B is written, then it is appended and the function reports success.
+- [x] Given the same file, when a report with step S, rating R and notes A (differing only in surrounding whitespace or letter case) is written, then it is skipped as a duplicate.
+- [x] Given a log file written before this change, when a report identical to one of its entries is written, then it is still detected as a duplicate (the notes line format is unchanged).
 
 #### Tests
 
-- [ ] The three cases above, against a temporary `LOGS_DIR`.
+- [x] The three cases above, against a temporary `LOGS_DIR`.
+
+#### Delivered
+
+The duplicate key is step, rating and notes (whitespace and case normalised). Notes end at the full `- Skill: /<skill>` / `- Date:` trailer, so notes containing a Skill line compare whole (review round 1).
 
 #### Rollback
 
@@ -14866,11 +14874,11 @@ finding was only recorded because it was re-sent under another step name.
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-192-depth-warning-once
 - GH-Issue:
-- PR:
+- PR: 245
 - Depends-On: none
 
 #### Goal
@@ -14896,14 +14904,18 @@ cannot succeed.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given an issues.md with a linear chain of 10 issues, when `validate_issues.py` runs, then exactly one depth warning is printed, it names the maximum depth and the count of issues deeper than 3, and the exit code is 0.
-- [ ] Given an issues.md with no chain deeper than 3, when it runs, then no depth warning is printed.
-- [ ] Given `skills/kickoff/SKILL.md.tmpl` and its generated file, when read, then Phase 4 says the depth warning is not retried.
+- [x] Given an issues.md with a linear chain of 10 issues, when `validate_issues.py` runs, then exactly one depth warning is printed, it names the maximum depth and the count of issues deeper than 3, and the exit code is 0.
+- [x] Given an issues.md with no chain deeper than 3, when it runs, then no depth warning is printed.
+- [x] Given `skills/kickoff/SKILL.md.tmpl` and its generated file, when read, then Phase 4 says the depth warning is not retried.
 
 #### Tests
 
-- [ ] Count of depth warnings is 1 on the linear chain; 0 on a shallow graph; existing depth tests updated.
-- [ ] Skill text in template and generated file.
+- [x] Count of depth warnings is 1 on the linear chain; 0 on a shallow graph; existing depth tests updated.
+- [x] Skill text in template and generated file.
+
+#### Delivered
+
+One depth warning per file: the deepest issue, its depth and how many issues are deeper than 3. `/kickoff` and, after review, `/issue` do not retry the planner for it; `docs/troubleshooting.md` no longer tells an author whose PRD fixes the order to cut links.
 
 #### Rollback
 
@@ -14923,11 +14935,11 @@ cannot succeed.
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-193-integration-override
 - GH-Issue:
-- PR:
+- PR: 246
 - Depends-On: none
 
 #### Goal
@@ -14952,13 +14964,17 @@ scripts. The e2e requirement already follows Gate Overrides through
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given a test_plan with high-risk flows and `| integration | no | … |` in Gate Overrides, and no integration test file, when `tests-written` runs, then the "Consider adding a test file under an `integration/` directory" advice is not printed and a line names the disabled gate.
-- [ ] Given the same plan without the override, when it runs, then the existing warning and advice are printed unchanged.
-- [ ] Given an unreadable Gate Overrides, when it runs, then the existing warning is printed (fail to the old behaviour).
+- [x] Given a test_plan with high-risk flows and `| integration | no | … |` in Gate Overrides, and no integration test file, when `tests-written` runs, then the "Consider adding a test file under an `integration/` directory" advice is not printed and a line names the disabled gate.
+- [x] Given the same plan without the override, when it runs, then the existing warning and advice are printed unchanged.
+- [x] Given an unreadable Gate Overrides, when it runs, then the existing warning is printed (fail to the old behaviour).
 
 #### Tests
 
-- [ ] The three cases above through the real `tests-written` entry point.
+- [x] The three cases above through the real `tests-written` entry point.
+
+#### Delivered
+
+`_integration_gate_disabled` reads the worktree's Gate Overrides with `read_gate_config`; with `integration | no` the advice becomes one NOTE. The unreadable-config case is tested through `verify_implement_tests_written` (review round 1).
 
 #### Rollback
 
@@ -14978,11 +14994,11 @@ scripts. The e2e requirement already follows Gate Overrides through
 - References: none
 - Priority: P2
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-194-autotest-new-test-red
 - GH-Issue:
-- PR:
+- PR: 247
 - Depends-On: none
 
 #### Goal
@@ -15005,13 +15021,17 @@ but it is noise shaped as a blocking error the agent is told to act on.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given a git repo and an untracked failing test file, when the hook runs on it, then its output carries no `"decision": "block"` and says the new test is failing.
-- [ ] Given a failing test file that is committed in `HEAD`, when the hook runs on it, then it blocks with "Test failed" as today.
-- [ ] Given a directory that is not a git repo, or git is unavailable, when the hook runs on a failing test, then it blocks as today (fail to the old behaviour).
+- [x] Given a git repo and an untracked failing test file, when the hook runs on it, then its output carries no `"decision": "block"` and says the new test is failing.
+- [x] Given a failing test file that is committed in `HEAD`, when the hook runs on it, then it blocks with "Test failed" as today.
+- [x] Given a directory that is not a git repo, or git is unavailable, when the hook runs on a failing test, then it blocks as today (fail to the old behaviour).
 
 #### Tests
 
-- [ ] The three cases above, with a real temporary git repo and a real failing pytest file.
+- [x] The three cases above, with a real temporary git repo and a real failing pytest file.
+
+#### Delivered
+
+A failing test file HEAD does not have is reported through `additionalContext`, not a block. Review round 1: a downgraded result no longer stops the loop, so a committed test the same edit broke still blocks; a `git mv`-renamed committed test is not new. Round 2: renames are read with `-z`, so a non-ASCII directory is seen.
 
 #### Rollback
 
