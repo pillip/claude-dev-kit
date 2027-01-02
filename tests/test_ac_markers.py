@@ -316,3 +316,45 @@ def test_the_sibling_backstop_contains_a_misread():
             "it.skip('ISSUE-1 AC-2 skipped', () => { expect(1).toBe(1); });\n")
     named, refused, _ = _markers_of(text, "a.test.ts")
     assert 2 not in named, named
+
+
+class TestReviewRound3:
+    """PR #250 review round 3."""
+
+    def test_a_jsx_closing_tag_is_not_a_regex(self):
+        # ISSUE-195 AC-1
+        text = ("it('a', () => {\n  const { getByText } = render(<p>hi</p>); expect(getByText('hi')).toBeTruthy();\n});\n"
+                "it('b', () => {\n  const r = render(<Foo bar={x} />); expect(r).toBeTruthy();\n});\n")
+        assert _units(text, "a.test.tsx") == {"a": (False, True), "b": (False, True)}
+
+    def test_an_each_test_does_not_take_a_skipped_siblings_marker(self):
+        # ISSUE-195 AC-2
+        text = ("it.each([1, 2])('renders %s', (n) => {\n  render(<p>{n}</p>);\n"
+                "  expect(screen.getByText(String(n))).toBeTruthy();\n});\n"
+                "it.skip('later', () => {\n  // ISSUE-1 AC-2\n  expect(1).toBe(1);\n});\n")
+        named, _refused, _ = _markers_of(text, "a.test.tsx")
+        assert 2 not in named
+
+    def test_an_unindented_test_in_a_skipped_describe_is_skipped(self):
+        # ISSUE-195 AC-2
+        text = "describe.skip('grp', () => {\nit('a', () => {\n  expect(1).toBe(1);\n});\n});\n"
+        assert _units(text, "a.test.ts") == {"a": (True, True)}
+
+    def test_raising_skiptest_skips(self):
+        # ISSUE-195 AC-2
+        text = ("import unittest, pytest\n\ndef test_a():\n    raise unittest.SkipTest('later')\n\n"
+                "def test_b():\n    raise pytest.skip.Exception('x')\n")
+        assert _units(text, "t.py") == {"test_a": (True, False), "test_b": (True, False)}
+
+    def test_a_test_in_a_module_level_match_is_found(self):
+        # ISSUE-195 AC-1
+        text = "import sys\nmatch sys.platform:\n    case _:\n        def test_m():\n            assert 1\n"
+        assert _units(text, "t.py") == {"test_m": (False, True)}
+
+
+def test_a_regex_after_an_arrow_is_a_regex():
+    # ISSUE-195 AC-2
+    text = ("it('ISSUE-1 AC-1', () => { const f = (s) => /['\"(]/.test(s); expect(f('x')).toBe(false); });\n"
+            "it.skip('ISSUE-1 AC-2', () => { expect(1).toBe(1); });\n")
+    named, _r, _o = _markers_of(text, "a.test.ts")
+    assert 1 in named and 2 not in named, named

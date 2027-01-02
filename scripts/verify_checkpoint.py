@@ -2254,6 +2254,9 @@ def _py_test_units(text: str) -> list[tuple[str, str, bool, bool]] | None:
     def body_skips(fn) -> bool:
         """A skip anywhere in the body, conditional or not: fail closed."""
         for n in ast.walk(fn):
+            if isinstance(n, ast.Raise) and n.exc is not None and re.search(
+                    r"(?:^|\.)(?:SkipTest|skip\.Exception)$", dotted(n.exc)):
+                return True
             if isinstance(n, ast.Call) and dotted(n) in (
                     "pytest.skip", "skip", "self.skipTest", "pytest.importorskip",
                     "pytest.xfail", "unittest.skip"):
@@ -2269,6 +2272,9 @@ def _py_test_units(text: str) -> list[tuple[str, str, bool, bool]] | None:
                     visit(getattr(n, field, []) or [], skipped)
                 for h in getattr(n, "handlers", []) or []:
                     visit(h.body, skipped)
+            elif isinstance(n, ast.Match):
+                for case in n.cases:
+                    visit(case.body, skipped)
             elif isinstance(n, ast.ClassDef):
                 visit(n.body, skipped or skip_deco(n.decorator_list) or pytestmark_skip(n.body))
             elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test"):
@@ -2337,10 +2343,13 @@ def _js_regex_can_start(text: str, i: int) -> bool:
     """A `/` starts a regex literal where an expression may start: after an
     operator or opening bracket, or `return`/`typeof` (PR #250 review
     round 2: a regex holding a quote, paren or backtick broke the span of the test around it)."""
+    # JSX: `</p>` and `<Foo />` are tags, not regexes (PR #250 review round 3).
+    if text[i + 1:i + 2] == ">" or text[i - 1:i] == "<":
+        return False
     k = i - 1
     while k >= 0 and text[k] in " \t":
         k -= 1
-    if k < 0 or text[k] in "(,=:[!&|?{};+-*%<>~^\n":
+    if k < 0 or text[k] in "(,=:[!&|?{};+-*%~^\n" or text[k - 1:k + 1] == "=>":
         return True
     word = re.search(r"[\w$]+$", text[max(0, k - 20):k + 1])
     return bool(word) and word.group(0) in {
@@ -2376,22 +2385,23 @@ def _js_test_units(text: str) -> list[tuple[str, str, bool, bool]]:
     for idx, m in enumerate(matches):
         open_at = m.end() - 1
         close = _js_close(blank, open_at)
-        # Backstop: a test never reaches past the next call at its own
-        # indentation or less — if blanking misread something, the damage
-        # stays inside one test instead of swallowing its sibling.
-        indent = len(m.group(0)) - len(m.group(0).lstrip(" \t"))
-        for later in matches[idx + 1:]:
-            if later.start() > close:
-                break
-            if len(later.group(0)) - len(later.group(0).lstrip(" \t")) <= indent:
-                close = later.start() - 1
-                break
         if re.search(r"\.(?:each|skipIf|runIf)$", m.group("chain")):
             nxt = re.match(r"\s*\(", blank[close + 1:])
             if not nxt:
                 continue
             open_at = close + 1 + nxt.end() - 1
             close = _js_close(blank, open_at)
+        # Backstop, for a TEST only (a describe legitimately holds tests at
+        # any indentation): it never reaches past the next call at its own
+        # indentation or less, so a misread stays inside one test.
+        if m.group("kind") != "describe":
+            indent = len(m.group(0)) - len(m.group(0).lstrip(" \t"))
+            for later in matches[idx + 1:]:
+                if later.start() > close:
+                    break
+                if len(later.group(0)) - len(later.group(0).lstrip(" \t")) <= indent:
+                    close = later.start() - 1
+                    break
         skipped = bool(m.group("x") or _JS_SKIP_CHAIN_RE.search(m.group("chain")))
         title = re.match(r"\s*(['\"`])((?:(?!\1)[^\n])*)", text[open_at + 1:])
         calls.append((m.group("kind"), m.start(), close, skipped,
