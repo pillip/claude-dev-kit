@@ -174,6 +174,12 @@ class TestRunProcessAcs:
         ("uv run tsc --noEmit", "is a JS tool"),
         ("python -m eslint src", "is a JS tool"),
         ("pyright", "is not a gate command"),
+        # Round 4: an optional-value option swallowing a real one.
+        ("pytest --cov --basetemp src", "is not a path a process AC may pass"),
+        ("pytest --cov -pthis", "is not a path a process AC may pass"),
+        ("pytest -n -pfoo", "is not a word a process AC may pass"),
+        ("pytest -k -x", "is not a expr a process AC may pass"),
+        ("pytest " + "x" * 1000, "longer than 1000"),
         # C1: setup steps and non-gates are refused, as kickoff warns.
         ("npm ci && npm test", "the checkpoint installs dependencies itself"),
     ])
@@ -426,3 +432,14 @@ def test_ruff_check_never_fixes(env, monkeypatch, tmp_path):
 
 def test_a_coverage_report_type_is_allowed():
     assert vi.process_ac_plan("pytest --cov=src --cov-report=term-missing")[1] == ""
+
+
+def test_npx_ruff_check_never_fixes(env):
+    """Round 4: the npx branch skipped the `--no-fix`."""
+    issue, calls, wt, _ = env
+    f = wt / "node_modules" / ".bin" / "ruff"
+    f.write_text(FAKE)
+    f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    issue("Given the tree, when `npx ruff check .` runs, then it passes")
+    assert vc._run_process_acs("ISSUE-001", wt) is True
+    assert calls() == [f"ruff check . --no-fix @ {wt.resolve()}"]
