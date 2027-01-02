@@ -2184,6 +2184,135 @@ def _ac_keywords(ac: str) -> list[str]:
 _HANGUL_COMMON_STEMS = frozenset(k for w in _HANGUL_COMMON_WORDS for k in _ac_keywords(w))
 
 
+#: ISSUE-195. A test says which AC it covers with `<ISSUE-ID> AC-<n>` inside
+#: it — its title, docstring, or a comment in its body. `n` counts the issue's
+#: `#### Acceptance Criteria` items from 1, as `validate_issues` numbers them.
+_PY_TEST_START_RE = re.compile(
+    r"(?m)^(?P<deco>(?:[ \t]*@[^\n]*\n)*)(?P<indent>[ \t]*)(?:async[ \t]+)?def[ \t]+(?P<name>test\w*)")
+_JS_TEST_START_RE = re.compile(
+    r"""(?m)^[ \t]*(?:it|test)(?P<chain>(?:\.\w+)*)\(\s*(?P<q>['"`])(?P<name>(?:(?!(?P=q))[^\n])*)""")
+_JS_BLOCK_START_RE = re.compile(r"(?m)^[ \t]*(?:it|test|describe)(?:\.\w+)*\(")
+_PY_SKIP_RE = re.compile(r"@(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.skip)\b")
+_JS_SKIP_CHAIN_RE = re.compile(r"\.(?:skip|todo|fixme)\b")
+_ASSERTS_RE = re.compile(
+    r"\bassert\w*\b|\bexpect\s*[.(]|pytest\.raises\b|\.should\b|\bself\.fail\(")
+
+
+def _test_units(text: str, path: str) -> list[tuple[str, str, bool]]:
+    """`(name, text, skipped)` per test in one file; a file that is not
+    Python or JS/TS (a Maestro flow) is one unit named by its path."""
+    suffix = Path(path).suffix
+    units: list[tuple[str, str, bool]] = []
+    if suffix == ".py":
+        module_skip = bool(re.search(r"(?m)^pytestmark\s*=.*\bskip", text))
+        lines_end = len(text)
+        for m in _PY_TEST_START_RE.finditer(text):
+            indent = len(m.group("indent").expandtabs())
+            body_start = text.find("\n", m.end())
+            end = lines_end
+            if body_start != -1:
+                for ln in re.finditer(r"(?m)^([ \t]*)(\S)", text[body_start + 1:]):
+                    if len(ln.group(1).expandtabs()) <= indent and ln.group(2) not in ")]}":
+                        end = body_start + 1 + ln.start()
+                        break
+            else:
+                end = lines_end
+            units.append((m.group("name"), text[m.start():end],
+                          module_skip or bool(_PY_SKIP_RE.search(m.group("deco")))))
+        return units
+    if suffix in (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"):
+        starts = [m.start() for m in _JS_BLOCK_START_RE.finditer(text)] + [len(text)]
+        for m in _JS_TEST_START_RE.finditer(text):
+            end = next(s for s in starts if s > m.start())
+            units.append((m.group("name"), text[m.start():end],
+                          bool(_JS_SKIP_CHAIN_RE.search(m.group("chain")))))
+        return units
+    return [(path, text, False)]
+
+
+def _ac_markers(issue_id: str, wt_path: str, test_files: list[str]):
+    """Read every `<issue_id> AC-<n>` marker in the branch's test files.
+
+    Returns `(named, refused, outside)`: `named` maps an AC number to the
+    `file::test` entries of the tests that name it and count; `refused` lists
+    `(where, n, why)` for a marker in a test that does not count (skipped, or
+    no assertion); `outside` lists `(file, n)` for a marker outside any test.
+    """
+    marker_re = re.compile(
+        r"(?<![\w-])" + re.escape(issue_id) + r"(?!\d)((?:[ \t]*[,/&]?[ \t]*AC-\d+\b)+)")
+
+    def numbers(text: str) -> list[int]:
+        return [int(n) for m in marker_re.finditer(text)
+                for n in re.findall(r"AC-(\d+)", m.group(1))]
+
+    named: dict[int, list[str]] = {}
+    refused: list[tuple[str, int, str]] = []
+    outside: list[tuple[str, int]] = []
+    for tf in test_files:
+        full = Path(wt_path) / tf
+        try:
+            text = full.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        text = unicodedata.normalize("NFC", text)
+        all_numbers = numbers(text)
+        if not all_numbers:
+            continue
+        in_units: list[int] = []
+        for name, unit, skipped in _test_units(text, tf):
+            where = tf if name == tf else f"{tf}::{name}"
+            for n in numbers(unit):
+                in_units.append(n)
+                if skipped:
+                    refused.append((where, n, "the test is skipped"))
+                elif not _ASSERTS_RE.search(unit):
+                    refused.append((where, n, "the test asserts nothing"))
+                else:
+                    named.setdefault(n, []).append(where)
+        for n in in_units:
+            all_numbers.remove(n)
+        outside.extend((tf, n) for n in all_numbers)
+    return named, refused, outside
+
+
+def _check_ac_markers(issue_id: str, acs: list[str], named, refused, outside) -> bool:
+    """Marker mode of `_check_ac_test_coverage` (ISSUE-195). True = FAIL."""
+    import validate_issues
+    behavioural = [i for i, ac in enumerate(acs, 1)
+                   if validate_issues.process_ac_commands(ac) is None]
+    failed = False
+    stale = sorted({n for n in named if not 1 <= n <= len(acs)}
+                   | {n for _w, n, _y in refused if not 1 <= n <= len(acs)})
+    if stale:
+        where = sorted({w for n in stale for w in named.get(n, [])}
+                       | {w for w, n, _y in refused if n in stale})
+        print(f"FAIL: marker(s) name AC number(s) {issue_id} does not have "
+              f"(it has {len(acs)}): " + ", ".join(f"AC-{n}" for n in stale)
+              + f" in {', '.join(where)}")
+        failed = True
+    missing = [i for i in behavioural if i not in named]
+    if missing:
+        print(f"FAIL: {len(missing)} AC item(s) are named by no test that counts "
+              f"(a marker `{issue_id} AC-<n>` inside a test that asserts):")
+        for i in missing:
+            why = [f"{w}: {y}" for w, n, y in refused if n == i]
+            print(f"  - AC-{i}: {acs[i - 1].strip()[:80]}"
+                  + (f" ({'; '.join(why)})" if why else ""))
+        failed = True
+    if outside:
+        print("NOTE: marker(s) outside any test are not counted: "
+              + ", ".join(f"AC-{n} in {f}" for f, n in outside))
+    process_named = [i for i in named if 1 <= i <= len(acs) and i not in behavioural]
+    if process_named:
+        print("NOTE: " + ", ".join(f"AC-{i}" for i in sorted(process_named))
+              + " is a process AC — implement/test runs its command; the marker is not needed.")
+    if not failed:
+        print(f"PASS: every behavioural AC of {issue_id} is named by a test (ISSUE-195):")
+        for i in behavioural:
+            print(f"  - AC-{i}: {', '.join(named[i])}")
+    return failed
+
+
 def _check_ac_test_coverage(issue_id: str, wt_path: str,
                             test_files: list[str],
                             strip_text_of=None) -> bool:
@@ -2198,6 +2327,22 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
     block = _find_issue_block(issue_id)
     if not block:
         return False
+
+    # ISSUE-195: markers, when the branch has any for this issue, decide alone.
+    import validate_issues
+    acs = re.findall(r"^- \[[ x]\] (.+)$",
+                     validate_issues._extract_section(block, "Acceptance Criteria"),
+                     re.MULTILINE)
+    named, refused, outside = _ac_markers(issue_id, wt_path, test_files)
+    if acs and (named or refused):
+        return _check_ac_markers(issue_id, acs, named, refused, outside)
+    if outside:
+        print("NOTE: marker(s) outside any test are not counted: "
+              + ", ".join(f"AC-{n} in {f}" for f, n in outside))
+    if acs:
+        print(f"WARN: no test names an AC of {issue_id} — the verdict below is by "
+              f"keyword match, which an unrelated test can satisfy. Put "
+              f"`{issue_id} AC-<n>` inside the test of each AC (ISSUE-195).")
 
     # Extract AC lines: lines starting with "- [ ]" or "- [x]" or numbered items under AC
     ac_lines = re.findall(r"(?:^[-*]\s+\[.\]\s+|^\s+\d+\.\s+)(.+)", block, re.MULTILINE)
@@ -2266,7 +2411,6 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
     unchecked = []
     unmatched = []
     process = []
-    import validate_issues
     for ac in ac_lines:
         # ISSUE-196: a process AC is satisfied by implement/test RUNNING its
         # command, never by its words appearing in a test.

@@ -1,0 +1,161 @@
+"""ISSUE-195: each test names the AC it covers; tests-written reads the names."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+import verify_checkpoint as vc  # noqa: E402
+
+ACS = [
+    "Given a cart, when an item is added, then the total grows",
+    "Given an empty cart, when checkout is pressed, then an error is shown",
+    "Given the tree, when `npm test` runs, then it passes",
+]
+
+
+@pytest.fixture()
+def repo(tmp_path, monkeypatch):
+    monkeypatch.setattr(vc, "_repo_root", lambda: tmp_path)
+    body = "".join(f"- [ ] {a}\n" for a in ACS)
+    (tmp_path / "issues.md").write_text(
+        "### ISSUE-007: Cart\n- Status: doing\n\n#### Acceptance Criteria (DoD)\n"
+        + body + "\n#### Tests\n\n- [ ] a bullet that is not an AC\n")
+    wt = tmp_path / "wt"
+    (wt / "tests").mkdir(parents=True)
+
+    def check(files: dict[str, str]):
+        for rel, text in files.items():
+            (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+            (wt / rel).write_text(text)
+        return vc._check_ac_test_coverage("ISSUE-007", str(wt), sorted(files))
+    return check
+
+
+PY_BOTH = '''
+def test_adding_grows_the_total():
+    """ISSUE-007 AC-1"""
+    assert 1 + 1 == 2
+
+
+def test_checkout_on_empty_cart():
+    # ISSUE-007 AC-2
+    assert True
+'''
+
+
+class TestMarkerMode:
+    def test_every_behavioural_ac_named_passes_and_names_the_test(self, repo, capsys):
+        # ISSUE-195 AC-1
+        assert repo({"tests/test_cart.py": PY_BOTH}) is False
+        out = capsys.readouterr().out
+        assert "  - AC-1: tests/test_cart.py::test_adding_grows_the_total" in out
+        assert "  - AC-2: tests/test_cart.py::test_checkout_on_empty_cart" in out
+        assert "AC-3" not in out  # a process AC needs no marker
+        assert "keyword match" not in out
+
+    def test_js_titles_carry_the_marker(self, repo, capsys):
+        # ISSUE-195 AC-1
+        js = ("describe('cart', () => {\n"
+              "  it('ISSUE-007 AC-1 AC-2: totals and checkout', () => {\n"
+              "    expect(total()).toBe(2);\n  });\n});\n")
+        assert repo({"src/cart.test.ts": js}) is False
+        assert "  - AC-2: src/cart.test.ts::ISSUE-007 AC-1 AC-2: totals and checkout" in (
+            capsys.readouterr().out)
+
+    def test_an_unnamed_ac_fails_naming_it(self, repo, capsys):
+        # ISSUE-195 AC-2
+        text = PY_BOTH.replace("    # ISSUE-007 AC-2\n", "")
+        assert repo({"tests/test_cart.py": text}) is True
+        out = capsys.readouterr().out
+        assert "FAIL: 1 AC item(s) are named by no test that counts" in out
+        assert "  - AC-2: Given an empty cart" in out
+
+    @pytest.mark.parametrize("text,why", [
+        (PY_BOTH.replace("    # ISSUE-007 AC-2\n    assert True", "    # ISSUE-007 AC-2\n    pass"),
+         "tests/test_cart.py::test_checkout_on_empty_cart: the test asserts nothing"),
+        (PY_BOTH.replace("def test_checkout", "@pytest.mark.skip(reason='x')\ndef test_checkout"),
+         "tests/test_cart.py::test_checkout_on_empty_cart: the test is skipped"),
+    ])
+    def test_a_marker_that_does_not_count_fails_with_the_reason(self, repo, capsys, text, why):
+        # ISSUE-195 AC-2
+        assert repo({"tests/test_cart.py": text}) is True
+        out = capsys.readouterr().out
+        assert "  - AC-2: Given an empty cart" in out and why in out, out
+
+    def test_a_skipped_js_test_does_not_count(self, repo, capsys):
+        # ISSUE-195 AC-2
+        js = ("it('ISSUE-007 AC-1', () => { expect(1).toBe(1); });\n"
+              "it.skip('ISSUE-007 AC-2', () => { expect(1).toBe(1); });\n")
+        assert repo({"src/cart.test.ts": js}) is True
+        assert "the test is skipped" in capsys.readouterr().out
+
+    def test_a_marker_in_the_next_helper_is_not_the_tests(self, repo, capsys):
+        # ISSUE-195 AC-2
+        text = PY_BOTH.replace("    # ISSUE-007 AC-2\n", "") + (
+            "\n\ndef helper():\n    # ISSUE-007 AC-2\n    assert True\n")
+        assert repo({"tests/test_cart.py": text}) is True
+        out = capsys.readouterr().out
+        assert "  - AC-2: Given an empty cart" in out
+
+    def test_a_marker_naming_a_missing_ac_fails_naming_it_and_its_file(self, repo, capsys):
+        # ISSUE-195 AC-3
+        text = PY_BOTH + "\n\ndef test_more():\n    # ISSUE-007 AC-9\n    assert True\n"
+        assert repo({"tests/test_cart.py": text}) is True
+        out = capsys.readouterr().out
+        assert "AC-9 in tests/test_cart.py::test_more" in out
+        assert "(it has 3)" in out
+
+    def test_another_issues_marker_is_not_this_issues(self, repo, capsys):
+        # ISSUE-195 AC-2
+        text = PY_BOTH.replace("ISSUE-007 AC-2", "ISSUE-0071 AC-2").replace(
+            "ISSUE-007 AC-1", "ISSUE-070 AC-1")
+        repo({"tests/test_cart.py": text})
+        assert "no test names an AC of ISSUE-007" in capsys.readouterr().out
+
+
+class TestFallback:
+    def test_no_marker_falls_back_to_keywords_with_a_warning(self, repo, capsys):
+        # ISSUE-195 AC-4
+        text = "def test_total():\n    # the total grows after added item; checkout error shown\n    assert True\n"
+        repo({"tests/test_cart.py": text})
+        out = capsys.readouterr().out
+        assert "WARN: no test names an AC of ISSUE-007" in out
+        assert "by keyword match" in out
+        assert "is named by a test (ISSUE-195)" not in out
+
+    def test_the_fallback_verdict_is_unchanged(self, repo, monkeypatch):
+        """Control: the keyword verdict with marker reading switched off."""
+        # ISSUE-195 AC-4
+        text = "def test_unrelated():\n    assert 1\n"
+        with_warn = repo({"tests/test_cart.py": text})
+        monkeypatch.setattr(vc, "_ac_markers", lambda *a: ({}, [], []))
+        assert repo({"tests/test_cart.py": text}) == with_warn is True
+
+    def test_a_marker_outside_any_test_is_reported_not_counted(self, repo, capsys):
+        # ISSUE-195 AC-4
+        text = '"""ISSUE-007 AC-1"""\n\ndef test_x():\n    assert True\n'
+        repo({"tests/test_cart.py": text})
+        out = capsys.readouterr().out
+        assert "NOTE: marker(s) outside any test are not counted: AC-1 in tests/test_cart.py" in out
+        assert "WARN: no test names an AC of ISSUE-007" in out
+
+
+def test_the_replay_harness_is_committed_and_runs(tmp_path):
+    # ISSUE-195 AC-5
+    import subprocess
+    root = Path(__file__).resolve().parents[1]
+    harness = root / "benchmarks" / "ac_match_replay" / "replay.py"
+    assert harness.is_file()
+    r = subprocess.run([sys.executable, str(harness), "--help"], capture_output=True, text=True)
+    assert r.returncode == 0 and "own issue" in r.stdout
+
+
+def test_the_implement_instructions_name_the_marker():
+    root = Path(__file__).resolve().parents[1]
+    for rel in ("skills/implement/SKILL.md.tmpl", "skills/implement/SKILL.md", "agents/developer.md"):
+        text = (root / rel).read_text(encoding="utf-8")
+        assert "`<ISSUE-ID> AC-<n>`" in text, rel
