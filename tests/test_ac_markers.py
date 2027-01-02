@@ -235,3 +235,84 @@ class TestReviewRound1:
         # ISSUE-195 AC-1
         repo({"tests/test_cart.py": PY_BOTH})
         assert "A marker is the author's claim" in capsys.readouterr().out
+
+
+class TestReviewRound2:
+    """PR #250 review round 2."""
+
+    @pytest.mark.parametrize("regex", ["/`/", "/['\"(]/", "/https?:\\/\\//", "/[/)]/"])
+    def test_a_regex_literal_does_not_swallow_the_next_test(self, regex):
+        # ISSUE-195 AC-2
+        text = (f"it('ISSUE-1 AC-1 real', () => {{ expect(s).toMatch({regex}); }});\n"
+                "it.skip('ISSUE-1 AC-2 skipped', () => { expect(1).toBe(1); });\n")
+        units = _units(text, "a.test.ts")
+        assert units == {"ISSUE-1 AC-1 real": (False, True),
+                         "ISSUE-1 AC-2 skipped": (True, True)}, units
+        named, refused, _ = _markers_of(text, "a.test.ts")
+        assert 2 not in named and refused == [("a.test.ts::ISSUE-1 AC-2 skipped", 2, "the test is skipped")]
+
+    def test_division_is_not_a_regex(self):
+        # ISSUE-195 AC-1
+        text = "it('ISSUE-1 AC-1', () => { const x = a / b; expect(x / 2).toBe(1); });\n"
+        assert _units(text, "a.test.ts") == {"ISSUE-1 AC-1": (False, True)}
+
+    @pytest.mark.parametrize("body", [
+        "    self.skipTest('x')\n    assert 1\n",
+        "    pytest.importorskip('numpy')\n    assert 1\n",
+        "    if cond:\n        pytest.skip('x')\n    assert 1\n",
+    ])
+    def test_a_skip_in_the_body_skips(self, body):
+        # ISSUE-195 AC-2
+        text = f"import pytest\n\ndef test_x(self=None):\n{body}"
+        assert _units(text, "t.py") == {"test_x": (True, True)}
+
+    def test_expected_failure_and_annotated_pytestmark_skip(self):
+        # ISSUE-195 AC-2
+        text = ("import unittest, pytest\npytestmark: list = [pytest.mark.skip]\n\n"
+                "def test_a():\n    assert 1\n")
+        assert _units(text, "t.py") == {"test_a": (True, True)}
+        text = "import unittest\n\n@unittest.expectedFailure\ndef test_b():\n    assert 1\n"
+        assert _units(text, "t.py") == {"test_b": (True, True)}
+
+    @pytest.mark.parametrize("call", ["test.fails", "test.failing", "it.skipIf(c)", "it.runIf(c)"])
+    def test_js_conditional_or_expected_failures_do_not_count(self, call):
+        # ISSUE-195 AC-2
+        text = f"{call}('ISSUE-1 AC-1', () => {{ expect(1).toBe(2); }});\n"
+        assert list(_units(text, "a.test.ts").values()) == [(True, True)]
+
+    def test_a_test_inside_a_module_level_if_is_found(self):
+        # ISSUE-195 AC-1
+        text = "import sys\nif True:\n    def test_in_if():\n        assert 1\ntry:\n    def test_in_try():\n        assert 1\nexcept Exception:\n    pass\n"
+        assert _units(text, "t.py") == {"test_in_if": (False, True), "test_in_try": (False, True)}
+
+    def test_an_unparseable_file_refuses_its_markers_saying_why(self, repo, capsys):
+        # ISSUE-195 AC-2
+        text = PY_BOTH + "\ndef broken(:\n"
+        assert repo({"tests/test_cart.py": text}) is True
+        assert "the file does not parse with this Python" in capsys.readouterr().out
+
+    def test_the_python_reader_is_linear(self):
+        # ISSUE-195 AC-1
+        import time
+        text = "import pytest\n" + "".join(
+            f"def test_{i}():\n    foo()\n    bar()\n    assert {i}\n\n" for i in range(2000))
+        start = time.perf_counter()
+        assert len(vc._test_units(text, "t.py")) == 2000
+        assert time.perf_counter() - start < 3.0
+
+
+def _markers_of(text, path):
+    import tempfile
+    d = Path(tempfile.mkdtemp())
+    (d / path).write_text(text)
+    return vc._ac_markers("ISSUE-1", str(d), [path])
+
+
+def test_the_sibling_backstop_contains_a_misread():
+    """A backtick inside `${ }` is beyond the blanker; the backstop keeps the
+    damage inside the one test (PR #250 review round 2)."""
+    # ISSUE-195 AC-2
+    text = ('it(\'ISSUE-1 AC-1\', () => { expect(`a${ "`" }b`).toBe(x); });\n'
+            "it.skip('ISSUE-1 AC-2 skipped', () => { expect(1).toBe(1); });\n")
+    named, refused, _ = _markers_of(text, "a.test.ts")
+    assert 2 not in named, named

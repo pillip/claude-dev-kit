@@ -2193,7 +2193,7 @@ _ASSERTS_RE = re.compile(
 #: blanked out (PR #250 review: prose in a title said "asserts").
 _JS_ASSERT_CODE_RE = re.compile(r"\bexpect\s*[.(]|\bassert\w*\s*[.(]|\.should\b")
 _PY_SKIP_DECO_RE = re.compile(
-    r"(?:\bmark\.(?:skip|skipif|xfail)|\bunittest\.skip\w*|^skip(?:If|Unless)?)\b")
+    r"(?:\bmark\.(?:skip|skipif|xfail)|\bunittest\.skip\w*|^skip(?:If|Unless)?|^expectedFailure)$")
 
 
 def _py_test_units(text: str) -> list[tuple[str, str, bool, bool]] | None:
@@ -2211,17 +2211,33 @@ def _py_test_units(text: str) -> list[tuple[str, str, bool, bool]] | None:
         return None
     lines = text.splitlines(keepends=True)
 
-    def seg(node) -> str:
-        return ast.get_source_segment(text, node) or ""
+    def dotted(node) -> str:
+        """`pytest.mark.skip` for the callee of a decorator or call; cheap —
+        `ast.get_source_segment` re-splits the file on every call, which
+        made a 12k-line file take 12 s (PR #250 review round 2)."""
+        if isinstance(node, ast.Call):
+            node = node.func
+        parts = []
+        while isinstance(node, ast.Attribute):
+            parts.append(node.attr)
+            node = node.value
+        if isinstance(node, ast.Name):
+            parts.append(node.id)
+        return ".".join(reversed(parts))
 
     def skip_deco(decos) -> bool:
-        return any(_PY_SKIP_DECO_RE.search(seg(d).split("(", 1)[0].strip()) for d in decos)
+        return any(_PY_SKIP_DECO_RE.search(dotted(d))
+                   or dotted(d).endswith("expectedFailure") for d in decos)
 
     def pytestmark_skip(body) -> bool:
-        return any(isinstance(n, ast.Assign)
-                   and any(isinstance(tg, ast.Name) and tg.id == "pytestmark" for tg in n.targets)
-                   and re.search(r"\b(?:skip|skipif|xfail)\b", seg(n.value))
-                   for n in body)
+        for n in body:
+            targets = (n.targets if isinstance(n, ast.Assign)
+                       else [n.target] if isinstance(n, ast.AnnAssign) and n.value else [])
+            if any(isinstance(tg, ast.Name) and tg.id == "pytestmark" for tg in targets):
+                if any(_PY_SKIP_DECO_RE.search(dotted(c)) for c in ast.walk(n.value)
+                       if isinstance(c, (ast.Call, ast.Attribute))):
+                    return True
+        return False
 
     def asserts(fn) -> bool:
         for n in ast.walk(fn):
@@ -2236,9 +2252,11 @@ def _py_test_units(text: str) -> list[tuple[str, str, bool, bool]] | None:
         return False
 
     def body_skips(fn) -> bool:
-        for n in fn.body:
-            if (isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
-                    and re.fullmatch(r"(?:pytest\.)?skip", seg(n.value.func))):
+        """A skip anywhere in the body, conditional or not: fail closed."""
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Call) and dotted(n) in (
+                    "pytest.skip", "skip", "self.skipTest", "pytest.importorskip",
+                    "pytest.xfail", "unittest.skip"):
                 return True
         return False
 
@@ -2246,7 +2264,12 @@ def _py_test_units(text: str) -> list[tuple[str, str, bool, bool]] | None:
 
     def visit(body, skipped: bool) -> None:
         for n in body:
-            if isinstance(n, ast.ClassDef):
+            if isinstance(n, (ast.If, ast.Try, ast.With)) or type(n).__name__ == "TryStar":
+                for field in ("body", "orelse", "finalbody"):
+                    visit(getattr(n, field, []) or [], skipped)
+                for h in getattr(n, "handlers", []) or []:
+                    visit(h.body, skipped)
+            elif isinstance(n, ast.ClassDef):
                 visit(n.body, skipped or skip_deco(n.decorator_list) or pytestmark_skip(n.body))
             elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test"):
                 start = min([d.lineno for d in n.decorator_list] + [n.lineno])
@@ -2276,6 +2299,23 @@ def _js_blank(text: str) -> str:
             j = n if j == -1 else j + 2
             out[i:j] = [ch if ch == "\n" else " " for ch in text[i:j]]
             i = j
+        elif c == "/" and _js_regex_can_start(text, i):
+            j = i + 1
+            in_class = False
+            while j < n and text[j] != "\n":
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == "[":
+                    in_class = True
+                elif text[j] == "]":
+                    in_class = False
+                elif text[j] == "/" and not in_class:
+                    break
+                j += 1
+            for k in range(i + 1, min(j, n)):
+                out[k] = " "
+            i = j + 1
         elif c in "'\"`":
             j = i + 1
             while j < n and text[j] != c:
@@ -2291,6 +2331,20 @@ def _js_blank(text: str) -> str:
         else:
             i += 1
     return "".join(out)
+
+
+def _js_regex_can_start(text: str, i: int) -> bool:
+    """A `/` starts a regex literal where an expression may start: after an
+    operator or opening bracket, or `return`/`typeof` (PR #250 review
+    round 2: a regex holding a quote, paren or backtick broke the span of the test around it)."""
+    k = i - 1
+    while k >= 0 and text[k] in " \t":
+        k -= 1
+    if k < 0 or text[k] in "(,=:[!&|?{};+-*%<>~^\n":
+        return True
+    word = re.search(r"[\w$]+$", text[max(0, k - 20):k + 1])
+    return bool(word) and word.group(0) in {
+        "return", "typeof", "case", "in", "of", "void", "yield", "await", "delete", "instanceof"}
 
 
 def _js_close(blank: str, open_at: int) -> int:
@@ -2318,10 +2372,21 @@ def _js_test_units(text: str) -> list[tuple[str, str, bool, bool]]:
     `describe` that is (PR #250 review)."""
     blank = _js_blank(text)
     calls = []
-    for m in _JS_CALL_RE.finditer(blank):
+    matches = list(_JS_CALL_RE.finditer(blank))
+    for idx, m in enumerate(matches):
         open_at = m.end() - 1
         close = _js_close(blank, open_at)
-        if ".each" in m.group("chain"):
+        # Backstop: a test never reaches past the next call at its own
+        # indentation or less — if blanking misread something, the damage
+        # stays inside one test instead of swallowing its sibling.
+        indent = len(m.group(0)) - len(m.group(0).lstrip(" \t"))
+        for later in matches[idx + 1:]:
+            if later.start() > close:
+                break
+            if len(later.group(0)) - len(later.group(0).lstrip(" \t")) <= indent:
+                close = later.start() - 1
+                break
+        if re.search(r"\.(?:each|skipIf|runIf)$", m.group("chain")):
             nxt = re.match(r"\s*\(", blank[close + 1:])
             if not nxt:
                 continue
@@ -2342,7 +2407,9 @@ def _js_test_units(text: str) -> list[tuple[str, str, bool, bool]]:
     return units
 
 
-_JS_SKIP_CHAIN_RE = re.compile(r"\.(?:skip|todo|fixme)\b")
+#: `.skipIf`/`.runIf` skip on a condition and `.fails`/`.failing` pass only
+#: when the assertion fails: none is evidence, so all fail closed.
+_JS_SKIP_CHAIN_RE = re.compile(r"\.(?:skip|todo|fixme|skipIf|runIf|fails|failing)\b")
 
 
 def _test_units(text: str, path: str, flow_asserts=None) -> list[tuple[str, str, bool, bool]]:
@@ -2355,7 +2422,9 @@ def _test_units(text: str, path: str, flow_asserts=None) -> list[tuple[str, str,
         units = _py_test_units(text)
         if units is not None:
             return units
-        return []
+        # Unparseable: one unit that counts for nothing, so each marker in
+        # it is REFUSED with the reason rather than called "outside".
+        return [(path, text, False, None)]
     if suffix in (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"):
         return _js_test_units(text)
     asserts = flow_asserts(path) if flow_asserts is not None else bool(_ASSERTS_RE.search(text))
@@ -2396,7 +2465,9 @@ def _ac_markers(issue_id: str, wt_path: str, test_files: list[str], flow_asserts
             where = tf if name == tf else f"{tf}::{name}"
             for n in numbers(unit):
                 in_units.append(n)
-                if skipped:
+                if asserts is None:
+                    refused.append((where, n, "the file does not parse with this Python"))
+                elif skipped:
                     refused.append((where, n, "the test is skipped"))
                 elif not asserts:
                     refused.append((where, n, "the test asserts nothing"))
