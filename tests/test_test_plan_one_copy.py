@@ -29,6 +29,11 @@ def _plan(risk: str) -> str:
 
 
 HIGH = _plan("High")
+_OVERRIDES = ("\n## Verify Gates Configuration\n\n### Gate Overrides\n"
+              "| Gate | Enabled | Blocking | Notes |\n"
+              "|------|---------|----------|-------|\n"
+              "| unit | yes | yes | |\n"
+              "| integration | {enabled} | yes | |\n")
 LOW = _plan("Low")
 
 
@@ -351,6 +356,37 @@ class TestTestsWrittenSaysWhichCopy:
         _worktree(root, LOW)
         r = _checkpoint(root, "tests-written")
         assert "High-risk flows in test_plan.md but no integration tests" in r.stdout, r.stdout
+
+    def test_integration_disabled_in_gate_overrides_drops_the_advice(
+            self, tmp_path):
+        """ISSUE-193: a plan that turned `integration` off is not told to add
+        an `integration/` directory."""
+        plan = HIGH + _OVERRIDES.format(enabled="no")
+        root = _repo(tmp_path, plan)
+        _worktree(root, plan)
+        r = _checkpoint(root, "tests-written")
+        assert "Consider adding a test file under an `integration/`" not in r.stdout, r.stdout
+        assert "but no integration tests found" not in r.stdout, r.stdout
+        assert ("`integration` is disabled in docs/test_plan.md's Gate "
+                "Overrides") in r.stdout, r.stdout
+
+    def test_integration_enabled_in_gate_overrides_keeps_the_advice(
+            self, tmp_path):
+        plan = HIGH + _OVERRIDES.format(enabled="yes")
+        root = _repo(tmp_path, plan)
+        _worktree(root, plan)
+        r = _checkpoint(root, "tests-written")
+        assert "High-risk flows in test_plan.md but no integration tests found" in r.stdout, r.stdout
+        assert "Consider adding a test file under an `integration/`" in r.stdout, r.stdout
+        assert "is disabled in docs/test_plan.md's Gate Overrides" not in r.stdout
+
+    def test_unreadable_gate_config_keeps_the_advice(self, tmp_path):
+        plan = HIGH + _OVERRIDES.format(enabled="no")
+        root = _repo(tmp_path, plan)
+        wt = _worktree(root, plan)
+        with patch("verify_gates.read_gate_config", side_effect=OSError("boom")):
+            assert vc._integration_gate_disabled(wt) is False
+        assert vc._integration_gate_disabled(wt) is True
 
     def test_identical_copies_print_no_note(self, tmp_path):
         root = _repo(tmp_path, HIGH)
