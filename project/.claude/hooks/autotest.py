@@ -393,6 +393,51 @@ def run_e2e_test(test_file: str, framework: str) -> dict | None:
     return None
 
 
+def _is_new_test_file(test_file: str) -> bool:
+    """True only when `test_file` is in a git work tree whose HEAD lacks it.
+
+    ISSUE-194. /implement's RED step writes tests that MUST fail before the
+    implementation exists; reporting each as a blocking "Test failed" tells
+    the agent to fix the one failure it was asked to produce. A file HEAD
+    does not have is such a test. Decided from git, never from a phase marker
+    in the workspace (state an auto-running hook would have to trust). Every
+    uncertain case — no git, not a repo, no HEAD, a git error — returns
+    False, which keeps the old blocking report.
+    """
+    git = shutil.which("git")
+    if not git:
+        return False
+    d = os.path.dirname(os.path.abspath(test_file))
+    try:
+        head = subprocess.run([git, "-C", d, "rev-parse", "--verify", "-q", "HEAD"],
+                              capture_output=True, text=True, timeout=5)
+        if head.returncode != 0:
+            return False
+        tree = subprocess.run(
+            [git, "-C", d, "ls-tree", "--name-only", "HEAD", "--",
+             os.path.basename(test_file)],
+            capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return tree.returncode == 0 and tree.stdout.strip() == ""
+
+
+def _emit(result: dict, test_file: str) -> None:
+    """Print the hook result; a NEW test's failure is information, not a block."""
+    reason = result.get("reason", "")
+    if (result.get("decision") == "block"
+            and reason.startswith(("Test failed:", "E2E test failed"))
+            and _is_new_test_file(test_file)):
+        result = {"hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": (
+                f"New test failing (not in HEAD): {test_file}. Expected while "
+                f"the implementation does not exist yet (TDD RED); not a "
+                f"blocking error. Output:\n" + reason.split("\n", 1)[-1]),
+        }}
+    print(json.dumps(result))
+
+
 def main():
     hook_input = json.loads(sys.stdin.read())
     tool_name = hook_input.get("tool_name", "")
@@ -416,7 +461,7 @@ def main():
     if e2e_fw:
         result = run_e2e_test(filepath, e2e_fw)
         if result:
-            print(json.dumps(result))
+            _emit(result, filepath)
         return
 
     if ext in PYTHON_EXTS:
@@ -435,7 +480,7 @@ def main():
         for tf in test_files[:MAX_RELATED_TESTS]:
             result = run_python_test(tf)
             if result:
-                print(json.dumps(result))
+                _emit(result, tf)
                 return
 
     elif ext in JS_EXTS:
@@ -451,7 +496,7 @@ def main():
         for tf in test_files[:MAX_RELATED_TESTS]:
             result = run_js_test(tf)
             if result:
-                print(json.dumps(result))
+                _emit(result, tf)
                 return
 
     # Also check for related E2E tests when editing source files
@@ -459,7 +504,7 @@ def main():
     for e2e_file, framework in e2e_tests[:2]:  # Cap at 2 E2E tests
         result = run_e2e_test(e2e_file, framework)
         if result:
-            print(json.dumps(result))
+            _emit(result, e2e_file)
             return
 
 

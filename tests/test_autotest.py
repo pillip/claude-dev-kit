@@ -439,3 +439,72 @@ class TestFindJsRunner:
                 runner = autotest.find_js_runner(str(test_file))
             # Should choose npx vitest, never npx jest.
             assert runner == ["/usr/bin/npx", "vitest", "run"]
+
+
+class TestNewFailingTestIsNotABlock:
+    """ISSUE-194: a failing test that HEAD does not have is the RED step's
+    expected result, reported as information. A committed one still blocks."""
+
+    @staticmethod
+    def _git(cwd, *args):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                       env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1"})
+
+    def _repo(self, td: Path) -> Path:
+        for args in (("init", "-q"), ("config", "user.email", "p@e"),
+                     ("config", "user.name", "p"), ("config", "commit.gpgsign", "false")):
+            self._git(td, *args)
+        (td / "tests").mkdir()
+        (td / "tests" / "test_keep.py").write_text("def test_keep(): assert True\n")
+        self._git(td, "add", "-A")
+        self._git(td, "commit", "-qm", "init")
+        return td
+
+    def test_an_untracked_failing_test_is_reported_without_blocking(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._repo(Path(td))
+            new = root / "tests" / "test_new_feature.py"
+            new.write_text("def test_new(): assert False\n")
+            out = run_hook({"tool_name": "Write", "tool_input": {"file_path": str(new)}})
+            assert out is not None
+            assert "decision" not in out, out
+            ctx = out["hookSpecificOutput"]["additionalContext"]
+            assert out["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+            assert ctx.startswith(f"New test failing (not in HEAD): {new}.")
+
+    def test_an_added_but_uncommitted_failing_test_is_reported_without_blocking(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._repo(Path(td))
+            new = root / "tests" / "test_new_feature.py"
+            new.write_text("def test_new(): assert False\n")
+            self._git(root, "add", "-A")
+            out = run_hook({"tool_name": "Edit", "tool_input": {"file_path": str(new)}})
+            assert "decision" not in out, out
+
+    def test_a_committed_failing_test_still_blocks(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._repo(Path(td))
+            old = root / "tests" / "test_keep.py"
+            old.write_text("def test_keep(): assert False\n")
+            out = run_hook({"tool_name": "Edit", "tool_input": {"file_path": str(old)}})
+            assert out["decision"] == "block"
+            assert out["reason"].startswith("Test failed:")
+
+    def test_outside_a_git_repo_a_failing_test_still_blocks(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "tests").mkdir()
+            new = td / "tests" / "test_new_feature.py"
+            new.write_text("def test_new(): assert False\n")
+            out = run_hook({"tool_name": "Write", "tool_input": {"file_path": str(new)}})
+            assert out["decision"] == "block"
+
+    def test_a_repo_with_no_commit_still_blocks(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._git(root, "init", "-q")
+            (root / "tests").mkdir()
+            new = root / "tests" / "test_new_feature.py"
+            new.write_text("def test_new(): assert False\n")
+            out = run_hook({"tool_name": "Write", "tool_input": {"file_path": str(new)}})
+            assert out["decision"] == "block"
