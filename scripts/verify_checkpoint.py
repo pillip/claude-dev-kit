@@ -363,8 +363,37 @@ def _find_worktree_path(issue_id: str) -> str | None:
     return path
 
 
-def _extract_pr_number(issue_id: str) -> str | None:
-    """Extract PR number from issues.md PR field for the given issue."""
+def _this_repo_url() -> str | None:
+    """`https://host/owner/name` of the repository `gh` works on, lowercased,
+    or None when `gh` cannot say."""
+    result = _run_with_retry(["gh", "repo", "view", "--json", "url"])
+    if result.returncode != 0:
+        return None
+    try:
+        url = json.loads(result.stdout).get("url")
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return registry_url(url) if isinstance(url, str) and url else None
+
+
+def registry_url(url: str) -> str:
+    """A repository URL as the foreign-URL check compares it: lowercased,
+    no scheme, no `www.`, no trailing `/` or `.git`."""
+    import registry_regression
+    return registry_regression.repo_key(url)
+
+
+def _extract_pr_number(issue_id: str, pr: str | None = None) -> str | None:
+    """The PR number this gate checks, from `registry_regression.pr_refs` —
+    the one reader `registry_reconcile` uses too (ISSUE-199).
+
+    Always a number, asked of THIS repository: a field naming a pull URL in
+    another repository FAILs, since the gate would otherwise check whatever
+    PR carries that number here. A field that names several PRs does not
+    say which one this run is shipping, so the caller says it with `--pr`
+    (which must be one of them); without it the gate FAILs rather than
+    guess (PR #254 review: guessing by position checked a spec PR, guessing
+    by head could not tell which of two implementation PRs `/ship` merges)."""
     block = _find_issue_block(issue_id)
     if block is None:
         return None
@@ -374,12 +403,37 @@ def _extract_pr_number(issue_id: str) -> str | None:
         print(f"FAIL: {issue_id} has no PR field in issues.md")
         return None
 
-    pr_match = re.search(r"(\d+)\s*$", pr_field)
-    if not pr_match:
+    import registry_regression
+    refs = registry_regression.pr_refs(pr_field)
+    if not refs:
         print(f"FAIL: cannot parse PR number from: {pr_field}")
         return None
-
-    return pr_match.group(1)
+    if any(repo for _n, repo in refs):
+        here = _this_repo_url()
+        if here is None:
+            print(f"FAIL: {issue_id}'s PR field names a pull URL and this repository "
+                  f"cannot be read (`gh repo view --json url` failed), so the URL "
+                  f"cannot be checked — fix `gh auth status`")
+            return None
+        foreign = [f"{repo}/pull/{n}" for n, repo in refs
+                   if repo and registry_regression.repo_key(repo) != registry_regression.repo_key(here)]
+        if foreign:
+            print(f"FAIL: {issue_id}'s PR field names {', '.join(foreign)}, not this "
+                  f"repository ({here})")
+            return None
+    numbers = [n for n, _repo in refs]
+    if pr is not None:
+        wanted = str(pr).lstrip("#")
+        if wanted not in numbers:
+            print(f"FAIL: --pr {pr} is not one of the PRs {issue_id}'s PR field "
+                  f"records ({', '.join('#' + n for n in numbers)})")
+            return None
+        return wanted
+    if len(numbers) == 1:
+        return numbers[0]
+    print(f"FAIL: {issue_id}'s PR field names {', '.join('#' + n for n in numbers)}; "
+          f"pass --pr N to say which one this checkpoint is about")
+    return None
 
 
 _FIGMA_URL_PATTERN = re.compile(
@@ -6996,9 +7050,9 @@ def verify_implement_push(issue_id: str, **_) -> bool:
     return True
 
 
-def verify_implement_pr(issue_id: str, **_) -> bool:
+def verify_implement_pr(issue_id: str, pr: str | None = None, **_) -> bool:
     """PR exists and body contains a GitHub closing keyword (`Closes/Fixes/Resolves #N`)."""
-    pr_num = _extract_pr_number(issue_id)
+    pr_num = _extract_pr_number(issue_id, pr=pr)
     if pr_num is None:
         return False
 
@@ -7076,7 +7130,7 @@ def verify_implement_registry(issue_id: str, **_) -> bool:
     return True
 
 
-def verify_ship_registry(issue_id: str, **_) -> bool:
+def verify_ship_registry(issue_id: str, pr: str | None = None, **_) -> bool:
     """After the merge: Status is `done`, a PR is recorded, and every Board
     line of the issue is ticked (ISSUE-105).
 
@@ -7094,7 +7148,12 @@ def verify_ship_registry(issue_id: str, **_) -> bool:
     if not _extract_field(block, "PR"):
         print(f"FAIL: {issue_id} has no PR field")
         return False
-    pr_num = _extract_pr_number(issue_id)
+    import registry_regression
+    pr_num = _extract_pr_number(issue_id, pr=pr)
+    if pr_num is None:
+        # It printed why: no PR it can name, a foreign URL, or several PRs
+        # and no `--pr` — never guess which one merged (PR #254 review).
+        return False
     head = None
     if pr_num is not None:
         result = _run_with_retry(["gh", "pr", "view", pr_num, "--json", "headRefName"])
@@ -7105,11 +7164,46 @@ def verify_ship_registry(issue_id: str, **_) -> bool:
                 data = None
             if isinstance(data, dict) and isinstance(data.get("headRefName"), str):
                 head = data["headRefName"]
-    if head is not None and head == f"issue/{issue_id}-spec":
+    spec_only = head is not None and registry_regression.is_spec_head(head, issue_id)
+    unmerged: list[str] = []
+    if spec_only:
+        # The named PR is spec-only; whether the ISSUE is finished depends on
+        # the other PRs the field records (PR #254 review round 3: judged
+        # alone, a merged implementation PR was reported "not merged").
+        others = [n for n, _r in registry_regression.pr_refs(_extract_field(block, "PR"))
+                  if n != pr_num]
+        states = []
+        for number in others:
+            answer = _run_with_retry(["gh", "pr", "view", number, "--json", "state,headRefName"])
+            try:
+                data = json.loads(answer.stdout) if answer.returncode == 0 else None
+            except (ValueError, TypeError):
+                data = None
+            if (not isinstance(data, dict) or not isinstance(data.get("state"), str)
+                    or not isinstance(data.get("headRefName"), str)):
+                print(f"FAIL: PR #{number}, also recorded for {issue_id}, cannot be read, "
+                      f"so whether its implementation is merged is unknown")
+                return False
+            other_head = data["headRefName"]
+            if registry_regression.is_spec_head(other_head, issue_id):
+                continue
+            # The rule `registry_reconcile` applies: a PR counts toward this
+            # issue only from its own branch (PR #254 review round 4).
+            branch = _extract_field(block, "Branch").strip().strip("`")
+            if other_head != branch and not other_head.startswith(f"issue/{issue_id}-"):
+                print(f"FAIL: PR #{number}, also recorded for {issue_id}, is from "
+                      f"{other_head!r}, not this issue's branch — fix the PR field")
+                return False
+            states.append((number, data["state"]))
+        unmerged = [n for n, state in states if state != "MERGED"]
+        if states and not unmerged:
+            spec_only = False          # implementation merged too: the done rule applies
+    if spec_only:
         if status != "doing":
-            print(f"FAIL: PR #{pr_num} is {issue_id}'s spec-only PR ({head}); the "
-                  f"implementation is not merged, so Status must stay 'doing', "
-                  f"not '{status}'")
+            why = (f"implementation PR {', '.join('#' + n for n in unmerged)} is not merged"
+                   if unmerged else "no implementation PR is recorded")
+            print(f"FAIL: PR #{pr_num} is {issue_id}'s spec-only PR ({head}) and {why}, "
+                  f"so Status must stay 'doing', not '{status}'")
             return False
         print(f"PASS: PR #{pr_num} is the spec-only PR ({head}); {issue_id} stays "
               f"'doing' until its implementation PR ships")
@@ -7690,13 +7784,13 @@ def verify_review_push(issue_id: str, **_) -> bool:
 # ── Ship skill verifiers ─────────────────────────────────────────────
 
 
-def verify_ship_checks(issue_id: str, **_) -> bool:
+def verify_ship_checks(issue_id: str, pr: str | None = None, **_) -> bool:
     """`gh pr checks` passes with at least one check present.
 
     Waits up to 60 seconds for CI checks to appear (race condition:
     CI may not have started yet when this runs immediately after PR creation).
     """
-    pr_num = _extract_pr_number(issue_id)
+    pr_num = _extract_pr_number(issue_id, pr=pr)
     if pr_num is None:
         return False
 
@@ -7743,7 +7837,7 @@ def verify_ship_checks(issue_id: str, **_) -> bool:
 
 
 
-def verify_ship_merge(issue_id: str, **_) -> bool:
+def verify_ship_merge(issue_id: str, pr: str | None = None, **_) -> bool:
     """PR is in merged state, and is the issue's own.
 
     A PR number proves nothing about whose PR it is: the Board `PR:` field
@@ -7758,7 +7852,7 @@ def verify_ship_merge(issue_id: str, **_) -> bool:
     """
     from sprint_queue import pr_is_another_issues, pr_is_issues_own
 
-    pr_num = _extract_pr_number(issue_id)
+    pr_num = _extract_pr_number(issue_id, pr=pr)
     if pr_num is None:
         return False
 
@@ -8408,6 +8502,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Issue ID (e.g. ISSUE-001). Optional for orchestration/design "
         "skills (kickoff/scan/uiux family) whose phases have no issue context.",
     )
+    parser.add_argument(
+        "--pr",
+        default=None,
+        help="The PR this run is shipping (ISSUE-199). Required when the "
+        "issue's `PR:` field names more than one PR; must be one of them.",
+    )
 
     try:
         args = parser.parse_args(argv)
@@ -8428,7 +8528,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Valid phases: {[p for s, p in VERIFIERS if s == args.skill]}", file=sys.stderr)
         return 2
 
-    ok = VERIFIERS[key](args.issue)
+    ok = VERIFIERS[key](args.issue, **({"pr": args.pr} if args.pr else {}))
     if not ok and key in ADVISORY_PHASES:
         print(
             f"ADVISORY: checkpoint {args.skill}/{args.phase} FAILED (see above) — "

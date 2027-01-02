@@ -31,7 +31,7 @@ def registry(*issues: tuple[str, str, str]) -> str:
 @pytest.fixture()
 def gh():
     """PR number -> `gh pr view` answer (None: gh cannot say)."""
-    answers: dict[str, dict | None] = {"repo": "o/r"}
+    answers: dict[str, dict | None] = {"repo": "https://github.com/o/r"}
     with patch.object(rc, "_gh_pr", side_effect=lambda n, cwd: answers.get(n)) as seam, \
             patch.object(rc, "_this_repo", side_effect=lambda cwd: answers["repo"]):
         yield answers, seam
@@ -62,7 +62,7 @@ def test_a_dry_run_plans_and_writes_nothing(tmp_path, gh, capsys):
 def test_apply_finishes_the_record_and_nothing_else(tmp_path, gh, capsys, monkeypatch):
     # ISSUE-198 AC-2
     answers, _ = gh
-    answers["https://github.com/o/r/pull/42"] = MERGED
+    answers["42"] = MERGED
     text = registry(("doing", " ", "https://github.com/o/r/pull/42"), ("backlog", " ", ""))
     code, after = run(tmp_path, text, "--apply")
     assert code == 0
@@ -71,6 +71,7 @@ def test_apply_finishes_the_record_and_nothing_else(tmp_path, gh, capsys, monkey
     assert after == expected
     # ship/registry, the /ship gate, passes on the result.
     monkeypatch.setattr(vc, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(vc, "_this_repo_url", lambda: "https://github.com/o/r")
     with patch.object(vc, "_run_with_retry", return_value=subprocess.CompletedProcess(
             [], 0, stdout=json.dumps({"headRefName": "issue/ISSUE-001-x"}), stderr="")):
         assert vc.verify_ship_registry("ISSUE-001") is True
@@ -226,13 +227,15 @@ def test_the_branch_field_is_accepted_as_the_issue_branch(tmp_path, gh):
     assert code == 0 and "- Status: done" in after
 
 
-def test_a_pull_url_is_handed_to_gh_as_written(tmp_path, gh):
+def test_a_pull_url_in_this_repository_is_asked_about_by_number(tmp_path, gh):
+    """By number, in this repository, once the URL's repository is checked:
+    the ship gates ask the same way (ISSUE-199)."""
     # ISSUE-198 AC-1
     answers, seam = gh
     url = "https://github.com/O/R/pull/5"
-    answers[url] = MERGED
+    answers["5"] = MERGED
     run(tmp_path, registry(("doing", " ", url)))
-    assert seam.call_args[0][0] == url
+    assert seam.call_args[0][0] == "5"
 
 
 def test_two_status_lines_are_reported_not_rewritten(tmp_path, gh, capsys):
@@ -267,19 +270,20 @@ def test_issue_1_does_not_claim_issue_10s_branch(tmp_path, gh, capsys):
     assert "not this issue's branch" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("repo", ["someone/other-kit-project", None])
+@pytest.mark.parametrize("repo", ["https://github.com/someone/other-kit-project",
+                                  "https://evil.example/o/r", None])
 def test_a_pull_url_in_another_repository_is_reported(tmp_path, gh, repo, capsys):
     """`None`: `gh repo view` failed, so the URL's repository is unknown."""
     # ISSUE-198 AC-5
     answers, seam = gh
     answers["repo"] = repo
     url = "https://github.com/o/r/pull/5"
-    answers[url] = MERGED
+    answers["5"] = MERGED
     text = registry(("doing", " ", url))
     code, after = run(tmp_path, text, "--apply")
     out = capsys.readouterr().out
-    assert code == 1 and after == text
-    assert "not this repository" in out and seam.call_count == 0
+    assert code == 1 and after == text and seam.call_count == 0
+    assert ("cannot be read" if repo is None else "not this repository") in out, out
 
 
 def test_a_spec_only_pr_prints_a_note_and_exits_0(tmp_path, gh, capsys):
@@ -323,11 +327,10 @@ def test_only_the_board_line_is_ticked_not_a_body_checklist(tmp_path, gh):
 
 @pytest.mark.parametrize("field,number", [
     ("249", "249"), ("#185 (squash eb4ad85)", "185"), ("https://github.com/o/r/pull/216", "216"),
-    ("tbd", None), ("#12, #13", None), ("2026-12-01 merged as #77", "77"),
-    ("https://github.com/o/r/pull/1 and https://github.com/o/r/pull/2", None),
-    ("https://github.com/a/r/pull/12 (mirror https://github.com/b/r/pull/12)", None),
-    ("https://github.com/o/r/pull/12, again https://github.com/o/r/pull/12", "12"),
-    ("other/repo#12", None)])
+    ("tbd", None), ("2026-12-01 merged as #77", "77"), ("other/repo#12", None),
+    # Several PRs: `pr_number` names one only when the field does.
+    ("#12, #13", None), ("https://github.com/o/r/pull/12, again https://github.com/o/r/pull/12", "12"),
+    ("[#12](https://github.com/o/r/pull/12)", "12")])
 def test_the_pr_number_is_read_from_each_recorded_shape(field, number):
     # ISSUE-198 AC-1
     assert rc.pr_number(field) == number
@@ -405,11 +408,151 @@ def test_the_repo_seam_runs_gh_repo_view(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake = bin_dir / "gh"
-    fake.write_text('#!/bin/sh\necho "$*" > "$GH_LOG"\necho \'{"nameWithOwner": "Pillip/Kit"}\'\n')
+    fake.write_text('#!/bin/sh\necho "$*" > "$GH_LOG"\necho \'{"url": "https://github.com/Pillip/Kit/"}\'\n')
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("GH_LOG", str(tmp_path / "log"))
-    assert rc._this_repo(tmp_path) == "pillip/kit"
-    assert (tmp_path / "log").read_text().split() == ["repo", "view", "--json", "nameWithOwner"]
+    assert rc._this_repo(tmp_path) == "github.com/pillip/kit"
+    assert (tmp_path / "log").read_text().split() == ["repo", "view", "--json", "url"]
     fake.write_text("#!/bin/sh\nexit 1\n")
     assert rc._this_repo(tmp_path) is None
+
+
+def _both(answers, first, second):
+    answers["12"], answers["13"] = first, second
+
+
+@pytest.mark.parametrize("second,planned", [
+    ({"state": "OPEN", "headRefName": "issue/ISSUE-001-part2"}, False),
+    ({"state": "MERGED", "headRefName": "issue/ISSUE-001-part2"}, True),
+])
+def test_every_implementation_pr_must_be_merged(tmp_path, gh, second, planned, capsys):
+    """PR #254 review: `#12 (items 2-6), #13 (item 1)` with #13 open is not
+    finished — the first PR named being merged is not enough."""
+    # ISSUE-198 AC-4
+    answers, seam = gh
+    _both(answers, {"state": "MERGED", "headRefName": "issue/ISSUE-001-part1"}, second)
+    text = registry(("doing", " ", "#12 (items 2-6), #13 (item 1)"))
+    code, after = run(tmp_path, text, "--apply")
+    assert [c[0][0] for c in seam.call_args_list] == ["12", "13"]
+    assert (after != text) is planned and code == 0
+    if planned:
+        assert "PR #12, #13 merged" in capsys.readouterr().out
+
+
+def test_a_spec_pr_listed_first_is_set_aside(tmp_path, gh):
+    # ISSUE-198 AC-4
+    answers, _ = gh
+    _both(answers, {"state": "MERGED", "headRefName": "issue/ISSUE-001-spec"},
+          {"state": "OPEN", "headRefName": "issue/ISSUE-001-x"})
+    text = registry(("doing", " ", "SPEC #12; impl #13"))
+    _code, after = run(tmp_path, text, "--apply")
+    assert after == text                       # the implementation PR is open
+
+
+def test_a_closed_pr_among_several_says_to_remove_it(tmp_path, gh, capsys):
+    # ISSUE-198 AC-5
+    answers, _ = gh
+    _both(answers, {"state": "CLOSED", "headRefName": "issue/ISSUE-001-x"},
+          {"state": "MERGED", "headRefName": "issue/ISSUE-001-x"})
+    text = registry(("doing", " ", "#12 → #13 (reopened)"))
+    code, after = run(tmp_path, text, "--apply")
+    out = capsys.readouterr().out
+    assert code == 1 and after == text and "remove the closed one from `PR:`" in out, out
+
+
+def test_a_markdown_link_to_another_repository_is_refused(tmp_path, gh, capsys):
+    """The link text `#12` starts first; the URL must still be checked."""
+    # ISSUE-198 AC-5
+    answers, seam = gh
+    answers["12"] = MERGED
+    text = registry(("doing", " ", "[#12](https://github.com/attacker/repo/pull/12)"))
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 1 and after == text and seam.call_count == 0
+    assert "not this repository" in capsys.readouterr().out
+
+
+def test_an_abandoned_spec_pr_does_not_hold_back_a_merged_implementation(tmp_path, gh):
+    # ISSUE-198 AC-4
+    answers, _ = gh
+    _both(answers, {"state": "CLOSED", "headRefName": "issue/ISSUE-001-spec"},
+          {"state": "MERGED", "headRefName": "issue/ISSUE-001-x"})
+    text = registry(("doing", " ", "SPEC #12 (closed); impl #13"))
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 0 and "- Status: done" in after
+
+
+def test_a_foreign_url_that_is_not_the_first_pr_is_refused(tmp_path, gh, capsys):
+    # ISSUE-198 AC-5
+    answers, seam = gh
+    _both(answers, MERGED, MERGED)
+    text = registry(("doing", " ", "#12, https://github.com/attacker/repo/pull/13"))
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 1 and after == text and seam.call_count == 0
+    assert "attacker/repo/pull/13" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("spec_head", ["issue/ISSUE-001-spec", "issue/ISSUE-001-002-specs"])
+def test_a_field_of_only_spec_prs_is_spec_only(tmp_path, gh, spec_head, capsys):
+    """PR #254 review round 2: the fallback judged every PR as work when all
+    were spec-only, and a combined `-specs` branch then finished the issue."""
+    # ISSUE-198 AC-4
+    answers, _ = gh
+    _both(answers, {"state": "MERGED", "headRefName": spec_head},
+          {"state": "MERGED", "headRefName": spec_head})
+    text = registry(("doing", " ", "#12 (spec), #13 (spec fix)"))
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 0 and after == text
+    assert "PR #12, #13 are spec-only — stays doing" in capsys.readouterr().out
+
+
+def test_an_open_pr_on_a_branch_that_only_ends_in_spec_holds_the_issue(tmp_path, gh):
+    """`…-openapi-spec` is an implementation branch, not a spec-only one."""
+    # ISSUE-198 AC-4
+    answers, _ = gh
+    _both(answers, {"state": "OPEN", "headRefName": "issue/ISSUE-001-openapi-spec"}, MERGED)
+    text = registry(("doing", " ", "#12, #13"))
+    _code, after = run(tmp_path, text, "--apply")
+    assert after == text
+
+
+def test_a_second_pr_from_another_issues_branch_is_reported(tmp_path, gh, capsys):
+    # ISSUE-198 AC-5
+    answers, _ = gh
+    _both(answers, MERGED, {"state": "MERGED", "headRefName": "issue/ISSUE-002-y"})
+    text = registry(("doing", " ", "#12, #13"))
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 1 and after == text
+    assert "PR #13 is from 'issue/ISSUE-002-y'" in capsys.readouterr().out
+
+
+def test_a_non_string_head_is_not_a_crash(tmp_path, gh, capsys):
+    # ISSUE-198 AC-5
+    answers, _ = gh
+    answers["42"] = {"state": "MERGED", "headRefName": 7}
+    code, _after = run(tmp_path, registry(("doing", " ", "42")), "--apply")
+    assert code == 1 and "not this issue's branch" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("second,report", [({"state": "OPEN"}, None),
+                                           ({"state": "CLOSED"}, "closed without merging")])
+def test_an_all_spec_field_waits_for_every_spec_pr(tmp_path, gh, second, report, capsys):
+    """Round 3: with every PR spec-only, an open or closed one is judged too."""
+    # ISSUE-198 AC-4
+    answers, _ = gh
+    spec = "issue/ISSUE-001-spec"
+    _both(answers, {"state": "MERGED", "headRefName": spec}, {**second, "headRefName": spec})
+    text = registry(("doing", " ", "#12, #13"))
+    code, after = run(tmp_path, text, "--apply")
+    out = capsys.readouterr().out
+    assert after == text and "stays doing" not in out
+    assert (report in out) if report else out.strip() == "Nothing to reconcile."
+
+
+def test_a_url_is_compared_by_host_and_path(tmp_path, gh):
+    # ISSUE-198 AC-5
+    answers, _ = gh
+    answers["12"] = MERGED
+    text = registry(("doing", " ", "http://www.github.com/O/R/pull/12"))
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 0 and "- Status: done" in after

@@ -12,11 +12,11 @@ Steps:
    empty, STOP and ask the user for the issue id: every checkpoint below passes
    `--issue $ARGUMENTS`, and an empty value fails the first one with
    `FAIL:  not found in issues.md`.
-1) Identify the PR to merge from the `PR:` field of `$ARGUMENTS`'s block in issues.md, or the current branch. Not by Status: the issue is `doing` until this skill's step 6.5, and a `done` issue's PR is already merged.
+1) Identify the PR to merge from the `PR:` field of `$ARGUMENTS`'s block in issues.md, or the current branch. Not by Status: the issue is `doing` until this skill's step 6.5, and a `done` issue's PR is already merged. Call its number `<PR>`: the `checks`, `merge` and `registry` checkpoints take `--pr <PR>`. When the field records more than one PR (a spec PR and its implementation PR, or a follow-up), they FAIL without it rather than guess which one this run ships, and `<PR>` must be one the field records (ISSUE-199). With several recorded, `<PR>` is the OPEN one whose head is this issue's branch; if none or more than one is open, STOP and ask the user which to ship.
 2) Ensure tests pass locally and PR checks are green.
 
 > **CHECKPOINT — MANDATORY — NEVER SKIP**
-> Run: `{{CHECKPOINT_CMD}} --skill ship --phase checks --issue $ARGUMENTS`
+> Run: `{{CHECKPOINT_CMD}} --skill ship --phase checks --issue $ARGUMENTS --pr <PR>`
 > If exit code ≠ 0: STOP immediately and report the failure. Do NOT proceed.
 
 3) Update docs/README.md; append CHANGELOG.md.
@@ -60,7 +60,7 @@ Steps:
    merged either way.
 
 > **CHECKPOINT — MANDATORY — NEVER SKIP**
-> Run: `{{CHECKPOINT_CMD}} --skill ship --phase merge --issue $ARGUMENTS`
+> Run: `{{CHECKPOINT_CMD}} --skill ship --phase merge --issue $ARGUMENTS --pr <PR>`
 > If exit code ≠ 0: STOP immediately and report the failure. Do NOT proceed.
 
 5) Clean up worktree if one exists for this branch.
@@ -110,7 +110,7 @@ Steps:
    it reads the PR's head branch and knows which of the two it must see.
 
 > **CHECKPOINT — MANDATORY — NEVER SKIP**
-> Run: `{{CHECKPOINT_CMD}} --skill ship --phase registry --issue $ARGUMENTS`
+> Run: `{{CHECKPOINT_CMD}} --skill ship --phase registry --issue $ARGUMENTS --pr <PR>`
 > If exit code ≠ 0: STOP immediately and report the failure. Do NOT proceed.
 
 7) **Post-ship test gap advisory** (optional, non-blocking):

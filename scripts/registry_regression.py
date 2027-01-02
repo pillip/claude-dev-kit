@@ -236,6 +236,68 @@ def locate(text: str) -> tuple[dict[str, int], dict[str, list[int]]]:
     return {k: v for k, v in status_line.items() if v >= 0}, chosen[1]
 
 
+#: A pull URL: group 1 is its repository (`https://host/owner/name`).
+PR_URL_RE = re.compile(r"(https?://[^/\s]+/[^/\s]+/[^/\s]+)/pull/([0-9]+)\S*")
+#: `#N` not inside a word or a path (`pull/12#34`, `repo#12`, `PR#12`).
+_PR_HASH_RE = re.compile(r"(?<![\w/])#([0-9]+)\b")
+
+
+def pr_refs(field: str) -> list[tuple[str, str | None]]:
+    """Every PR a `PR:` field names, in order, each once: `(number, repo)`
+    where `repo` is the lowercased `https://host/owner/name` of a pull URL,
+    or None for a `#N` or a bare `N`. Digits that are neither (a date, a
+    squash hash) are not a PR; an unset field (`none …`) names none.
+
+    The ONE reader of the field (ISSUE-199): `ship/registry` and the other
+    ship gates and `registry_reconcile` all call it. It does not choose
+    between several PRs — which one is the issue's is decided from their
+    head branches by the caller (PR #254 review: "the first one named"
+    checked a spec PR listed first, and finished an issue whose second
+    implementation PR was still open)."""
+    value = field.strip()
+    if _unset(value):
+        return []
+    if re.fullmatch(r"[0-9]+", value):
+        return [(value, None)]
+    found = [(m.start(), m.group(2), m.group(1).lower()) for m in PR_URL_RE.finditer(value)]
+    found += [(m.start(), m.group(1), None) for m in _PR_HASH_RE.finditer(value)]
+    refs: list[tuple[str, str | None]] = []
+    for _at, number, repo in sorted(found, key=lambda f: f[0]):
+        same = [i for i, (n, _r) in enumerate(refs) if n == number]
+        if not same:
+            refs.append((number, repo))
+        elif repo is not None:
+            # `[#12](…/pull/12)` is one PR; the same number in a second
+            # repository is another PR (and a foreign one).
+            if refs[same[0]][1] is None:
+                refs[same[0]] = (number, repo)
+            elif all(refs[i][1] != repo for i in same):
+                refs.append((number, repo))
+    return refs
+
+
+def repo_key(url: str) -> str:
+    """A repository URL compared by host and path only: lowercased, no
+    scheme, no `www.`, no trailing `/` or `.git`."""
+    key = re.sub(r"^[a-z]+://", "", url.strip().lower())
+    key = re.sub(r"^www\.", "", key).rstrip("/")
+    return key[:-4] if key.endswith(".git") else key
+
+
+def is_spec_head(head: str, issue_id: str) -> bool:
+    """A spec-only PR's branch that names this issue: exactly
+    `issue/<ID>-spec`, or a combined `issue/ISSUE-133-134-specs` for every
+    issue it lists. Nothing looser (PR #254 review: `…-openapi-spec` is an
+    implementation branch that happens to end in `-spec`)."""
+    if not isinstance(head, str):
+        return False
+    m = re.fullmatch(r"issue/ISSUE-([0-9]+)((?:-[0-9]+)*)-specs?", head)
+    if m is None:
+        return False
+    numbers = [int(m.group(1))] + [int(n) for n in m.group(2).split("-") if n]
+    return int(issue_id.split("-")[1]) in numbers
+
+
 def unreadable(text: str) -> str:
     """Why this text cannot be compared record by record, or `""`: a fence
     that never closes, an issue id with two sections, or a conflict marker.
