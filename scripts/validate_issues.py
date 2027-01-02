@@ -11,6 +11,7 @@ Checks each issue for (References included since ISSUE-133):
 - Depends-On references exist (no dangling references)
 - No circular dependencies (DAG validation)
 - Dependency chain depth ≤ 3 (warning if exceeded)
+- No AC whose action is a gate command expected to pass (warning)
 - A section-style `PRD-Ref` (`<file>.md#<anchor>`) resolves to exactly one
   heading — an ERROR, because the cited section is quoted to a developer as
   authoritative and a ref that cannot be quoted has nothing to offer in its
@@ -62,11 +63,109 @@ CHECK_CLASSES = {
     "dangling-dependency": ("warning", "7 fire on one other roster; promotion would block it"),
     "cycle": ("warning", "0 of 19 fire; no harm observed to justify a new refusal"),
     "chain-depth": ("warning", "planning advice, not a defect in the record"),
+    "gate-command-ac": (
+        "warning", "authoring advice: the test checkpoint already runs the gate (ISSUE-190)"),
 }
 
 VALID_ESTIMATES = {"0.5d", "1d", "1.5d"}
 GWT_PATTERN = re.compile(r"given\s+.+,\s*when\s+.+,\s*then\s+", re.IGNORECASE)
 SPEC_WARNED_STATUSES = {"doing", "waiting"}
+#: ISSUE-190. An AC whose ACTION is running a gate command (typecheck, lint,
+#: the test runner, build) and whose OUTCOME is that it passes describes a
+#: process step, not a behaviour: no honest test covers it, and `implement/
+#: tests-written` matches it by keyword — so it blocks, or passes, by chance.
+#:
+#: The command must BE the action (PR #243 review): a backticked command that
+#: starts with the gate tool, or with a launcher (`npx`, `npm run`, `uv run`,
+#: …) followed by it — `mycli lint`, a product's own command, is behaviour —
+#: and that does not name a test file (`pytest tests/test_x.py -k …` is a
+#: behavioural check). Unquoted, only `npm test`-style launcher phrases and
+#: the words typecheck / 타입체크 / 린트 count; bare `lint`, `jest`, `ruff`
+#: are too often the product's subject. And the `then` clause must say it
+#: passes: a gate in the action whose outcome is "reports FAIL" is a test tool
+#: describing its behaviour.
+_GATE_TOOLS = frozenset({
+    "typecheck", "type-check", "tsc", "mypy", "pyright", "lint", "eslint", "ruff",
+    "flake8", "prettier", "pytest", "jest", "vitest", "test", "build"})
+#: `test` and `build` only after a launcher: a bare `test` is the shell builtin.
+_GATE_TOOLS_NEED_LAUNCHER = frozenset({"test", "build"})
+_LAUNCHER_TOKENS = frozenset({"npx", "npm", "yarn", "pnpm", "bun", "run", "uv",
+                              "python", "python3", "-m", "exec", "bunx"})
+#: Launcher options that take a value (`npm --prefix app test`).
+_LAUNCHER_VALUE_FLAGS = frozenset({"--prefix", "--cwd", "--dir", "--filter", "-C", "-F"})
+#: A test-FILE argument makes the command a behavioural check of that file
+#: (`pytest tests/test_x.py -k …`). Test-file shapes only: `vitest.config.ts`
+#: and `tsconfig.test.json` are configuration (PR #243 review round 2).
+_TEST_FILE_ARG_RE = re.compile(
+    r"(?:^|[\\/])(?:test_[^\s/\\]*\.py|[^\s/\\]*_test\.(?:py|go|[cm]?[jt]sx?)"
+    r"|[^\s/\\]*\.(?:test|spec)\.[cm]?[jt]sx?)$"
+    r"|::|(?:^|/)tests?/", re.IGNORECASE)
+_RUN_VERB_RE = re.compile(r"\b(?:run|runs|ran|running|executed?|executes)\b|실행|돌리",
+                          re.IGNORECASE)
+#: Unquoted launcher phrases count on their own; the bare words typecheck /
+#: 타입체크 / 린트 only in an action that also says it is RUN ("when the user
+#: triggers typecheck from the palette" is a product feature).
+_BARE_LAUNCHER_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?"
+    r"(?:test|lint|typecheck|type-check|build)(?::[\w:-]+)?(?![A-Za-z0-9_-])",
+    re.IGNORECASE)
+_BARE_GATE_WORD_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:typecheck|type-check)(?![A-Za-z0-9_-])|타입\s?체크|린트",
+    re.IGNORECASE)
+#: "passed to the subprocess", "passes the AST to the rule" hand a value over,
+#: and "passes are counted" is a noun: none is an outcome.
+_PASSES_RE = re.compile(
+    r"\bpass(?:es|ed)?\b(?!\s+(?:to|into|through|as|in|on|along|over|are|were)\b)"
+    r"(?!\s+(?:the|a|an|its|their|each|every)\s+[^\s,.]+\s+(?:to|into)\b)"
+    r"|\bsucceed(?:s|ed)?\b|\bexits?\s+(?:with\s+)?(?:code\s+|status\s+)?0\b"
+    r"|통과|성공", re.IGNORECASE)
+_WHEN_THEN_RE = re.compile(r"\bwhen\b(.*?)\bthen\b(.*)", re.IGNORECASE | re.DOTALL)
+
+
+def _is_gate_command(cmd: str) -> bool:
+    """One backticked command, split on `&&`, `||`, `;` and `|`."""
+    return any(_is_one_gate_command(part)
+               for part in re.split(r"&&|\|\||;|\|", cmd))
+
+
+def _is_one_gate_command(cmd: str) -> bool:
+    tokens = cmd.split()
+    skip_value = False
+    for i, tok in enumerate(tokens):
+        if skip_value:
+            skip_value = False
+            continue
+        # `test:unit`, `lint:fix`: the JS convention for a sub-script.
+        word = tok.lower().split(":")[0]
+        if word in _GATE_TOOLS:
+            if word in _GATE_TOOLS_NEED_LAUNCHER and i == 0:
+                return False
+            return not any(_TEST_FILE_ARG_RE.search(a) for a in tokens[i + 1:])
+        if tok in _LAUNCHER_VALUE_FLAGS:
+            skip_value = True
+            continue
+        if tok.startswith("-") and i > 0:
+            continue
+        # A package name is a launcher argument only right after `npx`/`bunx`.
+        # So `npx mycli lint` — a product's own command in the same shape as
+        # the measured `npx @expo/agent-cli lint` — is matched too: the two
+        # cannot be told apart from the text.
+        if not (word in _LAUNCHER_TOKENS
+                or (i > 0 and tokens[i - 1].lower() in ("npx", "bunx"))):
+            return False
+    return False
+
+
+def _is_gate_command_ac(ac: str) -> bool:
+    m = _WHEN_THEN_RE.search(ac)
+    if not m or not _PASSES_RE.search(m.group(2)):
+        return False
+    action = m.group(1)
+    if any(_is_gate_command(c) for c in re.findall(r"`([^`]+)`", action)):
+        return True
+    unquoted = re.sub(r"`[^`]*`", " ", action)
+    return bool(_BARE_LAUNCHER_RE.search(unquoted)
+                or (_BARE_GATE_WORD_RE.search(unquoted) and _RUN_VERB_RE.search(unquoted)))
 
 
 def parse_issues(text: str) -> list[dict]:
@@ -522,6 +621,12 @@ def validate(issues: list[dict], issues_md_dir: Path | None = None) -> list[str]
         for i, ac in enumerate(issue["ac_items"], 1):
             if not GWT_PATTERN.search(ac):
                 warnings.append(f"{iid}: AC #{i} not in Given/When/Then format")
+            if _is_gate_command_ac(ac):
+                warnings.append(
+                    f"{iid}: AC #{i} runs a gate command and expects it to pass — "
+                    f"a process step, not an acceptance criterion. Put it under "
+                    f"`#### Tests` as a done check; /implement's test checkpoint "
+                    f"runs the gate")
 
         # PRD-Ref
         if not issue["prd_ref"]:

@@ -450,6 +450,81 @@ class TestTheExitCodeContract:
         assert vi.main([str(path)]) == 0
 
 
+class TestGateCommandAc:
+    """ISSUE-190: an AC that runs a gate command and expects it to pass is a
+    process step. It is warned about at kickoff, before tests-written meets it."""
+
+    MEASURED = ("Given the finished working tree, when `npx @expo/agent-cli "
+                "typecheck`, `npx @expo/agent-cli lint`, `npm test` are run, then "
+                "all three pass and the commands and output are in the PR")
+
+    def _warnings(self, ac: str) -> list[str]:
+        text = _make_issue(ac_items=[
+            "Given a user is logged in, when they click save, then data is persisted",
+            ac])
+        return [w for w in validate(parse_issues(text)) if "gate command" in w]
+
+    @pytest.mark.parametrize("ac", [
+        MEASURED,
+        "Given the tree, when `npm run typecheck`, `npm run lint` and `npm test` run, then all pass",
+        "Given 완성된 작업 트리, when `npm run lint`와 `npm test`를 실행하면, then 모두 통과한다",
+        "Given the branch, when `uv run pytest -q` is run, then it passes",
+        "Given 작업 트리, when npm test를 실행하면, then 모두 통과한다",
+        "Given 작업 트리, when 타입체크와 린트와 테스트를 실행하면, then 모두 통과한다",
+        "Given the tree, when `npm run build` runs, then all tests passed",
+        "Given the tree, when `ruff check .` runs, then it succeeds",
+        "Given the tree, when `eslint src/` runs, then it passes",
+        # One positive per alternative, so each is pinned alone (review round 2).
+        "Given the tree, when `npx @expo/agent-cli typecheck` runs, then it passes",
+        "Given 작업 트리, when 린트를 실행하면, then 통과한다",
+        "Given 작업 트리, when 타입체크를 실행하면, then 모두 성공한다",
+        "Given the tree, when typecheck, lint and test are run, then all three pass",
+        "Given the tree, when `npm run test:unit` runs, then it passes",
+        "Given the tree, when `cd app && npm test` runs, then it passes",
+        "Given the tree, when `pnpm -w lint` runs, then it passes",
+        "Given the tree, when `npm --prefix app test` runs, then it passes",
+        "Given the tree, when `vitest run --config vitest.config.ts` runs, then it exits 0",
+        "Given the tree, when `tsc -p tsconfig.test.json` runs, then it passes",
+    ])
+    def test_a_gate_command_expected_to_pass_is_warned(self, ac):
+        warnings = self._warnings(ac)
+        assert len(warnings) == 1, warnings
+        assert warnings[0].startswith("ISSUE-001: AC #2 runs a gate command")
+        assert "`#### Tests`" in warnings[0]
+
+    @pytest.mark.parametrize("ac", [
+        "Given the test user, when they log in, then the dashboard passes a11y checks",
+        "Given a jest project, when the RED checkpoint runs, then it does not report PASS",
+        "Given a lint-free file, when it is saved, then nothing is shown",
+        "Given a user, when they click save, then data is persisted",
+        # PR #243 review: lint or tests as the PRODUCT, not the gate.
+        "Given a file with a trailing comma, when the user runs `mycli lint`, then valid files pass and invalid ones are listed",
+        "Given a config, when the lint command of our CLI is invoked on a clean file, then the file passes",
+        "Given x, when the user opens ruff.toml, then parsing succeeds",
+        "Given a form, when the layout is prettier, then it passes review",
+        "Given a fixture, when `pytest tests/test_kit_telemetry.py -k Containment` runs, then it passes",
+        # The `then` half is required: a gate in the action, a non-pass outcome.
+        "Given a broken fixture, when `pytest` runs under the RED checkpoint, then it reports FAIL",
+        "Given a shell, when `test -f x` runs, then it passes",
+        "Given a timeout, when `run_gate_unit` invokes pytest or npm test, then the timeout passed to the subprocess equals the override",
+        "Given a lint plugin, when `eslint` runs with our plugin enabled, then it passes the AST to the rule",
+        "Given a reporter, when the user's project runs npm test with our reporter, then failures are printed and passes are counted",
+        "Given a file, when 사용자가 타입체크 버튼을 누르면, then 오류가 없는 파일은 통과로 표시된다",
+        "Given a file, when the user triggers typecheck from the palette, then a file with no errors passes",
+        "Given a suite, when `jest src/math.test.ts` runs, then it passes",
+    ])
+    def test_a_behavioural_ac_is_not_warned(self, ac):
+        assert self._warnings(ac) == []
+
+    def test_it_is_a_warning_not_an_error(self, tmp_path):
+        issues = parse_issues(_make_issue(ac_items=[self.MEASURED, self.MEASURED]))
+        assert not [e for e in validate_errors(issues, tmp_path) if "gate command" in e]
+
+    def test_the_planner_is_told(self):
+        text = (Path(__file__).resolve().parents[1] / "agents" / "planner.md").read_text(
+            encoding="utf-8")
+        assert "Gate commands (typecheck, lint, the test command, build) are **not** acceptance criteria" in text
+
 class TestChainDepthIsReportedOnce:
     """ISSUE-192: a sequential-stage roster produced one depth warning per
     issue (35 on the measured one). It is reported once for the file."""

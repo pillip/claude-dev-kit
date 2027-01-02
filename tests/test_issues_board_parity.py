@@ -587,19 +587,24 @@ def _trigger(name: str) -> str:
         return text
     if name == "board-parity":
         return registry([1], [1, 2])
+    if name == "gate-command-ac":
+        return base.replace("- [ ] Given d, when e, then f.",
+                            "- [ ] Given the tree, when `npm test` runs, then it passes.")
     return base.replace(FIELD[name], TRIGGERS[name], 1)
 
 
 def test_every_check_has_a_class_and_a_reason():
     assert set(vi.CHECK_CLASSES) == set(TRIGGERS) | {
-        "duplicate-number", "ac-count", "ac-format", "chain-depth", "board-parity"}
+        "duplicate-number", "ac-count", "ac-format", "chain-depth", "board-parity",
+        "gate-command-ac"}
     for name, (klass, why) in vi.CHECK_CLASSES.items():
         assert klass in ("error", "warning", "error, only with --board-parity"), name
         assert len(why) > 20, name
 
 
 @pytest.mark.parametrize("name", sorted(
-    ["duplicate-number", "ac-count", "ac-format", "chain-depth", "board-parity", *TRIGGERS]))
+    ["duplicate-number", "ac-count", "ac-format", "chain-depth", "board-parity",
+     "gate-command-ac", *TRIGGERS]))
 def test_each_check_exits_as_its_class_says(tmp_path, name):
     """The table is not prose: a check that fires alone exits 1 exactly when
     `CHECK_CLASSES` calls it an error. A warning leaves the exit code at 0
