@@ -309,3 +309,41 @@ def test_every_other_implementation_pr_must_be_merged_for_the_done_rule(root):
             {"headRefName": head, "state": state}), stderr="")
     with patch.object(vc, "_run_with_retry", side_effect=answer):
         assert vc.verify_ship_registry("ISSUE-001", pr="192") is True
+
+
+def _answers(table):
+    """`gh pr view N` → `table[N]` (a dict, or None for a failed call)."""
+    def answer(cmd, *a, **k):
+        row = table.get(cmd[3])
+        if row is None:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="no")
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(row), stderr="")
+    return patch.object(vc, "_run_with_retry", side_effect=answer)
+
+
+SPEC = {"headRefName": "issue/ISSUE-001-spec", "state": "MERGED"}
+
+
+@pytest.mark.parametrize("other", [{"headRefName": "issue/ISSUE-150-x", "state": "MERGED"}, None,
+                                   {"headRefName": "issue/ISSUE-0010-x", "state": "MERGED"},
+                                   {"headRefName": "issue/ISSUE-001-x"}])
+def test_another_recorded_pr_that_cannot_count_fails(root, other, capsys):
+    """Round 4: another issue's merged PR counted as this one's
+    implementation; an unreadable one (or one with no state) let a stale
+    `doing` pass as spec-only."""
+    # ISSUE-199 AC-2
+    for status, box in (("done", "x"), ("doing", " ")):
+        _issue(root, "#192 (spec); #190", status=status, box=box)
+        with _answers({"192": SPEC, "190": other}):
+            assert vc.verify_ship_registry("ISSUE-001", pr="192") is False, status
+    out = capsys.readouterr().out
+    assert ("not this issue's branch" if other and "state" in other else "cannot be read") in out
+
+
+def test_the_spec_fail_names_the_unmerged_implementation_pr(root, capsys):
+    # ISSUE-199 AC-2
+    _issue(root, "#192 (spec); #194; #195")
+    with _answers({"192": SPEC, "194": {"headRefName": "issue/ISSUE-001-x", "state": "CLOSED"},
+                   "195": {"headRefName": "issue/ISSUE-001-x", "state": "MERGED"}}):
+        assert vc.verify_ship_registry("ISSUE-001", pr="192") is False
+    assert "implementation PR #194 is not merged" in capsys.readouterr().out

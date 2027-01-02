@@ -7165,6 +7165,7 @@ def verify_ship_registry(issue_id: str, pr: str | None = None, **_) -> bool:
             if isinstance(data, dict) and isinstance(data.get("headRefName"), str):
                 head = data["headRefName"]
     spec_only = head is not None and registry_regression.is_spec_head(head, issue_id)
+    unmerged: list[str] = []
     if spec_only:
         # The named PR is spec-only; whether the ISSUE is finished depends on
         # the other PRs the field records (PR #254 review round 3: judged
@@ -7178,19 +7179,31 @@ def verify_ship_registry(issue_id: str, pr: str | None = None, **_) -> bool:
                 data = json.loads(answer.stdout) if answer.returncode == 0 else None
             except (ValueError, TypeError):
                 data = None
-            if not isinstance(data, dict):
+            if (not isinstance(data, dict) or not isinstance(data.get("state"), str)
+                    or not isinstance(data.get("headRefName"), str)):
                 print(f"FAIL: PR #{number}, also recorded for {issue_id}, cannot be read, "
                       f"so whether its implementation is merged is unknown")
                 return False
-            if not registry_regression.is_spec_head(data.get("headRefName"), issue_id):
-                states.append((number, data.get("state")))
-        if states and all(state == "MERGED" for _n, state in states):
+            other_head = data["headRefName"]
+            if registry_regression.is_spec_head(other_head, issue_id):
+                continue
+            # The rule `registry_reconcile` applies: a PR counts toward this
+            # issue only from its own branch (PR #254 review round 4).
+            branch = _extract_field(block, "Branch").strip().strip("`")
+            if other_head != branch and not other_head.startswith(f"issue/{issue_id}-"):
+                print(f"FAIL: PR #{number}, also recorded for {issue_id}, is from "
+                      f"{other_head!r}, not this issue's branch — fix the PR field")
+                return False
+            states.append((number, data["state"]))
+        unmerged = [n for n, state in states if state != "MERGED"]
+        if states and not unmerged:
             spec_only = False          # implementation merged too: the done rule applies
     if spec_only:
         if status != "doing":
-            print(f"FAIL: PR #{pr_num} is {issue_id}'s spec-only PR ({head}) and no "
-                  f"implementation PR is recorded as merged, so Status must stay "
-                  f"'doing', not '{status}'")
+            why = (f"implementation PR {', '.join('#' + n for n in unmerged)} is not merged"
+                   if unmerged else "no implementation PR is recorded")
+            print(f"FAIL: PR #{pr_num} is {issue_id}'s spec-only PR ({head}) and {why}, "
+                  f"so Status must stay 'doing', not '{status}'")
             return False
         print(f"PASS: PR #{pr_num} is the spec-only PR ({head}); {issue_id} stays "
               f"'doing' until its implementation PR ships")
