@@ -169,7 +169,7 @@
 - [x] ISSUE-196: A process AC ("typecheck, lint and test pass") is satisfied by running its command — not moved out of the AC list _(track: platform, P1, 1.5d — owner decision 2027-01-02, supersedes part of ISSUE-190; depends on none)_
 - [x] ISSUE-197: `--board-parity` warns when an issue's Status and its Board box disagree _(track: platform, P2, 0.5d — owner request 2027-01-02; 7 issues drift today; depends on none)_
 - [x] ISSUE-198: A reconcile command finishes the record of a PR merged outside `/ship` _(track: platform, P1, 1d — owner request 2027-01-02, after ISSUE-105; depends on none)_
-- [ ] ISSUE-199: `ship/registry` and `registry_reconcile` read a different PR from the same `PR:` field _(track: platform, P2, 0.5d — measured 2027-01-02: 9 of 138 recorded PR fields read differently; `ship/registry` cannot read `#185 (squash eb4ad85)` and reads the SPEC PR #183 for ISSUE-133/134; depends on ISSUE-198)_
+- [x] ISSUE-199: `ship/registry` and `registry_reconcile` read a different PR from the same `PR:` field _(track: platform, P2, 0.5d — measured 2027-01-02: 9 of 138 recorded PR fields read differently; `ship/registry` cannot read `#185 (squash eb4ad85)` and reads the SPEC PR #183 for ISSUE-133/134; depends on ISSUE-198)_
 - [ ] ISSUE-200: `/kickoff` says a re-run overwrites all outputs; `agents/planner.md` forbids regenerating an existing `issues.md` _(track: platform, P2, 0.5d — found in PR #253's review, 2027-01-02: the two documents disagree on what a re-run does to a live registry, and the `*-uiux` skills now cite the conflict instead of asserting one side; depends on none)_
 
 ### Doing
@@ -15345,7 +15345,7 @@ Since ISSUE-105, `/implement` leaves `Status: doing` with the PR recorded and `/
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: doing
+- Status: done
 - Owner:
 - Branch: issue/ISSUE-199-one-pr-reader
 - GH-Issue:
@@ -15404,6 +15404,10 @@ and refuses a field naming more than one. Over this registry's 138 recorded
 - [ ] Given `PR: #184 (squash c6ef0b1); SPEC in #183`, when `ship/registry` runs without `--pr`, then it FAILs asking for `--pr`; with `--pr 184` it checks 184, with `--pr 183` it judges the spec PR together with #184, and with `--pr 185` it FAILs.
 - [ ] Given a pull URL, when a ship gate runs, then `gh` is asked about the PR's number in this repository, and a URL naming another repository FAILs.
 - [ ] Given this registry, when every single-PR field is read by both tools, then they return the same PR; and `/ship`'s checks, merge and registry checkpoints pass `--pr <PR>`.
+
+#### Delivered
+
+`registry_regression.pr_refs` (every PR a field names, each once, with its repository) and `is_spec_head` (exactly `issue/ISSUE-N(-M)*-spec(s)`) are the one reader for `verify_checkpoint` and `registry_reconcile`. The gates never choose among several recorded PRs: one → it; several → `--pr` (new CLI argument, must be recorded), which `/ship` passes from step 1. `gh` is asked by number in this repository; a URL naming another repository FAILs. `ship/registry` fails closed when no PR is named, and a named spec PR is judged with the other recorded PRs (readable, from this issue's branch, all merged → the done rule). Reconcile asks about every PR. Scope changes: the original "first PR named" rule and "URL as written" (AC-2, AC-3) were replaced during four review rounds (9 important findings); the Scope and ACs above were rewritten to match. Single-PR fields read the same in both tools on this registry; the six multi-PR `done` issues pass with `--pr`. 7968 passed.
 
 #### Rollback
 
