@@ -20,9 +20,11 @@ and head branch, and plans:
   - `doing` + closed unmerged  -> reported, not written: the owner decides
     between `backlog` and a new PR
   - open                       -> nothing
-  - reported, never written: a PR closed unmerged; a PR `gh` cannot read; a
-    `PR:` field naming no PR (the FIRST it names is the issue's, ISSUE-199); a
-    pull URL in another repository; a merged head branch that is not the issue's (not its `Branch:` field, not `issue/<ID>-…`); a `done`
+  - a field naming several PRs: each is asked about; a spec-only one is set
+    aside and EVERY other must be merged before anything is written
+  - reported, never written: a PR closed unmerged; any PR `gh` cannot
+    read; a `PR:` field naming no PR; a pull URL in another repository; a PR whose head
+    branch is not the issue's (not its `Branch:` field, not `issue/<ID>-…`); a `done`
     whose Status is decorated (`ship/registry` wants exactly `done`) or whose
     PR was spec-only (it wants `doing` there)
 
@@ -50,18 +52,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import registry_regression as rr  # noqa: E402
 
-def pr_ref(field: str) -> tuple[str | None, str]:
-    """`(ref, why)`: `registry_regression.pr_ref` — the one reader
-    `ship/registry` uses too (ISSUE-199) — or `(None, reason)`. A pull URL
-    is checked against this repository before its number is asked about."""
-    ref = rr.pr_ref(field)
-    return (ref, "") if ref else (None, "names no PR")
-
-
 def pr_number(field: str) -> str | None:
-    """The PR number a `PR:` field names, or None."""
-    ref = rr.pr_ref(field)
-    return rr.pr_ref_number(ref) if ref else None
+    """The PR number a `PR:` field names when it names exactly one."""
+    refs = rr.pr_refs(field)
+    return refs[0][0] if len(refs) == 1 else None
 
 
 def _gh_pr(ref: str, cwd: Path) -> dict | None:
@@ -84,17 +78,17 @@ def _gh_pr(ref: str, cwd: Path) -> dict | None:
 
 
 def _this_repo(cwd: Path) -> str | None:
-    """`owner/name` of the repository `gh` works on from `cwd`, lowercased,
-    or None. A pull URL naming another repository is not this registry's PR
+    """`https://host/owner/name` of the repository `gh` works on from `cwd`,
+    lowercased, or None. A pull URL naming another repository is not this registry's PR
     (PR #252 review round 2): an `issue/ISSUE-N-…` branch exists in every
     project that uses this kit."""
     try:
-        result = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner"],
+        result = subprocess.run(["gh", "repo", "view", "--json", "url"],
                                 cwd=str(cwd), capture_output=True, text=True, timeout=60)
-        name = json.loads(result.stdout).get("nameWithOwner") if result.returncode == 0 else None
+        name = json.loads(result.stdout).get("url") if result.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
         return None
-    return name.lower() if isinstance(name, str) and name else None
+    return name.lower().rstrip("/") if isinstance(name, str) and name else None
 
 
 def _status_line_counts(text: str) -> dict[str, int]:
@@ -140,55 +134,77 @@ def plan(text: str, cwd: Path) -> tuple[list[tuple[str, str, str]], list[str], l
         # `done` with every Board line ticked (or none) is finished: not asked.
         if state not in ("doing", "done") or (state == "done" and board.get(iid, True)):
             continue
-        ref, why = pr_ref(fields["PR"])
-        if ref is None:
-            reports.append(f"{iid}: PR field {fields['PR']!r} {why} — not changed")
+        refs = rr.pr_refs(fields["PR"])
+        if not refs:
+            reports.append(f"{iid}: PR field {fields['PR']!r} names no PR — not changed")
             continue
-        shown = rr.pr_ref_number(ref)
         if status_counts.get(iid, 0) > 1:
             reports.append(f"{iid}: its metadata holds {status_counts[iid]} `- Status:` lines — "
                            f"keep one (not changed)")
             continue
-        if not ref.isdigit():
+        # Every URL in the field, host included (PR #254 review: a markdown
+        # link's `#N` text hid its URL from a first-ref-only check).
+        if any(r for _n, r in refs):
             if not repo:
                 repo.append(_this_repo(cwd))
-            named = rr.PR_URL_RE.match(ref).group(1).lower()
-            if repo[0] != named:
-                reports.append(f"{iid}: PR URL names {named}, not this repository "
+            foreign = [f"{r}/pull/{n}" for n, r in refs if r and r != repo[0]]
+            if foreign:
+                reports.append(f"{iid}: PR field names {', '.join(foreign)}, not this repository "
                                f"({repo[0] or 'unknown: `gh repo view` failed'}) — not changed")
                 continue
-        info = _gh_pr(shown, cwd)
-        if info is None:
-            reports.append(f"{iid}: cannot read PR #{shown} with `gh` — not changed")
-            continue
-        head = info.get("headRefName") or ""
-        if info["state"] == "OPEN":
-            continue
-        if info["state"] != "MERGED":
-            reports.append(f"{iid}: PR #{shown} was closed without merging — "
-                           + ("set `Status: backlog` or record a new PR" if state == "doing"
-                              else "Status says done; check the record")
-                           + " (not changed)")
+        shown = ", ".join(f"#{n}" for n, _r in refs)
+        infos = []
+        for n, _r in refs:
+            info = _gh_pr(n, cwd)
+            if info is None:
+                break
+            infos.append((n, info))
+        if len(infos) != len(refs):
+            reports.append(f"{iid}: cannot read PR #{refs[len(infos)][0]} with `gh` — not changed")
             continue
         branch = fields.get("Branch", "").strip().strip("`")
-        if not head or (head != branch and not head.startswith(f"issue/{iid}-")):
-            reports.append(f"{iid}: PR #{shown} was merged from {head or '(unknown branch)'!r}, "
+        strangers = [(n, i.get("headRefName") or "") for n, i in infos
+                     if not (i.get("headRefName") or "") or (
+                         i.get("headRefName") != branch
+                         and not i.get("headRefName", "").startswith(f"issue/{iid}-"))]
+        if strangers:
+            n, head = strangers[0]
+            reports.append(f"{iid}: PR #{n} is from {head or '(unknown branch)'!r}, "
                            f"not this issue's branch — not changed")
             continue
-        spec_only = head == f"issue/{iid}-spec"
+        # With several PRs, a spec-only one is set aside; EVERY other one must
+        # be merged (PR #254 review: the first of two implementation PRs
+        # merged is not the issue finished).
+        work = [(n, i) for n, i in infos
+                if len(infos) == 1 or not rr.is_spec_head(i["headRefName"], iid)]
+        if not work:
+            work = infos
+        if any(i["state"] == "OPEN" for _n, i in work):
+            continue
+        closed = [n for n, i in work if i["state"] != "MERGED"]
+        if closed:
+            advice = ("remove the closed one from `PR:`" if len(refs) > 1 else
+                      "set `Status: backlog` or record a new PR" if state == "doing"
+                      else "Status says done; check the record")
+            reports.append(f"{iid}: PR #{closed[0]} was closed without merging — {advice} "
+                           f"(not changed)")
+            continue
+        heads = ", ".join(i["headRefName"] for _n, i in work)
+        what = f"PR {shown} merged from {heads}"
+        spec_only = all(i["headRefName"] == f"issue/{iid}-spec" for _n, i in work)
         if state == "doing":
             if spec_only:
-                notes.append(f"{iid}: PR #{shown} is spec-only — stays doing")
+                notes.append(f"{iid}: PR {shown} is spec-only — stays doing")
             else:
-                changes.append((iid, "done+tick", f"PR #{shown} merged from {head}"))
+                changes.append((iid, "done+tick", what))
         elif spec_only:
-            reports.append(f"{iid}: Status is done but PR #{shown} is spec-only "
+            reports.append(f"{iid}: Status is done but PR {shown} is spec-only "
                            f"(`ship/registry` requires doing) — not changed")
         elif status.strip() != "done":
             reports.append(f"{iid}: Status {status!r} is not exactly `done` "
                            f"(`ship/registry` requires it) — not changed")
         else:
-            changes.append((iid, "tick", f"PR #{shown} merged from {head}"))
+            changes.append((iid, "tick", what))
     return changes, reports, notes
 
 

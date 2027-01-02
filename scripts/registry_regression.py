@@ -236,31 +236,56 @@ def locate(text: str) -> tuple[dict[str, int], dict[str, list[int]]]:
     return {k: v for k, v in status_line.items() if v >= 0}, chosen[1]
 
 
-#: A pull URL, kept as written so `gh` reads the repository it names.
-PR_URL_RE = re.compile(r"https?://[^/\s]+/([^/\s]+/[^/\s]+)/pull/([0-9]+)\S*")
-#: `#N` not inside a word or a path (`pull/12#discussion_r99`, `repo#12`).
+#: A pull URL: group 1 is its repository (`https://host/owner/name`).
+PR_URL_RE = re.compile(r"(https?://[^/\s]+/[^/\s]+/[^/\s]+)/pull/([0-9]+)\S*")
+#: `#N` not inside a word or a path (`pull/12#34`, `repo#12`, `PR#12`).
 _PR_HASH_RE = re.compile(r"(?<![\w/])#([0-9]+)\b")
 
 
-def pr_ref(field: str) -> str | None:
-    """The issue's PR in a `PR:` field, as `gh pr view` takes it, or None:
-    a bare `249`, else the FIRST PR the field names — a pull URL as written,
-    or the number of a `#N`. Every multi-PR field in this registry names the
-    implementation PR first (`#184 (squash …); SPEC in #183`), and the one
-    reader keeps `ship/registry` and `registry_reconcile` on the same PR
-    (ISSUE-199; the end-of-field number read the SPEC PR). Digits that are
-    not a `#N` or a pull URL (a date, a squash hash) are not a PR."""
+def pr_refs(field: str) -> list[tuple[str, str | None]]:
+    """Every PR a `PR:` field names, in order, each once: `(number, repo)`
+    where `repo` is the lowercased `https://host/owner/name` of a pull URL,
+    or None for a `#N` or a bare `N`. Digits that are neither (a date, a
+    squash hash) are not a PR; an unset field (`none …`) names none.
+
+    The ONE reader of the field (ISSUE-199): `ship/registry` and the other
+    ship gates and `registry_reconcile` all call it. It does not choose
+    between several PRs — which one is the issue's is decided from their
+    head branches by the caller (PR #254 review: "the first one named"
+    checked a spec PR listed first, and finished an issue whose second
+    implementation PR was still open)."""
     value = field.strip()
+    if _unset(value):
+        return []
     if re.fullmatch(r"[0-9]+", value):
-        return value
-    found = [(m.start(), m.group(0)) for m in PR_URL_RE.finditer(value)]
-    found += [(m.start(), m.group(1)) for m in _PR_HASH_RE.finditer(value)]
-    return min(found)[1] if found else None
+        return [(value, None)]
+    found = [(m.start(), m.group(2), m.group(1).lower()) for m in PR_URL_RE.finditer(value)]
+    found += [(m.start(), m.group(1), None) for m in _PR_HASH_RE.finditer(value)]
+    refs: list[tuple[str, str | None]] = []
+    for _at, number, repo in sorted(found, key=lambda f: f[0]):
+        same = [i for i, (n, _r) in enumerate(refs) if n == number]
+        if not same:
+            refs.append((number, repo))
+        elif repo is not None:
+            # `[#12](…/pull/12)` is one PR; the same number in a second
+            # repository is another PR (and a foreign one).
+            if refs[same[0]][1] is None:
+                refs[same[0]] = (number, repo)
+            elif all(refs[i][1] != repo for i in same):
+                refs.append((number, repo))
+    return refs
 
 
-def pr_ref_number(ref: str) -> str:
-    """The PR number of a `pr_ref` result."""
-    return ref if ref.isdigit() else PR_URL_RE.match(ref).group(2)
+def is_spec_head(head: str, issue_id: str) -> bool:
+    """A spec-only PR's branch that names this issue: `issue/<ID>-spec`, or a
+    combined one, `issue/ISSUE-133-134-specs`, for every issue it lists."""
+    if not isinstance(head, str):
+        return False
+    m = re.fullmatch(r"issue/ISSUE-([0-9]+)((?:-[0-9]+)*)-(?:.*-)?specs?", head)
+    if m is None:
+        return False
+    numbers = [int(m.group(1))] + [int(n) for n in m.group(2).split("-") if n]
+    return int(issue_id.split("-")[1]) in numbers
 
 
 def unreadable(text: str) -> str:

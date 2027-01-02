@@ -36,6 +36,14 @@ def _setup_issues(tmp_path: Path, content: str) -> None:
     (tmp_path / "issues.md").write_text(content)
 
 
+@pytest.fixture(autouse=True)
+def _this_repository(monkeypatch):
+    """The fixtures' pull URLs name `org/repo`; the gates compare a URL's
+    repository with `gh repo view` (ISSUE-199), tested in
+    tests/test_pr_field_reader.py."""
+    monkeypatch.setattr(vc, "_this_repo_url", lambda: "https://github.com/org/repo")
+
+
 @pytest.fixture()
 def repo_root(tmp_path, monkeypatch):
     """Fixture that patches _repo_root to return tmp_path."""

@@ -363,12 +363,31 @@ def _find_worktree_path(issue_id: str) -> str | None:
     return path
 
 
-def _extract_pr_number(issue_id: str) -> str | None:
-    """The issue's PR NUMBER (`registry_regression.pr_ref`, the one reader
-    `registry_reconcile` uses too — ISSUE-199). Always a number, asked of
-    THIS repository: a pull URL handed to `gh` as written would let the
-    author-writable `PR:` field point the merge and CI gates at another
-    repository's PR."""
+def _this_repo_url() -> str | None:
+    """`https://host/owner/name` of the repository `gh` works on, lowercased,
+    or None when `gh` cannot say."""
+    result = _run_with_retry(["gh", "repo", "view", "--json", "url"])
+    if result.returncode != 0:
+        return None
+    try:
+        url = json.loads(result.stdout).get("url")
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return url.lower().rstrip("/") if isinstance(url, str) and url else None
+
+
+def _extract_pr_number(issue_id: str, *, any_of_several: bool = False) -> str | None:
+    """The issue's PR NUMBER, from `registry_regression.pr_refs` — the one
+    reader `registry_reconcile` uses too (ISSUE-199).
+
+    Always a number, asked of THIS repository; a field that names a pull URL
+    in another repository (host included) FAILs, since the gate would
+    otherwise check whatever PR carries that number here. When the field
+    names several PRs, each head branch is read and a spec-only one set
+    aside; exactly one must remain (PR #254 review: "the first one named"
+    checked a spec PR listed first) — unless `any_of_several`, for a caller
+    that asks only whether the issue's PR is spec-only (`ship/registry`):
+    then any one that is not spec-only answers it."""
     block = _find_issue_block(issue_id)
     if block is None:
         return None
@@ -378,13 +397,43 @@ def _extract_pr_number(issue_id: str) -> str | None:
         print(f"FAIL: {issue_id} has no PR field in issues.md")
         return None
 
-    # A bare number, else the FIRST pull URL or `#N` the field names.
     import registry_regression
-    ref = registry_regression.pr_ref(pr_field)
-    if ref is None:
+    refs = registry_regression.pr_refs(pr_field)
+    if not refs:
         print(f"FAIL: cannot parse PR number from: {pr_field}")
         return None
-    return registry_regression.pr_ref_number(ref)
+    if any(repo for _n, repo in refs):
+        here = _this_repo_url()
+        foreign = [f"{repo}/pull/{n}" for n, repo in refs if repo and repo != here]
+        if foreign:
+            print(f"FAIL: {issue_id}'s PR field names {', '.join(foreign)}, not this "
+                  f"repository ({here or 'unknown: `gh repo view` failed'})")
+            return None
+    if len(refs) == 1:
+        return refs[0][0]
+    own = []
+    for number, _repo in refs:
+        result = _run_with_retry(["gh", "pr", "view", number, "--json", "headRefName"])
+        try:
+            head = json.loads(result.stdout).get("headRefName") if result.returncode == 0 else None
+        except (ValueError, TypeError, AttributeError):
+            head = None
+        if not isinstance(head, str) or not head:
+            print(f"FAIL: {issue_id}'s PR field names {len(refs)} PRs and PR #{number}'s head "
+                  f"branch cannot be read to choose between them")
+            return None
+        if not registry_regression.is_spec_head(head, issue_id):
+            own.append(number)
+    names = ", ".join(f"#{n}" for n, _r in refs)
+    if len(own) == 1 or (own and any_of_several):
+        print(f"  NOTE: {issue_id}'s PR field names {names}; checking #{own[0]}, "
+              + ("the one that is not spec-only" if len(own) == 1 else
+                 f"one of the {len(own)} that are not spec-only"))
+        return own[0]
+    print(f"FAIL: {issue_id}'s PR field names {names}, and {len(own) or 'none'} of them "
+          f"{'is' if len(own) == 1 else 'are'} not spec-only — record the one PR this gate "
+          f"should check in `PR:`")
+    return None
 
 
 _FIGMA_URL_PATTERN = re.compile(
@@ -7099,7 +7148,7 @@ def verify_ship_registry(issue_id: str, **_) -> bool:
     if not _extract_field(block, "PR"):
         print(f"FAIL: {issue_id} has no PR field")
         return False
-    pr_num = _extract_pr_number(issue_id)
+    pr_num = _extract_pr_number(issue_id, any_of_several=True)
     head = None
     if pr_num is not None:
         result = _run_with_retry(["gh", "pr", "view", pr_num, "--json", "headRefName"])
