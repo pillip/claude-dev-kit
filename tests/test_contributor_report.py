@@ -57,9 +57,39 @@ class TestWriteReport:
 
     def test_skips_duplicate_report(self, isolated_env):
         write_report("implement", "code review", 7, "First note")
-        ok, msg = write_report("implement", "code review", 7, "Second note")
+        ok, msg = write_report("implement", "code review", 7, "  first   NOTE ")
         assert not ok
-        assert "duplicate" in msg.lower() or "Skipping" in msg
+        assert "Duplicate report" in msg
+
+    def test_same_step_and_rating_with_different_notes_is_written(self, isolated_env):
+        # ISSUE-191: an unrelated old report with the same step and rating
+        # used to swallow the new finding.
+        write_report("implement", "code review", 7, "UI e2e requirement")
+        ok, msg = write_report("implement", "code review", 7, "process AC is blocked")
+        assert ok, msg
+        content = next(isolated_env["logs"].iterdir()).read_text()
+        assert "- Notes: UI e2e requirement\n" in content
+        assert "- Notes: process AC is blocked\n" in content
+
+    def test_duplicate_found_in_a_file_written_before_the_change(self, isolated_env):
+        path = _log_path("implement", "code review")
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            "# Contributor Report: /implement\n"
+            "\n## code review\n- Step: code review | Rating: 7\n"
+            "- Notes: old finding\n- Skill: /implement\n"
+            "- Date: 2026-08-13 05:47 UTC\n- Session: 20260813-1\n",
+            encoding="utf-8")
+        ok, msg = write_report("implement", "code review", 7, "old finding")
+        assert not ok
+        assert "Duplicate report" in msg
+        ok, _ = write_report("implement", "code review", 7, "a new finding")
+        assert ok
+
+    def test_notes_that_are_a_prefix_of_an_old_report_are_not_a_duplicate(self, isolated_env):
+        write_report("implement", "code review", 7, "process AC blocked and more")
+        ok, _ = write_report("implement", "code review", 7, "process AC blocked")
+        assert ok
 
     def test_allows_different_rating_same_step(self, isolated_env):
         write_report("implement", "code review", 7, "First note")
