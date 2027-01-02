@@ -169,6 +169,7 @@
 - [x] ISSUE-196: A process AC ("typecheck, lint and test pass") is satisfied by running its command — not moved out of the AC list _(track: platform, P1, 1.5d — owner decision 2027-01-02, supersedes part of ISSUE-190; depends on none)_
 - [x] ISSUE-197: `--board-parity` warns when an issue's Status and its Board box disagree _(track: platform, P2, 0.5d — owner request 2027-01-02; 7 issues drift today; depends on none)_
 - [x] ISSUE-198: A reconcile command finishes the record of a PR merged outside `/ship` _(track: platform, P1, 1d — owner request 2027-01-02, after ISSUE-105; depends on none)_
+- [ ] ISSUE-199: `ship/registry` and `registry_reconcile` read a different PR from the same `PR:` field _(track: platform, P2, 0.5d — measured 2027-01-02: 9 of 138 recorded PR fields read differently; `ship/registry` cannot read `#185 (squash eb4ad85)` and reads the SPEC PR #183 for ISSUE-133/134; depends on ISSUE-198)_
 
 ### Doing
 
@@ -10344,7 +10345,9 @@ AC 4 closed by ISSUE-174 (PR #217): a trailing separator no longer reaches the s
 
 ### ISSUE-142: The `*-uiux` skills require two documents `--issues-only` does not produce
 
-- Status: todo
+- Status: doing
+- Branch: issue/ISSUE-142-uiux-optional-inputs
+- PR: https://github.com/pillip/claude-dev-kit/pull/253
 - Track: platform
 - Priority: P2
 - Estimate: 0.5d
@@ -15322,5 +15325,72 @@ Since ISSUE-105, `/implement` leaves `Status: doing` with the PR recorded and `/
 #### Rollback
 
 `git revert`; a registry commit it made is reverted like any other.
+
+---
+
+### ISSUE-199: `ship/registry` and `registry_reconcile` read a different PR from the same `PR:` field
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; found in PR #252, owner request 2027-01-02)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-198
+
+#### Goal
+
+One reader decides which PR a `PR:` field names, and every tool that asks
+`gh` about that PR uses it.
+
+#### Measured 2027-01-02
+
+`verify_checkpoint._extract_pr_number` (used by `ship/registry` and the ship
+phases) takes the number at the END of the field (`(\d+)\s*$`);
+`registry_reconcile.pr_ref` (ISSUE-198) reads a pull URL, a `#N` or a bare `N`
+and refuses a field naming more than one. Over this registry's 138 recorded
+`PR:` fields, 129 agree and 9 differ:
+
+- ISSUE-127, 131, 144, 145, 146, 147 (`#185 (squash eb4ad85)`): `ship/registry`
+  reads no number, so it passes with a NOTE that the head branch, and with it
+  the spec-only rule, was not checked.
+- ISSUE-132 (`#177 (squash …); follow-up #180`), ISSUE-133 and 134
+  (`#184 …; SPEC in #183`): `ship/registry` reads the LAST number. For 133 and
+  134 that is #183, the SPEC PR (head `issue/ISSUE-133-134-specs`), so the
+  check runs against the wrong PR. Reconcile reports all three as naming more
+  than one PR.
+
+#### Scope
+
+**In**
+- One parser in `registry_regression` (the module both already import),
+  used by `verify_checkpoint._extract_pr_number` and `registry_reconcile`.
+- The rule: the FIRST PR the field names is the issue's PR (every
+  multi-PR field in this registry names the implementation PR first); a pull
+  URL is handed to `gh` as written. `registry_reconcile` keeps its head-branch
+  and repository checks, which is what makes taking the first PR safe there.
+
+**Out**
+- `ship/registry`'s spec-only rule keying on exactly `issue/<ID>-spec` (a
+  combined `issue/ISSUE-133-134-specs` branch is not recognised). Separate.
+
+#### Acceptance Criteria (DoD)
+- [ ] Given `PR: #185 (squash eb4ad85)`, when `ship/registry` runs, then it asks `gh` about PR 185 and checks its head branch (no "could not be read" NOTE).
+- [ ] Given `PR: #184 (squash c6ef0b1); SPEC in #183`, when `ship/registry` and `registry_reconcile` read it, then both read PR 184.
+- [ ] Given a pull URL, when `ship/registry` runs, then `gh` is given the URL as written.
+- [ ] Given this registry, when every recorded `PR:` field is read by the one parser, then `verify_checkpoint` and `registry_reconcile` return the same PR for all of them — asserted in a test over the real `issues.md`.
+
+#### Rollback
+
+`git revert`.
 
 ---
