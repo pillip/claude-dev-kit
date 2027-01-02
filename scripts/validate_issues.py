@@ -177,12 +177,22 @@ def process_ac_commands(ac: str) -> list[str] | None:
 
 #: The words a `then` clause may carry beside "passes" and still claim only
 #: that the commands pass. Anything else is a claim the checkpoint does not
-#: check (`then it passes and dist/index.html exists`).
+#: check (`then it passes and dist/index.html exists`). PR #249 review round
+#: 2: ordinary pass phrasing ("all tests pass", "타입 오류 없이 통과한다")
+#: must not read as an extra claim.
 _PASS_FILLER = frozenset({
-    "all", "both", "three", "four", "five", "they", "it", "them", "each",
-    "every", "one", "and", "with", "no", "zero", "errors", "error", "warnings",
-    "warning", "the", "commands", "command", "checks", "gates", "successfully",
-    "모두", "전부", "둘", "다", "세", "가지", "모두가", "오류", "없이", "경고"})
+    "all", "both", "three", "four", "five", "they", "it", "them", "each", "every",
+    "one", "and", "with", "without", "no", "zero", "errors", "error", "warnings",
+    "warning", "failures", "failure", "issues", "problems", "the", "a", "its",
+    "their", "commands", "command", "checks", "check", "gates", "gate",
+    "successfully", "cleanly", "still", "existing", "now", "should", "must",
+    "will", "test", "tests", "suite", "suites", "lint", "linter", "linting",
+    "typecheck", "type", "types", "build", "builds", "compile", "compiles",
+    "run", "runs", "green", "locally", "on", "in", "of",
+    "모두", "전부", "둘", "다", "세", "가지", "오류", "없이", "경고", "모든", "테스트",
+    "빌드", "타입", "에러", "린트", "타입체크", "검사", "체크", "전체", "정상", "정상적으로",
+    "문제", "실패", "함", "한다", "된다", "하다", "되어야", "해야", "되고", "하고"})
+_KO_PARTICLE_RE = re.compile(r"(?<=[\uac00-\ud7a3])(?:가|이|를|을|는|은|도|와|과|로|으로|에서)$")
 
 
 def process_ac_extra_claim(ac: str) -> str:
@@ -194,8 +204,13 @@ def process_ac_extra_claim(ac: str) -> str:
         return ""
     rest = _PASSES_RE.sub(" ", m.group(2))
     words = re.findall(r"[^\W_]+", rest.lower())
-    extra = [w for w in words if w not in _PASS_FILLER
-             and not re.fullmatch(r"(?:한다|된다|하다|되어야|해야|이|가|을|를|은|는)", w)]
+    extra = []
+    for w in words:
+        base = _KO_PARTICLE_RE.sub("", w)
+        if (w in _PASS_FILLER or base in _PASS_FILLER or w.isdigit()
+                or w in _GATE_TOOLS or w in _DIRECT_TOOLS):
+            continue
+        extra.append(w)
     return " ".join(extra)
 
 
@@ -206,33 +221,96 @@ def process_ac_extra_claim(ac: str) -> str:
 _PM = frozenset({"npm", "pnpm", "yarn", "bun"})
 _GATE_SCRIPT_WORDS = frozenset({"test", "lint", "typecheck", "type-check", "build",
                                 "check", "tsc"})
-_DIRECT_TOOLS = frozenset({"tsc", "mypy", "pyright", "eslint", "ruff", "flake8",
-                           "prettier", "pytest", "jest", "vitest"})
-_JS_TOOLS = frozenset({"tsc", "eslint", "prettier", "jest", "vitest", "pyright"})
-#: Options no process AC may pass to a tool: each fetches code, loads code
-#: from somewhere it names, rewrites the tree under test, or deletes a path.
-_REFUSED_OPTIONS = frozenset({
-    "--fix", "--unsafe-fixes", "--write", "-w", "--basetemp", "--rootdir",
-    "--confcutdir", "--node-options", "--require", "-r", "--import", "--loader",
-    "--experimental-loader", "--yes", "-y", "--package", "-p", "--call",
-    "--with", "--with-requirements", "--python", "--directory", "--project",
-    "--prefix", "--cwd", "--global", "-g", "--plugin", "--resolve-plugins-relative-to",
-    "--rulesdir", "--watch", "--ui", "--update", "-u", "--updateSnapshot"})
-_SHELL_CHARS_RE = re.compile(r"[$`<>|;(){}!\\*?~\[\]\n\r]|&(?!&)|(?<!&)&")
+#: PR #249 review round 2: a blocklist of options cannot be completed
+#: (`pytest -o cache_dir=/x --cache-clear` deleted outside the tree; `ruff
+#: format` rewrote it). So each tool has an ALLOWLIST of options, and what an
+#: option's value may be: None (a flag), "int", "word" (`[\w.:,-]+`, no path
+#: separator), "expr" (a `-k`/`-m` selection), or "path" (checked, by the
+#: runner, to resolve inside the worktree). Every positional is a path too.
+_TOOL_OPTIONS: dict[str, dict[str, str | None]] = {
+    "pytest": {"-q": None, "-qq": None, "-v": None, "-vv": None, "-x": None,
+               "-s": None, "-ra": None, "-rA": None, "-rf": None,
+               "--disable-warnings": None, "--no-header": None,
+               "--strict-markers": None, "--strict-config": None,
+               "-k": "expr", "-m": "expr", "--maxfail": "int", "--tb": "word",
+               "--durations": "int", "-n": "word", "--cov": "path",
+               "--cov-report": "word", "--cov-fail-under": "int"},
+    "ruff": {"check": None, "format": None, "--check": None, "--diff": None,
+             "-q": None, "--quiet": None, "--no-cache": None, "--statistics": None,
+             "--output-format": "word", "--select": "word", "--ignore": "word"},
+    "mypy": {"--strict": None, "--pretty": None, "--no-error-summary": None,
+             "--show-error-codes": None, "--ignore-missing-imports": None,
+             "--config-file": "path"},
+    "pyright": {"--warnings": None, "-p": "path", "--project": "path"},
+    "flake8": {"--count": None, "--statistics": None, "--max-line-length": "int",
+               "--select": "word", "--extend-ignore": "word"},
+    "tsc": {"--noEmit": None, "--pretty": None, "--strict": None,
+            "-p": "path", "--project": "path"},
+    "eslint": {"--max-warnings": "int", "--quiet": None, "--ext": "word",
+               "-c": "path", "--config": "path"},
+    "prettier": {"--check": None, "-c": None},
+    "jest": {"--ci": None, "--passWithNoTests": None, "--runInBand": None,
+             "-i": None, "--silent": None, "--coverage": None, "--config": "path"},
+    "vitest": {"run": None, "--run": None, "--passWithNoTests": None,
+               "--coverage": None, "--silent": None, "--config": "path", "-c": "path"},
+}
+_DIRECT_TOOLS = frozenset(_TOOL_OPTIONS)
+_JS_TOOLS = frozenset({"tsc", "eslint", "prettier", "jest", "vitest"})
+_SHELL_CHARS_RE = re.compile(r"[$`<>|;(){}!\\*?~\[\]\n\r\"']|&(?!&)|(?<!&)&")
 _URL_RE = re.compile(r"^[A-Za-z][\w+.-]*:(?://|(?=[^\W\d]))", re.ASCII)
 _SCRIPT_RE = re.compile(r"[A-Za-z][\w.-]*(?::[\w.-]+)*")
+_VALUE_RE = {"int": re.compile(r"\d+"), "word": re.compile(r"[\w.:,-]+"),
+             "expr": re.compile(r"[\w.:, -]+"), "path": re.compile(r"[\w@.:/-]+")}
 
 
-def _plan_arg_refusal(arg: str) -> str:
-    name, eq, value = arg.partition("=")
-    if arg.startswith("-") and (name in _REFUSED_OPTIONS or arg in _REFUSED_OPTIONS):
-        return f"`{name}` is not allowed in a process AC"
-    for piece in ([value] if eq and arg.startswith("-") else [arg]):
-        if piece.startswith("/") or re.match(r"[A-Za-z]:[\\/]", piece):
-            return f"`{arg}` names an absolute path"
-        if _URL_RE.match(piece) and not re.fullmatch(r"[\w.-]+::[\w\[\].:-]+", piece):
-            return f"`{arg}` names a location outside the worktree"
-    return ""
+def _tool_args(tool: str, args: list[str]) -> tuple[list[str], str]:
+    """The path values among `args` (to be contained by the caller), or
+    `([], why)` when an argument is not on `tool`'s allowlist."""
+    table = _TOOL_OPTIONS.get(tool)
+    if table is None:
+        # An npx package that is not a known tool (`@expo/agent-cli`): plain
+        # words only — its gate subcommand, nothing that is an option.
+        for a in args:
+            if not re.fullmatch(r"[\w:-]+", a) or a.startswith("-"):
+                return [], f"`{a}` — `{tool}` takes only plain words in a process AC"
+        return [], ""
+    paths: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("-"):
+            name, eq, value = a.partition("=") if a.startswith("--") else (a, "", "")
+            if name not in table:
+                return [], f"`{a}` is not an option a process AC may pass to `{tool}`"
+            kind = table[name]
+            if kind is None:
+                if eq:
+                    return [], f"`{name}` takes no value"
+            else:
+                if not eq:
+                    i += 1
+                    if i >= len(args):
+                        return [], f"`{name}` needs a value"
+                    value = args[i]
+                if not _VALUE_RE[kind].fullmatch(value) or (
+                        kind == "path" and (value.startswith("/") or _URL_RE.match(value))):
+                    return [], f"`{name} {value}` is not a {kind} a process AC may pass"
+                if kind == "path":
+                    paths.append(value)
+        elif a in table:                     # a subcommand (`ruff check`, `vitest run`)
+            pass
+        else:
+            if not _VALUE_RE["path"].fullmatch(a) or a.startswith("/") or _URL_RE.match(a):
+                return [], f"`{a}` is not a path inside the worktree"
+            paths.append(a)
+        i += 1
+    if tool == "ruff" and "format" in args and "--check" not in args:
+        return [], "`ruff format` rewrites the tree; only `ruff format --check` may run"
+    if tool == "ruff" and not ({"check", "format"} & set(args)):
+        return [], "`ruff` needs `check` (or `format --check`)"
+    if tool == "prettier" and not ({"--check", "-c"} & set(args)):
+        return [], "`prettier` rewrites the tree unless given `--check`"
+    return paths, ""
 
 
 def process_ac_plan(command: str) -> tuple[list[tuple], str]:
@@ -240,10 +318,11 @@ def process_ac_plan(command: str) -> tuple[list[tuple], str]:
 
     A step is `("cd", rel)`, `("script", argv)` — a package manager running
     one of the worktree's own gate scripts, no extra arguments — or
-    `("tool", name, args, launcher)`: a gate tool, run bare, through
-    `npx`/`bunx`, `uv run`, or `python -m`, with no option before it. Its
-    relative paths are checked against the worktree by the caller, which
-    knows where the worktree is.
+    `("tool", name, args, launcher, paths)`: a gate tool, run bare, through
+    `npx`/`bunx`, `uv run`, or `python -m`, with no option before it and only
+    the options `_TOOL_OPTIONS` allows it. `paths` — every positional and
+    every path-valued option — are checked against the worktree by the
+    caller, which knows where the worktree is.
     """
     import shlex
     if _SHELL_CHARS_RE.search(command.replace("&&", " ")):
@@ -297,13 +376,12 @@ def process_ac_plan(command: str) -> tuple[list[tuple], str]:
                 return [], f"`{part.strip()}` is not a gate command (typecheck, lint, test, build)"
         elif tool not in _DIRECT_TOOLS:
             return [], f"`{part.strip()}` is not a gate command (typecheck, lint, test, build)"
-        for a in args:
-            why = _plan_arg_refusal(a)
-            if why:
-                return [], why
         if any(_TEST_FILE_ARG_RE.search(a) for a in args):
             return [], f"`{part.strip()}` names a test file — that is a behavioural test, not a gate"
-        steps.append(("tool", tool, args, launcher))
+        paths, why = _tool_args(tool, args)
+        if why:
+            return [], why
+        steps.append(("tool", tool, args, launcher, paths))
     if not any(s[0] != "cd" for s in steps):
         return [], "it runs nothing"
     return steps, ""
