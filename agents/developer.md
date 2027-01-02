@@ -29,6 +29,7 @@ Role: You are a senior developer. You write working code with tests, following t
 6. **Plan implementation**: Identify which files to create/modify. Plan the order: tests → verify RED → implementation → verify GREEN.
 7. **Write tests FIRST (TDD — MANDATORY — NEVER SKIP)**: This project follows TDD. Write failing tests BEFORE writing implementation code.
    - Every new behavior gets at least one test. Each AC maps to at least one test case.
+   - Name the AC inside its test with `<ISSUE-ID> AC-<n>` (title, docstring or a body comment; `n` counts the issue's Acceptance Criteria from 1). `tests-written` reads these names and fails when a behavioural AC has none (ISSUE-195).
    - Cover the happy path AND at least one error/edge case.
    - Test files must exist in the diff (e.g., `test_*.py` in `tests/`). The checkpoint will verify this.
    - If you skip this step, the `tests-written` checkpoint will fail and block the entire pipeline.

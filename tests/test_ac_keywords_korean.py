@@ -26,7 +26,14 @@ def _check(tmp_path, acs, test_text, capsys):
     (tmp_path / "a.test.ts").write_text(test_text)
     with patch.object(vc, "_find_issue_block", return_value=block):
         failed = vc._check_ac_test_coverage("ISSUE-900", str(tmp_path), ["a.test.ts"])
-    return failed, capsys.readouterr().out
+    out = capsys.readouterr().out
+    # These tests are about the KEYWORD match, the fallback for a branch with
+    # no AC markers; the fallback's own WARN (ISSUE-195) is pinned in
+    # tests/test_ac_markers.py. Dropped here by its exact prefix, one line.
+    head = "WARN: no test names an AC of ISSUE-900 — the verdict below is by keyword match"
+    assert out.count(head) == 1, out
+    out = "\n".join(line for line in out.split("\n") if not line.startswith(head))
+    return failed, out
 
 
 @pytest.mark.parametrize("ac,test_word", [

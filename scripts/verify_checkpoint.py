@@ -2239,7 +2239,8 @@ def _ac_markers(issue_id: str, wt_path: str, test_files: list[str]):
     no assertion); `outside` lists `(file, n)` for a marker outside any test.
     """
     marker_re = re.compile(
-        r"(?<![\w-])" + re.escape(issue_id) + r"(?!\d)((?:[ \t]*[,/&]?[ \t]*AC-\d+\b)+)")
+        # `AC-` must follow the id directly, so `ISSUE-0071` is not `ISSUE-007`.
+        r"(?<![\w-])" + re.escape(issue_id) + r"((?:[ \t]*[,/&]?[ \t]*AC-\d+\b)+)")
 
     def numbers(text: str) -> list[int]:
         return [int(n) for m in marker_re.finditer(text)
