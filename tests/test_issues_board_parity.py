@@ -587,6 +587,8 @@ def _trigger(name: str) -> str:
         return text
     if name == "board-parity":
         return registry([1], [1, 2])
+    if name == "board-status-drift":
+        return base.replace("- [ ] ISSUE-001:", "- [x] ISSUE-001:")
     if name == "gate-command-ac":
         return base.replace("- [ ] Given d, when e, then f.",
                             "- [ ] Given the tree, when typecheck and lint are run, then both pass.")
@@ -596,15 +598,16 @@ def _trigger(name: str) -> str:
 def test_every_check_has_a_class_and_a_reason():
     assert set(vi.CHECK_CLASSES) == set(TRIGGERS) | {
         "duplicate-number", "ac-count", "ac-format", "chain-depth", "board-parity",
-        "gate-command-ac"}
+        "gate-command-ac", "board-status-drift"}
     for name, (klass, why) in vi.CHECK_CLASSES.items():
-        assert klass in ("error", "warning", "error, only with --board-parity"), name
+        assert klass in ("error", "warning", "error, only with --board-parity",
+                         "warning, only with --board-parity"), name
         assert len(why) > 20, name
 
 
 @pytest.mark.parametrize("name", sorted(
     ["duplicate-number", "ac-count", "ac-format", "chain-depth", "board-parity",
-     "gate-command-ac", *TRIGGERS]))
+     "gate-command-ac", "board-status-drift", *TRIGGERS]))
 def test_each_check_exits_as_its_class_says(tmp_path, name):
     """The table is not prose: a check that fires alone exits 1 exactly when
     `CHECK_CLASSES` calls it an error. A warning leaves the exit code at 0
@@ -616,4 +619,84 @@ def test_each_check_exits_as_its_class_says(tmp_path, name):
     fired = "error(s)" in flagged.stdout or "violation(s)" in flagged.stdout
     assert fired, f"{name} did not fire: {flagged.stdout}"
     assert plain.returncode == (1 if klass == "error" else 0), plain.stdout
-    assert flagged.returncode == (0 if klass == "warning" else 1), flagged.stdout
+    assert flagged.returncode == (0 if klass.startswith("warning") else 1), flagged.stdout
+
+
+
+# ── Status / Board box drift (ISSUE-197) ──────────────────────────────────
+
+def _drift(text: str, tmp_path):
+    result = run(tmp_path, text, "--board-parity")
+    return result, [l for l in result.stdout.splitlines() if "Board box" in l]
+
+
+def test_done_with_an_unticked_box_is_warned(tmp_path):
+    # ISSUE-197 AC-1
+    text = registry([1, 2], [1, 2]).replace(
+        "Title 1\n\n- Track: platform\n- Estimate: 1d\n- Status: backlog",
+        "Title 1\n\n- Track: platform\n- Estimate: 1d\n- Status: done", 1)
+    result, lines = _drift(text, tmp_path)
+    assert lines == ["  - ISSUE-001: Status is 'done' but its Board box is unticked "
+                     "(`- [ ]`) — a finished issue is ticked"], result.stdout
+    clean, _ = _drift(registry([1, 2], [1, 2]), tmp_path)
+    assert result.returncode == clean.returncode == 0
+
+
+def test_a_ticked_box_on_an_unfinished_issue_is_warned(tmp_path):
+    # ISSUE-197 AC-2
+    text = registry([1], [1]).replace("- [ ] ISSUE-001:", "- [x] ISSUE-001:")
+    result, lines = _drift(text, tmp_path)
+    assert lines == ["  - ISSUE-001: its Board box is ticked (`- [x]`) but Status is "
+                     "'backlog' — only a done or dropped issue is ticked"], result.stdout
+    assert result.returncode == 0
+
+
+@pytest.mark.parametrize("status,box", [("drop (superseded)", "x"), ("doing", " "),
+                                        ("**done**", "x"), ("done.", "x"), ("backlog", " ")])
+def test_agreeing_status_and_box_are_quiet(tmp_path, status, box):
+    # ISSUE-197 AC-3
+    text = registry([1], [1]).replace("- [ ] ISSUE-001:", f"- [{box}] ISSUE-001:").replace(
+        "- Status: backlog", f"- Status: {status}", 1)
+    result, lines = _drift(text, tmp_path)
+    assert lines == [], result.stdout
+
+
+def test_drift_is_not_checked_without_the_flag(tmp_path):
+    # ISSUE-197 AC-1
+    text = registry([1], [1]).replace("- [ ] ISSUE-001:", "- [x] ISSUE-001:")
+    assert "Board box" not in run(tmp_path, text).stdout
+
+
+def test_the_check_is_classed_as_a_flagged_warning():
+    # ISSUE-197 AC-4
+    assert vi.CHECK_CLASSES["board-status-drift"][0] == "warning, only with --board-parity"
+
+
+@pytest.mark.parametrize("first,second,status", [("x", " ", "done"), (" ", "x", "done"),
+                                                 (" ", "x", "backlog"), ("x", " ", "backlog")])
+def test_every_board_line_of_an_issue_counts(tmp_path, first, second, status):
+    """`ship/registry` requires every line ticked; so does the drift check
+    (PR #251 review). The duplicate is also a `board-parity` error."""
+    # ISSUE-197 AC-1
+    text = registry([1, 1], [1]).replace("- [ ] ISSUE-001: Title 1\n- [ ] ISSUE-001: Title 1",
+                                         f"- [{first}] ISSUE-001: Title 1\n- [{second}] ISSUE-001: Title 1")
+    text = text.replace("- Status: backlog", f"- Status: {status}", 1)
+    _result, lines = _drift(text, tmp_path)
+    assert len(lines) == 1, lines
+
+
+def test_drift_is_listed_in_issue_order(tmp_path):
+    # ISSUE-197 AC-2
+    text = registry([2, 1], [1, 2]).replace("- [ ] ", "- [x] ")
+    _result, lines = _drift(text, tmp_path)
+    assert [l.split(":")[0].strip(" -") for l in lines] == ["ISSUE-001", "ISSUE-002"]
+
+
+def test_a_board_checklist_inside_an_issue_body_is_not_the_board(tmp_path):
+    """The Board is what `board_entries` reads: a longer `## Board` ahead of
+    the details, never a short one inside an issue body."""
+    # ISSUE-197 AC-3
+    text = registry([1], [1], body="")
+    text = text.replace("#### Acceptance Criteria", "## Board\n\n- [x] ISSUE-001: body copy\n\n#### Acceptance Criteria", 1)
+    _result, lines = _drift(text, tmp_path)
+    assert lines == [], lines
