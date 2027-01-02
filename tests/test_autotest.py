@@ -508,3 +508,35 @@ class TestNewFailingTestIsNotABlock:
             new.write_text("def test_new(): assert False\n")
             out = run_hook({"tool_name": "Write", "tool_input": {"file_path": str(new)}})
             assert out["decision"] == "block"
+
+    def test_a_new_failing_test_does_not_hide_a_committed_one_the_edit_broke(self):
+        """Review of PR #247: the primary (new) test ran first, was downgraded,
+        and the loop returned — so the committed test the edit broke was never
+        reported."""
+        with tempfile.TemporaryDirectory() as td:
+            root = self._repo(Path(td))
+            (root / "calculator.py").write_text("def add(a, b): return a + b\n")
+            (root / "tests" / "test_calculator_edge.py").write_text(
+                "# tests calculator edge cases\n"
+                "def test_calculator_edge(): assert 1 + 1 == 2\n")
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-qm", "edge")
+            # The edit breaks the committed test; a new RED test also fails.
+            (root / "tests" / "test_calculator_edge.py").write_text(
+                "# tests calculator edge cases\n"
+                "def test_calculator_edge(): assert False\n")
+            (root / "tests" / "test_calculator.py").write_text(
+                "def test_add(): assert False\n")
+            out = run_hook({"tool_name": "Edit",
+                            "tool_input": {"file_path": str(root / "calculator.py")}})
+            assert out["decision"] == "block", out
+            assert "test_calculator_edge.py" in out["reason"]
+
+    def test_a_renamed_committed_test_still_blocks(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._repo(Path(td))
+            self._git(root, "mv", "tests/test_keep.py", "tests/test_kept.py")
+            moved = root / "tests" / "test_kept.py"
+            moved.write_text("def test_keep(): assert False\n")
+            out = run_hook({"tool_name": "Edit", "tool_input": {"file_path": str(moved)}})
+            assert out["decision"] == "block", out

@@ -417,52 +417,75 @@ def _is_new_test_file(test_file: str) -> bool:
             [git, "-C", d, "ls-tree", "--name-only", "HEAD", "--",
              os.path.basename(test_file)],
             capture_output=True, text=True, timeout=5)
+        if tree.returncode != 0 or tree.stdout.strip():
+            return False
+        # A committed test that was `git mv`-renamed is not in HEAD under its
+        # new name, and is not new (PR #247 review).
+        prefix = subprocess.run([git, "-C", d, "rev-parse", "--show-prefix"],
+                                capture_output=True, text=True, timeout=5)
+        renames = subprocess.run(
+            [git, "-C", d, "diff", "--cached", "-M", "--name-status", "HEAD"],
+            capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return False
-    return tree.returncode == 0 and tree.stdout.strip() == ""
+    if prefix.returncode != 0 or renames.returncode != 0:
+        return False
+    rel = prefix.stdout.strip() + os.path.basename(test_file)
+    return not any(line.startswith("R") and line.split("\t")[-1] == rel
+                   for line in renames.stdout.splitlines())
 
 
-def _emit(result: dict, test_file: str) -> None:
-    """Print the hook result; a NEW test's failure is information, not a block."""
+def _emit(result: dict, test_file: str, infos: list[dict]) -> bool:
+    """Print a blocking result and return True; a NEW test's failure is
+    information, kept in `infos` so the caller goes on running the other
+    tests — a committed test the same edit broke must still block (PR #247
+    review)."""
     reason = result.get("reason", "")
     if (result.get("decision") == "block"
             and reason.startswith(("Test failed:", "E2E test failed"))
             and _is_new_test_file(test_file)):
-        result = {"hookSpecificOutput": {
+        infos.append({"hookSpecificOutput": {
             "hookEventName": "PostToolUse",
             "additionalContext": (
                 f"New test failing (not in HEAD): {test_file}. Expected while "
                 f"the implementation does not exist yet (TDD RED); not a "
                 f"blocking error. Output:\n" + reason.split("\n", 1)[-1]),
-        }}
+        }})
+        return False
     print(json.dumps(result))
+    return True
 
 
 def main():
+    infos: list[dict] = []
+    if not _run(infos) and infos:
+        print(json.dumps(infos[0]))
+
+
+def _run(infos: list[dict]) -> bool:
+    """True when a blocking result was printed."""
     hook_input = json.loads(sys.stdin.read())
     tool_name = hook_input.get("tool_name", "")
 
     if tool_name not in ("Write", "Edit"):
-        return
+        return False
 
     tool_input = hook_input.get("tool_input", {})
     filepath = tool_input.get("file_path", "")
     if not filepath:
-        return
+        return False
 
     _, ext = os.path.splitext(filepath)
     ext = ext.lower()
 
     if ext in SKIP_EXTS:
-        return
+        return False
 
     # Check if the file itself is an E2E test
     e2e_fw = detect_e2e_framework(filepath)
     if e2e_fw:
         result = run_e2e_test(filepath, e2e_fw)
-        if result:
-            _emit(result, filepath)
-        return
+        return bool(result) and _emit(result, filepath, infos)
 
     if ext in PYTHON_EXTS:
         # Primary: direct corresponding test
@@ -479,9 +502,8 @@ def main():
         # Run all (capped to avoid slow runs)
         for tf in test_files[:MAX_RELATED_TESTS]:
             result = run_python_test(tf)
-            if result:
-                _emit(result, tf)
-                return
+            if result and _emit(result, tf, infos):
+                return True
 
     elif ext in JS_EXTS:
         test_files = []
@@ -495,17 +517,16 @@ def main():
 
         for tf in test_files[:MAX_RELATED_TESTS]:
             result = run_js_test(tf)
-            if result:
-                _emit(result, tf)
-                return
+            if result and _emit(result, tf, infos):
+                return True
 
     # Also check for related E2E tests when editing source files
     e2e_tests = find_e2e_tests(filepath)
     for e2e_file, framework in e2e_tests[:2]:  # Cap at 2 E2E tests
         result = run_e2e_test(e2e_file, framework)
-        if result:
-            _emit(result, e2e_file)
-            return
+        if result and _emit(result, e2e_file, infos):
+            return True
+    return False
 
 
 if __name__ == "__main__":
