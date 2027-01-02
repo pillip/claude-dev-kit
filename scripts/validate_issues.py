@@ -16,6 +16,9 @@ Checks each issue for (References included since ISSUE-133):
   heading — an ERROR, because the cited section is quoted to a developer as
   authoritative and a ref that cannot be quoted has nothing to offer in its
   place.
+- With `--board-parity`: every issue is on the Board once (error), and a
+  finished issue (`done`, `drop`) has its Board box ticked while an
+  unfinished one does not (warning, ISSUE-197).
 
 Which checks are errors and which are warnings is decided per check in
 `docs/specs/SPEC-138.md`, with the count each one produced on this repository
@@ -63,6 +66,9 @@ CHECK_CLASSES = {
     "dangling-dependency": ("warning", "7 fire on one other roster; promotion would block it"),
     "cycle": ("warning", "0 of 19 fire; no harm observed to justify a new refusal"),
     "chain-depth": ("warning", "planning advice, not a defect in the record"),
+    "board-status-drift": (
+        "warning, only with --board-parity",
+        "7 done issues of this registry were unticked when it landed (ISSUE-197); ISSUE-198 reconciles them"),
     "gate-command-ac": (
         "warning", "authoring advice: a process AC whose commands cannot be run, or that claims more than a pass (ISSUE-196)"),
 }
@@ -773,6 +779,36 @@ def board_parity(text: str) -> list[str]:
     return problems
 
 
+def board_status_drift(text: str) -> list[str]:
+    """One WARNING per issue whose Status and Board box disagree (ISSUE-197):
+    a finished issue (`done`, `drop` — `registry_regression.TERMINAL`) is
+    ticked, and an unfinished one is not. People read the Board and
+    `sprint_queue` reads Status, so a disagreement shows one of them the
+    wrong state. Only with `--board-parity`, for the same reason as it: the
+    Board line shape is this kit's own. An unreadable file gives nothing
+    here; `board_parity` already reports why."""
+    registry = _registry_module()
+    if registry.unreadable(text):
+        return []
+    details = registry.parse(text)[0]
+    number = lambda iid: int(iid.split("-")[1])
+    out = []
+    seen = set()
+    for iid, ticked in registry.board_entries(text):
+        if iid in seen or iid not in details:
+            continue
+        seen.add(iid)
+        status = details[iid].get("Status", "")
+        finished = registry._state(status) in registry.TERMINAL
+        if finished and not ticked:
+            out.append((iid, f"{iid}: Status is '{status}' but its Board box is "
+                             f"unticked (`- [ ]`) — a finished issue is ticked"))
+        elif ticked and not finished:
+            out.append((iid, f"{iid}: its Board box is ticked (`- [x]`) but Status is "
+                             f"'{status or '(none)'}' — only a done or dropped issue is ticked"))
+    return [m for _, m in sorted(out, key=lambda x: number(x[0]))]
+
+
 def validate_errors(issues: list[dict], issues_md_dir: Path) -> list[str]:
     """Return ERROR messages — violations that make the exit code non-zero.
 
@@ -1086,7 +1122,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if parity:
         try:
-            missing = [name for name in ("parse", "unreadable", "board_entries")
+            missing = [name for name in ("parse", "unreadable", "board_entries", "_state", "TERMINAL")
                        if not hasattr(_registry_module(), name)]
             if missing:
                 # An older copy beside a newer validator.
@@ -1201,6 +1237,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if parity:
         errors += board_parity(text)
+        warnings += board_status_drift(text)
     if errors:
         print(f"Found {len(errors)} error(s):")
         for e in errors:
