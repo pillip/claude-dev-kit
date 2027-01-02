@@ -540,3 +540,16 @@ class TestNewFailingTestIsNotABlock:
             moved.write_text("def test_keep(): assert False\n")
             out = run_hook({"tool_name": "Edit", "tool_input": {"file_path": str(moved)}})
             assert out["decision"] == "block", out
+
+    def test_a_renamed_committed_test_in_a_non_ascii_directory_still_blocks(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._repo(Path(td))
+            (root / "tests" / "한글").mkdir()
+            (root / "tests" / "한글" / "test_k.py").write_text("def test_k(): assert True\n")
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-qm", "k")
+            self._git(root, "mv", "tests/한글/test_k.py", "tests/한글/test_k2.py")
+            moved = root / "tests" / "한글" / "test_k2.py"
+            moved.write_text("def test_k(): assert False\n")
+            out = run_hook({"tool_name": "Edit", "tool_input": {"file_path": str(moved)}})
+            assert out["decision"] == "block", out

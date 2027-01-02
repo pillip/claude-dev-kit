@@ -424,15 +424,25 @@ def _is_new_test_file(test_file: str) -> bool:
         prefix = subprocess.run([git, "-C", d, "rev-parse", "--show-prefix"],
                                 capture_output=True, text=True, timeout=5)
         renames = subprocess.run(
-            [git, "-C", d, "diff", "--cached", "-M", "--name-status", "HEAD"],
+            [git, "-C", d, "diff", "--cached", "-M", "--name-status", "-z", "HEAD"],
             capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return False
     if prefix.returncode != 0 or renames.returncode != 0:
         return False
+    # `-z`: paths unquoted (a non-ASCII directory is octal-escaped otherwise);
+    # a rename is `R<score>\0<old>\0<new>\0`, other entries `<status>\0<path>\0`.
     rel = prefix.stdout.strip() + os.path.basename(test_file)
-    return not any(line.startswith("R") and line.split("\t")[-1] == rel
-                   for line in renames.stdout.splitlines())
+    fields = renames.stdout.split("\0")
+    i = 0
+    while i < len(fields) and fields[i]:
+        if fields[i].startswith(("R", "C")):
+            if fields[i].startswith("R") and i + 2 < len(fields) and fields[i + 2] == rel:
+                return False
+            i += 3
+        else:
+            i += 2
+    return True
 
 
 def _emit(result: dict, test_file: str, infos: list[dict]) -> bool:
