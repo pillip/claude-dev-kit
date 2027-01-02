@@ -15049,7 +15049,7 @@ A failing test file HEAD does not have is reported through `additionalContext`, 
 
 ---
 
-### ISSUE-195: `tests-written` calls an AC covered when any one of its keywords is in any test — make the match say which test covers it
+### ISSUE-195: `tests-written` calls an AC covered when any one of its keywords is in any test — each test names the AC it covers
 
 - Track: platform
 - UI: false
@@ -15060,7 +15060,7 @@ A failing test file HEAD does not have is reported through `additionalContext`, 
 - PRD-Ref: none (kit self-development; owner decision 2027-01-02 "every AC must be satisfied", after the 0.13.9 field report item 1)
 - References: none
 - Priority: P1
-- Estimate: 1.5d
+- Estimate: 1d
 - Status: backlog
 - Owner:
 - Branch:
@@ -15070,9 +15070,9 @@ A failing test file HEAD does not have is reported through `additionalContext`, 
 
 #### Goal
 
-A behavioural AC passes `implement/tests-written` only when one test file
-carries enough of that AC's own words to be the test of it — never because a
-single common word appears somewhere in the branch's tests.
+A behavioural AC passes `implement/tests-written` because a test that asserts
+says it is the test of that AC — never because one of the AC's words happens
+to appear somewhere in the branch's tests.
 
 #### Context
 
@@ -15080,27 +15080,47 @@ single common word appears somewhere in the branch's tests.
 and calls an AC covered when ANY of its first seven 5+-letter keywords is in
 it. Measured on the 0.13.9 field report's AC: its keywords were `finished,
 working, agent, typecheck, agent, three, commands`; a test containing
-`working` or `three` would have covered it. So the gate passes or fails by
-chance, and a PASS says little about which AC has a test.
+`working` or `three` would have covered it.
+
+Replayed on this repository (495 behavioural ACs of 117 done issues, each
+against the test files its own squash commit changed, and against another
+issue's): the current rule covers 100% of the ACs with their own tests and
+89% with the WRONG issue's tests. No word rule separates the two — at one
+test function per unit, two keywords give 94% / 52%, three give 83% / 29%,
+and dropping common words down to 9% wrong-issue coverage leaves only 58% of
+the right ones covered.
+
+#### Decision (owner, 2027-01-02)
+
+Each test names the AC it covers — a marker `<ISSUE-ID> AC-<n>` inside the
+test (its title, docstring or a comment in its body), `n` counting the
+issue's Acceptance Criteria from 1. The checkpoint reads the markers; words
+are not compared. A branch with no marker for the issue falls back to the
+keyword match, with a WARN.
 
 #### Scope
 
 - In:
-  - A stricter rule, chosen from MEASUREMENT: replay this repository's done issues — each AC against the test files its own merged PR changed — under the current rule and under each candidate (e.g. k of the AC's keywords in ONE file, k scaled to the keyword count), and pick the rule that keeps legitimate coverage while rejecting single-word matches. The numbers go in the PR.
-  - The FAIL names, per uncovered AC, which keywords were found and in which file, so the author sees how far off the test is.
+  - Marker mode: every behavioural AC is named by a marker in a test that is not skipped and asserts; the PASS names, per AC, the file and test.
+  - A marker naming an AC number the issue does not have fails (a typo or a stale copy names nothing).
+  - Fallback: no marker for the issue → the keyword match as today, plus a WARN that its verdict is by chance.
+  - `/implement`, the developer agent and `/testgen`'s record instructions say to write the markers.
+  - The replay harness, committed, with its numbers in the PR.
 - Out:
-  - Process ACs (ISSUE-196): they are satisfied by running their command, not by keywords.
-  - Korean stemming rules (ISSUE-178/184/185) — reused as they are.
+  - Process ACs (ISSUE-196): satisfied by running their command; a marker on one is a NOTE.
+  - Changing the keyword rule of the fallback.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given an AC whose keywords appear only as one common word in one test file, when `tests-written` runs, then the AC is reported uncovered and the check fails.
-- [ ] Given an AC whose test file carries the number of its keywords the chosen rule requires, when `tests-written` runs, then it is covered, and the PASS names the file.
-- [ ] Given this repository's done issues replayed against their own PRs' test files, when the new rule is measured, then the PR body states how many ACs each rule covers and names every AC the new rule newly rejects, with the reason it is not a regression.
+- [ ] Given every behavioural AC of the issue is named by a marker in a test that asserts, when `tests-written` runs, then it passes and prints, per AC, the file and test that name it.
+- [ ] Given the branch's tests carry markers for the issue but one behavioural AC is named by none — or only by a skipped test, or by a test with no assertion —, when `tests-written` runs, then it fails naming that AC.
+- [ ] Given a marker names an AC number the issue does not have, when `tests-written` runs, then it fails naming the marker and its file.
+- [ ] Given no test names any AC of the issue, when `tests-written` runs, then the keyword match decides as before and a WARN says the verdict is by keyword, not by marker.
+- [ ] Given the replay harness run on this repository, when its numbers are read, then the PR body states, per rule, the share of ACs covered by their own issue's tests and by another issue's.
 
 #### Tests
 
-- [ ] The single-common-word case, the covered case, and the file-naming output, through `_check_ac_test_coverage`.
+- [ ] Each AC above through `_check_ac_test_coverage`, Python and JS test files.
 - [ ] The replay harness is committed so the measurement can be re-run.
 
 #### Rollback
