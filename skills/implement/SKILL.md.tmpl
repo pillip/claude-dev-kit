@@ -429,3 +429,9 @@ These are registry files managed only on main. Always use `bash scripts/registry
   1. `gh pr close <pr_number>` to close the broken PR.
   2. Clean up worktree and branch as above.
 - If the PR is closed unmerged, set issues.md Status back to `backlog` (it stays `doing` while the PR is open).
+- If the PR is merged without `/ship` (the GitHub UI, a hand merge), the issue is left `doing`.
+  Finish the record with `python3 scripts/registry_reconcile.py issues.md` (a dry run that
+  names each change), then `bash scripts/registry_edit.sh issues.md -- python3
+  scripts/registry_reconcile.py --apply issues.md` (ISSUE-198). It writes `done` and
+  ticks the Board only for a PR `gh` reports merged from this issue's branch; a spec-only
+  PR stays `doing`. Run it from the main checkout. Exit 1 means a `REPORT:` line needs you.
