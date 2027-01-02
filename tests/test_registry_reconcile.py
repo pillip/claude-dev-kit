@@ -503,7 +503,7 @@ def test_a_field_of_only_spec_prs_is_spec_only(tmp_path, gh, spec_head, capsys):
     text = registry(("doing", " ", "#12 (spec), #13 (spec fix)"))
     code, after = run(tmp_path, text, "--apply")
     assert code == 0 and after == text
-    assert "is spec-only — stays doing" in capsys.readouterr().out
+    assert "PR #12, #13 are spec-only — stays doing" in capsys.readouterr().out
 
 
 def test_an_open_pr_on_a_branch_that_only_ends_in_spec_holds_the_issue(tmp_path, gh):
@@ -532,3 +532,27 @@ def test_a_non_string_head_is_not_a_crash(tmp_path, gh, capsys):
     answers["42"] = {"state": "MERGED", "headRefName": 7}
     code, _after = run(tmp_path, registry(("doing", " ", "42")), "--apply")
     assert code == 1 and "not this issue's branch" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("second,report", [({"state": "OPEN"}, None),
+                                           ({"state": "CLOSED"}, "closed without merging")])
+def test_an_all_spec_field_waits_for_every_spec_pr(tmp_path, gh, second, report, capsys):
+    """Round 3: with every PR spec-only, an open or closed one is judged too."""
+    # ISSUE-198 AC-4
+    answers, _ = gh
+    spec = "issue/ISSUE-001-spec"
+    _both(answers, {"state": "MERGED", "headRefName": spec}, {**second, "headRefName": spec})
+    text = registry(("doing", " ", "#12, #13"))
+    code, after = run(tmp_path, text, "--apply")
+    out = capsys.readouterr().out
+    assert after == text and "stays doing" not in out
+    assert (report in out) if report else out.strip() == "Nothing to reconcile."
+
+
+def test_a_url_is_compared_by_host_and_path(tmp_path, gh):
+    # ISSUE-198 AC-5
+    answers, _ = gh
+    answers["12"] = MERGED
+    text = registry(("doing", " ", "http://www.github.com/O/R/pull/12"))
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 0 and "- Status: done" in after

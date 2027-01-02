@@ -432,7 +432,7 @@ def _extract_pr_number(issue_id: str, pr: str | None = None) -> str | None:
     if len(numbers) == 1:
         return numbers[0]
     print(f"FAIL: {issue_id}'s PR field names {', '.join('#' + n for n in numbers)}; "
-          f"pass --pr N, the one this run is shipping")
+          f"pass --pr N to say which one this checkpoint is about")
     return None
 
 
@@ -7164,11 +7164,33 @@ def verify_ship_registry(issue_id: str, pr: str | None = None, **_) -> bool:
                 data = None
             if isinstance(data, dict) and isinstance(data.get("headRefName"), str):
                 head = data["headRefName"]
-    if head is not None and registry_regression.is_spec_head(head, issue_id):
+    spec_only = head is not None and registry_regression.is_spec_head(head, issue_id)
+    if spec_only:
+        # The named PR is spec-only; whether the ISSUE is finished depends on
+        # the other PRs the field records (PR #254 review round 3: judged
+        # alone, a merged implementation PR was reported "not merged").
+        others = [n for n, _r in registry_regression.pr_refs(_extract_field(block, "PR"))
+                  if n != pr_num]
+        states = []
+        for number in others:
+            answer = _run_with_retry(["gh", "pr", "view", number, "--json", "state,headRefName"])
+            try:
+                data = json.loads(answer.stdout) if answer.returncode == 0 else None
+            except (ValueError, TypeError):
+                data = None
+            if not isinstance(data, dict):
+                print(f"FAIL: PR #{number}, also recorded for {issue_id}, cannot be read, "
+                      f"so whether its implementation is merged is unknown")
+                return False
+            if not registry_regression.is_spec_head(data.get("headRefName"), issue_id):
+                states.append((number, data.get("state")))
+        if states and all(state == "MERGED" for _n, state in states):
+            spec_only = False          # implementation merged too: the done rule applies
+    if spec_only:
         if status != "doing":
-            print(f"FAIL: PR #{pr_num} is {issue_id}'s spec-only PR ({head}); the "
-                  f"implementation is not merged, so Status must stay 'doing', "
-                  f"not '{status}'")
+            print(f"FAIL: PR #{pr_num} is {issue_id}'s spec-only PR ({head}) and no "
+                  f"implementation PR is recorded as merged, so Status must stay "
+                  f"'doing', not '{status}'")
             return False
         print(f"PASS: PR #{pr_num} is the spec-only PR ({head}); {issue_id} stays "
               f"'doing' until its implementation PR ships")

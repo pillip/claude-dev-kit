@@ -73,7 +73,7 @@ def test_several_prs_need_pr_to_say_which_one_is_shipping(root, field, capsys):
     _issue(root, field)
     with _gh() as seam:
         assert vc._extract_pr_number("ISSUE-001") is None
-    assert "pass --pr N, the one this run is shipping" in capsys.readouterr().out
+    assert "pass --pr N to say which one this checkpoint is about" in capsys.readouterr().out
     assert all(c[0][0][:3] != ["gh", "pr", "view"] for c in seam.call_args_list)
 
 
@@ -85,16 +85,6 @@ def test_pr_must_be_one_the_field_records(root, given, got, capsys):
         assert vc._extract_pr_number("ISSUE-001", pr=given) == got
     if got is None:
         assert "is not one of the PRs" in capsys.readouterr().out
-
-
-def test_shipping_the_spec_pr_of_a_stacked_pair_stays_doing(root, capsys):
-    """The case round 2 found broken: the spec PR merged, the implementation
-    PR recorded and open, Status `doing`."""
-    # ISSUE-199 AC-2
-    _issue(root, "SPEC #192; impl #195 (stacked)", status="doing", box=" ")
-    with _gh({"192": "issue/ISSUE-001-spec"}):
-        assert vc.verify_ship_registry("ISSUE-001", pr="192") is True
-    assert "is the spec-only PR" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("field,heads", [
@@ -240,13 +230,60 @@ def test_ship_passes_the_pr_it_is_shipping(phase):
     assert "Call its number `<PR>`" in step1 and "--pr <PR>" in step1
 
 
-def test_the_cli_passes_pr_to_the_verifier(root, capsys):
+@pytest.mark.parametrize("skill,phase", [("ship", "registry"), ("ship", "merge"),
+                                         ("ship", "checks"), ("implement", "pr")])
+def test_the_cli_passes_pr_to_the_verifier(root, skill, phase, capsys):
+    """Every verifier that reads the PR receives `--pr` (round 3: dropping it
+    from checks, merge or implement/pr survived every test)."""
     # ISSUE-199 AC-2
     _issue(root, "#184 (squash c6ef0b1); SPEC in #183")
-    with _gh({"183": "issue/ISSUE-001-spec"}):
-        assert vc.main(["--skill", "ship", "--phase", "registry", "--issue", "ISSUE-001"]) == 1
-        assert vc.main(["--skill", "ship", "--phase", "registry", "--issue", "ISSUE-001",
-                        "--pr", "184"]) == 0
+
+    def answer(cmd, *a, **k):
+        if cmd[:3] == ["gh", "repo", "view"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"url": HERE}), stderr="")
+        body = {"headRefName": "issue/ISSUE-001-x", "state": "MERGED", "body": "Closes #1"}
+        if cmd[:3] == ["gh", "pr", "checks"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="test\tpass\t1m\turl\n", stderr="")
+        if "-q" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="Closes #1", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(body), stderr="")
+
+    base = ["--skill", skill, "--phase", phase, "--issue", "ISSUE-001"]
+    with patch.object(vc, "_run_with_retry", side_effect=answer) as seam:
+        vc.main(base)
+        assert "pass --pr N" in capsys.readouterr().out
+        vc.main(base + ["--pr", "184"])
+    out = capsys.readouterr().out
+    assert "pass --pr N" not in out, out
+    asked = [c[0][0] for c in seam.call_args_list if c[0][0][:2] == ["gh", "pr"]]
+    assert asked and all("184" in cmd for cmd in asked), asked
+
+
+def test_naming_the_spec_pr_after_the_implementation_merged_applies_the_done_rule(root, capsys):
+    """Round 3: `--pr 192` (spec) with #195 merged said "the implementation
+    is not merged" to a correct `done`, and passed a stale `doing`."""
+    # ISSUE-199 AC-2
+    heads = {"192": "issue/ISSUE-001-spec"}
+    _issue(root, "#192 (spec); #195")
+    with _gh(heads):
+        assert vc.verify_ship_registry("ISSUE-001", pr="192") is True
+    _issue(root, "#192 (spec); #195", status="doing", box=" ")
+    with _gh(heads):
+        assert vc.verify_ship_registry("ISSUE-001", pr="192") is False
+
+
+def test_naming_the_spec_pr_while_the_implementation_is_open_stays_doing(root):
+    # ISSUE-199 AC-2
+    _issue(root, "#192 (spec); #195", status="doing", box=" ")
+
+    def answer(cmd, *a, **k):
+        number = cmd[3]
+        head = "issue/ISSUE-001-spec" if number == "192" else "issue/ISSUE-001-x"
+        state = "MERGED" if number == "192" else "OPEN"
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(
+            {"headRefName": head, "state": state}), stderr="")
+    with patch.object(vc, "_run_with_retry", side_effect=answer):
+        assert vc.verify_ship_registry("ISSUE-001", pr="192") is True
 
 
 def test_ship_registry_knows_a_combined_spec_branch(root, capsys):
@@ -258,3 +295,17 @@ def test_ship_registry_knows_a_combined_spec_branch(root, capsys):
     with _gh(default="issue/ISSUE-133-134-specs"):
         assert vc.verify_ship_registry("ISSUE-133") is False
     assert "spec-only PR" in capsys.readouterr().out
+
+
+def test_every_other_implementation_pr_must_be_merged_for_the_done_rule(root):
+    # ISSUE-199 AC-2
+    _issue(root, "#192 (spec); #195; #196 (follow-up)", status="doing", box=" ")
+
+    def answer(cmd, *a, **k):
+        number = cmd[3]
+        head = "issue/ISSUE-001-spec" if number == "192" else "issue/ISSUE-001-x"
+        state = "OPEN" if number == "196" else "MERGED"
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(
+            {"headRefName": head, "state": state}), stderr="")
+    with patch.object(vc, "_run_with_retry", side_effect=answer):
+        assert vc.verify_ship_registry("ISSUE-001", pr="192") is True

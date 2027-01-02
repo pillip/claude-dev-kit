@@ -198,11 +198,12 @@ def plan(text: str, cwd: Path) -> tuple[list[tuple[str, str, str]], list[str], l
         what = f"PR {shown} merged from {heads}"
         if state == "doing":
             if spec_only:
-                notes.append(f"{iid}: PR {shown} is spec-only — stays doing")
+                notes.append(f"{iid}: PR {shown} {'is' if len(refs) == 1 else 'are'} "
+                             f"spec-only — stays doing")
             else:
                 changes.append((iid, "done+tick", what))
         elif spec_only:
-            reports.append(f"{iid}: Status is done but PR {shown} is spec-only "
+            reports.append(f"{iid}: Status is done but PR {shown} {'is' if len(refs) == 1 else 'are'} spec-only "
                            f"(`ship/registry` requires doing) — not changed")
         elif status.strip() != "done":
             reports.append(f"{iid}: Status {status!r} is not exactly `done` "

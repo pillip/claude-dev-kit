@@ -12,7 +12,7 @@ Steps:
    empty, STOP and ask the user for the issue id: every checkpoint below passes
    `--issue $ARGUMENTS`, and an empty value fails the first one with
    `FAIL:  not found in issues.md`.
-1) Identify the PR to merge from the `PR:` field of `$ARGUMENTS`'s block in issues.md, or the current branch. Not by Status: the issue is `doing` until this skill's step 6.5, and a `done` issue's PR is already merged. Call its number `<PR>`: the `checks`, `merge` and `registry` checkpoints take `--pr <PR>`. When the field records more than one PR (a spec PR and its implementation PR, or a follow-up), they FAIL without it rather than guess which one this run ships, and `<PR>` must be one the field records (ISSUE-199).
+1) Identify the PR to merge from the `PR:` field of `$ARGUMENTS`'s block in issues.md, or the current branch. Not by Status: the issue is `doing` until this skill's step 6.5, and a `done` issue's PR is already merged. Call its number `<PR>`: the `checks`, `merge` and `registry` checkpoints take `--pr <PR>`. When the field records more than one PR (a spec PR and its implementation PR, or a follow-up), they FAIL without it rather than guess which one this run ships, and `<PR>` must be one the field records (ISSUE-199). With several recorded, `<PR>` is the OPEN one whose head is this issue's branch; if none or more than one is open, STOP and ask the user which to ship.
 2) Ensure tests pass locally and PR checks are green.
 
 > **CHECKPOINT — MANDATORY — NEVER SKIP**
