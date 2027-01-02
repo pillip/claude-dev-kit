@@ -165,8 +165,8 @@
 - [x] ISSUE-192: The dependency-depth warning fires once per issue, and kickoff retries the planner on a warning it cannot fix _(track: platform, P2, 0.5d — field report item 3; depends on none)_
 - [x] ISSUE-193: The "no integration tests" warning ignores `integration: no` in Gate Overrides _(track: platform, P2, 0.5d — field report item 4; depends on none)_
 - [x] ISSUE-194: The autotest hook reports a new test's RED failure as a blocking error _(track: platform, P2, 1d — field report item 6, second observation; depends on none)_
-- [ ] ISSUE-195: `tests-written` calls an AC covered when any one of its keywords is in any test — make the match say which test covers it _(track: platform, P1, 1.5d — owner decision 2027-01-02; depends on ISSUE-196)_
-- [ ] ISSUE-196: A process AC ("typecheck, lint and test pass") is satisfied by running its command — not moved out of the AC list _(track: platform, P1, 1.5d — owner decision 2027-01-02, supersedes part of ISSUE-190; depends on none)_
+- [x] ISSUE-195: `tests-written` calls an AC covered when any one of its keywords is in any test — each test names the AC it covers _(track: platform, P1, 1.5d — owner decision 2027-01-02; depends on ISSUE-196)_
+- [x] ISSUE-196: A process AC ("typecheck, lint and test pass") is satisfied by running its command — not moved out of the AC list _(track: platform, P1, 1.5d — owner decision 2027-01-02, supersedes part of ISSUE-190; depends on none)_
 
 ### Doing
 
@@ -15061,11 +15061,11 @@ A failing test file HEAD does not have is reported through `additionalContext`, 
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-195-ac-markers
 - GH-Issue:
-- PR:
+- PR: 250
 - Depends-On: ISSUE-196
 
 #### Goal
@@ -15112,16 +15112,20 @@ keyword match, with a WARN.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given every behavioural AC of the issue is named by a marker in a test that asserts, when `tests-written` runs, then it passes and prints, per AC, the file and test that name it.
-- [ ] Given the branch's tests carry markers for the issue but one behavioural AC is named by none — or only by a skipped test, or by a test with no assertion —, when `tests-written` runs, then it fails naming that AC.
-- [ ] Given a marker names an AC number the issue does not have, when `tests-written` runs, then it fails naming the marker and its file.
-- [ ] Given no test names any AC of the issue, when `tests-written` runs, then the keyword match decides as before and a WARN says the verdict is by keyword, not by marker.
-- [ ] Given the replay harness run on this repository, when its numbers are read, then the PR body states, per rule, the share of ACs covered by their own issue's tests and by another issue's.
+- [x] Given every behavioural AC of the issue is named by a marker in a test that asserts, when `tests-written` runs, then it passes and prints, per AC, the file and test that name it.
+- [x] Given the branch's tests carry markers for the issue but one behavioural AC is named by none — or only by a skipped test, or by a test with no assertion —, when `tests-written` runs, then it fails naming that AC.
+- [x] Given a marker names an AC number the issue does not have, when `tests-written` runs, then it fails naming the marker and its file.
+- [x] Given no test names any AC of the issue, when `tests-written` runs, then the keyword match decides as before and a WARN says the verdict is by keyword, not by marker.
+- [x] Given the replay harness run on this repository, when its numbers are read, then the PR body states, per rule, the share of ACs covered by their own issue's tests and by another issue's.
 
 #### Tests
 
-- [ ] Each AC above through `_check_ac_test_coverage`, Python and JS test files.
-- [ ] The replay harness is committed so the measurement can be re-run.
+- [x] Each AC above through `_check_ac_test_coverage`, Python and JS test files.
+- [x] The replay harness is committed so the measurement can be re-run.
+
+#### Delivered
+
+Each test names the AC it covers with `<ISSUE-ID> AC-<n>`; when the branch has any marker for the issue, markers decide `tests-written` alone: every behavioural AC must be named by a test that is not skipped and asserts in code, an out-of-range number fails, and the PASS lists `file::test` per AC and says a marker is the author's claim. No marker → the keyword match as before, under a WARN. Tests are read by syntax: Python with `ast`, JS/TS by paren matching over a blanked copy (regex literals, JSX), a counted Maestro flow by the mobile verdict. Measured by `benchmarks/ac_match_replay/replay.py` (495 ACs, 117 issues): the old rule covered 100% own / 89% other-issue; the Context's 94/52 and 83/29 came from an exploratory run, the harness gives 94/57 and 83/31 (seeded). Scope change: `/testgen` was not touched — it never runs `tests-written`. Three review rounds addressed; 7811 passed.
 
 #### Rollback
 
@@ -15141,11 +15145,11 @@ keyword match, with a WARN.
 - References: none
 - Priority: P1
 - Estimate: 1.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-196-process-ac-runs
 - GH-Issue:
-- PR:
+- PR: 249
 - Depends-On: none
 
 #### Goal
@@ -15174,16 +15178,20 @@ nothing runs the command it names.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given an issue with an AC whose action is running two backticked gate commands (a typecheck script and the test script) and whose outcome is that both pass, when `tests-written` runs, then that AC is listed as satisfied by the test checkpoint and is neither a keyword FAIL nor a keyword PASS.
-- [ ] Given the same issue, when `implement/test` runs and one command exits non-zero, then the checkpoint fails naming the AC, the command and its exit code; and when both exit 0, then it reports the AC satisfied.
-- [ ] Given a process AC naming no backticked command, when `implement/test` runs, then it fails and says to write the command in backticks.
-- [ ] Given a process AC whose command carries a shell metacharacter (`$(…)`, a redirect, a pipe) or a `cd` leaving the worktree, when `implement/test` runs, then the command is not executed and the checkpoint fails saying why.
-- [ ] Given `agents/planner.md` and `validate_issues.py`, when read and run, then no text tells the planner to move a gate command out of the AC list, and the warning fires only for a process AC with no backticked command.
+- [x] Given an issue with an AC whose action is running two backticked gate commands (a typecheck script and the test script) and whose outcome is that both pass, when `tests-written` runs, then that AC is listed as satisfied by the test checkpoint and is neither a keyword FAIL nor a keyword PASS.
+- [x] Given the same issue, when `implement/test` runs and one command exits non-zero, then the checkpoint fails naming the AC, the command and its exit code; and when both exit 0, then it reports the AC satisfied.
+- [x] Given a process AC naming no backticked command, when `implement/test` runs, then it fails and says to write the command in backticks.
+- [x] Given a process AC whose command carries a shell metacharacter (`$(…)`, a redirect, a pipe) or a `cd` leaving the worktree, when `implement/test` runs, then the command is not executed and the checkpoint fails saying why.
+- [x] Given `agents/planner.md` and `validate_issues.py`, when read and run, then no text tells the planner to move a gate command out of the AC list, and the warning fires only for a process AC with no backticked command.
 
 #### Tests
 
-- [ ] Real subprocesses in a temporary worktree: a passing and a failing command, a chain, the refusals, the unquoted case, the timeout knob.
-- [ ] The planner text and the warning's new trigger.
+- [x] Real subprocesses in a temporary worktree: a passing and a failing command, a chain, the refusals, the unquoted case, the timeout knob.
+- [x] The planner text and the warning's new trigger.
+
+#### Delivered
+
+A process AC stays an AC and `implement/test` runs its commands in the worktree after the suite passes; `tests-written` lists it and does not keyword-match it. One oracle, `validate_issues.process_ac_commands`, classifies; `validate_issues.process_ac_plan` decides what may RUN, used by both the runner and the kickoff warning. Four review rounds reproduced escapes from the heuristic/blocklist first shipped here (options before the tool, npx `--yes`, `--basetemp`, `-o key=/abs`, joined `-pX`, `@argfile`, `--cov-report html:..`, an optional-value option swallowing a real one), so the rule became a per-tool option ALLOWLIST (`_TOOL_OPTIONS`) with typed values, every path contained in the worktree, JS tools only from the worktree's `node_modules/.bin` (npx never invoked), `ruff check` always `--no-fix`. Scope changes: the timeout is the existing `KIT_CHECKPOINT_TEST_TIMEOUT`, not a new `KIT_PROCESS_AC_TIMEOUT`; the `gate-command-ac` warning also fires for a command that cannot run and for a `then` clause claiming more than a pass (review C1/C2), not only for an unquoted AC. `agents/planner.md` and `agents/issue-writer.md` carry the same rule, pinned. 7763 passed.
 
 #### Rollback
 
