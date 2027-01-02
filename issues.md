@@ -14778,20 +14778,20 @@ not the fix: the AC's other words still decide it by chance.
 
 - In:
   - `agents/planner.md`: gate commands (typecheck, lint, the test command, build, deploy) are not acceptance criteria. They go in `#### Tests` as a done check; `/implement`'s `test` checkpoint runs the test gate already.
-  - `validate_issues.py`: a WARNING naming the issue and the AC line when an AC line names a gate command — read from a fixed vocabulary plus the project's `package.json` `scripts` names where present.
+  - `validate_issues.py`: a WARNING naming the issue and the AC when the AC's `when` clause runs a gate command (a fixed vocabulary; any `npm run <script>` is not matched, because a CLI product's own `npx <tool>` is behaviour) and its `then` clause says it passes.
 - Out:
   - Changing `_check_ac_test_coverage`'s matching (the any-keyword rule is a separate, larger decision).
   - Rewriting existing issues in user projects.
 
 #### Acceptance Criteria (DoD)
 
-- [ ] Given an issues.md whose AC line reads "when `npm run typecheck`, `npm run lint` and `npm test` are run, then all pass", when `validate_issues.py` runs, then it prints a warning naming the issue id and saying a gate command is not an acceptance criterion, and the exit code is unchanged from today.
+- [ ] Given an issues.md with an AC line whose action is running the project's typecheck, lint and test commands and whose outcome is that they pass (the measured line in Context), when `validate_issues.py` runs, then it prints a warning naming the issue id and saying a gate command is not an acceptance criterion, and the exit code is unchanged from today.
 - [ ] Given an AC line that describes behaviour and contains none of the gate-command words, when `validate_issues.py` runs, then no such warning is printed.
 - [ ] Given `agents/planner.md`, when it is read, then it states that gate commands go under `#### Tests`, not in `#### Acceptance Criteria`.
 
 #### Tests
 
-- [ ] `validate_issues` warning fires on the measured AC and on a `package.json` script name; stays silent on a behavioural AC that mentions a word like "test" in prose (e.g. "the test user").
+- [ ] `validate_issues` warning fires on the measured AC and on its Korean and pytest forms; stays silent on a behavioural AC that mentions a word like "test" in prose (e.g. "the test user"), and on one that names a test tool outside its action.
 - [ ] Planner text contains the rule.
 
 #### Rollback

@@ -11,6 +11,7 @@ Checks each issue for (References included since ISSUE-133):
 - Depends-On references exist (no dangling references)
 - No circular dependencies (DAG validation)
 - Dependency chain depth ≤ 3 (warning if exceeded)
+- No AC whose action is a gate command expected to pass (warning)
 - A section-style `PRD-Ref` (`<file>.md#<anchor>`) resolves to exactly one
   heading — an ERROR, because the cited section is quoted to a developer as
   authoritative and a ref that cannot be quoted has nothing to offer in its
@@ -62,11 +63,31 @@ CHECK_CLASSES = {
     "dangling-dependency": ("warning", "7 fire on one other roster; promotion would block it"),
     "cycle": ("warning", "0 of 19 fire; no harm observed to justify a new refusal"),
     "chain-depth": ("warning", "planning advice, not a defect in the record"),
+    "gate-command-ac": (
+        "warning", "authoring advice: the test checkpoint already runs the gate (ISSUE-190)"),
 }
 
 VALID_ESTIMATES = {"0.5d", "1d", "1.5d"}
 GWT_PATTERN = re.compile(r"given\s+.+,\s*when\s+.+,\s*then\s+", re.IGNORECASE)
 SPEC_WARNED_STATUSES = {"doing", "waiting"}
+#: ISSUE-190. An AC whose ACTION is running a gate command (typecheck, lint,
+#: the test runner) and whose OUTCOME is that it passes describes a process
+#: step, not a behaviour: no honest test covers it, and `implement/
+#: tests-written` matches it by keyword — so it blocks, or passes, by chance.
+#: Both halves are required: a gate word in the `then` clause alone ("then
+#: the pytest run is not certified") is how a test tool describes behaviour.
+_GATE_COMMAND_RE = re.compile(
+    r"(?<![\w-])(?:typecheck|type-check|tsc|mypy|pyright|lint|eslint|ruff|flake8"
+    r"|prettier|(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?test|(?:uv\s+run\s+)?pytest"
+    r"|jest|vitest)(?![\w-])", re.IGNORECASE)
+_PASSES_RE = re.compile(r"\bpass(?:es)?\b|\bsucceed|통과", re.IGNORECASE)
+_WHEN_THEN_RE = re.compile(r"\bwhen\b(.*?)\bthen\b(.*)", re.IGNORECASE | re.DOTALL)
+
+
+def _is_gate_command_ac(ac: str) -> bool:
+    m = _WHEN_THEN_RE.search(ac)
+    return bool(m and _GATE_COMMAND_RE.search(m.group(1))
+                and _PASSES_RE.search(m.group(2)))
 
 
 def parse_issues(text: str) -> list[dict]:
@@ -522,6 +543,12 @@ def validate(issues: list[dict], issues_md_dir: Path | None = None) -> list[str]
         for i, ac in enumerate(issue["ac_items"], 1):
             if not GWT_PATTERN.search(ac):
                 warnings.append(f"{iid}: AC #{i} not in Given/When/Then format")
+            if _is_gate_command_ac(ac):
+                warnings.append(
+                    f"{iid}: AC #{i} runs a gate command and expects it to pass — "
+                    f"a process step, not an acceptance criterion. Put it under "
+                    f"`#### Tests` as a done check; /implement's test checkpoint "
+                    f"runs the gate")
 
         # PRD-Ref
         if not issue["prd_ref"]:

@@ -448,3 +448,48 @@ class TestTheExitCodeContract:
             "- [ ] Given a, when b, then c.\n- [ ] Given d, when e, then f.\n\n"
             "---\n", encoding="utf-8")
         assert vi.main([str(path)]) == 0
+
+
+class TestGateCommandAc:
+    """ISSUE-190: an AC that runs a gate command and expects it to pass is a
+    process step. It is warned about at kickoff, before tests-written meets it."""
+
+    MEASURED = ("Given the finished working tree, when `npx @expo/agent-cli "
+                "typecheck`, `npx @expo/agent-cli lint`, `npm test` are run, then "
+                "all three pass and the commands and output are in the PR")
+
+    def _warnings(self, ac: str) -> list[str]:
+        text = _make_issue(ac_items=[
+            "Given a user is logged in, when they click save, then data is persisted",
+            ac])
+        return [w for w in validate(parse_issues(text)) if "gate command" in w]
+
+    @pytest.mark.parametrize("ac", [
+        MEASURED,
+        "Given the tree, when `npm run typecheck`, `npm run lint` and `npm test` run, then all pass",
+        "Given 완성된 작업 트리, when `npm run lint`와 `npm test`를 실행하면, then 모두 통과한다",
+        "Given the branch, when `uv run pytest -q` is run, then it passes",
+    ])
+    def test_a_gate_command_expected_to_pass_is_warned(self, ac):
+        warnings = self._warnings(ac)
+        assert len(warnings) == 1, warnings
+        assert warnings[0].startswith("ISSUE-001: AC #2 runs a gate command")
+        assert "`#### Tests`" in warnings[0]
+
+    @pytest.mark.parametrize("ac", [
+        "Given the test user, when they log in, then the dashboard passes a11y checks",
+        "Given a jest project, when the RED checkpoint runs, then it does not report PASS",
+        "Given a lint-free file, when it is saved, then nothing is shown",
+        "Given a user, when they click save, then data is persisted",
+    ])
+    def test_a_behavioural_ac_is_not_warned(self, ac):
+        assert self._warnings(ac) == []
+
+    def test_it_is_a_warning_not_an_error(self, tmp_path):
+        issues = parse_issues(_make_issue(ac_items=[self.MEASURED, self.MEASURED]))
+        assert not [e for e in validate_errors(issues, tmp_path) if "gate command" in e]
+
+    def test_the_planner_is_told(self):
+        text = (Path(__file__).resolve().parents[1] / "agents" / "planner.md").read_text(
+            encoding="utf-8")
+        assert "Gate commands (typecheck, lint, the test command, build, deploy) are **not** acceptance criteria" in text

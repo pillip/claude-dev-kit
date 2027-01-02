@@ -92,6 +92,7 @@ ISSUE-133's `References:` had five consumers and no producer for a release
 - Titles are imperative: "Create", "Add", "Implement", "Configure", "Set up"
 - AC must use Given/When/Then format — never free-form checklists
 - Every issue has at least 2 testable AC items
+- Gate commands (typecheck, lint, the test command, build, deploy) are **not** acceptance criteria — "when `npm test` runs, then it passes" is a process step no test can cover, and `/implement`'s `tests-written` checkpoint blocks on it. Put such a done check as a bullet under `#### Tests`; `/implement`'s test checkpoint runs the gate itself
 - Implementation Notes reference specific files/modules from `docs/architecture.md`, or from the PRD and the existing tree when that file is absent
 - Each issue maps back to at least one FR or user story (PRD-Ref field)
 
