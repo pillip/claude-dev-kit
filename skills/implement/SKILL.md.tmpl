@@ -269,6 +269,12 @@ The script reads `issues.md`, detects sprint mode via `KIT_SPRINT_MODE=1`, scans
    All tests must pass. If any fail, fix the implementation (not the tests) until green.
    The checkpoint also runs platform-specific gates (e2e-web, e2e-mobile, etc.) as **warnings**.
    Gate failures don't block implementation but flag integration risks early.
+   **Process ACs** (an AC whose action is a gate command expected to pass, e.g. "when
+   `npm run typecheck` runs, then it passes") are acceptance criteria too: the
+   checkpoint runs each backticked command in `$WT/` and fails if one does not
+   pass (ISSUE-196). Fix the code until it passes; never move the AC out of the
+   list to get past it. A process AC that names its gate only in words cannot be
+   run — ask the issue's owner for the exact command rather than guessing one.
 
 > **CHECKPOINT — MANDATORY — NEVER SKIP**
 > Run: `{{CHECKPOINT_CMD}} --skill implement --phase test --issue $ARGUMENTS`

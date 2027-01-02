@@ -11,7 +11,7 @@ Checks each issue for (References included since ISSUE-133):
 - Depends-On references exist (no dangling references)
 - No circular dependencies (DAG validation)
 - Dependency chain depth ≤ 3 (warning if exceeded)
-- No AC whose action is a gate command expected to pass (warning)
+- A process AC (a gate command expected to pass) names its command in backticks (warning)
 - A section-style `PRD-Ref` (`<file>.md#<anchor>`) resolves to exactly one
   heading — an ERROR, because the cited section is quoted to a developer as
   authoritative and a ref that cannot be quoted has nothing to offer in its
@@ -64,16 +64,18 @@ CHECK_CLASSES = {
     "cycle": ("warning", "0 of 19 fire; no harm observed to justify a new refusal"),
     "chain-depth": ("warning", "planning advice, not a defect in the record"),
     "gate-command-ac": (
-        "warning", "authoring advice: the test checkpoint already runs the gate (ISSUE-190)"),
+        "warning", "authoring advice: a process AC whose commands cannot be run, or that claims more than a pass (ISSUE-196)"),
 }
 
 VALID_ESTIMATES = {"0.5d", "1d", "1.5d"}
 GWT_PATTERN = re.compile(r"given\s+.+,\s*when\s+.+,\s*then\s+", re.IGNORECASE)
 SPEC_WARNED_STATUSES = {"doing", "waiting"}
-#: ISSUE-190. An AC whose ACTION is running a gate command (typecheck, lint,
-#: the test runner, build) and whose OUTCOME is that it passes describes a
-#: process step, not a behaviour: no honest test covers it, and `implement/
-#: tests-written` matches it by keyword — so it blocks, or passes, by chance.
+#: ISSUE-190, ISSUE-196. An AC whose ACTION is running a gate command
+#: (typecheck, lint, the test runner, build) and whose OUTCOME is that it
+#: passes is a PROCESS AC: no test covers it, so `tests-written` does not
+#: keyword-match it, and `implement/test` runs its commands instead. What
+#: follows decides which ACs are process ACs (their INTENT); whether a
+#: command may be RUN is `process_ac_plan`, a stricter, separate question.
 #:
 #: The command must BE the action (PR #243 review): a backticked command that
 #: starts with the gate tool, or with a launcher (`npx`, `npm run`, `uv run`,
@@ -154,6 +156,246 @@ def _is_one_gate_command(cmd: str) -> bool:
                 or (i > 0 and tokens[i - 1].lower() in ("npx", "bunx"))):
             return False
     return False
+
+
+def process_ac_commands(ac: str) -> list[str] | None:
+    """None when `ac` is not a process AC; otherwise EVERY backticked span of
+    its action, in order — empty when it names the gate in words only ("when
+    typecheck and lint are run"), which nothing can run. A span that is not a
+    runnable gate command is returned too: `process_ac_plan` refuses it, and
+    the AC cannot be satisfied as written (`make seed` and `npm test`).
+
+    ONE oracle for `validate_issues` (the kickoff warning) and for
+    `verify_checkpoint` (tests-written skips these ACs; implement/test runs
+    them) — ISSUE-196.
+    """
+    if not _is_gate_command_ac(ac):
+        return None
+    m = _WHEN_THEN_RE.search(ac)
+    return [c.strip() for c in re.findall(r"`([^`]+)`", m.group(1))]
+
+
+#: The words a `then` clause may carry beside "passes" and still claim only
+#: that the commands pass. Anything else is a claim the checkpoint does not
+#: check (`then it passes and dist/index.html exists`). PR #249 review round
+#: 2: ordinary pass phrasing ("all tests pass", "타입 오류 없이 통과한다")
+#: must not read as an extra claim.
+_PASS_FILLER = frozenset({
+    "all", "both", "three", "four", "five", "they", "it", "them", "each", "every",
+    "one", "and", "with", "without", "no", "zero", "errors", "error", "warnings",
+    "warning", "failures", "failure", "issues", "problems", "the", "a", "its",
+    "their", "commands", "command", "checks", "check", "gates", "gate",
+    "successfully", "cleanly", "still", "existing", "now", "should", "must",
+    "will", "test", "tests", "suite", "suites", "lint", "linter", "linting",
+    "typecheck", "type", "types", "build", "builds", "compile", "compiles",
+    "run", "runs", "green", "locally", "on", "in", "of",
+    "모두", "전부", "둘", "다", "세", "가지", "오류", "없이", "경고", "모든", "테스트",
+    "빌드", "타입", "에러", "린트", "타입체크", "검사", "체크", "전체", "정상", "정상적으로",
+    "문제", "실패", "함", "한다", "된다", "하다", "되어야", "해야", "되고", "하고"})
+_KO_PARTICLE_RE = re.compile(r"(?<=[\uac00-\ud7a3])(?:가|이|를|을|는|은|도|와|과|로|으로|에서)$")
+
+
+def process_ac_extra_claim(ac: str) -> str:
+    """The part of a process AC's `then` clause that is not "it passes",
+    or "" (ISSUE-196). The checkpoint runs the commands; it checks nothing
+    else the clause says."""
+    m = _WHEN_THEN_RE.search(ac)
+    if not m:
+        return ""
+    rest = _PASSES_RE.sub(" ", m.group(2))
+    words = re.findall(r"[^\W_]+", rest.lower())
+    extra = []
+    for w in words:
+        base = _KO_PARTICLE_RE.sub("", w)
+        if (w in _PASS_FILLER or base in _PASS_FILLER or w.isdigit()
+                or w in _GATE_TOOLS or w in _DIRECT_TOOLS):
+            continue
+        extra.append(w)
+    return " ".join(extra)
+
+
+#: ISSUE-196. What `implement/test` will RUN from a process AC. The command is
+#: authored text, so the rule is an allowlist of shapes, and everything the
+#: command references must be inside the worktree: the trust is the worktree's
+#: own code — what the test suite already runs — and nothing else.
+_PM = frozenset({"npm", "pnpm", "yarn", "bun"})
+_GATE_SCRIPT_WORDS = frozenset({"test", "lint", "typecheck", "type-check", "build",
+                                "check", "tsc"})
+#: PR #249 review round 2: a blocklist of options cannot be completed
+#: (`pytest -o cache_dir=/x --cache-clear` deleted outside the tree; `ruff
+#: format` rewrote it). So each tool has an ALLOWLIST of options, and what an
+#: option's value may be: None (a flag), "int", "word" (`[\w.:,-]+`, no path
+#: separator), "expr" (a `-k`/`-m` selection), or "path" (checked, by the
+#: runner, to resolve inside the worktree). Every positional is a path too.
+_TOOL_OPTIONS: dict[str, dict[str, str | None]] = {
+    "pytest": {"-q": None, "-qq": None, "-v": None, "-vv": None, "-x": None,
+               "-s": None, "-ra": None, "-rA": None, "-rf": None,
+               "--disable-warnings": None, "--no-header": None,
+               "--strict-markers": None, "--strict-config": None,
+               "-k": "expr", "-m": "expr", "--maxfail": "int", "--tb": "word",
+               "--durations": "int", "-n": "word", "--cov": "path",
+               "--cov-report": "report", "--cov-fail-under": "int"},
+    "ruff": {"check": None, "format": None, "--check": None, "--diff": None,
+             "-q": None, "--quiet": None, "--no-cache": None, "--statistics": None,
+             "--output-format": "word", "--select": "word", "--ignore": "word"},
+    "mypy": {"--strict": None, "--pretty": None, "--no-error-summary": None,
+             "--show-error-codes": None, "--ignore-missing-imports": None,
+             "--config-file": "path"},
+    "flake8": {"--count": None, "--statistics": None, "--max-line-length": "int",
+               "--select": "word", "--extend-ignore": "word"},
+    "tsc": {"--noEmit": None, "--pretty": None, "--strict": None,
+            "-p": "path", "--project": "path"},
+    "eslint": {"--max-warnings": "int", "--quiet": None, "--ext": "word",
+               "-c": "path", "--config": "path"},
+    "prettier": {"--check": None, "-c": None},
+    "jest": {"--ci": None, "--passWithNoTests": None, "--runInBand": None,
+             "-i": None, "--silent": None, "--coverage": None, "--config": "path"},
+    "vitest": {"run": None, "--run": None, "--passWithNoTests": None,
+               "--coverage": None, "--silent": None, "--config": "path", "-c": "path"},
+}
+_DIRECT_TOOLS = frozenset(_TOOL_OPTIONS)
+_JS_TOOLS = frozenset({"tsc", "eslint", "prettier", "jest", "vitest"})
+_SHELL_CHARS_RE = re.compile(r"[$`<>|;(){}!\\*?~\[\]\n\r\"']|&(?!&)|(?<!&)&")
+_URL_RE = re.compile(r"^[A-Za-z][\w+.-]*:(?://|(?=[^\W\d]))", re.ASCII)
+_SCRIPT_RE = re.compile(r"[A-Za-z][\w.-]*(?::[\w.-]+)*")
+#: `report`: a coverage report TYPE only — `html:..` names a directory, and
+#: wrote outside the worktree (PR #249 review round 3). A path value or a
+#: positional never starts with `@`: pytest and mypy read `@file` as more
+#: arguments, opened from a path the containment check did not see (round 3).
+#: No value starts with `-`: `--cov` takes its value OPTIONALLY, so in
+#: `pytest --cov --basetemp src` the "value" was a real option, and it
+#: deleted worktree files (PR #249 review round 4).
+_VALUE_RE = {"int": re.compile(r"\d+"), "word": re.compile(r"(?!-)[\w.:,-]+"),
+             "report": re.compile(r"term|term-missing|xml|html|json|lcov|annotate|markdown"),
+             "expr": re.compile(r"(?!-)[\w.:, -]+"), "path": re.compile(r"(?![@-])[\w@.:/-]+")}
+
+
+def _tool_args(tool: str, args: list[str]) -> tuple[list[str], str]:
+    """The path values among `args` (to be contained by the caller), or
+    `([], why)` when an argument is not on `tool`'s allowlist."""
+    table = _TOOL_OPTIONS.get(tool)
+    if table is None:
+        # An npx package that is not a known tool (`@expo/agent-cli`): plain
+        # words only — its gate subcommand, nothing that is an option.
+        for a in args:
+            if not re.fullmatch(r"[\w:-]+", a) or a.startswith("-"):
+                return [], f"`{a}` — `{tool}` takes only plain words in a process AC"
+        return [], ""
+    paths: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("-"):
+            name, eq, value = a.partition("=") if a.startswith("--") else (a, "", "")
+            if name not in table:
+                return [], f"`{a}` is not an option a process AC may pass to `{tool}`"
+            kind = table[name]
+            if kind is None:
+                if eq:
+                    return [], f"`{name}` takes no value"
+            else:
+                if not eq:
+                    i += 1
+                    if i >= len(args):
+                        return [], f"`{name}` needs a value"
+                    value = args[i]
+                if not _VALUE_RE[kind].fullmatch(value) or (
+                        kind == "path" and (value.startswith("/") or _URL_RE.match(value))):
+                    return [], f"`{name} {value}` is not a {kind} a process AC may pass"
+                if kind == "path":
+                    paths.append(value)
+        elif a in table:                     # a subcommand (`ruff check`, `vitest run`)
+            pass
+        else:
+            if not _VALUE_RE["path"].fullmatch(a) or a.startswith("/") or _URL_RE.match(a):
+                return [], f"`{a}` is not a path inside the worktree"
+            paths.append(a)
+        i += 1
+    if tool == "ruff" and "format" in args and "--check" not in args:
+        return [], "`ruff format` rewrites the tree; only `ruff format --check` may run"
+    if tool == "ruff" and not ({"check", "format"} & set(args)):
+        return [], "`ruff` needs `check` (or `format --check`)"
+    if tool == "prettier" and not ({"--check", "-c"} & set(args)):
+        return [], "`prettier` rewrites the tree unless given `--check`"
+    return paths, ""
+
+
+def process_ac_plan(command: str) -> tuple[list[tuple], str]:
+    """`(steps, "")` for one backticked process-AC command, or `([], why)`.
+
+    A step is `("cd", rel)`, `("script", argv)` — a package manager running
+    one of the worktree's own gate scripts, no extra arguments — or
+    `("tool", name, args, launcher, paths)`: a gate tool, run bare, through
+    `npx`/`bunx`, `uv run`, or `python -m`, with no option before it and only
+    the options `_TOOL_OPTIONS` allows it. `paths` — every positional and
+    every path-valued option — are checked against the worktree by the
+    caller, which knows where the worktree is.
+    """
+    import shlex
+    if len(command) > 1000:
+        return [], "it is longer than 1000 characters"
+    if _SHELL_CHARS_RE.search(command.replace("&&", " ")):
+        return [], "it carries a shell metacharacter; a process AC is one or more gate commands joined by `&&`"
+    steps: list[tuple] = []
+    for part in command.split("&&"):
+        try:
+            argv = shlex.split(part)
+        except ValueError as exc:
+            return [], f"it cannot be split into arguments ({exc})"
+        if not argv:
+            return [], "it has an empty part"
+        head = argv[0]
+        if head == "cd":
+            if len(argv) != 2 or argv[1].startswith("/"):
+                return [], "`cd` takes one directory inside the worktree"
+            steps.append(("cd", argv[1]))
+            continue
+        if head in _PM:
+            rest = argv[1:]
+            script = None
+            if rest in (["test"], ["t"]) or (head == "bun" and rest[:1] == ["test"] and len(rest) == 1):
+                script = "test"
+            elif len(rest) == 2 and rest[0] in ("run", "run-script"):
+                script = rest[1]
+            elif len(rest) == 1 and head in ("yarn", "pnpm"):
+                script = rest[0]
+            if (script is None or not _SCRIPT_RE.fullmatch(script)
+                    or script.split(":")[0].lower() not in _GATE_SCRIPT_WORDS):
+                return [], (f"`{part.strip()}` is not `{head} test` or `{head} run <gate script>` "
+                            f"with nothing else (options belong in package.json; the "
+                            f"checkpoint installs dependencies itself)")
+            steps.append(("script", argv))
+            continue
+        launcher = ""
+        if head in ("npx", "bunx"):
+            launcher, argv = head, argv[1:]
+        elif head == "uv" and argv[1:2] == ["run"]:
+            launcher, argv = "uv run", argv[2:]
+        elif head in ("python", "python3") and argv[1:2] == ["-m"]:
+            launcher, argv = "python -m", argv[2:]
+        if not argv or argv[0].startswith("-"):
+            return [], (f"`{part.strip()}` puts an option before the tool; a process AC "
+                        f"runs the tool with its own options only")
+        tool, args = argv[0], argv[1:]
+        if launcher in ("uv run", "python -m") and tool in _JS_TOOLS:
+            return [], f"`{tool}` is a JS tool; `{launcher}` would run whichever one PATH has"
+        if launcher in ("npx", "bunx"):
+            if not re.fullmatch(r"(?:@[\w.-]+/)?[\w.-]+", tool):
+                return [], f"`{tool}` is not a package name without a version"
+            if not (tool in _DIRECT_TOOLS or any(
+                    a.split(":")[0].lower() in _GATE_TOOLS for a in args[:1])):
+                return [], f"`{part.strip()}` is not a gate command (typecheck, lint, test, build)"
+        elif tool not in _DIRECT_TOOLS:
+            return [], f"`{part.strip()}` is not a gate command (typecheck, lint, test, build)"
+        if any(_TEST_FILE_ARG_RE.search(a) for a in args):
+            return [], f"`{part.strip()}` names a test file — that is a behavioural test, not a gate"
+        paths, why = _tool_args(tool, args)
+        if why:
+            return [], why
+        steps.append(("tool", tool, args, launcher, paths))
+    if not any(s[0] != "cd" for s in steps):
+        return [], "it runs nothing"
+    return steps, ""
 
 
 def _is_gate_command_ac(ac: str) -> bool:
@@ -621,12 +863,24 @@ def validate(issues: list[dict], issues_md_dir: Path | None = None) -> list[str]
         for i, ac in enumerate(issue["ac_items"], 1):
             if not GWT_PATTERN.search(ac):
                 warnings.append(f"{iid}: AC #{i} not in Given/When/Then format")
-            if _is_gate_command_ac(ac):
+            commands = process_ac_commands(ac)
+            if commands == []:
                 warnings.append(
-                    f"{iid}: AC #{i} runs a gate command and expects it to pass — "
-                    f"a process step, not an acceptance criterion. Put it under "
-                    f"`#### Tests` as a done check; /implement's test checkpoint "
-                    f"runs the gate")
+                    f"{iid}: AC #{i} expects a gate to pass but names no command — "
+                    f"write the exact command in backticks (e.g. `npm test`) so "
+                    f"/implement's test checkpoint can run it (ISSUE-196)")
+            for command in commands or []:
+                _steps, why = process_ac_plan(command)
+                if why:
+                    warnings.append(
+                        f"{iid}: AC #{i} command `{command}` cannot be run by "
+                        f"/implement's test checkpoint — {why} (ISSUE-196)")
+            extra = process_ac_extra_claim(ac) if commands else ""
+            if extra:
+                warnings.append(
+                    f"{iid}: AC #{i} says more than that its commands pass "
+                    f"(\"{extra}\") — the checkpoint checks only that they pass; "
+                    f"give the rest its own AC (ISSUE-196)")
 
         # PRD-Ref
         if not issue["prd_ref"]:

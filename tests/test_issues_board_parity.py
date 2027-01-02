@@ -589,7 +589,7 @@ def _trigger(name: str) -> str:
         return registry([1], [1, 2])
     if name == "gate-command-ac":
         return base.replace("- [ ] Given d, when e, then f.",
-                            "- [ ] Given the tree, when `npm test` runs, then it passes.")
+                            "- [ ] Given the tree, when typecheck and lint are run, then both pass.")
     return base.replace(FIELD[name], TRIGGERS[name], 1)
 
 

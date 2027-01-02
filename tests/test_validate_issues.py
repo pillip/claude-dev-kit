@@ -451,18 +451,17 @@ class TestTheExitCodeContract:
 
 
 class TestGateCommandAc:
-    """ISSUE-190: an AC that runs a gate command and expects it to pass is a
-    process step. It is warned about at kickoff, before tests-written meets it."""
+    """ISSUE-190's detector, kept by ISSUE-196: which ACs are PROCESS ACs (a
+    gate command expected to pass). They stay ACs and implement/test runs
+    them; this pins the classification every consumer shares."""
 
     MEASURED = ("Given the finished working tree, when `npx @expo/agent-cli "
                 "typecheck`, `npx @expo/agent-cli lint`, `npm test` are run, then "
                 "all three pass and the commands and output are in the PR")
 
-    def _warnings(self, ac: str) -> list[str]:
-        text = _make_issue(ac_items=[
-            "Given a user is logged in, when they click save, then data is persisted",
-            ac])
-        return [w for w in validate(parse_issues(text)) if "gate command" in w]
+    @staticmethod
+    def _is_process(ac: str) -> bool:
+        return vi._is_gate_command_ac(ac)
 
     @pytest.mark.parametrize("ac", [
         MEASURED,
@@ -486,11 +485,8 @@ class TestGateCommandAc:
         "Given the tree, when `vitest run --config vitest.config.ts` runs, then it exits 0",
         "Given the tree, when `tsc -p tsconfig.test.json` runs, then it passes",
     ])
-    def test_a_gate_command_expected_to_pass_is_warned(self, ac):
-        warnings = self._warnings(ac)
-        assert len(warnings) == 1, warnings
-        assert warnings[0].startswith("ISSUE-001: AC #2 runs a gate command")
-        assert "`#### Tests`" in warnings[0]
+    def test_a_gate_command_expected_to_pass_is_a_process_ac(self, ac):
+        assert self._is_process(ac)
 
     @pytest.mark.parametrize("ac", [
         "Given the test user, when they log in, then the dashboard passes a11y checks",
@@ -513,17 +509,16 @@ class TestGateCommandAc:
         "Given a file, when the user triggers typecheck from the palette, then a file with no errors passes",
         "Given a suite, when `jest src/math.test.ts` runs, then it passes",
     ])
-    def test_a_behavioural_ac_is_not_warned(self, ac):
-        assert self._warnings(ac) == []
+    def test_a_behavioural_ac_is_not_a_process_ac(self, ac):
+        assert not self._is_process(ac)
 
-    def test_it_is_a_warning_not_an_error(self, tmp_path):
+    def test_a_process_ac_with_a_command_is_not_warned_and_never_an_error(self, tmp_path):
         issues = parse_issues(_make_issue(ac_items=[self.MEASURED, self.MEASURED]))
-        assert not [e for e in validate_errors(issues, tmp_path) if "gate command" in e]
-
-    def test_the_planner_is_told(self):
-        text = (Path(__file__).resolve().parents[1] / "agents" / "planner.md").read_text(
-            encoding="utf-8")
-        assert "Gate commands (typecheck, lint, the test command, build) are **not** acceptance criteria" in text
+        assert not [w for w in validate(issues) if "gate" in w]
+        words = "Given the tree, when typecheck and lint are run, then both pass"
+        issues = parse_issues(_make_issue(ac_items=[words, words]))
+        assert len([w for w in validate(issues) if "names no command" in w]) == 2
+        assert not [e for e in validate_errors(issues, tmp_path) if "command" in e]
 
 class TestChainDepthIsReportedOnce:
     """ISSUE-192: a sequential-stage roster produced one depth warning per
