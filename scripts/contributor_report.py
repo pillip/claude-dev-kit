@@ -58,7 +58,7 @@ def _norm_notes(notes: str) -> str:
     return " ".join(notes.split()).lower()
 
 
-def _has_duplicate(path: Path, step: str, rating: int, notes: str) -> bool:
+def _has_duplicate(path: Path, skill: str, step: str, rating: int, notes: str) -> bool:
     """Check if a report with the same step, rating AND notes already exists.
 
     The log file is per skill+step and shared by every project, so step and
@@ -73,7 +73,9 @@ def _has_duplicate(path: Path, step: str, rating: int, notes: str) -> bool:
     start = 0
     while (i := content.find(marker, start)) != -1:
         body_start = i + len(marker)
-        end = content.find("\n- Skill: ", body_start)
+        # Ended at the whole trailer the writer emits, so notes that contain
+        # "\n- Skill: " themselves are not cut short (PR #244 review).
+        end = content.find(f"\n- Skill: /{skill}\n- Date: ", body_start)
         body = content[body_start:] if end == -1 else content[body_start:end]
         if _norm_notes(body) == want:
             return True
@@ -100,7 +102,7 @@ def write_report(
     path = _log_path(skill, step)
 
     # Check duplicates
-    if _has_duplicate(path, step, rating, notes):
+    if _has_duplicate(path, skill, step, rating, notes):
         return False, f"Duplicate report for step '{step}' with rating {rating}. Skipping."
 
     # Write report

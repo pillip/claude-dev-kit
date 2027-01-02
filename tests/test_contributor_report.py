@@ -120,3 +120,10 @@ class TestWriteReport:
         ok, msg = write_report("implement", "step1", -1, "note")
         assert not ok
         assert "0-10" in msg
+
+    def test_notes_containing_the_skill_line_are_compared_whole(self, isolated_env):
+        multi = "X\n- Skill: /uiux is hit too"
+        assert write_report("implement", "code review", 7, multi)[0]
+        assert write_report("implement", "code review", 7, "X")[0]
+        ok, msg = write_report("implement", "code review", 7, multi)
+        assert not ok and "Duplicate report" in msg
