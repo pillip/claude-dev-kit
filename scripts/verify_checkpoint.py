@@ -6541,17 +6541,48 @@ def verify_implement_registry(issue_id: str, **_) -> bool:
 
 
 def verify_ship_registry(issue_id: str, **_) -> bool:
-    """After the merge: Status is `done`, a PR is recorded, and the issue's
-    Board line, when it has one, is ticked (ISSUE-105)."""
+    """After the merge: Status is `done`, a PR is recorded, and every Board
+    line of the issue is ticked (ISSUE-105).
+
+    One exception, decided HERE from the merged PR's head branch and not by
+    the agent (PR #248 review round 2): a spec-only PR (`issue/ISSUE-NNN-spec`,
+    the first of a Spec-Required issue's two PRs outside a sprint) merges no
+    implementation, so the issue must still be `doing`. An exception applied
+    in prose would skip the only check that could see it misapplied; here a
+    misapplied one FAILs in both directions.
+    """
     block = _find_issue_block(issue_id)
     if block is None:
         return False
     status = _extract_field(block, "Status")
-    if status != "done":
-        print(f"FAIL: {issue_id} Status is '{status}', expected 'done' after the merge")
-        return False
     if not _extract_field(block, "PR"):
         print(f"FAIL: {issue_id} has no PR field")
+        return False
+    pr_num = _extract_pr_number(issue_id)
+    head = None
+    if pr_num is not None:
+        result = _run_with_retry(["gh", "pr", "view", pr_num, "--json", "headRefName"])
+        if result.returncode == 0:
+            try:
+                data = json.loads(result.stdout)
+            except (ValueError, TypeError):
+                data = None
+            if isinstance(data, dict) and isinstance(data.get("headRefName"), str):
+                head = data["headRefName"]
+    if head is not None and head == f"issue/{issue_id}-spec":
+        if status != "doing":
+            print(f"FAIL: PR #{pr_num} is {issue_id}'s spec-only PR ({head}); the "
+                  f"implementation is not merged, so Status must stay 'doing', "
+                  f"not '{status}'")
+            return False
+        print(f"PASS: PR #{pr_num} is the spec-only PR ({head}); {issue_id} stays "
+              f"'doing' until its implementation PR ships")
+        return True
+    if status != "done":
+        print(f"FAIL: {issue_id} Status is '{status}', expected 'done' after the merge")
+        if head is None:
+            print("  NOTE: the PR's head branch could not be read, so whether this "
+                  "was a spec-only PR was not checked.")
         return False
     text = (_repo_root() / "issues.md").read_text(encoding="utf-8")
     # The Board as `registry_regression` reads it: fence-aware and scoped to
@@ -6569,6 +6600,9 @@ def verify_ship_registry(issue_id: str, **_) -> bool:
         return False
     print(f"PASS: {issue_id} registry finalized (Status=done, PR present"
           f"{', Board ticked' if board else ', no Board line'})")
+    if head is None:
+        print("  NOTE: the PR's head branch could not be read, so whether this was "
+              "a spec-only PR (which must stay 'doing') was not checked.")
     return True
 
 

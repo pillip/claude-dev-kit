@@ -698,6 +698,56 @@ class TestVerifyShipRegistry:
 
     BOARD = "## Board\n- [{mark}] ISSUE-001: Test\n\n"
 
+    @pytest.fixture(autouse=True)
+    def _head(self):
+        """The merged PR's head branch, as `gh pr view` reports it."""
+        self.head = "issue/ISSUE-001-thing"
+
+        def fake(cmd, *a, **k):
+            if self.head is None:
+                return _mock_run(1, stderr="gh: not logged in")
+            return _mock_run(0, stdout=json.dumps({"headRefName": self.head}))
+
+        with patch.object(vc, "_run_with_retry", side_effect=fake) as m:
+            self.gh = m
+            yield
+
+    def test_a_spec_only_pr_requires_doing(self, repo_root, capsys):
+        # PR #248 review round 2: the exception is decided here, from the head.
+        self.head = "issue/ISSUE-001-spec"
+        _setup_issues(repo_root, self.BOARD.format(mark=" ")
+                      + "### ISSUE-001: Test\n- Status: doing\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is True
+        assert "spec-only PR" in capsys.readouterr().out
+        assert self.gh.call_args[0][0][:4] == ["gh", "pr", "view", "42"]
+
+    def test_a_spec_only_pr_refuses_done(self, repo_root, capsys):
+        self.head = "issue/ISSUE-001-spec"
+        _setup_issues(repo_root, self.BOARD.format(mark="x")
+                      + "### ISSUE-001: Test\n- Status: done\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+        assert "Status must stay 'doing'" in capsys.readouterr().out
+
+    def test_the_exception_is_not_granted_to_another_head(self, repo_root):
+        # A misapplied exception (`doing` after the implementation PR) fails.
+        self.head = "issue/ISSUE-001-spec-followup"
+        _setup_issues(repo_root, self.BOARD.format(mark=" ")
+                      + "### ISSUE-001: Test\n- Status: doing\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+
+    def test_an_unreadable_head_still_requires_done_and_says_so(self, repo_root, capsys):
+        self.head = None
+        _setup_issues(repo_root, self.BOARD.format(mark=" ")
+                      + "### ISSUE-001: Test\n- Status: doing\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+        assert "head branch could not be read" in capsys.readouterr().out
+
+    def test_an_unclosed_fence_is_a_fail_line_not_a_traceback(self, repo_root, capsys):
+        _setup_issues(repo_root, self.BOARD.format(mark="x")
+                      + "### ISSUE-001: Test\n- Status: done\n- PR: 42\n\n```\nopen\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+        assert "cannot read the Board" in capsys.readouterr().out
+
     def test_pass_when_done_with_pr_and_board_ticked(self, repo_root):
         _setup_issues(repo_root, self.BOARD.format(mark="x")
                       + "### ISSUE-001: Test\n- Status: done\n- PR: 42\n")
@@ -770,6 +820,12 @@ class TestStatusDoneContract:
             smoke = ship.index("--phase smoke")
             assert smoke < ship.index("6.5) **Registry finalization**")
             assert smoke < ship.index("--phase registry")
+            # The spec-only exception is the checkpoint's, never a skip.
+            assert "Run the checkpoint either way" in ship
+            assert "skip this step and its" not in ship
+            # Smoke failure and revert leave the registry truthful.
+            assert "  4. Leave the issue at `doing` (step 6.5 has not run)." in ship
+            assert "  5. Set the issue's `Status: backlog` and untick its Board line" in ship
             # Step 1 finds the PR by the issue's PR field, not by Status.
             assert "most recent done issue PR" not in ship
             assert "from the `PR:` field of `$ARGUMENTS`'s block" in ship
