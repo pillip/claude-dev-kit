@@ -188,6 +188,51 @@ def _scan(text: str) -> tuple[dict[str, dict[str, str]], list[tuple[str, bool]],
     return issues, board, boards
 
 
+def locate(text: str) -> tuple[dict[str, int], dict[str, list[int]]]:
+    """`(status_line, board_lines)`: the 0-based index, in `lines_of(text)`,
+    of each issue's metadata `- Status:` line, and of each of its lines on
+    THE Board — the section `board_entries` reads, chosen the same way. For a
+    writer that must change exactly the line a reader reads (ISSUE-198).
+    Raises `UnclosedFence` like the readers."""
+    status_line: dict[str, int] = {}
+    sections: list[tuple[bool, dict[str, list[int]], int]] = []
+    current: str | None = None
+    in_board = False
+    seen_issue = False
+    for index, (line, fenced) in enumerate(_walk(lines_of(text))):
+        if fenced:
+            continue
+        header = _HEADER_RE.match(line)
+        if header:
+            in_board = False
+            seen_issue = True
+            current = header.group(1) if header.group(1) not in status_line else None
+            if current is not None:
+                status_line.setdefault(current, -1)
+            continue
+        if line.startswith("## "):
+            in_board = line.strip().lower() == "## board"
+            if in_board:
+                sections.append((not seen_issue, {}, 0))
+            current = None
+            continue
+        if line.startswith("#"):
+            current = None
+            continue
+        if current is not None:
+            if re.match(r"- Status:", line) and status_line.get(current, -1) == -1:
+                status_line[current] = index
+        elif in_board:
+            entry = _BOARD_RE.match(line)
+            if entry:
+                ahead, lines, count = sections[-1]
+                lines.setdefault(entry.group(2), []).append(index)
+                sections[-1] = (ahead, lines, count + 1)
+    ahead = [s for s in sections if s[0]]
+    chosen = max(ahead or sections, key=lambda s: s[2], default=(True, {}, 0))
+    return {k: v for k, v in status_line.items() if v >= 0}, chosen[1]
+
+
 def unreadable(text: str) -> str:
     """Why this text cannot be compared record by record, or `""`: a fence
     that never closes, an issue id with two sections, or a conflict marker.
