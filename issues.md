@@ -168,7 +168,7 @@
 - [x] ISSUE-195: `tests-written` calls an AC covered when any one of its keywords is in any test — each test names the AC it covers _(track: platform, P1, 1.5d — owner decision 2027-01-02; depends on ISSUE-196)_
 - [x] ISSUE-196: A process AC ("typecheck, lint and test pass") is satisfied by running its command — not moved out of the AC list _(track: platform, P1, 1.5d — owner decision 2027-01-02, supersedes part of ISSUE-190; depends on none)_
 - [x] ISSUE-197: `--board-parity` warns when an issue's Status and its Board box disagree _(track: platform, P2, 0.5d — owner request 2027-01-02; 7 issues drift today; depends on none)_
-- [ ] ISSUE-198: A reconcile command finishes the record of a PR merged outside `/ship` _(track: platform, P1, 1d — owner request 2027-01-02, after ISSUE-105; depends on none)_
+- [x] ISSUE-198: A reconcile command finishes the record of a PR merged outside `/ship` _(track: platform, P1, 1d — owner request 2027-01-02, after ISSUE-105; depends on none)_
 
 ### Doing
 
@@ -15271,11 +15271,11 @@ This registry's convention, measured: 152 `done` and 8 `drop` issues are ticked;
 - References: none
 - Priority: P1
 - Estimate: 1d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-198-registry-reconcile
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/252
 - Depends-On: none
 
 #### Goal
@@ -15314,6 +15314,10 @@ Since ISSUE-105, `/implement` leaves `Status: doing` with the PR recorded and `/
 
 - [ ] Each AC with `gh` stubbed at the seam (the subprocess call), asserting the seam was hit.
 - [ ] A run on this repository's registry (dry run) in the PR body.
+
+#### Delivered
+
+`scripts/registry_reconcile.py <issues.md>` (dry run; `--apply` under `registry_edit.sh`, from the main checkout): for each `doing`/unticked-`done` issue with a `PR:` it asks `gh pr view` for state and head, then writes `done` + ticks (doing + merged), ticks only (done + merged, Status exactly `done`), or leaves alone (open; spec-only → NOTE). Everything else is a REPORT with exit 1 and no write: closed unmerged, `gh` unreadable, a head that is not the `Branch:` field or `issue/<ID>-…`, a pull URL in another repository, a field naming 0 or 2+ PRs, two `- Status:` lines, a `done` ship/registry would reject. `--apply` re-reads and writes nothing if the file moved; CRLF kept; atomic write. `registry_regression.locate` gives the line positions, chosen as `parse`/`board_entries` read them. Scope changes (two review rounds, 5 important findings): the branch-ownership check, the other-repo check, the multi-Status refusal and the exit-1-on-report contract were not in the ACs. 7876 passed.
 
 #### Rollback
 
