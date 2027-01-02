@@ -722,6 +722,17 @@ class TestVerifyShipRegistry:
         _setup_issues(repo_root, "### ISSUE-001: Test\n- Status: done\n")
         assert vc.verify_ship_registry("ISSUE-001") is False
 
+    def test_a_ticked_line_in_a_fenced_block_does_not_count(self, repo_root):
+        _setup_issues(repo_root, self.BOARD.format(mark=" ")
+                      + "### ISSUE-001: Test\n- Status: done\n- PR: 42\n\n"
+                      "```\n- [x] ISSUE-001: Test\n```\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+
+    def test_every_board_line_of_the_issue_must_be_ticked(self, repo_root):
+        _setup_issues(repo_root, "## Board\n- [x] ISSUE-001: Test\n- [ ] ISSUE-001: Test\n\n"
+                      "### ISSUE-001: Test\n- Status: done\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+
 
 class TestStatusDoneContract:
     """ISSUE-105 AC-1: no document instructs a `Status` write another forbids.
@@ -737,21 +748,42 @@ class TestStatusDoneContract:
         "skills/refactor/SKILL.md": "Status: done (PR already created)",
         "skills/testgen/SKILL.md.tmpl": "Status: done (PR already created)",
         "skills/testgen/SKILL.md": "Status: done (PR already created)",
+        "skills/ship/SKILL.md.tmpl": "most recent done issue PR",
+        "skills/ship/SKILL.md": "most recent done issue PR",
+        "skills/implement/SKILL.md.tmpl#keep": "keep Status=doing",
     }
 
     def test_the_removed_instructions_are_gone(self):
         for rel, s in self.REMOVED.items():
-            assert (self.ROOT / rel).read_text(encoding="utf-8").count(s) == 0, rel
+            path = self.ROOT / rel.split("#")[0]
+            assert path.read_text(encoding="utf-8").count(s) == 0, rel
 
     def test_implement_keeps_doing_and_ship_writes_done(self):
         for suffix in (".tmpl", ""):
             impl = (self.ROOT / f"skills/implement/SKILL.md{suffix}").read_text(encoding="utf-8")
             ship = (self.ROOT / f"skills/ship/SKILL.md{suffix}").read_text(encoding="utf-8")
-            assert "keep Status=doing" in impl
+            assert "set Status=doing" in impl
             assert "6.5) **Registry finalization** (ISSUE-105)" in ship
             assert "--skill ship --phase registry" in ship
-            # Ordered: after the smoke checkpoint, so `done` follows a green main.
-            assert ship.index("--phase smoke") < ship.index("--phase registry")
+            # Ordered: the step AND its checkpoint after the smoke checkpoint,
+            # so `done` follows a green main.
+            smoke = ship.index("--phase smoke")
+            assert smoke < ship.index("6.5) **Registry finalization**")
+            assert smoke < ship.index("--phase registry")
+            # Step 1 finds the PR by the issue's PR field, not by Status.
+            assert "most recent done issue PR" not in ship
+            assert "from the `PR:` field of `$ARGUMENTS`'s block" in ship
+
+    def test_the_records_write_doing_and_carry_their_branch(self):
+        for s in ("diagnose", "refactor", "testgen"):
+            for suffix in (".tmpl", ""):
+                text = (self.ROOT / f"skills/{s}/SKILL.md{suffix}").read_text(encoding="utf-8")
+                assert "   - Status: doing (the PR is open" in text, (s, suffix)
+                assert "   - Branch: `<branch>`" in text, (s, suffix)
+
+    def test_developer_writes_doing(self):
+        dev = (self.ROOT / "agents/developer.md").read_text(encoding="utf-8")
+        assert "Set Branch/GH-Issue/PR and `Status: doing`" in dev
 
     def test_team_lead_forbids_done_before_merge_and_points_at_ship(self):
         lead = (self.ROOT / "agents/team-lead.md").read_text(encoding="utf-8")

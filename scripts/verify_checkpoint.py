@@ -6554,8 +6554,17 @@ def verify_ship_registry(issue_id: str, **_) -> bool:
         print(f"FAIL: {issue_id} has no PR field")
         return False
     text = (_repo_root() / "issues.md").read_text(encoding="utf-8")
-    board = re.findall(rf"(?m)^- \[([ xX])\] {re.escape(issue_id)}:", text)
-    if board and all(mark == " " for mark in board):
+    # The Board as `registry_regression` reads it: fence-aware and scoped to
+    # THE `## Board` section, so a checklist quoted in an issue body does not
+    # count (PR #248 review).
+    import registry_regression
+    try:
+        board = [checked for iid, checked in registry_regression.board_entries(text)
+                 if iid == issue_id]
+    except ValueError as exc:
+        print(f"FAIL: cannot read the Board in issues.md ({exc})")
+        return False
+    if board and not all(board):
         print(f"FAIL: {issue_id}'s Board line is not ticked — write `- [x] {issue_id}:`")
         return False
     print(f"PASS: {issue_id} registry finalized (Status=done, PR present"
@@ -7795,7 +7804,6 @@ ADVISORY_PHASES = {
     ("implement", "push"),
     ("implement", "pr"),
     ("implement", "registry"),
-    ("ship", "registry"),
     ("review", "checkout"),
     ("review", "push"),
     ("diagnose", "worktree"),

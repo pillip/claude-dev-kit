@@ -374,7 +374,7 @@ The script reads `issues.md`, detects sprint mode via `KIT_SPRINT_MODE=1`, scans
 > Run: `{{CHECKPOINT_CMD}} --skill implement --phase pr --issue $ARGUMENTS`
 > Advisory: exits 0 even on failure, printing an `ADVISORY:` line — report the gap, self-correct, then continue.
 
-12) Record PR URL in issues.md; keep Status=doing; update STATUS.md.
+12) Record PR URL in issues.md; set Status=doing; update STATUS.md.
    `doing` with a PR means "PR open, not merged". `done` means merged: `/ship`
    writes it after the merge and the post-merge smoke test (ISSUE-105), in a
    sprint and standalone alike. `sprint_queue.py` reads `done` as a finished

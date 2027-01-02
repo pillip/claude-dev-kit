@@ -218,7 +218,8 @@ REGISTRY_WRITES: tuple[RegistryWrite, ...] = (
         agent="developer",
         label="workflow step 14 (registry field update)",
         substring=(
-            "14. **Update registry**: Set Branch/GH-Issue/PR/Status in "
+            "14. **Update registry**: Set Branch/GH-Issue/PR and `Status: "
+            "doing` (the PR is open; `/ship` sets `done` after the merge) in "
             "`issues.md` **under the lock** via `bash scripts/registry_edit.sh "
             "issues.md -- bash -c '<update>'` — never `Write`/`Edit`. You hold "
             "`Bash`, so the lock is available to you; an `Edit` would skip it "

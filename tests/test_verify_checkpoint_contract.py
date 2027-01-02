@@ -22,7 +22,6 @@ EXPECTED_ADVISORY = {
     ("implement", "push"),
     ("implement", "pr"),
     ("implement", "registry"),
-    ("ship", "registry"),  # ISSUE-105: an existence check, like implement/registry
     ("review", "checkout"),
     ("review", "push"),
     ("diagnose", "worktree"),
@@ -53,6 +52,10 @@ EXPECTED_BLOCKING = {
                                   # before /implement pastes them in as the design
                                   # to match and /review hands them to ui-reviewer.
     ("implement", "test-plan"),
+    # ISSUE-105 (PR #248 review): the ONLY writer of `done` for merged work. An
+    # advisory failure here left the issue at `doing` with nothing behind it to
+    # retry; blocking sends the sprint to FINALIZE, which does.
+    ("ship", "registry"),
     ("implement", "figma"),
     ("implement", "tests-written"),
     ("implement", "red"),
