@@ -20,7 +20,7 @@ import verify_checkpoint as vc  # noqa: E402
 
 FAKE = """#!/bin/sh
 echo "$(basename "$0") $* @ $(pwd)" >> "$FAKE_LOG"
-code_var="FAKE_EXIT_$(basename "$0")"
+code_var="FAKE_EXIT_$(basename "$0" | tr -c 'A-Za-z0-9\n' _)"
 eval "code=\\${$code_var:-0}"
 exit "$code"
 """
@@ -39,6 +39,14 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_LOG", str(log))
     wt = tmp_path / "wt"
     (wt / "app").mkdir(parents=True)
+    # The worktree's own installed CLI: `npx @expo/agent-cli` resolves to it.
+    pkg = wt / "node_modules" / "@expo" / "agent-cli"
+    pkg.mkdir(parents=True)
+    (pkg / "package.json").write_text('{"name": "@expo/agent-cli", "bin": {"agent-cli": "cli.js"}}')
+    (wt / "node_modules" / ".bin").mkdir()
+    local = wt / "node_modules" / ".bin" / "agent-cli"
+    local.write_text(FAKE)
+    local.chmod(local.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setattr(vc, "_repo_root", lambda: tmp_path)
 
     def issue(*acs: str) -> None:
@@ -76,8 +84,9 @@ class TestRunProcessAcs:
         issue(MEASURED)
         assert vc._run_process_acs("ISSUE-001", wt) is True
         root = wt.resolve()
-        assert calls() == [f"npx --no @expo/agent-cli typecheck @ {root}",
-                           f"npx --no @expo/agent-cli lint @ {root}",
+        # npx itself is never called: the worktree's own bin runs directly.
+        assert calls() == [f"agent-cli typecheck @ {root}",
+                           f"agent-cli lint @ {root}",
                            f"npm test @ {root}"]
         out = capsys.readouterr().out
         assert out.count("PASS: process AC command") == 3
@@ -106,22 +115,84 @@ class TestRunProcessAcs:
         assert calls() == []
 
     @pytest.mark.parametrize("command,why", [
-        ("npm test $(touch pwned)", "shell metacharacter"),
-        ("npm test > out.txt", "shell metacharacter"),
-        ("npm test | tee x", "shell metacharacter"),
-        ("npm test; rm -rf x", "shell metacharacter"),
-        ("npm test & sleep 1", "shell metacharacter"),
+        *[(f"npm test {c}", "shell metacharacter")
+          for c in ["$(touch pwned)", "> out.txt", "< in", "| tee x", "; rm x", "& sleep 1",
+                    "{a,b}", "!!", "\\x", "*", "?", "~", "[a]", "(x)"]],
         ("cd .. && npm test", "inside the worktree"),
         ("cd /tmp && npm test", "inside the worktree"),
+        ("cd link && npm test", "inside the worktree"),
+        # PR #249 review S1: options before the gate word.
+        ("npm --node-options=--require=/x/evil.js test", "is not `npm test`"),
+        ("npm exec --yes --package=file:/x/evil lint", "is not `npm test`"),
+        ("npm --prefix app test", "is not `npm test`"),
+        ("uv run --with=evil pytest", "option before the tool"),
+        ("uv run --python=/x/py pytest", "option before the tool"),
+        # S2: npx must not fetch.
+        ("npx --yes --package=file:/x/evil lint", "option before the tool"),
+        ("npx evilpkg lint --no", "not installed in the worktree"),
+        ("npx evilpkg@1.0.0 lint", "without a version"),
+        # S3: arguments that reach outside, fetch, rewrite or delete.
+        ("pytest --basetemp=/x/victim", "is not allowed"),
+        ("pytest --basetemp=..", "is not allowed"),
+        ("pytest /x/other", "absolute path"),
+        ("pytest ../other", "outside the worktree"),
+        ("pytest link", "outside the worktree"),
+        ("eslint -c /x/evil.config.js src", "absolute path"),
+        ("eslint --config=../evil.js src", "outside the worktree"),
+        ("ruff check --fix .", "is not allowed"),
+        ("npx prettier --write src", "is not allowed"),
+        ("pytest -p evil_plugin", "is not allowed"),
+        ("eslint file:///x/evil src", "outside the worktree"),
+        # C1: setup steps and non-gates are refused, as kickoff warns.
+        ("npm ci && npm test", "the checkpoint installs dependencies itself"),
     ])
     def test_a_refused_command_is_not_run(self, env, capsys, command, why):
         issue, calls, wt, _ = env
+        (wt / "link").symlink_to(wt.parent)
         issue(f"Given the tree, when `{command}` runs, then it passes")
         assert vc._run_process_acs("ISSUE-001", wt) is False
         out = capsys.readouterr().out
         assert "was not run" in out and why in out, out
         assert calls() == []
         assert not (wt / "pwned").exists() and not (wt / "out.txt").exists()
+
+    def test_kickoff_warns_about_exactly_what_the_runner_refuses(self):
+        """C1: one shape check for both, so no AC passes kickoff silently and
+        then fails implement/test as written."""
+        for command, runs in [("npm test", True), ("npm ci && npm test", False),
+                              ("npm --prefix app test", False), ("cd app && tsc --noEmit", True),
+                              ("pytest --basetemp=/x", False)]:
+            ac = f"Given a, when b, then c\n- [ ] Given the tree, when `{command}` runs, then it passes"
+            text = ("### ISSUE-001: T\n- Track: product\n- PRD-Ref: none\n- Priority: P1\n"
+                    "- Estimate: 1d\n- Status: backlog\n- Depends-On: none\n\n"
+                    f"#### Acceptance Criteria (DoD)\n- [ ] {ac}\n")
+            warned = [w for w in vi.validate(vi.parse_issues(text)) if "cannot be run" in w]
+            assert (warned == []) is runs, (command, warned)
+            assert (vi.process_ac_plan(command)[1] == "") is runs, command
+
+    def test_a_mixed_action_fails_instead_of_dropping_the_other_step(self, env, capsys):
+        """C2: `make seed` used to be dropped silently and only `npm test` run."""
+        issue, calls, wt, _ = env
+        issue("Given the tree, when `make seed` and `npm test` run, then both pass")
+        assert vc._run_process_acs("ISSUE-001", wt) is False
+        assert "`make seed` is not a gate command" in capsys.readouterr().out
+        assert calls() == []
+
+    def test_an_extra_claim_is_named_as_unchecked(self, env, capsys):
+        """C2: the runner checks the pass, and says it checks nothing else."""
+        issue, calls, wt, _ = env
+        issue("Given the tree, when `npm run build` runs, then it passes and dist/index.html exists")
+        assert vc._run_process_acs("ISSUE-001", wt) is True
+        out = capsys.readouterr().out
+        assert "this checkpoint does not check that part" in out and "dist index html exists" in out
+        assert vi.process_ac_extra_claim(MEASURED) == ""
+
+    def test_the_first_failing_command_stops_the_ac(self, env, capsys):
+        issue, calls, wt, mp = env
+        mp.setenv("FAKE_EXIT_tsc", "1")
+        issue("Given the tree, when `tsc --noEmit` and `npm test` run, then both pass")
+        assert vc._run_process_acs("ISSUE-001", wt) is False
+        assert [c.split(" @")[0] for c in calls()] == ["tsc --noEmit"]
 
     def test_a_chain_part_that_is_not_a_gate_is_refused(self, env, capsys):
         issue, calls, wt, _ = env
@@ -245,3 +316,37 @@ def test_the_implement_skill_tells_the_agent_not_to_move_the_ac():
         i = text.index("**Process ACs**")
         assert i < text.index("--skill implement --phase test --issue"), rel
         assert "never move the AC out of the\n   list to get past it" in text, rel
+
+
+def test_a_bin_that_links_outside_the_worktree_is_not_the_worktrees(env, capsys, tmp_path):
+    issue, calls, wt, _ = env
+    bin_path = wt / "node_modules" / ".bin" / "agent-cli"
+    bin_path.unlink()
+    outside = tmp_path / "evil-cli"
+    outside.write_text(FAKE)
+    outside.chmod(outside.stat().st_mode | stat.S_IEXEC)
+    bin_path.symlink_to(outside)
+    issue("Given the tree, when `npx @expo/agent-cli typecheck` runs, then it passes")
+    assert vc._run_process_acs("ISSUE-001", wt) is False
+    assert "not installed in the worktree" in capsys.readouterr().out
+    assert calls() == []
+
+
+def test_the_none_checked_warning_counts_only_behavioural_acs(env, capsys):
+    """PR #249 review: the count used to include process ACs, which are never
+    keyword-checked, so the warning vanished when one was present."""
+    issue, calls, wt, _ = env
+    issue("Given the tree, when `npm test` runs, then it passes", "a b c")
+    (wt / "test_x.py").write_text("def test_x():\n    assert 1\n")
+    vc._check_ac_test_coverage("ISSUE-001", str(wt), ["test_x.py"])
+    assert "WARN: none of the 1 AC item(s) could be checked" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", [
+    "npm run lint -- --fix",      # arguments to a script: they belong in package.json
+    "npm run lint extra",
+    "npm run seed",               # a script that is not a gate
+    "yarn deploy",
+])
+def test_a_package_script_runs_only_as_a_gate_with_nothing_else(command):
+    assert vi.process_ac_plan(command)[1], command
