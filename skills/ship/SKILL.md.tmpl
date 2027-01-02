@@ -12,7 +12,7 @@ Steps:
    empty, STOP and ask the user for the issue id: every checkpoint below passes
    `--issue $ARGUMENTS`, and an empty value fails the first one with
    `FAIL:  not found in issues.md`.
-1) Identify PR to merge (current branch or most recent done issue PR).
+1) Identify the PR to merge from the `PR:` field of `$ARGUMENTS`'s block in issues.md, or the current branch. Not by Status: the issue is `doing` until this skill's step 6.5, and a `done` issue's PR is already merged.
 2) Ensure tests pass locally and PR checks are green.
 
 > **CHECKPOINT — MANDATORY — NEVER SKIP**
@@ -95,6 +95,24 @@ Steps:
 > Run: `{{CHECKPOINT_CMD}} --skill ship --phase smoke --issue $ARGUMENTS`
 > If exit code ≠ 0: STOP immediately and report the failure. Do NOT proceed.
 
+6.5) **Registry finalization** (ISSUE-105). The PR is merged and main passed the
+   smoke test, so the issue is done. Set its `Status: done` and tick its Board
+   line (`- [x] ISSUE-NNN:`) on main, under the lock:
+   ```bash
+   bash scripts/registry_edit.sh issues.md -- bash -c '<update command>'
+   ```
+   This is the only step that writes `done` for merged work: `/implement` leaves
+   the issue at `doing` with its PR recorded. A crash before this step is what
+   the sprint's FINALIZE action recovers.
+   **Except a spec-only PR** (head branch `issue/ISSUE-NNN-spec`, the first of a
+   Spec-Required issue's two PRs outside a sprint): the implementation is not
+   merged yet, so leave the issue at `doing`. Run the checkpoint either way —
+   it reads the PR's head branch and knows which of the two it must see.
+
+> **CHECKPOINT — MANDATORY — NEVER SKIP**
+> Run: `{{CHECKPOINT_CMD}} --skill ship --phase registry --issue $ARGUMENTS`
+> If exit code ≠ 0: STOP immediately and report the failure. Do NOT proceed.
+
 7) **Post-ship test gap advisory** (optional, non-blocking):
    - Identify files changed in the merged PR: `git diff --name-only HEAD~1 HEAD`
    - Filter to source files only (exclude test files, configs, docs, generated files)
@@ -126,6 +144,10 @@ These are registry files managed only on main. Always use `bash scripts/registry
   1. Immediately alert the user with the failing test output.
   2. Suggest `git revert -m 1 <merge_commit>` to revert the merge.
   3. Do NOT auto-revert without user confirmation.
+  4. Leave the issue at `doing` (step 6.5 has not run). After a fix lands, run
+     steps 6 and 6.5 only (smoke on the default branch, then the registry) — not
+     the whole skill, whose step 3 would append CHANGELOG.md again. After a
+     revert, set it back to `backlog`.
 
 ## Rollback
 - If merge must be reverted:
@@ -133,4 +155,7 @@ These are registry files managed only on main. Always use `bash scripts/registry
   2. Push the revert commit.
   3. Update CHANGELOG.md with a revert entry.
   4. Update STATUS.md to reflect the reverted state.
+  5. Set the issue's `Status: backlog` and untick its Board line via
+     `registry_edit.sh`: step 6.5 marked it `done`, and the sprint queue reads
+     `done` as a finished dependency.
 - Branch is already deleted after merge; if rework is needed, create a new branch from the revert.

@@ -120,7 +120,7 @@ If `issues.md` exists in the project root, register this work in the sprint ecos
    ```bash
    bash scripts/registry_edit.sh issues.md -- bash -c '<append issue entry>'
    ```
-   Issue fields. This is a RETROSPECTIVE record of work already shipped, so
+   Issue fields. This is a RETROSPECTIVE record of work whose PR is already open, so
    these are fixed values, not the authoring schema the issue-authoring skills
    carry:
    - Title: same as GH Issue title
@@ -129,7 +129,9 @@ If `issues.md` exists in the project root, register this work in the sprint ecos
      than leave it absent. (`--ui-without-references` treats an absent `UI` the
      same as `UI: false`, so this changes no listing; it completes the record.)
    - Priority: P2
-   - Status: done (PR already created)
+   - Status: doing (the PR is open; `/ship` sets `done` after the merge — ISSUE-105)
+   - Branch: `<branch>` — `/ship` attributes a merged PR to this record through
+     it, so without it a PR merged by hand cannot be finalized
    - GH-Issue: `<number>`
    - PR: `<pr_url>`
    - Depends-On: none

@@ -654,14 +654,16 @@ class TestVerifyImplementPr:
 
 
 class TestVerifyImplementRegistry:
-    def test_pass_when_done_with_pr(self, repo_root):
+    def test_fail_when_done_while_the_pr_is_open(self, repo_root, capsys):
+        # ISSUE-105: `done` means merged and is written by /ship.
         _setup_issues(
             repo_root,
             "### ISSUE-001: Test\n"
             "- Status: done\n"
             "- PR: https://github.com/org/repo/pull/42\n",
         )
-        assert vc.verify_implement_registry("ISSUE-001") is True
+        assert vc.verify_implement_registry("ISSUE-001") is False
+        assert "/ship sets 'done' after the merge" in capsys.readouterr().out
 
     def test_pass_when_doing_with_pr(self, repo_root):
         # /implement opens a PR but does not merge, so `doing` is the normal
@@ -689,6 +691,160 @@ class TestVerifyImplementRegistry:
             "### ISSUE-001: Test\n- Status: doing\n",
         )
         assert vc.verify_implement_registry("ISSUE-001") is False
+
+
+class TestVerifyShipRegistry:
+    """ISSUE-105: /ship writes `done` after the merge, and ticks the Board."""
+
+    BOARD = "## Board\n- [{mark}] ISSUE-001: Test\n\n"
+
+    @pytest.fixture(autouse=True)
+    def _head(self):
+        """The merged PR's head branch, as `gh pr view` reports it."""
+        self.head = "issue/ISSUE-001-thing"
+
+        def fake(cmd, *a, **k):
+            if self.head is None:
+                return _mock_run(1, stderr="gh: not logged in")
+            return _mock_run(0, stdout=json.dumps({"headRefName": self.head}))
+
+        with patch.object(vc, "_run_with_retry", side_effect=fake) as m:
+            self.gh = m
+            yield
+
+    def test_a_spec_only_pr_requires_doing(self, repo_root, capsys):
+        # PR #248 review round 2: the exception is decided here, from the head.
+        self.head = "issue/ISSUE-001-spec"
+        _setup_issues(repo_root, self.BOARD.format(mark=" ")
+                      + "### ISSUE-001: Test\n- Status: doing\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is True
+        assert "spec-only PR" in capsys.readouterr().out
+        assert self.gh.call_args[0][0][:4] == ["gh", "pr", "view", "42"]
+
+    def test_a_spec_only_pr_refuses_done(self, repo_root, capsys):
+        self.head = "issue/ISSUE-001-spec"
+        _setup_issues(repo_root, self.BOARD.format(mark="x")
+                      + "### ISSUE-001: Test\n- Status: done\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+        assert "Status must stay 'doing'" in capsys.readouterr().out
+
+    def test_the_exception_is_not_granted_to_another_head(self, repo_root):
+        # A misapplied exception (`doing` after the implementation PR) fails.
+        self.head = "issue/ISSUE-001-spec-followup"
+        _setup_issues(repo_root, self.BOARD.format(mark=" ")
+                      + "### ISSUE-001: Test\n- Status: doing\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+
+    def test_an_unreadable_head_still_requires_done_and_says_so(self, repo_root, capsys):
+        self.head = None
+        _setup_issues(repo_root, self.BOARD.format(mark=" ")
+                      + "### ISSUE-001: Test\n- Status: doing\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+        assert "head branch could not be read" in capsys.readouterr().out
+
+    def test_an_unclosed_fence_is_a_fail_line_not_a_traceback(self, repo_root, capsys):
+        _setup_issues(repo_root, self.BOARD.format(mark="x")
+                      + "### ISSUE-001: Test\n- Status: done\n- PR: 42\n\n```\nopen\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+        assert "cannot read the Board" in capsys.readouterr().out
+
+    def test_pass_when_done_with_pr_and_board_ticked(self, repo_root):
+        _setup_issues(repo_root, self.BOARD.format(mark="x")
+                      + "### ISSUE-001: Test\n- Status: done\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is True
+
+    def test_pass_when_done_with_pr_and_no_board_line(self, repo_root):
+        _setup_issues(repo_root, "### ISSUE-001: Test\n- Status: done\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is True
+
+    def test_fail_when_still_doing(self, repo_root):
+        _setup_issues(repo_root, self.BOARD.format(mark="x")
+                      + "### ISSUE-001: Test\n- Status: doing\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+
+    def test_fail_when_board_unticked(self, repo_root, capsys):
+        _setup_issues(repo_root, self.BOARD.format(mark=" ")
+                      + "### ISSUE-001: Test\n- Status: done\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+        assert "Board line is not ticked" in capsys.readouterr().out
+
+    def test_fail_when_no_pr(self, repo_root):
+        _setup_issues(repo_root, "### ISSUE-001: Test\n- Status: done\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+
+    def test_a_ticked_line_in_a_fenced_block_does_not_count(self, repo_root):
+        _setup_issues(repo_root, self.BOARD.format(mark=" ")
+                      + "### ISSUE-001: Test\n- Status: done\n- PR: 42\n\n"
+                      "```\n- [x] ISSUE-001: Test\n```\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+
+    def test_every_board_line_of_the_issue_must_be_ticked(self, repo_root):
+        _setup_issues(repo_root, "## Board\n- [x] ISSUE-001: Test\n- [ ] ISSUE-001: Test\n\n"
+                      "### ISSUE-001: Test\n- Status: done\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+
+
+class TestStatusDoneContract:
+    """ISSUE-105 AC-1: no document instructs a `Status` write another forbids.
+    Occurrence counts over the exact strings this change removed."""
+
+    ROOT = Path(__file__).resolve().parents[1]
+    REMOVED = {
+        "skills/implement/SKILL.md.tmpl": "set Status=done",
+        "skills/implement/SKILL.md": "set Status=done",
+        "skills/diagnose/SKILL.md.tmpl": "Status: done (PR already created)",
+        "skills/diagnose/SKILL.md": "Status: done (PR already created)",
+        "skills/refactor/SKILL.md.tmpl": "Status: done (PR already created)",
+        "skills/refactor/SKILL.md": "Status: done (PR already created)",
+        "skills/testgen/SKILL.md.tmpl": "Status: done (PR already created)",
+        "skills/testgen/SKILL.md": "Status: done (PR already created)",
+        "skills/ship/SKILL.md.tmpl": "most recent done issue PR",
+        "skills/ship/SKILL.md": "most recent done issue PR",
+        "skills/implement/SKILL.md.tmpl#keep": "keep Status=doing",
+    }
+
+    def test_the_removed_instructions_are_gone(self):
+        for rel, s in self.REMOVED.items():
+            path = self.ROOT / rel.split("#")[0]
+            assert path.read_text(encoding="utf-8").count(s) == 0, rel
+
+    def test_implement_keeps_doing_and_ship_writes_done(self):
+        for suffix in (".tmpl", ""):
+            impl = (self.ROOT / f"skills/implement/SKILL.md{suffix}").read_text(encoding="utf-8")
+            ship = (self.ROOT / f"skills/ship/SKILL.md{suffix}").read_text(encoding="utf-8")
+            assert "set Status=doing" in impl
+            assert "6.5) **Registry finalization** (ISSUE-105)" in ship
+            assert "--skill ship --phase registry" in ship
+            # Ordered: the step AND its checkpoint after the smoke checkpoint,
+            # so `done` follows a green main.
+            smoke = ship.index("--phase smoke")
+            assert smoke < ship.index("6.5) **Registry finalization**")
+            assert smoke < ship.index("--phase registry")
+            # The spec-only exception is the checkpoint's, never a skip.
+            assert "Run the checkpoint either way" in ship
+            assert "skip this step and its" not in ship
+            # Smoke failure and revert leave the registry truthful.
+            assert "  4. Leave the issue at `doing` (step 6.5 has not run)." in ship
+            assert "  5. Set the issue's `Status: backlog` and untick its Board line" in ship
+            # Step 1 finds the PR by the issue's PR field, not by Status.
+            assert "most recent done issue PR" not in ship
+            assert "from the `PR:` field of `$ARGUMENTS`'s block" in ship
+
+    def test_the_records_write_doing_and_carry_their_branch(self):
+        for s in ("diagnose", "refactor", "testgen"):
+            for suffix in (".tmpl", ""):
+                text = (self.ROOT / f"skills/{s}/SKILL.md{suffix}").read_text(encoding="utf-8")
+                assert "   - Status: doing (the PR is open" in text, (s, suffix)
+                assert "   - Branch: `<branch>`" in text, (s, suffix)
+
+    def test_developer_writes_doing(self):
+        dev = (self.ROOT / "agents/developer.md").read_text(encoding="utf-8")
+        assert "Set Branch/GH-Issue/PR and `Status: doing`" in dev
+
+    def test_team_lead_forbids_done_before_merge_and_points_at_ship(self):
+        lead = (self.ROOT / "agents/team-lead.md").read_text(encoding="utf-8")
+        assert "Mark an issue as \"done\" unless it has been shipped (PR merged)" in lead
+        assert "The ship skill's registry step (6.5) has set `Status: done`" in lead
 
 
 class TestDetectTestRunners:

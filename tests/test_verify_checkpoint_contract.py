@@ -52,6 +52,11 @@ EXPECTED_BLOCKING = {
                                   # before /implement pastes them in as the design
                                   # to match and /review hands them to ui-reviewer.
     ("implement", "test-plan"),
+    # ISSUE-105 (PR #248 review): the ONLY writer of `done` for merged work. An
+    # advisory failure here left the issue at `doing` with nothing behind it to
+    # retry. Blocking fails the SHIP phase; while its row stays `reviewed`,
+    # the queue's next action for a merged PR is FINALIZE, which re-runs 6.5.
+    ("ship", "registry"),
     ("implement", "figma"),
     ("implement", "tests-written"),
     ("implement", "red"),
