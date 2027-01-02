@@ -91,27 +91,65 @@ _GATE_TOOLS = frozenset({
 _GATE_TOOLS_NEED_LAUNCHER = frozenset({"test", "build"})
 _LAUNCHER_TOKENS = frozenset({"npx", "npm", "yarn", "pnpm", "bun", "run", "uv",
                               "python", "python3", "-m", "exec", "bunx"})
-_TEST_FILE_ARG_RE = re.compile(r"test[^\s/]*\.\w+|::|/tests?/|^tests?/", re.IGNORECASE)
-_BARE_GATE_RE = re.compile(
-    r"(?<![A-Za-z0-9_-])(?:(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?"
-    r"(?:test|lint|typecheck|type-check|build)|typecheck|type-check)"
-    r"(?![A-Za-z0-9_-])|타입\s?체크|린트", re.IGNORECASE)
-#: "passed to the subprocess" hands a value over; it is not an outcome.
+#: Launcher options that take a value (`npm --prefix app test`).
+_LAUNCHER_VALUE_FLAGS = frozenset({"--prefix", "--cwd", "--dir", "--filter", "-C", "-F"})
+#: A test-FILE argument makes the command a behavioural check of that file
+#: (`pytest tests/test_x.py -k …`). Test-file shapes only: `vitest.config.ts`
+#: and `tsconfig.test.json` are configuration (PR #243 review round 2).
+_TEST_FILE_ARG_RE = re.compile(
+    r"(?:^|[\\/])(?:test_[^\s/\\]*\.py|[^\s/\\]*_test\.(?:py|go|[cm]?[jt]sx?)"
+    r"|[^\s/\\]*\.(?:test|spec)\.[cm]?[jt]sx?)$"
+    r"|::|(?:^|/)tests?/", re.IGNORECASE)
+_RUN_VERB_RE = re.compile(r"\b(?:run|runs|ran|running|executed?|executes)\b|실행|돌리",
+                          re.IGNORECASE)
+#: Unquoted launcher phrases count on their own; the bare words typecheck /
+#: 타입체크 / 린트 only in an action that also says it is RUN ("when the user
+#: triggers typecheck from the palette" is a product feature).
+_BARE_LAUNCHER_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?"
+    r"(?:test|lint|typecheck|type-check|build)(?::[\w:-]+)?(?![A-Za-z0-9_-])",
+    re.IGNORECASE)
+_BARE_GATE_WORD_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:typecheck|type-check)(?![A-Za-z0-9_-])|타입\s?체크|린트",
+    re.IGNORECASE)
+#: "passed to the subprocess", "passes the AST to the rule" hand a value over,
+#: and "passes are counted" is a noun: none is an outcome.
 _PASSES_RE = re.compile(
-    r"\bpass(?:es|ed)?\b(?!\s+(?:to|into|through|as|in|on|along|over)\b)"
-    r"|\bsucceed(?:s|ed)?\b|통과", re.IGNORECASE)
+    r"\bpass(?:es|ed)?\b(?!\s+(?:to|into|through|as|in|on|along|over|are|were)\b)"
+    r"(?!\s+(?:the|a|an|its|their|each|every)\s+[^\s,.]+\s+(?:to|into)\b)"
+    r"|\bsucceed(?:s|ed)?\b|\bexits?\s+(?:with\s+)?(?:code\s+|status\s+)?0\b"
+    r"|통과|성공", re.IGNORECASE)
 _WHEN_THEN_RE = re.compile(r"\bwhen\b(.*?)\bthen\b(.*)", re.IGNORECASE | re.DOTALL)
 
 
 def _is_gate_command(cmd: str) -> bool:
+    """One backticked command, split on `&&`, `||`, `;` and `|`."""
+    return any(_is_one_gate_command(part)
+               for part in re.split(r"&&|\|\||;|\|", cmd))
+
+
+def _is_one_gate_command(cmd: str) -> bool:
     tokens = cmd.split()
+    skip_value = False
     for i, tok in enumerate(tokens):
-        word = tok.lower()
+        if skip_value:
+            skip_value = False
+            continue
+        # `test:unit`, `lint:fix`: the JS convention for a sub-script.
+        word = tok.lower().split(":")[0]
         if word in _GATE_TOOLS:
             if word in _GATE_TOOLS_NEED_LAUNCHER and i == 0:
                 return False
             return not any(_TEST_FILE_ARG_RE.search(a) for a in tokens[i + 1:])
+        if tok in _LAUNCHER_VALUE_FLAGS:
+            skip_value = True
+            continue
+        if tok.startswith("-") and i > 0:
+            continue
         # A package name is a launcher argument only right after `npx`/`bunx`.
+        # So `npx mycli lint` — a product's own command in the same shape as
+        # the measured `npx @expo/agent-cli lint` — is matched too: the two
+        # cannot be told apart from the text.
         if not (word in _LAUNCHER_TOKENS
                 or (i > 0 and tokens[i - 1].lower() in ("npx", "bunx"))):
             return False
@@ -125,7 +163,9 @@ def _is_gate_command_ac(ac: str) -> bool:
     action = m.group(1)
     if any(_is_gate_command(c) for c in re.findall(r"`([^`]+)`", action)):
         return True
-    return bool(_BARE_GATE_RE.search(re.sub(r"`[^`]*`", " ", action)))
+    unquoted = re.sub(r"`[^`]*`", " ", action)
+    return bool(_BARE_LAUNCHER_RE.search(unquoted)
+                or (_BARE_GATE_WORD_RE.search(unquoted) and _RUN_VERB_RE.search(unquoted)))
 
 
 def parse_issues(text: str) -> list[dict]:

@@ -472,7 +472,19 @@ class TestGateCommandAc:
         "Given 작업 트리, when npm test를 실행하면, then 모두 통과한다",
         "Given 작업 트리, when 타입체크와 린트와 테스트를 실행하면, then 모두 통과한다",
         "Given the tree, when `npm run build` runs, then all tests passed",
-        "Given the tree, when `ruff check .` and `eslint src/` run, then both pass",
+        "Given the tree, when `ruff check .` runs, then it succeeds",
+        "Given the tree, when `eslint src/` runs, then it passes",
+        # One positive per alternative, so each is pinned alone (review round 2).
+        "Given the tree, when `npx @expo/agent-cli typecheck` runs, then it passes",
+        "Given 작업 트리, when 린트를 실행하면, then 통과한다",
+        "Given 작업 트리, when 타입체크를 실행하면, then 모두 성공한다",
+        "Given the tree, when typecheck, lint and test are run, then all three pass",
+        "Given the tree, when `npm run test:unit` runs, then it passes",
+        "Given the tree, when `cd app && npm test` runs, then it passes",
+        "Given the tree, when `pnpm -w lint` runs, then it passes",
+        "Given the tree, when `npm --prefix app test` runs, then it passes",
+        "Given the tree, when `vitest run --config vitest.config.ts` runs, then it exits 0",
+        "Given the tree, when `tsc -p tsconfig.test.json` runs, then it passes",
     ])
     def test_a_gate_command_expected_to_pass_is_warned(self, ac):
         warnings = self._warnings(ac)
@@ -495,6 +507,11 @@ class TestGateCommandAc:
         "Given a broken fixture, when `pytest` runs under the RED checkpoint, then it reports FAIL",
         "Given a shell, when `test -f x` runs, then it passes",
         "Given a timeout, when `run_gate_unit` invokes pytest or npm test, then the timeout passed to the subprocess equals the override",
+        "Given a lint plugin, when `eslint` runs with our plugin enabled, then it passes the AST to the rule",
+        "Given a reporter, when the user's project runs npm test with our reporter, then failures are printed and passes are counted",
+        "Given a file, when 사용자가 타입체크 버튼을 누르면, then 오류가 없는 파일은 통과로 표시된다",
+        "Given a file, when the user triggers typecheck from the palette, then a file with no errors passes",
+        "Given a suite, when `jest src/math.test.ts` runs, then it passes",
     ])
     def test_a_behavioural_ac_is_not_warned(self, ac):
         assert self._warnings(ac) == []
