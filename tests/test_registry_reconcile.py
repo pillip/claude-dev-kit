@@ -31,8 +31,9 @@ def registry(*issues: tuple[str, str, str]) -> str:
 @pytest.fixture()
 def gh():
     """PR number -> `gh pr view` answer (None: gh cannot say)."""
-    answers: dict[str, dict | None] = {}
-    with patch.object(rc, "_gh_pr", side_effect=lambda n, cwd: answers.get(n)) as seam:
+    answers: dict[str, dict | None] = {"repo": "o/r"}
+    with patch.object(rc, "_gh_pr", side_effect=lambda n, cwd: answers.get(n)) as seam, \
+            patch.object(rc, "_this_repo", side_effect=lambda cwd: answers["repo"]):
         yield answers, seam
 
 
@@ -228,19 +229,79 @@ def test_the_branch_field_is_accepted_as_the_issue_branch(tmp_path, gh):
 def test_a_pull_url_is_handed_to_gh_as_written(tmp_path, gh):
     # ISSUE-198 AC-1
     answers, seam = gh
-    url = "https://github.com/other/repo/pull/5"
+    url = "https://github.com/O/R/pull/5"
     answers[url] = MERGED
     run(tmp_path, registry(("doing", " ", url)))
     assert seam.call_args[0][0] == url
 
 
-def test_an_empty_status_line_above_the_real_one_is_not_rewritten(tmp_path, gh):
-    # ISSUE-198 AC-2
+def test_two_status_lines_are_reported_not_rewritten(tmp_path, gh, capsys):
+    """`_scan` reads the first non-empty one and `ship/registry` the first:
+    no single write satisfies both (PR #252 review round 2)."""
+    # ISSUE-198 AC-5
     answers, _ = gh
     answers["42"] = MERGED
     text = registry(("doing", " ", "42")).replace("- Status: doing", "- Status:\n- Status: doing")
-    _code, after = run(tmp_path, text, "--apply")
-    assert "- Status:\n- Status: done\n" in after
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 1 and after == text
+    assert "2 `- Status:` lines" in capsys.readouterr().out
+
+
+def test_an_empty_head_branch_never_matches(tmp_path, gh, capsys):
+    # ISSUE-198 AC-5
+    answers, _ = gh
+    answers["42"] = {"state": "MERGED", "headRefName": None}
+    text = registry(("doing", " ", "42")).replace("- Branch: issue/ISSUE-001-x", "- Branch:")
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 1 and after == text
+
+
+def test_issue_1_does_not_claim_issue_10s_branch(tmp_path, gh, capsys):
+    """`issue/ISSUE-001-` is a prefix; `issue/ISSUE-0010-x` is another issue."""
+    # ISSUE-198 AC-5
+    answers, _ = gh
+    answers["42"] = {"state": "MERGED", "headRefName": "issue/ISSUE-0010-x"}
+    text = registry(("doing", " ", "42")).replace("- Branch: issue/ISSUE-001-x", "- Branch:")
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 1 and after == text
+    assert "not this issue's branch" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("repo", ["someone/other-kit-project", None])
+def test_a_pull_url_in_another_repository_is_reported(tmp_path, gh, repo, capsys):
+    """`None`: `gh repo view` failed, so the URL's repository is unknown."""
+    # ISSUE-198 AC-5
+    answers, seam = gh
+    answers["repo"] = repo
+    url = "https://github.com/o/r/pull/5"
+    answers[url] = MERGED
+    text = registry(("doing", " ", url))
+    code, after = run(tmp_path, text, "--apply")
+    out = capsys.readouterr().out
+    assert code == 1 and after == text
+    assert "not this repository" in out and seam.call_count == 0
+
+
+def test_a_spec_only_pr_prints_a_note_and_exits_0(tmp_path, gh, capsys):
+    # ISSUE-198 AC-4
+    answers, _ = gh
+    answers["42"] = {"state": "MERGED", "headRefName": "issue/ISSUE-001-spec"}
+    code, _after = run(tmp_path, registry(("doing", " ", "42")), "--apply")
+    out = capsys.readouterr().out
+    assert code == 0 and "NOTE: ISSUE-001: PR #42 is spec-only — stays doing" in out
+
+
+def test_a_write_error_exits_2_and_leaves_the_file(tmp_path, gh, capsys):
+    # ISSUE-198 AC-5
+    answers, _ = gh
+    answers["42"] = MERGED
+    path = tmp_path / "issues.md"
+    text = registry(("doing", " ", "42"))
+    path.write_text(text, encoding="utf-8")
+    with patch.object(rc.os, "replace", side_effect=PermissionError("read-only")):
+        assert rc.main(["--apply", str(path)]) == 2
+    assert path.read_text(encoding="utf-8") == text
+    assert "cannot write" in capsys.readouterr().err
 
 
 def test_a_clean_run_exits_0_and_says_so(tmp_path, gh, capsys):
@@ -263,7 +324,10 @@ def test_only_the_board_line_is_ticked_not_a_body_checklist(tmp_path, gh):
 @pytest.mark.parametrize("field,number", [
     ("249", "249"), ("#185 (squash eb4ad85)", "185"), ("https://github.com/o/r/pull/216", "216"),
     ("tbd", None), ("#12, #13", None), ("2026-12-01 merged as #77", "77"),
-    ("https://github.com/o/r/pull/1 and https://github.com/o/r/pull/2", None)])
+    ("https://github.com/o/r/pull/1 and https://github.com/o/r/pull/2", None),
+    ("https://github.com/a/r/pull/12 (mirror https://github.com/b/r/pull/12)", None),
+    ("https://github.com/o/r/pull/12, again https://github.com/o/r/pull/12", "12"),
+    ("other/repo#12", None)])
 def test_the_pr_number_is_read_from_each_recorded_shape(field, number):
     # ISSUE-198 AC-1
     assert rc.pr_number(field) == number
@@ -334,3 +398,18 @@ def test_the_places_a_hand_merge_happens_name_the_command():
         text = (root / rel).read_text(encoding="utf-8")
         assert "registry_reconcile.py --apply issues.md" in text, rel
         assert "registry_edit.sh issues.md --" in text, rel
+
+
+def test_the_repo_seam_runs_gh_repo_view(tmp_path, monkeypatch):
+    # ISSUE-198 AC-5
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "gh"
+    fake.write_text('#!/bin/sh\necho "$*" > "$GH_LOG"\necho \'{"nameWithOwner": "Pillip/Kit"}\'\n')
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("GH_LOG", str(tmp_path / "log"))
+    assert rc._this_repo(tmp_path) == "pillip/kit"
+    assert (tmp_path / "log").read_text().split() == ["repo", "view", "--json", "nameWithOwner"]
+    fake.write_text("#!/bin/sh\nexit 1\n")
+    assert rc._this_repo(tmp_path) is None
