@@ -276,12 +276,22 @@ def pr_refs(field: str) -> list[tuple[str, str | None]]:
     return refs
 
 
+def repo_key(url: str) -> str:
+    """A repository URL compared by host and path only: lowercased, no
+    scheme, no `www.`, no trailing `/` or `.git`."""
+    key = re.sub(r"^[a-z]+://", "", url.strip().lower())
+    key = re.sub(r"^www\.", "", key).rstrip("/")
+    return key[:-4] if key.endswith(".git") else key
+
+
 def is_spec_head(head: str, issue_id: str) -> bool:
-    """A spec-only PR's branch that names this issue: `issue/<ID>-spec`, or a
-    combined one, `issue/ISSUE-133-134-specs`, for every issue it lists."""
+    """A spec-only PR's branch that names this issue: exactly
+    `issue/<ID>-spec`, or a combined `issue/ISSUE-133-134-specs` for every
+    issue it lists. Nothing looser (PR #254 review: `…-openapi-spec` is an
+    implementation branch that happens to end in `-spec`)."""
     if not isinstance(head, str):
         return False
-    m = re.fullmatch(r"issue/ISSUE-([0-9]+)((?:-[0-9]+)*)-(?:.*-)?specs?", head)
+    m = re.fullmatch(r"issue/ISSUE-([0-9]+)((?:-[0-9]+)*)-specs?", head)
     if m is None:
         return False
     numbers = [int(m.group(1))] + [int(n) for n in m.group(2).split("-") if n]

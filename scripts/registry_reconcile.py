@@ -88,7 +88,7 @@ def _this_repo(cwd: Path) -> str | None:
         name = json.loads(result.stdout).get("url") if result.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
         return None
-    return name.lower().rstrip("/") if isinstance(name, str) and name else None
+    return rr.repo_key(name) if isinstance(name, str) and name else None
 
 
 def _status_line_counts(text: str) -> dict[str, int]:
@@ -147,10 +147,14 @@ def plan(text: str, cwd: Path) -> tuple[list[tuple[str, str, str]], list[str], l
         if any(r for _n, r in refs):
             if not repo:
                 repo.append(_this_repo(cwd))
-            foreign = [f"{r}/pull/{n}" for n, r in refs if r and r != repo[0]]
+            if repo[0] is None:
+                reports.append(f"{iid}: its PR field names a pull URL and this repository "
+                               f"cannot be read (`gh repo view --json url` failed) — not changed")
+                continue
+            foreign = [f"{r}/pull/{n}" for n, r in refs if r and rr.repo_key(r) != rr.repo_key(repo[0])]
             if foreign:
                 reports.append(f"{iid}: PR field names {', '.join(foreign)}, not this repository "
-                               f"({repo[0] or 'unknown: `gh repo view` failed'}) — not changed")
+                               f"({repo[0]}) — not changed")
                 continue
         shown = ", ".join(f"#{n}" for n, _r in refs)
         infos = []
@@ -158,6 +162,8 @@ def plan(text: str, cwd: Path) -> tuple[list[tuple[str, str, str]], list[str], l
             info = _gh_pr(n, cwd)
             if info is None:
                 break
+            if not isinstance(info.get("headRefName"), (str, type(None))):
+                info = {**info, "headRefName": ""}
             infos.append((n, info))
         if len(infos) != len(refs):
             reports.append(f"{iid}: cannot read PR #{refs[len(infos)][0]} with `gh` — not changed")
@@ -172,16 +178,15 @@ def plan(text: str, cwd: Path) -> tuple[list[tuple[str, str, str]], list[str], l
             reports.append(f"{iid}: PR #{n} is from {head or '(unknown branch)'!r}, "
                            f"not this issue's branch — not changed")
             continue
-        # With several PRs, a spec-only one is set aside; EVERY other one must
-        # be merged (PR #254 review: the first of two implementation PRs
-        # merged is not the issue finished).
-        work = [(n, i) for n, i in infos
-                if len(infos) == 1 or not rr.is_spec_head(i["headRefName"], iid)]
-        if not work:
-            work = infos
-        if any(i["state"] == "OPEN" for _n, i in work):
+        # A spec-only PR is set aside; EVERY other one must be merged (PR #254
+        # review: the first of two implementation PRs merged is not the issue
+        # finished). If every PR is spec-only, the issue is spec-only.
+        work = [(n, i) for n, i in infos if not rr.is_spec_head(i["headRefName"], iid)]
+        spec_only = not work
+        judged = work or infos
+        if any(i["state"] == "OPEN" for _n, i in judged):
             continue
-        closed = [n for n, i in work if i["state"] != "MERGED"]
+        closed = [n for n, i in judged if i["state"] != "MERGED"]
         if closed:
             advice = ("remove the closed one from `PR:`" if len(refs) > 1 else
                       "set `Status: backlog` or record a new PR" if state == "doing"
@@ -189,9 +194,8 @@ def plan(text: str, cwd: Path) -> tuple[list[tuple[str, str, str]], list[str], l
             reports.append(f"{iid}: PR #{closed[0]} was closed without merging — {advice} "
                            f"(not changed)")
             continue
-        heads = ", ".join(i["headRefName"] for _n, i in work)
+        heads = ", ".join(i["headRefName"] for _n, i in judged)
         what = f"PR {shown} merged from {heads}"
-        spec_only = all(i["headRefName"] == f"issue/{iid}-spec" for _n, i in work)
         if state == "doing":
             if spec_only:
                 notes.append(f"{iid}: PR {shown} is spec-only — stays doing")

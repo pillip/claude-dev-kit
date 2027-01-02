@@ -64,25 +64,83 @@ def test_a_squash_annotated_spec_only_pr_is_now_caught(root):
 
 
 @pytest.mark.parametrize("field", ["#184 (squash c6ef0b1); SPEC in #183", "SPEC #183; impl #184",
-                                   "#183 (spec), #184 (impl)"])
-def test_the_gates_check_the_pr_that_is_not_spec_only_in_any_order(root, field, capsys):
-    """PR #254 review: "the first one named" checked the spec PR when it was
-    listed first."""
+                                   "#199 (items 2-6), #202 (item 1)"])
+def test_several_prs_need_pr_to_say_which_one_is_shipping(root, field, capsys):
+    """A gate cannot tell from the field which PR this run merges (PR #254
+    review round 2): a spec PR being shipped while the implementation PR is
+    already recorded, or the second of two implementation PRs."""
     # ISSUE-199 AC-2
     _issue(root, field)
-    with _gh({"183": "issue/ISSUE-001-spec"}) as seam:
-        assert vc._extract_pr_number("ISSUE-001") == "184"
-    asked = [c[0][0][3] for c in seam.call_args_list]
-    assert sorted(asked) == ["183", "184"]
-    assert "checking #184" in capsys.readouterr().out
-
-
-def test_two_implementation_prs_fail_instead_of_choosing(root, capsys):
-    # ISSUE-199 AC-2
-    _issue(root, "#199 (items 2-6), #202 (item 1)")
-    with _gh():
+    with _gh() as seam:
         assert vc._extract_pr_number("ISSUE-001") is None
-    assert "2 of them are not spec-only" in capsys.readouterr().out
+    assert "pass --pr N, the one this run is shipping" in capsys.readouterr().out
+    assert all(c[0][0][:3] != ["gh", "pr", "view"] for c in seam.call_args_list)
+
+
+@pytest.mark.parametrize("given,got", [("183", "183"), ("#184", "184"), ("185", None)])
+def test_pr_must_be_one_the_field_records(root, given, got, capsys):
+    # ISSUE-199 AC-2
+    _issue(root, "#184 (squash c6ef0b1); SPEC in #183")
+    with _gh():
+        assert vc._extract_pr_number("ISSUE-001", pr=given) == got
+    if got is None:
+        assert "is not one of the PRs" in capsys.readouterr().out
+
+
+def test_shipping_the_spec_pr_of_a_stacked_pair_stays_doing(root, capsys):
+    """The case round 2 found broken: the spec PR merged, the implementation
+    PR recorded and open, Status `doing`."""
+    # ISSUE-199 AC-2
+    _issue(root, "SPEC #192; impl #195 (stacked)", status="doing", box=" ")
+    with _gh({"192": "issue/ISSUE-001-spec"}):
+        assert vc.verify_ship_registry("ISSUE-001", pr="192") is True
+    assert "is the spec-only PR" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("field,heads", [
+    ("#10 (spec), #11 (spec fixup)", {"10": "issue/ISSUE-001-spec", "11": "issue/ISSUE-001-spec"}),
+    ("#10 (spec), #11", {"10": "issue/ISSUE-001-spec", "11": "issue/ISSUE-001-x"}),
+])
+def test_ship_registry_never_guesses_among_several(root, field, heads):
+    """Round 2: with several PRs and no `--pr`, a `done` issue whose PRs are
+    all spec-only passed."""
+    # ISSUE-199 AC-2
+    _issue(root, field)
+    with _gh(heads):
+        assert vc.verify_ship_registry("ISSUE-001") is False
+
+
+def test_a_done_issue_whose_chosen_pr_is_spec_only_fails(root):
+    # ISSUE-199 AC-2
+    _issue(root, "#10 (spec), #11 (spec-v2)")
+    with _gh({"10": "issue/ISSUE-001-spec", "11": "issue/ISSUE-001-spec"}):
+        assert vc.verify_ship_registry("ISSUE-001", pr="11") is False
+
+
+def test_a_foreign_url_that_is_not_the_first_pr_fails_the_gates(root, capsys):
+    # ISSUE-199 AC-3
+    _issue(root, "#12, https://github.com/attacker/repo/pull/13")
+    with _gh():
+        assert vc._extract_pr_number("ISSUE-001", pr="12") is None
+    assert "attacker/repo/pull/13" in capsys.readouterr().out
+
+
+def test_an_unreadable_repository_fails_with_its_own_message(root, capsys):
+    # ISSUE-199 AC-3
+    _issue(root, f"{HERE}/pull/5")
+    with patch.object(vc, "_this_repo_url", return_value=None), _gh():
+        assert vc._extract_pr_number("ISSUE-001") is None
+    out = capsys.readouterr().out
+    assert "cannot be read" in out and "not this repository" not in out
+
+
+@pytest.mark.parametrize("url", ["http://github.com/o/r/pull/5", "https://www.github.com/O/R/pull/5",
+                                 "https://github.com/o/r.git/pull/5"])
+def test_scheme_www_and_case_do_not_make_a_url_foreign(root, url):
+    # ISSUE-199 AC-3
+    _issue(root, url)
+    with _gh():
+        assert vc._extract_pr_number("ISSUE-001") == "5"
 
 
 @pytest.mark.parametrize("url", ["https://github.com/attacker/repo/pull/42",
@@ -111,7 +169,7 @@ def test_the_repo_seam_reads_gh_repo_view():
     # ISSUE-199 AC-3
     with patch.object(vc, "_run_with_retry", return_value=subprocess.CompletedProcess(
             [], 0, stdout='{"url": "https://GitHub.com/O/R/"}', stderr="")) as seam:
-        assert vc._this_repo_url() == HERE.replace("o/r", "o/r")
+        assert vc._this_repo_url() == "github.com/o/r"
     assert seam.call_args[0][0] == ["gh", "repo", "view", "--json", "url"]
     with patch.object(vc, "_run_with_retry", return_value=subprocess.CompletedProcess(
             [], 1, stdout="", stderr="no")):
@@ -163,18 +221,40 @@ def test_pr_refs_names_every_pr_once_in_order(field, refs):
     ("issue/ISSUE-001-x", "ISSUE-001", False), ("issue/ISSUE-0010-spec", "ISSUE-001", False),
     ("issue/ISSUE-001-spectrum", "ISSUE-001", False), (None, "ISSUE-001", False),
     ("issue/ISSUE-133-134-specs", "ISSUE-134", True), ("issue/ISSUE-133-134-specs", "ISSUE-135", False),
-    ("issue/ISSUE-001-login-spec", "ISSUE-001", True), ("issue/ISSUE-0134-x-spec", "ISSUE-134", True)])
+    ("issue/ISSUE-001-login-spec", "ISSUE-001", False), ("issue/ISSUE-001-openapi-spec", "ISSUE-001", False),
+    ("issue/ISSUE-001-spec-v2", "ISSUE-001", False), ("issue/ISSUE-0134-spec", "ISSUE-134", True)])
 def test_is_spec_head(head, issue, spec):
     # ISSUE-199 AC-2
     assert rr.is_spec_head(head, issue) is spec
 
 
-def test_ship_registry_accepts_any_of_several_implementation_prs(root, capsys):
-    """It asks only whether the PR is spec-only; two implementation PRs both
-    answer "no" (ISSUE-162's field)."""
+@pytest.mark.parametrize("phase", ["checks", "merge", "registry"])
+def test_ship_passes_the_pr_it_is_shipping(phase):
+    """The gates refuse to guess among several PRs; the receiving
+    instruction is `/ship`'s, in the generated skill the agent reads."""
     # ISSUE-199 AC-2
-    _issue(root, "#199 (items 2-6), #202 (item 1)")
-    with _gh():
-        assert vc.verify_ship_registry("ISSUE-001") is True
-    out = capsys.readouterr().out
-    assert "FAIL" not in out and "one of the 2 that are not spec-only" in out, out
+    text = (ROOT / "skills" / "ship" / "SKILL.md").read_text(encoding="utf-8")
+    runs = [l for l in text.splitlines() if f"--skill ship --phase {phase} " in l]
+    assert runs and all(l.rstrip().endswith("--issue $ARGUMENTS --pr <PR>`") for l in runs), runs
+    step1 = next(l for l in text.splitlines() if l.startswith("1) Identify the PR"))
+    assert "Call its number `<PR>`" in step1 and "--pr <PR>" in step1
+
+
+def test_the_cli_passes_pr_to_the_verifier(root, capsys):
+    # ISSUE-199 AC-2
+    _issue(root, "#184 (squash c6ef0b1); SPEC in #183")
+    with _gh({"183": "issue/ISSUE-001-spec"}):
+        assert vc.main(["--skill", "ship", "--phase", "registry", "--issue", "ISSUE-001"]) == 1
+        assert vc.main(["--skill", "ship", "--phase", "registry", "--issue", "ISSUE-001",
+                        "--pr", "184"]) == 0
+
+
+def test_ship_registry_knows_a_combined_spec_branch(root, capsys):
+    """Round 2: `#183` from `issue/ISSUE-133-134-specs` let a `done` pass."""
+    # ISSUE-199 AC-2
+    (root / "issues.md").write_text(
+        "## Board\n- [x] ISSUE-133: T\n\n### ISSUE-133: T\n- Status: done\n- PR: #183\n",
+        encoding="utf-8")
+    with _gh(default="issue/ISSUE-133-134-specs"):
+        assert vc.verify_ship_registry("ISSUE-133") is False
+    assert "spec-only PR" in capsys.readouterr().out

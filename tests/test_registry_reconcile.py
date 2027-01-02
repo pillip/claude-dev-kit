@@ -71,6 +71,7 @@ def test_apply_finishes_the_record_and_nothing_else(tmp_path, gh, capsys, monkey
     assert after == expected
     # ship/registry, the /ship gate, passes on the result.
     monkeypatch.setattr(vc, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(vc, "_this_repo_url", lambda: "https://github.com/o/r")
     with patch.object(vc, "_run_with_retry", return_value=subprocess.CompletedProcess(
             [], 0, stdout=json.dumps({"headRefName": "issue/ISSUE-001-x"}), stderr="")):
         assert vc.verify_ship_registry("ISSUE-001") is True
@@ -281,8 +282,8 @@ def test_a_pull_url_in_another_repository_is_reported(tmp_path, gh, repo, capsys
     text = registry(("doing", " ", url))
     code, after = run(tmp_path, text, "--apply")
     out = capsys.readouterr().out
-    assert code == 1 and after == text
-    assert "not this repository" in out and seam.call_count == 0
+    assert code == 1 and after == text and seam.call_count == 0
+    assert ("cannot be read" if repo is None else "not this repository") in out, out
 
 
 def test_a_spec_only_pr_prints_a_note_and_exits_0(tmp_path, gh, capsys):
@@ -411,7 +412,7 @@ def test_the_repo_seam_runs_gh_repo_view(tmp_path, monkeypatch):
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("GH_LOG", str(tmp_path / "log"))
-    assert rc._this_repo(tmp_path) == "https://github.com/pillip/kit"
+    assert rc._this_repo(tmp_path) == "github.com/pillip/kit"
     assert (tmp_path / "log").read_text().split() == ["repo", "view", "--json", "url"]
     fake.write_text("#!/bin/sh\nexit 1\n")
     assert rc._this_repo(tmp_path) is None
@@ -489,3 +490,45 @@ def test_a_foreign_url_that_is_not_the_first_pr_is_refused(tmp_path, gh, capsys)
     code, after = run(tmp_path, text, "--apply")
     assert code == 1 and after == text and seam.call_count == 0
     assert "attacker/repo/pull/13" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("spec_head", ["issue/ISSUE-001-spec", "issue/ISSUE-001-002-specs"])
+def test_a_field_of_only_spec_prs_is_spec_only(tmp_path, gh, spec_head, capsys):
+    """PR #254 review round 2: the fallback judged every PR as work when all
+    were spec-only, and a combined `-specs` branch then finished the issue."""
+    # ISSUE-198 AC-4
+    answers, _ = gh
+    _both(answers, {"state": "MERGED", "headRefName": spec_head},
+          {"state": "MERGED", "headRefName": spec_head})
+    text = registry(("doing", " ", "#12 (spec), #13 (spec fix)"))
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 0 and after == text
+    assert "is spec-only — stays doing" in capsys.readouterr().out
+
+
+def test_an_open_pr_on_a_branch_that_only_ends_in_spec_holds_the_issue(tmp_path, gh):
+    """`…-openapi-spec` is an implementation branch, not a spec-only one."""
+    # ISSUE-198 AC-4
+    answers, _ = gh
+    _both(answers, {"state": "OPEN", "headRefName": "issue/ISSUE-001-openapi-spec"}, MERGED)
+    text = registry(("doing", " ", "#12, #13"))
+    _code, after = run(tmp_path, text, "--apply")
+    assert after == text
+
+
+def test_a_second_pr_from_another_issues_branch_is_reported(tmp_path, gh, capsys):
+    # ISSUE-198 AC-5
+    answers, _ = gh
+    _both(answers, MERGED, {"state": "MERGED", "headRefName": "issue/ISSUE-002-y"})
+    text = registry(("doing", " ", "#12, #13"))
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 1 and after == text
+    assert "PR #13 is from 'issue/ISSUE-002-y'" in capsys.readouterr().out
+
+
+def test_a_non_string_head_is_not_a_crash(tmp_path, gh, capsys):
+    # ISSUE-198 AC-5
+    answers, _ = gh
+    answers["42"] = {"state": "MERGED", "headRefName": 7}
+    code, _after = run(tmp_path, registry(("doing", " ", "42")), "--apply")
+    assert code == 1 and "not this issue's branch" in capsys.readouterr().out

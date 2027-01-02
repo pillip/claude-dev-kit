@@ -373,21 +373,27 @@ def _this_repo_url() -> str | None:
         url = json.loads(result.stdout).get("url")
     except (ValueError, TypeError, AttributeError):
         return None
-    return url.lower().rstrip("/") if isinstance(url, str) and url else None
+    return registry_url(url) if isinstance(url, str) and url else None
 
 
-def _extract_pr_number(issue_id: str, *, any_of_several: bool = False) -> str | None:
-    """The issue's PR NUMBER, from `registry_regression.pr_refs` — the one
-    reader `registry_reconcile` uses too (ISSUE-199).
+def registry_url(url: str) -> str:
+    """A repository URL as the foreign-URL check compares it: lowercased,
+    no scheme, no `www.`, no trailing `/` or `.git`."""
+    import registry_regression
+    return registry_regression.repo_key(url)
 
-    Always a number, asked of THIS repository; a field that names a pull URL
-    in another repository (host included) FAILs, since the gate would
-    otherwise check whatever PR carries that number here. When the field
-    names several PRs, each head branch is read and a spec-only one set
-    aside; exactly one must remain (PR #254 review: "the first one named"
-    checked a spec PR listed first) — unless `any_of_several`, for a caller
-    that asks only whether the issue's PR is spec-only (`ship/registry`):
-    then any one that is not spec-only answers it."""
+
+def _extract_pr_number(issue_id: str, pr: str | None = None) -> str | None:
+    """The PR number this gate checks, from `registry_regression.pr_refs` —
+    the one reader `registry_reconcile` uses too (ISSUE-199).
+
+    Always a number, asked of THIS repository: a field naming a pull URL in
+    another repository FAILs, since the gate would otherwise check whatever
+    PR carries that number here. A field that names several PRs does not
+    say which one this run is shipping, so the caller says it with `--pr`
+    (which must be one of them); without it the gate FAILs rather than
+    guess (PR #254 review: guessing by position checked a spec PR, guessing
+    by head could not tell which of two implementation PRs `/ship` merges)."""
     block = _find_issue_block(issue_id)
     if block is None:
         return None
@@ -404,35 +410,29 @@ def _extract_pr_number(issue_id: str, *, any_of_several: bool = False) -> str | 
         return None
     if any(repo for _n, repo in refs):
         here = _this_repo_url()
-        foreign = [f"{repo}/pull/{n}" for n, repo in refs if repo and repo != here]
+        if here is None:
+            print(f"FAIL: {issue_id}'s PR field names a pull URL and this repository "
+                  f"cannot be read (`gh repo view --json url` failed), so the URL "
+                  f"cannot be checked — fix `gh auth status`")
+            return None
+        foreign = [f"{repo}/pull/{n}" for n, repo in refs
+                   if repo and registry_regression.repo_key(repo) != registry_regression.repo_key(here)]
         if foreign:
             print(f"FAIL: {issue_id}'s PR field names {', '.join(foreign)}, not this "
-                  f"repository ({here or 'unknown: `gh repo view` failed'})")
+                  f"repository ({here})")
             return None
-    if len(refs) == 1:
-        return refs[0][0]
-    own = []
-    for number, _repo in refs:
-        result = _run_with_retry(["gh", "pr", "view", number, "--json", "headRefName"])
-        try:
-            head = json.loads(result.stdout).get("headRefName") if result.returncode == 0 else None
-        except (ValueError, TypeError, AttributeError):
-            head = None
-        if not isinstance(head, str) or not head:
-            print(f"FAIL: {issue_id}'s PR field names {len(refs)} PRs and PR #{number}'s head "
-                  f"branch cannot be read to choose between them")
+    numbers = [n for n, _repo in refs]
+    if pr is not None:
+        wanted = str(pr).lstrip("#")
+        if wanted not in numbers:
+            print(f"FAIL: --pr {pr} is not one of the PRs {issue_id}'s PR field "
+                  f"records ({', '.join('#' + n for n in numbers)})")
             return None
-        if not registry_regression.is_spec_head(head, issue_id):
-            own.append(number)
-    names = ", ".join(f"#{n}" for n, _r in refs)
-    if len(own) == 1 or (own and any_of_several):
-        print(f"  NOTE: {issue_id}'s PR field names {names}; checking #{own[0]}, "
-              + ("the one that is not spec-only" if len(own) == 1 else
-                 f"one of the {len(own)} that are not spec-only"))
-        return own[0]
-    print(f"FAIL: {issue_id}'s PR field names {names}, and {len(own) or 'none'} of them "
-          f"{'is' if len(own) == 1 else 'are'} not spec-only — record the one PR this gate "
-          f"should check in `PR:`")
+        return wanted
+    if len(numbers) == 1:
+        return numbers[0]
+    print(f"FAIL: {issue_id}'s PR field names {', '.join('#' + n for n in numbers)}; "
+          f"pass --pr N, the one this run is shipping")
     return None
 
 
@@ -7050,9 +7050,9 @@ def verify_implement_push(issue_id: str, **_) -> bool:
     return True
 
 
-def verify_implement_pr(issue_id: str, **_) -> bool:
+def verify_implement_pr(issue_id: str, pr: str | None = None, **_) -> bool:
     """PR exists and body contains a GitHub closing keyword (`Closes/Fixes/Resolves #N`)."""
-    pr_num = _extract_pr_number(issue_id)
+    pr_num = _extract_pr_number(issue_id, pr=pr)
     if pr_num is None:
         return False
 
@@ -7130,7 +7130,7 @@ def verify_implement_registry(issue_id: str, **_) -> bool:
     return True
 
 
-def verify_ship_registry(issue_id: str, **_) -> bool:
+def verify_ship_registry(issue_id: str, pr: str | None = None, **_) -> bool:
     """After the merge: Status is `done`, a PR is recorded, and every Board
     line of the issue is ticked (ISSUE-105).
 
@@ -7148,7 +7148,12 @@ def verify_ship_registry(issue_id: str, **_) -> bool:
     if not _extract_field(block, "PR"):
         print(f"FAIL: {issue_id} has no PR field")
         return False
-    pr_num = _extract_pr_number(issue_id, any_of_several=True)
+    import registry_regression
+    pr_num = _extract_pr_number(issue_id, pr=pr)
+    if pr_num is None:
+        # It printed why: no PR it can name, a foreign URL, or several PRs
+        # and no `--pr` — never guess which one merged (PR #254 review).
+        return False
     head = None
     if pr_num is not None:
         result = _run_with_retry(["gh", "pr", "view", pr_num, "--json", "headRefName"])
@@ -7159,7 +7164,7 @@ def verify_ship_registry(issue_id: str, **_) -> bool:
                 data = None
             if isinstance(data, dict) and isinstance(data.get("headRefName"), str):
                 head = data["headRefName"]
-    if head is not None and head == f"issue/{issue_id}-spec":
+    if head is not None and registry_regression.is_spec_head(head, issue_id):
         if status != "doing":
             print(f"FAIL: PR #{pr_num} is {issue_id}'s spec-only PR ({head}); the "
                   f"implementation is not merged, so Status must stay 'doing', "
@@ -7744,13 +7749,13 @@ def verify_review_push(issue_id: str, **_) -> bool:
 # ── Ship skill verifiers ─────────────────────────────────────────────
 
 
-def verify_ship_checks(issue_id: str, **_) -> bool:
+def verify_ship_checks(issue_id: str, pr: str | None = None, **_) -> bool:
     """`gh pr checks` passes with at least one check present.
 
     Waits up to 60 seconds for CI checks to appear (race condition:
     CI may not have started yet when this runs immediately after PR creation).
     """
-    pr_num = _extract_pr_number(issue_id)
+    pr_num = _extract_pr_number(issue_id, pr=pr)
     if pr_num is None:
         return False
 
@@ -7797,7 +7802,7 @@ def verify_ship_checks(issue_id: str, **_) -> bool:
 
 
 
-def verify_ship_merge(issue_id: str, **_) -> bool:
+def verify_ship_merge(issue_id: str, pr: str | None = None, **_) -> bool:
     """PR is in merged state, and is the issue's own.
 
     A PR number proves nothing about whose PR it is: the Board `PR:` field
@@ -7812,7 +7817,7 @@ def verify_ship_merge(issue_id: str, **_) -> bool:
     """
     from sprint_queue import pr_is_another_issues, pr_is_issues_own
 
-    pr_num = _extract_pr_number(issue_id)
+    pr_num = _extract_pr_number(issue_id, pr=pr)
     if pr_num is None:
         return False
 
@@ -8462,6 +8467,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Issue ID (e.g. ISSUE-001). Optional for orchestration/design "
         "skills (kickoff/scan/uiux family) whose phases have no issue context.",
     )
+    parser.add_argument(
+        "--pr",
+        default=None,
+        help="The PR this run is shipping (ISSUE-199). Required when the "
+        "issue's `PR:` field names more than one PR; must be one of them.",
+    )
 
     try:
         args = parser.parse_args(argv)
@@ -8482,7 +8493,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Valid phases: {[p for s, p in VERIFIERS if s == args.skill]}", file=sys.stderr)
         return 2
 
-    ok = VERIFIERS[key](args.issue)
+    ok = VERIFIERS[key](args.issue, **({"pr": args.pr} if args.pr else {}))
     if not ok and key in ADVISORY_PHASES:
         print(
             f"ADVISORY: checkpoint {args.skill}/{args.phase} FAILED (see above) — "
