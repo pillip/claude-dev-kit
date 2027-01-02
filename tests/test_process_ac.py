@@ -44,9 +44,10 @@ def env(tmp_path, monkeypatch):
     pkg.mkdir(parents=True)
     (pkg / "package.json").write_text('{"name": "@expo/agent-cli", "bin": {"agent-cli": "cli.js"}}')
     (wt / "node_modules" / ".bin").mkdir()
-    local = wt / "node_modules" / ".bin" / "agent-cli"
-    local.write_text(FAKE)
-    local.chmod(local.stat().st_mode | stat.S_IEXEC)
+    for name in ("agent-cli", "tsc"):
+        local = wt / "node_modules" / ".bin" / name
+        local.write_text(FAKE)
+        local.chmod(local.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setattr(vc, "_repo_root", lambda: tmp_path)
 
     def issue(*acs: str) -> None:
@@ -129,20 +130,41 @@ class TestRunProcessAcs:
         ("uv run --python=/x/py pytest", "option before the tool"),
         # S2: npx must not fetch.
         ("npx --yes --package=file:/x/evil lint", "option before the tool"),
-        ("npx evilpkg lint --no", "not installed in the worktree"),
+        ("npx evilpkg lint --no", "plain words"),
+        ("npx evilpkg lint", "not installed in the worktree"),
         ("npx evilpkg@1.0.0 lint", "without a version"),
         # S3: arguments that reach outside, fetch, rewrite or delete.
-        ("pytest --basetemp=/x/victim", "is not allowed"),
-        ("pytest --basetemp=..", "is not allowed"),
-        ("pytest /x/other", "absolute path"),
+        ("pytest --basetemp=/x/victim", "may pass"),
+        ("pytest --basetemp=..", "may pass"),
+        ("pytest /x/other", "is not a path inside the worktree"),
         ("pytest ../other", "outside the worktree"),
         ("pytest link", "outside the worktree"),
-        ("eslint -c /x/evil.config.js src", "absolute path"),
+        ("eslint -c /x/evil.config.js src", "is not a path a process AC may pass"),
         ("eslint --config=../evil.js src", "outside the worktree"),
-        ("ruff check --fix .", "is not allowed"),
-        ("npx prettier --write src", "is not allowed"),
-        ("pytest -p evil_plugin", "is not allowed"),
-        ("eslint file:///x/evil src", "outside the worktree"),
+        ("ruff check --fix .", "may pass"),
+        ("npx prettier --write src", "may pass"),
+        ("pytest -p evil_plugin", "may pass"),
+        ("eslint file:///x/evil src", "is not a path inside the worktree"),
+        # PR #249 review round 2: values after `=`, rewrites, fetches, bare module names.
+        ("python3 -m pytest -q -o pythonpath=/x/evil -pevilmod", "may pass"),
+        ("pytest -o log_file=/x/target.log", "may pass"),
+        ("pytest -o cache_dir=/x/cache --cache-clear", "may pass"),
+        ("pytest --override-ini=cache_dir=/x", "may pass"),
+        ("pytest -pevil", "may pass"),
+        ("pytest cache_dir=/x", "is not a path inside the worktree"),
+        ("ruff check --config cache-dir=x", "may pass"),
+        ("ruff format", "rewrites the tree"),
+        ("ruff check --fix-only", "may pass"),
+        ("prettier src", "rewrites the tree"),
+        ("jest --update-snapshot", "may pass"),
+        ("mypy --install-types --non-interactive .", "may pass"),
+        ("jest --reporters=evil", "may pass"),
+        ("jest --setupFiles evil", "may pass"),
+        ("eslint --format evil", "may pass"),
+        ("vitest --reporter=evil", "may pass"),
+        ("eslint --max-warnings=lots src", "is not a int"),
+        ("tsc -p ../tsconfig.json", "outside the worktree"),
+        ("npx @expo/agent-cli typecheck --config=/x", "plain words"),
         # C1: setup steps and non-gates are refused, as kickoff warns.
         ("npm ci && npm test", "the checkpoint installs dependencies itself"),
     ])
@@ -350,3 +372,32 @@ def test_the_none_checked_warning_counts_only_behavioural_acs(env, capsys):
 ])
 def test_a_package_script_runs_only_as_a_gate_with_nothing_else(command):
     assert vi.process_ac_plan(command)[1], command
+
+
+def test_a_js_tool_not_installed_in_the_worktree_is_not_taken_from_path(env, capsys):
+    """PR #249 review round 2: a bare `tsc` fell back to whatever PATH had."""
+    issue, calls, wt, _ = env
+    (wt / "node_modules" / ".bin" / "tsc").unlink()
+    issue("Given the tree, when `tsc --noEmit` runs, then it passes")
+    assert vc._run_process_acs("ISSUE-001", wt) is False
+    assert "not installed in the worktree's node_modules" in capsys.readouterr().out
+    assert calls() == []
+
+
+@pytest.mark.parametrize("then", [
+    "all tests pass", "the test suite passes", "lint passes cleanly",
+    "both pass without errors.", "it passes with 0 failures",
+    "the existing tests still pass", "모든 테스트가 통과한다", "타입 오류 없이 통과한다",
+    "에러 없이 통과해야 한다", "빌드가 성공한다", "테스트가 모두 통과함"])
+def test_ordinary_pass_phrasing_is_not_an_extra_claim(then):
+    """PR #249 review round 2: each of these raised the WARN."""
+    assert vi.process_ac_extra_claim(f"Given t, when `npm test` runs, then {then}") == ""
+
+
+@pytest.mark.parametrize("command", [
+    "ruff check .", "ruff format --check .", "prettier --check src", "tsc --noEmit",
+    "pytest --maxfail=1 --disable-warnings -q", "eslint src/ --max-warnings=0",
+    "vitest run --config vitest.config.ts", "uv run pytest -q", "python -m mypy --strict src",
+    "npx @expo/agent-cli typecheck", "cd app && tsc -p tsconfig.json"])
+def test_ordinary_gate_commands_are_allowed(command):
+    assert vi.process_ac_plan(command)[1] == "", command

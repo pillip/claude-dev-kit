@@ -6517,10 +6517,10 @@ def _process_ac_argvs(command: str, wt: Path) -> tuple[list[tuple[list[str], Pat
 
     The SHAPE is `validate_issues.process_ac_plan` — the same check the
     kickoff warning makes, so what kickoff lets through is what runs. This
-    adds what needs the worktree: `cd` and every path-like argument must
-    resolve inside it (symlinks followed), and a JS tool — always one named
-    after `npx`/`bunx` — is the worktree's own `node_modules/.bin` entry,
-    run directly, so no package is ever fetched.
+    adds what needs the worktree: `cd` and every path the plan names must
+    resolve inside it (symlinks followed), and a JS tool is the worktree's
+    own `node_modules/.bin` entry, run directly, so no package is ever
+    fetched and no global install is used.
     """
     import validate_issues
     steps, why = validate_issues.process_ac_plan(command)
@@ -6539,24 +6539,18 @@ def _process_ac_argvs(command: str, wt: Path) -> tuple[list[tuple[list[str], Pat
         if step[0] == "script":
             runs.append((list(step[1]), cwd))
             continue
-        _kind, tool, args, launcher = step
-        for a in args:
-            value = a.partition("=")[2] if a.startswith("-") else a
-            # A path-shaped value, or any name that exists here (a symlink
-            # named like a word — `pytest link` — leaves the tree too).
-            if value and ("/" in value or value.startswith(".")
-                          or os.path.lexists(cwd / value)):
-                if not _inside((cwd / value).resolve(), root):
-                    return [], f"`{a}` names a path outside the worktree"
+        _kind, tool, args, launcher, paths = step
+        for value in paths:
+            if not _inside((cwd / value).resolve(), root):
+                return [], f"`{value}` names a path outside the worktree"
         if launcher in ("npx", "bunx") or (not launcher and tool in validate_issues._JS_TOOLS):
+            # Only the worktree's own install: a global one, or one npx
+            # would fetch, is not what the branch declares (PR #249 review).
             local = _js_bin(tool, cwd, root)
             if local is None:
-                if launcher:
-                    return [], (f"`{tool}` is not installed in the worktree — "
-                                f"`{launcher}` would fetch it, so it is not run")
-                runs.append(([tool, *args], cwd))
-            else:
-                runs.append(([str(local), *args], cwd))
+                return [], (f"`{tool}` is not installed in the worktree's node_modules — "
+                            f"it is not fetched, nor taken from PATH")
+            runs.append(([str(local), *args], cwd))
         elif launcher == "uv run":
             runs.append((["uv", "run", tool, *args], cwd))
         elif launcher == "python -m":
