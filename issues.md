@@ -15377,22 +15377,30 @@ and refuses a field naming more than one. Over this registry's 138 recorded
 #### Scope
 
 **In**
-- One parser in `registry_regression` (the module both already import),
-  used by `verify_checkpoint._extract_pr_number` and `registry_reconcile`.
-- The rule: the FIRST PR the field names is the issue's PR (every
-  multi-PR field in this registry names the implementation PR first); a pull
-  URL is handed to `gh` as written. `registry_reconcile` keeps its head-branch
-  and repository checks, which is what makes taking the first PR safe there.
+- One reader in `registry_regression` (the module both already import):
+  `pr_refs(field)` returns EVERY PR the field names, in order, each once —
+  `(number, repository)` — and `is_spec_head(head, issue)` says whether a
+  branch is the issue's spec-only one. `verify_checkpoint._extract_pr_number`
+  and `registry_reconcile` both use them.
+- The gates never choose among several recorded PRs: with one, it is the
+  PR; with several, the caller names it with `--pr` (one the field records),
+  and `/ship` does. `gh` is asked by NUMBER in this repository; a pull URL
+  naming another repository (host and path compared) FAILs.
+- `registry_reconcile` asks `gh` about every PR named: spec-only ones are
+  set aside, every other must be merged from the issue's branch.
+- `ship/registry`'s spec-only rule uses `is_spec_head` (combined
+  `issue/ISSUE-133-134-specs` branches included), judged with the other
+  recorded PRs.
 
 **Out**
-- `ship/registry`'s spec-only rule keying on exactly `issue/<ID>-spec` (a
-  combined `issue/ISSUE-133-134-specs` branch is not recognised). Separate.
+- `implement/pr` (advisory) reads the field before step 12 records the new
+  PR, so it cannot take `--pr`; on a several-PR field it FAILs advisorily.
 
 #### Acceptance Criteria (DoD)
 - [ ] Given `PR: #185 (squash eb4ad85)`, when `ship/registry` runs, then it asks `gh` about PR 185 and checks its head branch (no "could not be read" NOTE).
-- [ ] Given `PR: #184 (squash c6ef0b1); SPEC in #183`, when `ship/registry` and `registry_reconcile` read it, then both read PR 184.
-- [ ] Given a pull URL, when `ship/registry` runs, then `gh` is given the URL as written.
-- [ ] Given this registry, when every recorded `PR:` field is read by the one parser, then `verify_checkpoint` and `registry_reconcile` return the same PR for all of them — asserted in a test over the real `issues.md`.
+- [ ] Given `PR: #184 (squash c6ef0b1); SPEC in #183`, when `ship/registry` runs without `--pr`, then it FAILs asking for `--pr`; with `--pr 184` it checks 184, with `--pr 183` it judges the spec PR together with #184, and with `--pr 185` it FAILs.
+- [ ] Given a pull URL, when a ship gate runs, then `gh` is asked about the PR's number in this repository, and a URL naming another repository FAILs.
+- [ ] Given this registry, when every single-PR field is read by both tools, then they return the same PR; and `/ship`'s checks, merge and registry checkpoints pass `--pr <PR>`.
 
 #### Rollback
 
