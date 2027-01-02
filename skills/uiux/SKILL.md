@@ -25,24 +25,26 @@ Run these checks silently at the start. Use results to adapt behavior:
 ### Kit Rules
 - Verify `gh auth status` before any GitHub operation.
 ## Prerequisites
-- `/kickoff` must be run first so that the following files exist:
-  - `docs/ux_spec.md` (core input — IA, flows, screen inventory)
-  - `docs/requirements.md` (functional/non-functional requirements)
-  - `docs/architecture.md` (tech stack reference)
-- The PRD file is supplementary reference. If kickoff outputs are missing, guide the user to run `/kickoff`.
+- `/kickoff` must be run first. What it leaves depends on its mode (ISSUE-142):
+  - `docs/ux_spec.md` (core input — IA, flows, screen inventory) — written in every mode; the one **required** input.
+  - `docs/requirements.md` (functional/non-functional requirements) and `docs/architecture.md` (tech stack reference) — **optional**. Only the default `/kickoff` writes them; `/kickoff --issues-only` does not, because there the PRD is already the detailed spec. When they are absent, use the PRD instead. Their absence is by design, not a failure.
+- The PRD file is supplementary reference, and the primary one when the two optional documents are absent. If `docs/ux_spec.md` is missing, follow Phase 1 step 3.
 
 ## Algorithm
 
 ### Phase 1 — Context Gathering
-1) Read kickoff outputs (required):
-   - `docs/ux_spec.md` — extract screen inventory, IA, flows
-   - `docs/requirements.md` — identify UI elements from functional requirements
-   - `docs/architecture.md` — confirm tech stack, API endpoints
+1) Read kickoff outputs:
+   - `docs/ux_spec.md` (**required**) — extract screen inventory, IA, flows
+   - `docs/requirements.md` (**optional** — not written by `/kickoff --issues-only`; when absent, take UI elements and NFRs from the PRD's functional and non-functional sections) — identify UI elements from functional requirements
+   - `docs/architecture.md` (**optional** — not written by `/kickoff --issues-only`; when absent, take the tech stack and API endpoints from the PRD, or from existing code) — confirm tech stack, API endpoints
+   If an optional document is absent, tell the user once, before Phase 2, that it is absent and which source replaces it. It is not an error: continue.
 2) Read PRD (`$ARGUMENTS` or `PRD.md`) as supplementary context. If `docs/prd_digest.md` exists, read it for quick PRD summary.
 3) If `docs/ux_spec.md` does not exist:
-   - Stop and tell the user: "Kickoff outputs are missing. Please run `/kickoff PRD.md` first."
+   - Stop and tell the user: "Kickoff outputs are missing." Give the remedy that fits the project:
+     - No `issues.md` yet: "Please run `/kickoff PRD.md` first (or `/kickoff PRD.md --issues-only` if the PRD is already the detailed spec)."
+     - `issues.md` already exists: tell the user a re-run is not safe to assume. `/kickoff`'s Rollback says a re-run overwrites all of its outputs (`docs/ux_spec.md`, `docs/test_plan.md`, `docs/prd_digest.md`, `STATUS.md`, and in the default mode the derived documents). Whether it regenerates `issues.md` is unsettled: `/kickoff` runs the planner in both modes, and `agents/planner.md` step 10 forbids regenerating an existing `issues.md` (ISSUE-200). Ask the user to commit their planning files first, and let them decide.
    - Exception: if the user explicitly wants to skip kickoff, proceed with PRD only (warn about limited context).
-**Caching rule**: All documents read in Phase 1 (`docs/ux_spec.md`, `docs/requirements.md`, `docs/architecture.md`, PRD) are reused across all subsequent Phases. Do not re-read the same file with the Read tool.
+**Caching rule**: All documents read in Phase 1 (`docs/ux_spec.md`, and `docs/requirements.md` / `docs/architecture.md` when they exist, PRD) are reused across all subsequent Phases. Do not re-read the same file with the Read tool.
 
 4) Scan the project for existing UI code, then choose the working mode:
    - Glob for `**/*.html`, `**/*.css`, `**/*.tsx`, `**/*.jsx`, `**/*.vue`, `**/*.svelte`
@@ -484,10 +486,10 @@ Run these checks silently at the start. Use results to adapt behavior:
 - None directly written. This skill produces standalone design deliverables and does NOT modify `issues.md` or `STATUS.md`.
 - However, design work routinely surfaces new screens, components, states, or flows that were not anticipated when `/kickoff` generated `issues.md`. Phase 5.5 step 22.5 detects these gaps and Phase 6 reports them.
 - To convert the reported gaps into actual issues, run `/issue` with a gap-finder prompt — `/issue`'s batch mode automatically reads `design_system.md`, `wireframes.md`, `interactions.md`, and `copy_guide.md` (`has_design_docs` flag) and appends new issues without disturbing existing ones.
-- Do NOT re-run `/kickoff` for this purpose — it overwrites all planning docs and resets issue numbering, Status, GH-Issue, and PR fields.
+- New UI issues are added to `issues.md` by hand. Do NOT re-run `/kickoff` for them: see Phase 1 step 3 for what a re-run overwrites.
 
 ## Error Handling
-- If `docs/ux_spec.md` not found: stop and suggest running `/kickoff` first (unless user explicitly opts to skip).
+- If `docs/ux_spec.md` not found: stop and give the Phase 1 step 3 remedy (unless the user explicitly opts to skip). A missing `docs/requirements.md` or `docs/architecture.md` is not an error.
 - If PRD file not found: stop immediately, report missing path.
 - If `docs/` cannot be created: stop and report filesystem error.
 - If existing UI code uses a framework (React, Vue, etc.): note the framework in `docs/design_system.md` for future `/implement` reference. Prototypes are still pure HTML/CSS for portability.
