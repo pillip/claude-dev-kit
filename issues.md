@@ -167,7 +167,7 @@
 - [x] ISSUE-194: The autotest hook reports a new test's RED failure as a blocking error _(track: platform, P2, 1d — field report item 6, second observation; depends on none)_
 - [x] ISSUE-195: `tests-written` calls an AC covered when any one of its keywords is in any test — each test names the AC it covers _(track: platform, P1, 1.5d — owner decision 2027-01-02; depends on ISSUE-196)_
 - [x] ISSUE-196: A process AC ("typecheck, lint and test pass") is satisfied by running its command — not moved out of the AC list _(track: platform, P1, 1.5d — owner decision 2027-01-02, supersedes part of ISSUE-190; depends on none)_
-- [ ] ISSUE-197: `--board-parity` warns when an issue's Status and its Board box disagree _(track: platform, P2, 0.5d — owner request 2027-01-02; 7 issues drift today; depends on none)_
+- [x] ISSUE-197: `--board-parity` warns when an issue's Status and its Board box disagree _(track: platform, P2, 0.5d — owner request 2027-01-02; 7 issues drift today; depends on none)_
 - [ ] ISSUE-198: A reconcile command finishes the record of a PR merged outside `/ship` _(track: platform, P1, 1d — owner request 2027-01-02, after ISSUE-105; depends on none)_
 
 ### Doing
@@ -15213,11 +15213,11 @@ A process AC stays an AC and `implement/test` runs its commands in the worktree 
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-197-board-status-drift
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/251
 - Depends-On: none
 
 #### Goal
@@ -15248,6 +15248,10 @@ This registry's convention, measured: 152 `done` and 8 `drop` issues are ticked;
 #### Tests
 
 - [ ] Each AC through `validate_issues.main` on a synthetic registry.
+
+#### Delivered
+
+`board-status-drift` (warning, only with `--board-parity`): a finished issue (`registry_regression.TERMINAL`, read by `_state`) with any unticked Board line, or an unfinished one with any ticked line — every Board line counts, the rule `ship/registry` applies (review round 1: the first version read only the first line). Reuses `board_entries` / `parse`. SPEC-138's check table gained this row and the missing `gate-command-ac` row. On this registry it names ISSUE-104, 136, 137, 144, 145, 146, 147; exit code unchanged.
 
 #### Rollback
 
