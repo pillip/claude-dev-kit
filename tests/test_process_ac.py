@@ -165,6 +165,15 @@ class TestRunProcessAcs:
         ("eslint --max-warnings=lots src", "is not a int"),
         ("tsc -p ../tsconfig.json", "outside the worktree"),
         ("npx @expo/agent-cli typecheck --config=/x", "plain words"),
+        # Round 3: `@file` argument files, coverage report paths, JS via uv.
+        ("pytest @../other/args.txt", "is not a path inside the worktree"),
+        ("mypy @../other/margs.txt mod.py", "is not a path inside the worktree"),
+        ("mypy --config-file @x", "is not a path a process AC may pass"),
+        ("pytest --cov=. --cov-report html:..", "is not a report"),
+        ("pytest --cov=. --cov-report=annotate:..", "is not a report"),
+        ("uv run tsc --noEmit", "is a JS tool"),
+        ("python -m eslint src", "is a JS tool"),
+        ("pyright", "is not a gate command"),
         # C1: setup steps and non-gates are refused, as kickoff warns.
         ("npm ci && npm test", "the checkpoint installs dependencies itself"),
     ])
@@ -401,3 +410,19 @@ def test_ordinary_pass_phrasing_is_not_an_extra_claim(then):
     "npx @expo/agent-cli typecheck", "cd app && tsc -p tsconfig.json"])
 def test_ordinary_gate_commands_are_allowed(command):
     assert vi.process_ac_plan(command)[1] == "", command
+
+
+def test_ruff_check_never_fixes(env, monkeypatch, tmp_path):
+    """Round 3: a worktree `fix = true` made `ruff check` rewrite the tree."""
+    issue, calls, wt, _ = env
+    bin_dir = tmp_path / "bin"
+    f = bin_dir / "ruff"
+    f.write_text(FAKE)
+    f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    issue("Given the tree, when `ruff check .` runs, then it passes")
+    assert vc._run_process_acs("ISSUE-001", wt) is True
+    assert calls() == [f"ruff check . --no-fix @ {wt.resolve()}"]
+
+
+def test_a_coverage_report_type_is_allowed():
+    assert vi.process_ac_plan("pytest --cov=src --cov-report=term-missing")[1] == ""

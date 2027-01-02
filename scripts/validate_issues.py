@@ -234,14 +234,13 @@ _TOOL_OPTIONS: dict[str, dict[str, str | None]] = {
                "--strict-markers": None, "--strict-config": None,
                "-k": "expr", "-m": "expr", "--maxfail": "int", "--tb": "word",
                "--durations": "int", "-n": "word", "--cov": "path",
-               "--cov-report": "word", "--cov-fail-under": "int"},
+               "--cov-report": "report", "--cov-fail-under": "int"},
     "ruff": {"check": None, "format": None, "--check": None, "--diff": None,
              "-q": None, "--quiet": None, "--no-cache": None, "--statistics": None,
              "--output-format": "word", "--select": "word", "--ignore": "word"},
     "mypy": {"--strict": None, "--pretty": None, "--no-error-summary": None,
              "--show-error-codes": None, "--ignore-missing-imports": None,
              "--config-file": "path"},
-    "pyright": {"--warnings": None, "-p": "path", "--project": "path"},
     "flake8": {"--count": None, "--statistics": None, "--max-line-length": "int",
                "--select": "word", "--extend-ignore": "word"},
     "tsc": {"--noEmit": None, "--pretty": None, "--strict": None,
@@ -259,8 +258,13 @@ _JS_TOOLS = frozenset({"tsc", "eslint", "prettier", "jest", "vitest"})
 _SHELL_CHARS_RE = re.compile(r"[$`<>|;(){}!\\*?~\[\]\n\r\"']|&(?!&)|(?<!&)&")
 _URL_RE = re.compile(r"^[A-Za-z][\w+.-]*:(?://|(?=[^\W\d]))", re.ASCII)
 _SCRIPT_RE = re.compile(r"[A-Za-z][\w.-]*(?::[\w.-]+)*")
+#: `report`: a coverage report TYPE only — `html:..` names a directory, and
+#: wrote outside the worktree (PR #249 review round 3). A path value or a
+#: positional never starts with `@`: pytest and mypy read `@file` as more
+#: arguments, opened from a path the containment check did not see (round 3).
 _VALUE_RE = {"int": re.compile(r"\d+"), "word": re.compile(r"[\w.:,-]+"),
-             "expr": re.compile(r"[\w.:, -]+"), "path": re.compile(r"[\w@.:/-]+")}
+             "report": re.compile(r"term|term-missing|xml|html|json|lcov|annotate|markdown"),
+             "expr": re.compile(r"[\w.:, -]+"), "path": re.compile(r"(?!@)[\w@.:/-]+")}
 
 
 def _tool_args(tool: str, args: list[str]) -> tuple[list[str], str]:
@@ -368,6 +372,8 @@ def process_ac_plan(command: str) -> tuple[list[tuple], str]:
             return [], (f"`{part.strip()}` puts an option before the tool; a process AC "
                         f"runs the tool with its own options only")
         tool, args = argv[0], argv[1:]
+        if launcher in ("uv run", "python -m") and tool in _JS_TOOLS:
+            return [], f"`{tool}` is a JS tool; `{launcher}` would run whichever one PATH has"
         if launcher in ("npx", "bunx"):
             if not re.fullmatch(r"(?:@[\w.-]+/)?[\w.-]+", tool):
                 return [], f"`{tool}` is not a package name without a version"
