@@ -75,7 +75,7 @@
 - [x] ISSUE-102: spec_gate.py's SPEC-path resolution makes the sprint-mode auto_spec gate unsatisfiable — it can never return proceed _(track: platform, P1, 0.5d — measured during ISSUE-088 from BOTH locations by the implementer and independently re-reproduced by team-lead: the kit's own two rules guarantee the Spec: field and the SPEC file never co-locate until merge, and implement step 0c says STOP on a non-proceed re-run — **SHIPPED 2026-11-07** as bound-and-declare per docs/specs/SPEC-102.md: validity and proof-of-absence DECLINED in writing, the four accidentally-added refusals removed, and review 2's marker-forging High fixed rather than declared)_
 - [x] ISSUE-103: Scope the implement/red checkpoint to the branch's own tests — any pre-existing failure certifies RED _(track: platform, P1, 0.5d — found during ISSUE-088: verify_implement_red runs the whole suite and treats any non-zero exit as RED, so the inverted-logic gate fails open on an unrelated red test. It did not bite on PR #145 only because RED was separately shown genuine on the new file alone — **SHIPPED 2026-11-07** as bound-and-declare per docs/specs/SPEC-103.md: stdout attribution DECLINED with what a green verdict licenses stated explicitly, and the four over-refusals the attribution attempt introduced REMOVED rather than declared)_
 - [ ] ISSUE-104: Make SPEC validation actually enforce — two measured fail-open routes in one control _(track: platform, P1, 0.5d — found during the ISSUE-088 review and re-measured by team-lead: CI runs validate_spec.py in directory mode without --strict so violations print and the job still exits 0, and validate() short-circuits on an empty chosen_option so a deferral-shaped SPEC passes with zero errors — the exact outcome ISSUE-088's AC-1 forbids)_
-- [ ] ISSUE-105: Resolve the Status=done contradiction between implement step 12 and the team-lead contract _(track: platform, P2, 0.5d — observed on ISSUE-088: skills/implement/SKILL.md step 12 sets Status=done at the end of IMPLEMENT while the team-lead contract forbids done before the PR is merged. The sub-task complied with the skill and left a false done on main with PR #145 open; team-lead reverted it under the lock)_
+- [x] ISSUE-105: Resolve the Status=done contradiction between implement step 12 and the team-lead contract _(track: platform, P2, 0.5d — observed on ISSUE-088: skills/implement/SKILL.md step 12 sets Status=done at the end of IMPLEMENT while the team-lead contract forbids done before the PR is merged. The sub-task complied with the skill and left a false done on main with PR #145 open; team-lead reverted it under the lock)_
 - [ ] ISSUE-106: Measure whether the main-session delegated review auto-collects the PR's own diff — the path ISSUE-096 binds but never observed _(track: platform, P1, 0.5d — **Manual**: ISSUE-096 AC-6 split out as its sibling, per ISSUE-096's own team-lead note at filing, following the ISSUE-082/072 shape. Needs one live `/review` from a main-session context, which no agent can supply because every sprint-pipeline context IS a sub-task — which is why the measurement is still missing after four reproductions of the sub-task fail-open. Deliverable is one dated matrix row carrying the literal byte count the runtime skill echoed back plus `auto-collection empty` / `auto-collection correct`; depends on 096)_
 - [x] ISSUE-107: Scope the review-subject checkpoint's trigger to the receipts that can satisfy it — a legacy delegation event wedges the gate _(track: platform, P1, 0.5d — ISSUE-096 review 3, 2026-11-03: `_review_subject_bound` fires on any `review_delegated_to_*` receipt for the issue, but `record-subject` is satisfied only by a receipt carrying matching `head_oid`/`diff_sha256`/`diff_bytes`; the pre-ISSUE-096 emit path writes one with none of them at exit 0, so the checkpoint demands `record-subject` and `record-subject` refuses `reason=verification-missing` at exit 2 — no way forward on a blocking gate. Fails CLOSED, so not a High, but it is the wedge class that cost ISSUE-081 four review cycles; review lesson 8; depends on 096)_ **SHIPPED 2026-12-12 — PR #167.** Reviewed **PASS**, including an independent judgement that the two updated existing tests were STRENGTHENED (their original fixture planted an unsatisfiable receipt, so the pass-arm test was vacuous in the arm it names). Its three Mediums closed: my own `event_type` claim was measured FALSE (`_read_receipts` already filters it, so the missing field check was the whole defect), a duplicated `DELEGATION_EVENTS` constant was removed from the fix that claimed drift-prevention, and the satisfiable-by-SHAPE-vs-VALUE residual is now disclosed in three places and PINNED.
 - [ ] ISSUE-108: Guard step 3.1's `$WT/` emit anchor, and stop promising a remedy 10 of 25 refusals do not carry _(track: platform, P2, 0.5d — ISSUE-096 review 3, 2026-11-03: `cmd_emit` anchors on `Path.cwd()` while `delegate` anchors on the resolved worktree, so the degradation emit run from the main checkout exits 0 and splits the event from the receipts, invisible to the gate — and `STEP_31_REQUIREMENTS` mutation-tests step 3.1's obligations but carries no entry for the `$WT/` anchor; separately, step 3.1(a)'s "names `reason=` and its remedy" is false for 10 of the 25 reason tokens; depends on 096)_
@@ -6770,11 +6770,11 @@ Delivered (PR #216). Route 1: `validate_spec.py` now exits 1 on any violation, w
 - PRD-Ref: none (kit self-development; observed on ISSUE-088 / PR #145, 2026-10-31. Native-memory review lessons: "a deferred finding is only real if it has a durable carrier", "relaxing a shared contract for a new caller class must be scoped to that class, with legacy failure modes pinned")
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: done
 - Owner:
 - GH-Issue:
-- Branch:
-- PR:
+- Branch: issue/ISSUE-105-status-done-contract
+- PR: 248
 - Depends-On: none
 
 #### Goal
@@ -6791,9 +6791,9 @@ An issue's `Status` field means one thing, and no skill instructs an agent to wr
   - Adding a new Status value, unless the Decision explicitly concludes the vocabulary is the problem.
 
 #### Acceptance Criteria (DoD)
-- [ ] Given `skills/implement/SKILL.md` and `agents/team-lead.md` after this change, when both are read, then neither instructs a `Status` write the other forbids, for either the sprint-mode or the standalone caller — asserted as an occurrence count over the literal instruction strings actually changed, never as a phrasing blacklist.
-- [ ] Given a standalone `/implement` run with no sprint and no ship phase, when it completes, then the issue reaches a terminal state the Decision names, and that state is reachable without a ship phase — the legacy caller class is pinned rather than stranded (review lesson 8).
-- [ ] Given every consumer that reads the `Status` field, when they are enumerated in the PR body, then each is listed with whether it treats `done` as "merged" — so the field's meaning is agreed by its readers and not only by its writers.
+- [x] Given `skills/implement/SKILL.md` and `agents/team-lead.md` after this change, when both are read, then neither instructs a `Status` write the other forbids, for either the sprint-mode or the standalone caller — asserted as an occurrence count over the literal instruction strings actually changed, never as a phrasing blacklist.
+- [x] Given a standalone `/implement` run with no sprint and no ship phase, when it completes, then the issue reaches a terminal state the Decision names, and that state is reachable without a ship phase — the legacy caller class is pinned rather than stranded (review lesson 8).
+- [x] Given every consumer that reads the `Status` field, when they are enumerated in the PR body, then each is listed with whether it treats `done` as "merged" — so the field's meaning is agreed by its readers and not only by its writers.
 
 #### Implementation Notes
 - `skills/implement/SKILL.md` is **generated** — edit `skills/implement/SKILL.md.tmpl` and regenerate with `python3 scripts/gen_skills.py`, or `tests/test_gen_skills.py` will fail on drift.
@@ -6801,8 +6801,16 @@ An issue's `Status` field means one thing, and no skill instructs an agent to wr
 - The standalone path is the reason this is a decision and not a one-line deletion. Measure what a non-sprint `/implement` leaves behind today before choosing.
 
 #### Tests
-- [ ] Occurrence count of each removed instruction string is 0 in both generated files and their templates; generated files match their templates.
-- [ ] Standalone-mode terminal state reached without a ship phase.
+- [x] Occurrence count of each removed instruction string is 0 in both generated files and their templates; generated files match their templates.
+- [x] Standalone-mode terminal state reached without a ship phase.
+
+#### Decision
+
+`done` means merged. `/implement` writes `doing` and records the PR; `/ship` writes `done` and ticks the Board after the merge and the post-merge smoke test (step 6.5, MANDATORY `ship/registry` checkpoint). No new Status value: `doing` with a PR says "PR open". The normal SHIP path wrote `done` nowhere before — only FINALIZE did — so step 12's write could not simply be deleted. Standalone `/implement` ends at `doing` + PR, with no ship phase; a PR merged by hand outside `/ship` stays `doing` (a stale in-progress, the safe direction for `sprint_queue`, which reads `done` as a finished dependency).
+
+#### Delivered
+
+`implement/registry` accepts only `doing`; `ship/registry` requires `done`, a PR and every Board line ticked (read with `registry_regression.board_entries`), except a spec-only PR (`issue/ISSUE-NNN-spec`), which must stay `doing` — decided from the merged PR's head branch, not in prose. `/ship` step 1 finds the PR by the issue's `PR:` field; a smoke failure leaves `doing`, a revert sets `backlog`. team-lead SHIP/FINALIZE point at step 6.5. `/diagnose`, `/refactor`, `/testgen` records are `doing` and carry `Branch:`. Status consumers are tabled in PR #248. Two review rounds (7 + 5 findings) addressed; 7640 passed.
 
 #### Rollback
 `git revert` — documentation and skill text only. Reverting restores the contradiction, which is the defect; prefer re-landing.
