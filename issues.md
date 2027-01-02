@@ -170,6 +170,7 @@
 - [x] ISSUE-197: `--board-parity` warns when an issue's Status and its Board box disagree _(track: platform, P2, 0.5d — owner request 2027-01-02; 7 issues drift today; depends on none)_
 - [x] ISSUE-198: A reconcile command finishes the record of a PR merged outside `/ship` _(track: platform, P1, 1d — owner request 2027-01-02, after ISSUE-105; depends on none)_
 - [ ] ISSUE-199: `ship/registry` and `registry_reconcile` read a different PR from the same `PR:` field _(track: platform, P2, 0.5d — measured 2027-01-02: 9 of 138 recorded PR fields read differently; `ship/registry` cannot read `#185 (squash eb4ad85)` and reads the SPEC PR #183 for ISSUE-133/134; depends on ISSUE-198)_
+- [ ] ISSUE-200: `/kickoff` says a re-run overwrites all outputs; `agents/planner.md` forbids regenerating an existing `issues.md` _(track: platform, P2, 0.5d — found in PR #253's review, 2027-01-02: the two documents disagree on what a re-run does to a live registry, and the `*-uiux` skills now cite the conflict instead of asserting one side; depends on none)_
 
 ### Doing
 
@@ -15340,11 +15341,11 @@ Since ISSUE-105, `/implement` leaves `Status: doing` with the PR recorded and `/
 - References: none
 - Priority: P2
 - Estimate: 0.5d
-- Status: backlog
+- Status: doing
 - Owner:
-- Branch:
+- Branch: issue/ISSUE-199-one-pr-reader
 - GH-Issue:
-- PR:
+- PR: https://github.com/pillip/claude-dev-kit/pull/254
 - Depends-On: ISSUE-198
 
 #### Goal
@@ -15388,6 +15389,66 @@ and refuses a field naming more than one. Over this registry's 138 recorded
 - [ ] Given `PR: #184 (squash c6ef0b1); SPEC in #183`, when `ship/registry` and `registry_reconcile` read it, then both read PR 184.
 - [ ] Given a pull URL, when `ship/registry` runs, then `gh` is given the URL as written.
 - [ ] Given this registry, when every recorded `PR:` field is read by the one parser, then `verify_checkpoint` and `registry_reconcile` return the same PR for all of them — asserted in a test over the real `issues.md`.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-200: `/kickoff` says a re-run overwrites all outputs; `agents/planner.md` forbids regenerating an existing `issues.md`
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; PR #253 review, owner request 2027-01-02)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+One answer to "what does re-running `/kickoff` do to an existing `issues.md`",
+stated once and true in both documents.
+
+#### Measured 2027-01-02
+
+- `skills/kickoff/SKILL.md.tmpl` Rollback: "re-running `/kickoff` overwrites all
+  outputs — safe to retry". Its Modes table runs the planner (Step 5) in both
+  modes, and Step 5 says nothing about an `issues.md` that already exists.
+- `agents/planner.md` step 10: writing `issues.md` is "the only single-writer
+  path" and applies "only when no `issues.md` exists yet"; otherwise changes go
+  through Append Mode's hand-off, because regenerating "would clobber a live
+  registry you cannot lock".
+- The `*-uiux` skills (ISSUE-142, PR #253) used to assert that a re-run "resets
+  issue numbering, Status, GH-Issue and PR" — a claim older than planner step 10.
+  They now cite this conflict instead.
+
+#### Scope
+
+**In**
+- Decide what `/kickoff` Step 5 does when `issues.md` exists (refuse and point
+  at `/issue`, hand off to Append Mode, or require an explicit overwrite), and
+  make the Rollback line, Step 5 and planner step 10 say the same.
+- Update the `*-uiux` Phase 1 step 3 remedy to the decided behaviour (its text
+  is pinned in `tests/test_uiux_optional_inputs.py`).
+
+**Out**
+- The other outputs' overwrite behaviour (`docs/ux_spec.md`, `docs/test_plan.md`).
+
+#### Acceptance Criteria (DoD)
+- [ ] Given a project with an `issues.md`, when `/kickoff`'s Step 5 text is read, then it states what happens to the existing file, and `agents/planner.md` step 10 states the same.
+- [ ] Given the decision, when the Rollback section is read, then it no longer says a re-run overwrites `issues.md` unless Step 5 does.
+- [ ] Given the `*-uiux` skills, when Phase 1 step 3's existing-project remedy is read, then it states the decided behaviour and no longer cites ISSUE-200 as unsettled.
 
 #### Rollback
 
