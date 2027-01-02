@@ -11,7 +11,7 @@ Checks each issue for (References included since ISSUE-133):
 - Depends-On references exist (no dangling references)
 - No circular dependencies (DAG validation)
 - Dependency chain depth ≤ 3 (warning if exceeded)
-- No AC whose action is a gate command expected to pass (warning)
+- A process AC (a gate command expected to pass) names its command in backticks (warning)
 - A section-style `PRD-Ref` (`<file>.md#<anchor>`) resolves to exactly one
   heading — an ERROR, because the cited section is quoted to a developer as
   authoritative and a ref that cannot be quoted has nothing to offer in its
@@ -64,7 +64,7 @@ CHECK_CLASSES = {
     "cycle": ("warning", "0 of 19 fire; no harm observed to justify a new refusal"),
     "chain-depth": ("warning", "planning advice, not a defect in the record"),
     "gate-command-ac": (
-        "warning", "authoring advice: the test checkpoint already runs the gate (ISSUE-190)"),
+        "warning", "authoring advice: a process AC with no backticked command cannot be run (ISSUE-196)"),
 }
 
 VALID_ESTIMATES = {"0.5d", "1d", "1.5d"}
@@ -154,6 +154,21 @@ def _is_one_gate_command(cmd: str) -> bool:
                 or (i > 0 and tokens[i - 1].lower() in ("npx", "bunx"))):
             return False
     return False
+
+
+def process_ac_commands(ac: str) -> list[str] | None:
+    """None when `ac` is not a process AC; otherwise the backticked gate
+    commands its action names, in order — empty when it names the gate in
+    words only ("when typecheck and lint are run"), which nothing can run.
+
+    ONE oracle for `validate_issues` (the kickoff warning) and for
+    `verify_checkpoint` (tests-written skips these ACs; implement/test runs
+    them) — ISSUE-196.
+    """
+    if not _is_gate_command_ac(ac):
+        return None
+    m = _WHEN_THEN_RE.search(ac)
+    return [c.strip() for c in re.findall(r"`([^`]+)`", m.group(1)) if _is_gate_command(c)]
 
 
 def _is_gate_command_ac(ac: str) -> bool:
@@ -621,12 +636,11 @@ def validate(issues: list[dict], issues_md_dir: Path | None = None) -> list[str]
         for i, ac in enumerate(issue["ac_items"], 1):
             if not GWT_PATTERN.search(ac):
                 warnings.append(f"{iid}: AC #{i} not in Given/When/Then format")
-            if _is_gate_command_ac(ac):
+            if process_ac_commands(ac) == []:
                 warnings.append(
-                    f"{iid}: AC #{i} runs a gate command and expects it to pass — "
-                    f"a process step, not an acceptance criterion. Put it under "
-                    f"`#### Tests` as a done check; /implement's test checkpoint "
-                    f"runs the gate")
+                    f"{iid}: AC #{i} expects a gate to pass but names no command — "
+                    f"write the exact command in backticks (e.g. `npm test`) so "
+                    f"/implement's test checkpoint can run it (ISSUE-196)")
 
         # PRD-Ref
         if not issue["prd_ref"]:

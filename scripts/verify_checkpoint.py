@@ -2265,7 +2265,14 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
     uncovered = []
     unchecked = []
     unmatched = []
+    process = []
+    import validate_issues
     for ac in ac_lines:
+        # ISSUE-196: a process AC is satisfied by implement/test RUNNING its
+        # command, never by its words appearing in a test.
+        if validate_issues.process_ac_commands(ac) is not None:
+            process.append(ac.strip()[:80])
+            continue
         keywords = _ac_keywords(ac)
         old = _ac_old_keywords(ac)
         if not keywords and not old:
@@ -2330,6 +2337,12 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
                 # in English — work main let through (PR #220 review).
                 unmatched.append(ac.strip()[:80])
 
+    if process:
+        print(f"NOTE: {len(process)} process AC item(s) are not matched against "
+              f"the tests — implement/test runs their commands (ISSUE-196):")
+        for ac in process[:5]:
+            print(f"  - {ac}")
+
     if unmatched:
         print(f"WARN: {len(unmatched)} AC item(s) share no word with the tests:")
         for ac in unmatched[:5]:
@@ -2337,7 +2350,7 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
         print("  Advisory: this AC was matched by its Korean stems, which the "
               "check does not block on. Confirm a test covers it.")
 
-    if unchecked and len(unchecked) == len(ac_lines):
+    if unchecked and len(unchecked) == len(ac_lines) - len(process):
         # Not a FAIL: before ISSUE-178 these ACs were skipped and the gate
         # passed, and blocking them now would block work main lets through.
         # The PASS that follows has to be read as silent on ACs, so say so.
@@ -6315,6 +6328,102 @@ def _attribute_to_failed_install(runner: str, failed: set[str]) -> None:
               "install's rather than the code's (SPEC-162).")
 
 
+#: ISSUE-196. A process AC's command comes from `issues.md` — authored text —
+#: so it is run as an argv, never through a shell, and only in the shapes a
+#: gate command takes. These characters would mean something to a shell and
+#: nothing to an argv; a command carrying one is refused, not "fixed".
+_PROCESS_AC_SHELL_RE = re.compile(r"[$`<>|;(){}!\\]|&(?!&)|(?<!&)&")
+
+
+def _process_ac_argvs(command: str, wt: Path) -> tuple[list[tuple[list[str], Path]], str]:
+    """`([(argv, cwd), ...], "")` for one backticked command, or `([], why)`.
+
+    `&&` separates parts run in order; `cd <dir>` moves the cwd for the
+    parts after it, and only inside the worktree; `npx`/`bunx` get `--no`,
+    so a package that is not already installed is never fetched and run.
+    """
+    import shlex
+    import validate_issues
+    if _PROCESS_AC_SHELL_RE.search(command.replace("&&", " ")):
+        return [], "it carries a shell metacharacter, and the command is run without a shell"
+    root = wt.resolve()
+    cwd = root
+    runs: list[tuple[list[str], Path]] = []
+    for part in command.split("&&"):
+        try:
+            argv = shlex.split(part)
+        except ValueError as exc:
+            return [], f"it cannot be split into arguments ({exc})"
+        if not argv:
+            return [], "it has an empty part"
+        if argv[0] == "cd":
+            if len(argv) != 2:
+                return [], "`cd` takes exactly one directory"
+            target = (cwd / argv[1]).resolve()
+            if not (target == root or root in target.parents) or not target.is_dir():
+                return [], f"`cd {argv[1]}` does not name a directory inside the worktree"
+            cwd = target
+            continue
+        if not validate_issues._is_gate_command(part):
+            return [], f"`{part.strip()}` is not a gate command (typecheck, lint, test, build)"
+        if argv[0] in ("npx", "bunx") and "--no" not in argv:
+            argv = [argv[0], "--no", *argv[1:]]
+        runs.append((argv, cwd))
+    return runs, ""
+
+
+def _run_process_acs(issue_id: str, wt: Path) -> bool:
+    """Run every process AC's commands in the worktree (ISSUE-196).
+
+    True when the issue has none, or when every command of every one exits 0.
+    A process AC naming no backticked command, or naming one this refuses to
+    run, FAILS: the AC cannot be satisfied, and every AC must be.
+    """
+    import validate_issues
+    block = _find_issue_block(issue_id)
+    if not block:
+        return True
+    ac_lines = re.findall(r"(?:^[-*]\s+\[.\]\s+|^\s+\d+\.\s+)(.+)", block, re.MULTILINE)
+    ok = True
+    for ac in ac_lines:
+        commands = validate_issues.process_ac_commands(ac)
+        if commands is None:
+            continue
+        label = ac.strip()[:80]
+        if not commands:
+            print(f"FAIL: process AC names no command to run: {label}")
+            print("  Write the exact command in backticks in its `when` clause "
+                  "(e.g. `npm test`), so this checkpoint can run it.")
+            ok = False
+            continue
+        for command in commands:
+            runs, why = _process_ac_argvs(command, wt)
+            if why:
+                print(f"FAIL: process AC command `{command}` was not run — {why}: {label}")
+                ok = False
+                break
+            for argv, cwd in runs:
+                try:
+                    result = _run(argv, cwd=str(cwd), timeout=_test_timeout())
+                except (OSError, subprocess.SubprocessError) as exc:
+                    print(f"FAIL: process AC command `{command}` could not run ({exc}): {label}")
+                    ok = False
+                    break
+                if result.returncode != 0:
+                    print(f"FAIL: process AC command `{command}` exited "
+                          f"{result.returncode}: {label}")
+                    tail = ((result.stdout or "") + (result.stderr or ""))[-800:]
+                    if tail.strip():
+                        print(tail)
+                    ok = False
+                    break
+            else:
+                print(f"PASS: process AC command `{command}` passed")
+                continue
+            break
+    return ok
+
+
 def verify_implement_test(issue_id: str, **_) -> bool:
     """Tests pass AND meet minimum coverage threshold."""
     wt_path = _find_worktree_path(issue_id)
@@ -6409,6 +6518,9 @@ def verify_implement_test(issue_id: str, **_) -> bool:
             print("WARN: the tests passed, but the Python dependency install "
                   "above could not be confirmed to reach the test interpreter "
                   "(SPEC-162)")
+
+    if ok:
+        ok = _run_process_acs(issue_id, wt)
 
     # Run verify_gates — blocking if test_plan.md has High/Critical risk flows
     if ok:
