@@ -167,6 +167,8 @@
 - [x] ISSUE-194: The autotest hook reports a new test's RED failure as a blocking error _(track: platform, P2, 1d — field report item 6, second observation; depends on none)_
 - [x] ISSUE-195: `tests-written` calls an AC covered when any one of its keywords is in any test — each test names the AC it covers _(track: platform, P1, 1.5d — owner decision 2027-01-02; depends on ISSUE-196)_
 - [x] ISSUE-196: A process AC ("typecheck, lint and test pass") is satisfied by running its command — not moved out of the AC list _(track: platform, P1, 1.5d — owner decision 2027-01-02, supersedes part of ISSUE-190; depends on none)_
+- [ ] ISSUE-197: `--board-parity` warns when an issue's Status and its Board box disagree _(track: platform, P2, 0.5d — owner request 2027-01-02; 7 issues drift today; depends on none)_
+- [ ] ISSUE-198: A reconcile command finishes the record of a PR merged outside `/ship` _(track: platform, P1, 1d — owner request 2027-01-02, after ISSUE-105; depends on none)_
 
 ### Doing
 
@@ -15196,5 +15198,121 @@ A process AC stays an AC and `implement/test` runs its commands in the worktree 
 #### Rollback
 
 `git revert`, then `python3 scripts/gen_skills.py`.
+
+---
+
+### ISSUE-197: `--board-parity` warns when an issue's Status and its Board box disagree
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; owner request 2027-01-02)
+- References: none
+- Priority: P2
+- Estimate: 0.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+A finished issue (`done` or `drop`) has its Board box ticked and an unfinished one does not; when the two disagree, `validate_issues.py --board-parity` says so, naming the issue and both values.
+
+#### Context
+
+This registry's convention, measured: 152 `done` and 8 `drop` issues are ticked; 27 `backlog` and 1 `todo` are not. 7 `done` issues are unticked (ISSUE-104, 136, 137, 144, 145, 146, 147) and nothing reports it. `--board-parity` (run by CI) compares only whether each issue is on the Board at all. People read the Board; `sprint_queue` reads Status: a disagreement shows one of them the wrong state.
+
+#### Scope
+
+- In:
+  - A `board-status-drift` check, class warning, only with `--board-parity` (it reads this kit's Board shape): one WARN per issue whose Status is terminal (`done`, `drop`) with an unticked box, or not terminal with a ticked box. Exit code unchanged.
+  - `CHECK_CLASSES` entry and the docs that list the checks.
+- Out:
+  - Fixing the 7: ISSUE-198's reconcile command does it, as a registry commit.
+  - Promoting to an error: after the registry is clean, a separate decision.
+  - The invalid `Status: todo` on ISSUE-142.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given an issue with `Status: done` and an unticked Board line, when `validate_issues.py --board-parity` runs, then it prints a warning naming the issue, its Status and the unticked box, and the exit code is what it would be without that issue.
+- [ ] Given an issue with `Status: backlog` and a ticked Board line, when `validate_issues.py --board-parity` runs, then it prints the same warning in the other direction.
+- [ ] Given `Status: drop` with a ticked Board line, or `Status: doing` with an unticked one, when `validate_issues.py --board-parity` runs, then no drift warning is printed for it.
+- [ ] Given the check is registered, when `CHECK_CLASSES` is read, then `board-status-drift` is listed as a warning, and the contract test that maps each class to its producer passes.
+
+#### Tests
+
+- [ ] Each AC through `validate_issues.main` on a synthetic registry.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-198: A reconcile command finishes the record of a PR merged outside `/ship`
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; owner request 2027-01-02)
+- References: none
+- Priority: P1
+- Estimate: 1d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+An issue whose PR was merged by hand — not through `/ship`, which writes `done` and ticks the Board since ISSUE-105 — is brought to the same record by one command, shown first and written only when asked.
+
+#### Context
+
+Since ISSUE-105, `/implement` leaves `Status: doing` with the PR recorded and `/ship` writes `done` after the merge. A PR merged in the GitHub UI, or by standalone `/implement` followed by a manual merge, stays `doing`: `sprint_queue` then treats its dependents as blocked, and the Board shows it open. ISSUE-105's Decision names this as the accepted cost; nothing fixes it but a hand edit.
+
+#### Scope
+
+- In:
+  - `scripts/registry_reconcile.py <issues.md>`: for every issue with a `PR:` field, asks `gh` for the PR's state and head branch, and plans:
+    - `doing` + merged → `Status: done` and its Board box ticked;
+    - `done` + merged + unticked box → tick the box (the 7 of ISSUE-197);
+    - `doing` + merged from `issue/<ID>-spec` → nothing (a spec-only PR keeps `doing`, as `ship/registry` requires);
+    - `doing` + closed unmerged → reported, not written (the owner decides `backlog` or a new PR);
+    - open, or `gh` cannot say → nothing, the latter reported.
+  - Dry run by default, printing each planned change with its reason; `--apply` writes. Run through `registry_edit.sh` (the lock); `--apply` re-reads the file and changes only records still in the state the plan saw.
+  - `ship/registry` passes for every issue it finalized.
+  - Documented where a hand merge happens: `/implement`'s end, `docs/troubleshooting.md`.
+- Out:
+  - Writing `backlog` for a closed PR.
+  - Any field other than Status and the Board box.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given an issue with `Status: doing` whose recorded PR is merged from its issue branch, when `registry_reconcile.py` runs without `--apply`, then it prints the planned change to `done` and the Board tick with the PR number, and the file is unchanged.
+- [ ] Given the same issue, when `registry_reconcile.py --apply` runs, then the issue is `Status: done`, its Board box is ticked, nothing else in the file changed, and `verify_checkpoint.py --skill ship --phase registry` passes for it.
+- [ ] Given an issue with `Status: done`, a merged PR and an unticked Board box, when `--apply` runs, then only the box is ticked.
+- [ ] Given a `doing` issue whose PR was merged from `issue/<ID>-spec`, or is still open, when `--apply` runs, then it is not changed.
+- [ ] Given a `doing` issue whose PR was closed without merging, or whose PR state `gh` cannot read, when `registry_reconcile.py` runs, then it is reported with the reason and not changed.
+
+#### Tests
+
+- [ ] Each AC with `gh` stubbed at the seam (the subprocess call), asserting the seam was hit.
+- [ ] A run on this repository's registry (dry run) in the PR body.
+
+#### Rollback
+
+`git revert`; a registry commit it made is reverted like any other.
 
 ---
