@@ -6406,6 +6406,12 @@ def _process_ac_argvs(command: str, wt: Path) -> tuple[list[tuple[list[str], Pat
                 return [], (f"`{tool}` is not installed in the worktree's node_modules — "
                             f"it is not fetched, nor taken from PATH")
             runs.append(([str(local), *args], cwd))
+        elif tool == "ruff" and "check" in args and "--no-fix" not in args:
+            # A worktree config with `fix = true` rewrote the tree and passed
+            # (PR #249 review round 3); `ruff format` is refused for the same.
+            prefix = ["uv", "run"] if launcher == "uv run" else (
+                [sys.executable, "-m"] if launcher == "python -m" else [])
+            runs.append(([*prefix, tool, *args, "--no-fix"], cwd))
         elif launcher == "uv run":
             runs.append((["uv", "run", tool, *args], cwd))
         elif launcher == "python -m":
