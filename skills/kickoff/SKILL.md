@@ -275,7 +275,7 @@ Both agents depend on requirements but NOT on each other. Run them in parallel t
 
 ### Phase 4 — Verification
 6) Run `scripts/validate_issues.py issues.md` to validate issue quality:
-   - If violations are found, re-invoke the planner subagent once with the violation list and ask it to fix the issues. **The retry prompt carries the field list again** — `agents/planner.md` holds no copy of it, so a retry without it asks the agent to emit fields it has not been shown (ISSUE-145).
+   - If violations are found, re-invoke the planner subagent once with the violation list and ask it to fix the issues. The `dependency chain depth` warning alone is **not** a reason to retry: a PRD whose stages must run in order cannot shorten its chain — log it under `## Warnings` (ISSUE-192). **The retry prompt carries the field list again** — `agents/planner.md` holds no copy of it, so a retry without it asks the agent to emit fields it has not been shown (ISSUE-145).
    - Exit 1 means at least one **ERROR** (each printed line names the issue and what is wrong). STOP and report it; do not write it into `STATUS.md` as a warning and continue. An error about a record this run did not write — a `done` issue whose SPEC file is gone, a `References:` file that does not exist — is reported, NOT retried: the agent cannot conjure the file, and must not edit another issue's `Status`, `Spec:` or `Spec-Required` to silence it.
    - Exit 0 with violations printed means WARNINGS only: if they remain after the retry, log them in `STATUS.md` under `## Warnings` and proceed.
 6.4) **Design references — information, not a gate.** Run:

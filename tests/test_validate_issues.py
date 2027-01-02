@@ -448,3 +448,39 @@ class TestTheExitCodeContract:
             "- [ ] Given a, when b, then c.\n- [ ] Given d, when e, then f.\n\n"
             "---\n", encoding="utf-8")
         assert vi.main([str(path)]) == 0
+
+
+class TestChainDepthIsReportedOnce:
+    """ISSUE-192: a sequential-stage roster produced one depth warning per
+    issue (35 on the measured one). It is reported once for the file."""
+
+    @staticmethod
+    def _chain(n: int) -> list[dict]:
+        text = "\n".join(
+            _make_issue(num=f"{i:03d}",
+                        depends_on="none" if i == 1 else f"ISSUE-{i - 1:03d}")
+            for i in range(1, n + 1))
+        return parse_issues(text)
+
+    def test_a_linear_chain_of_ten_gives_one_warning(self):
+        depth_warnings = [w for w in validate(self._chain(10))
+                          if "dependency chain depth" in w]
+        assert depth_warnings == [
+            "ISSUE-010: dependency chain depth is 9 (warning: > 3) — "
+            "6 issue(s) deeper than 3, reported once for the file"]
+
+    def test_a_chain_of_depth_three_gives_none(self):
+        assert not [w for w in validate(self._chain(4))
+                    if "dependency chain depth" in w]
+
+    def test_it_stays_a_warning_not_an_error(self, tmp_path):
+        assert not [e for e in validate_errors(self._chain(10), tmp_path)
+                    if "depth" in e]
+
+    def test_kickoff_does_not_retry_the_planner_on_it(self):
+        root = Path(__file__).resolve().parents[1]
+        for rel in ("skills/kickoff/SKILL.md.tmpl", "skills/kickoff/SKILL.md",
+                    "skills/issue/SKILL.md.tmpl", "skills/issue/SKILL.md"):
+            text = (root / rel).read_text(encoding="utf-8")
+            assert ("The `dependency chain depth` warning alone is **not** a "
+                    "reason to retry") in text, rel

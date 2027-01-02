@@ -129,9 +129,9 @@ Common issues and solutions when using the claude-dev-kit pipeline.
 - **Solution**: Edit `issues.md` to break the cycle. Usually one dependency is incidental and can be removed.
 
 ### Problem: "dependency chain depth is N (warning: > 3)"
-- **Symptom**: A deep chain of sequential dependencies
-- **Cause**: Issues are over-decomposed or have unnecessary sequential constraints
-- **Solution**: Review the dependency chain. Consider parallelizing work by removing non-essential Depends-On links.
+- **Symptom**: One warning for the file, naming the deepest issue and how many issues are deeper than 3
+- **Cause**: Issues are over-decomposed or have unnecessary sequential constraints — or the PRD requires its stages to run in order
+- **Solution**: Review the dependency chain. If some Depends-On links are not essential, remove them to allow parallel work. If the order is the spec, leave the chain: it is a warning, and `/kickoff` and `/issue` do not retry the planner for it.
 
 ### Problem: "Depends-On references ISSUE-XXX which does not exist"
 - **Symptom**: Dangling reference in Depends-On field
