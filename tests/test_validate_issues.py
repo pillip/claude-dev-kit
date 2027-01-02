@@ -479,7 +479,8 @@ class TestChainDepthIsReportedOnce:
 
     def test_kickoff_does_not_retry_the_planner_on_it(self):
         root = Path(__file__).resolve().parents[1]
-        for rel in ("skills/kickoff/SKILL.md.tmpl", "skills/kickoff/SKILL.md"):
+        for rel in ("skills/kickoff/SKILL.md.tmpl", "skills/kickoff/SKILL.md",
+                    "skills/issue/SKILL.md.tmpl", "skills/issue/SKILL.md"):
             text = (root / rel).read_text(encoding="utf-8")
             assert ("The `dependency chain depth` warning alone is **not** a "
                     "reason to retry") in text, rel
