@@ -165,6 +165,8 @@
 - [x] ISSUE-192: The dependency-depth warning fires once per issue, and kickoff retries the planner on a warning it cannot fix _(track: platform, P2, 0.5d — field report item 3; depends on none)_
 - [x] ISSUE-193: The "no integration tests" warning ignores `integration: no` in Gate Overrides _(track: platform, P2, 0.5d — field report item 4; depends on none)_
 - [x] ISSUE-194: The autotest hook reports a new test's RED failure as a blocking error _(track: platform, P2, 1d — field report item 6, second observation; depends on none)_
+- [ ] ISSUE-195: `tests-written` calls an AC covered when any one of its keywords is in any test — make the match say which test covers it _(track: platform, P1, 1.5d — owner decision 2027-01-02; depends on ISSUE-196)_
+- [ ] ISSUE-196: A process AC ("typecheck, lint and test pass") is satisfied by running its command — not moved out of the AC list _(track: platform, P1, 1.5d — owner decision 2027-01-02, supersedes part of ISSUE-190; depends on none)_
 
 ### Doing
 
@@ -15044,5 +15046,127 @@ A failing test file HEAD does not have is reported through `additionalContext`, 
 #### Rollback
 
 `git revert`.
+
+---
+
+### ISSUE-195: `tests-written` calls an AC covered when any one of its keywords is in any test — make the match say which test covers it
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; owner decision 2027-01-02 "every AC must be satisfied", after the 0.13.9 field report item 1)
+- References: none
+- Priority: P1
+- Estimate: 1.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: ISSUE-196
+
+#### Goal
+
+A behavioural AC passes `implement/tests-written` only when one test file
+carries enough of that AC's own words to be the test of it — never because a
+single common word appears somewhere in the branch's tests.
+
+#### Context
+
+`_check_ac_test_coverage` joins every test file of the branch into one text
+and calls an AC covered when ANY of its first seven 5+-letter keywords is in
+it. Measured on the 0.13.9 field report's AC: its keywords were `finished,
+working, agent, typecheck, agent, three, commands`; a test containing
+`working` or `three` would have covered it. So the gate passes or fails by
+chance, and a PASS says little about which AC has a test.
+
+#### Scope
+
+- In:
+  - A stricter rule, chosen from MEASUREMENT: replay this repository's done issues — each AC against the test files its own merged PR changed — under the current rule and under each candidate (e.g. k of the AC's keywords in ONE file, k scaled to the keyword count), and pick the rule that keeps legitimate coverage while rejecting single-word matches. The numbers go in the PR.
+  - The FAIL names, per uncovered AC, which keywords were found and in which file, so the author sees how far off the test is.
+- Out:
+  - Process ACs (ISSUE-196): they are satisfied by running their command, not by keywords.
+  - Korean stemming rules (ISSUE-178/184/185) — reused as they are.
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given an AC whose keywords appear only as one common word in one test file, when `tests-written` runs, then the AC is reported uncovered and the check fails.
+- [ ] Given an AC whose test file carries the number of its keywords the chosen rule requires, when `tests-written` runs, then it is covered, and the PASS names the file.
+- [ ] Given this repository's done issues replayed against their own PRs' test files, when the new rule is measured, then the PR body states how many ACs each rule covers and names every AC the new rule newly rejects, with the reason it is not a regression.
+
+#### Tests
+
+- [ ] The single-common-word case, the covered case, and the file-naming output, through `_check_ac_test_coverage`.
+- [ ] The replay harness is committed so the measurement can be re-run.
+
+#### Rollback
+
+`git revert`.
+
+---
+
+### ISSUE-196: A process AC ("typecheck, lint and test pass") is satisfied by running its command — not moved out of the AC list
+
+- Track: platform
+- UI: false
+- Platform: web
+- Manual: false
+- Spec-Required: false
+- Spec: none
+- PRD-Ref: none (kit self-development; owner decision 2027-01-02 "every AC must be satisfied", superseding ISSUE-190's "move it under #### Tests")
+- References: none
+- Priority: P1
+- Estimate: 1.5d
+- Status: backlog
+- Owner:
+- Branch:
+- GH-Issue:
+- PR:
+- Depends-On: none
+
+#### Goal
+
+An AC whose action is a gate command stays an acceptance criterion, and
+`/implement` satisfies it by running that command in the worktree and
+requiring it to pass.
+
+#### Context
+
+ISSUE-190 made the planner move such ACs under `#### Tests` and warned at
+kickoff. The owner's decision is that every AC must be satisfied: a done
+check is a real criterion, and hiding it from the AC list hides it from the
+gates. Today `tests-written` keyword-matches it (by chance, ISSUE-195) and
+nothing runs the command it names.
+
+#### Scope
+
+- In:
+  - `tests-written`: an AC that `validate_issues._is_gate_command_ac` classifies as a process AC (imported, not re-typed) is listed as "satisfied by the test checkpoint" and not keyword-matched.
+  - `implement/test` (blocking): for each process AC, run each backticked gate command it names in the worktree and fail if one exits non-zero. An unquoted process AC (no runnable command) fails with the fix: write the exact command in backticks.
+  - The commands come from `issues.md`, authored text: run only what `_is_gate_command` accepts, as an argv (no shell), refusing shell metacharacters; `&&`-chains run part by part, stopping at the first failure; `cd <dir>` only inside the worktree; `npx`/`bunx` never install (`--no`). Timeout env-configurable (`KIT_PROCESS_AC_TIMEOUT`, documented).
+  - Revert ISSUE-190's planner rule ("not acceptance criteria … put it under `#### Tests`"); the planner is told to write the exact command in backticks. `validate_issues`' `gate-command-ac` warning now fires only for a process AC with no runnable command.
+- Out:
+  - Behavioural AC matching (ISSUE-195).
+
+#### Acceptance Criteria (DoD)
+
+- [ ] Given an issue with an AC whose action is running two backticked gate commands (a typecheck script and the test script) and whose outcome is that both pass, when `tests-written` runs, then that AC is listed as satisfied by the test checkpoint and is neither a keyword FAIL nor a keyword PASS.
+- [ ] Given the same issue, when `implement/test` runs and one command exits non-zero, then the checkpoint fails naming the AC, the command and its exit code; and when both exit 0, then it reports the AC satisfied.
+- [ ] Given a process AC naming no backticked command, when `implement/test` runs, then it fails and says to write the command in backticks.
+- [ ] Given a process AC whose command carries a shell metacharacter (`$(…)`, a redirect, a pipe) or a `cd` leaving the worktree, when `implement/test` runs, then the command is not executed and the checkpoint fails saying why.
+- [ ] Given `agents/planner.md` and `validate_issues.py`, when read and run, then no text tells the planner to move a gate command out of the AC list, and the warning fires only for a process AC with no backticked command.
+
+#### Tests
+
+- [ ] Real subprocesses in a temporary worktree: a passing and a failing command, a chain, the refusals, the unquoted case, the timeout knob.
+- [ ] The planner text and the warning's new trigger.
+
+#### Rollback
+
+`git revert`, then `python3 scripts/gen_skills.py`.
 
 ---
