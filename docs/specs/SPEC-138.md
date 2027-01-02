@@ -102,6 +102,8 @@ reasons, per check:
 | dangling `Depends-On` | warning | 1 of 18 other rosters fires (7 findings) |
 | dependency cycle | warning | 0 of 19 fire, and no harm observed to justify a new refusal |
 | chain depth > 3 | warning | planning advice |
+| a process AC whose command cannot run, or that claims more than a pass | warning | authoring advice; `/implement`'s test checkpoint refuses it (ISSUE-196) |
+| Status / Board box disagreement | warning with `--board-parity` | 7 `done` issues unticked when it landed (ISSUE-197); exit code unchanged |
 
 ISSUE-006's criterion ("exits non-zero with a clear error naming the
 issue") is met without amendment.

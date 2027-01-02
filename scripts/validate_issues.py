@@ -792,18 +792,22 @@ def board_status_drift(text: str) -> list[str]:
         return []
     details = registry.parse(text)[0]
     number = lambda iid: int(iid.split("-")[1])
-    out = []
-    seen = set()
+    # Every Board line of an issue, not the first: `/ship`'s `ship/registry`
+    # requires ALL of them ticked, so a finished issue with any unticked line
+    # drifts, and an unfinished one with any ticked line does (PR #251 review).
+    ticks: dict[str, list[bool]] = {}
     for iid, ticked in registry.board_entries(text):
-        if iid in seen or iid not in details:
+        ticks.setdefault(iid, []).append(ticked)
+    out = []
+    for iid, marks in ticks.items():
+        if iid not in details:
             continue
-        seen.add(iid)
         status = details[iid].get("Status", "")
         finished = registry._state(status) in registry.TERMINAL
-        if finished and not ticked:
+        if finished and not all(marks):
             out.append((iid, f"{iid}: Status is '{status}' but its Board box is "
                              f"unticked (`- [ ]`) — a finished issue is ticked"))
-        elif ticked and not finished:
+        elif any(marks) and not finished:
             out.append((iid, f"{iid}: its Board box is ticked (`- [x]`) but Status is "
                              f"'{status or '(none)'}' — only a done or dropped issue is ticked"))
     return [m for _, m in sorted(out, key=lambda x: number(x[0]))]
@@ -1122,7 +1126,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if parity:
         try:
-            missing = [name for name in ("parse", "unreadable", "board_entries", "_state", "TERMINAL")
+            missing = [name for name in ("parse", "unreadable", "board_entries")
                        if not hasattr(_registry_module(), name)]
             if missing:
                 # An older copy beside a newer validator.
