@@ -38,7 +38,7 @@ def test_ship_stops_on_an_empty_argument_before_its_first_checkpoint():
 
 def test_every_ship_checkpoint_receives_the_issue_argument():
     phases = re.findall(r"--skill ship --phase (\w+) --issue \$ARGUMENTS", SHIP)
-    assert phases == ["checks", "merge", "cleanup", "smoke"], phases
+    assert phases == ["checks", "merge", "cleanup", "smoke", "registry"], phases
 
 
 def test_readme_never_shows_ship_without_an_issue_id():

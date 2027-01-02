@@ -328,9 +328,10 @@ REGISTRY_WRITES: tuple[RegistryWrite, ...] = (
         agent="team-lead",
         label="finalize step 3 (registry finalization under the lock)",
         substring=(
-            "3. Complete registry finalization (issues.md Status=done + "
-            "backlog [x], CHANGELOG) via `registry_edit.sh`, then the "
-            "post-ship test-gap check (same as SHIP step 5)."
+            "3. Complete registry finalization (the ship skill's step 6.5: "
+            "issues.md Status=done + backlog [x]; CHANGELOG) via "
+            "`registry_edit.sh`, then the post-ship test-gap check (same as "
+            "SHIP step 5)."
         ),
         writer="team-lead",
     ),

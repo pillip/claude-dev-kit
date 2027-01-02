@@ -143,6 +143,20 @@ Steps:
 > Run: `bash scripts/checkpoint.sh --skill ship --phase smoke --issue $ARGUMENTS`
 > If exit code ≠ 0: STOP immediately and report the failure. Do NOT proceed.
 
+6.5) **Registry finalization** (ISSUE-105). The PR is merged and main passed the
+   smoke test, so the issue is done. Set its `Status: done` and tick its Board
+   line (`- [x] ISSUE-NNN:`) on main, under the lock:
+   ```bash
+   bash scripts/registry_edit.sh issues.md -- bash -c '<update command>'
+   ```
+   This is the only step that writes `done` for merged work: `/implement` leaves
+   the issue at `doing` with its PR recorded. A crash before this step is what
+   the sprint's FINALIZE action recovers.
+
+> **CHECKPOINT — ADVISORY (report & continue)**
+> Run: `bash scripts/checkpoint.sh --skill ship --phase registry --issue $ARGUMENTS`
+> Advisory: exits 0 even on failure, printing an `ADVISORY:` line — report the gap, self-correct, then continue.
+
 7) **Post-ship test gap advisory** (optional, non-blocking):
    - Identify files changed in the merged PR: `git diff --name-only HEAD~1 HEAD`
    - Filter to source files only (exclude test files, configs, docs, generated files)

@@ -6509,12 +6509,14 @@ def verify_implement_pr(issue_id: str, **_) -> bool:
 
 
 def verify_implement_registry(issue_id: str, **_) -> bool:
-    """Status is a valid implement-end state and a PR field exists in issues.md.
+    """Status is `doing` and a PR field exists in issues.md.
 
-    /implement opens a PR but does NOT merge it, so ``doing`` (PR in flight) is
-    the normal terminal state for this phase. ``done`` is also accepted for
-    flows that mark completion here. The ``done``-only requirement is enforced
-    at the ship/merge phase, not implement.
+    /implement opens a PR but does NOT merge it, so ``doing`` (PR open) is the
+    terminal state for this phase. ``done`` means merged and is written by
+    /ship after the merge (ISSUE-105): `sprint_queue.py` reads it as a
+    finished dependency, so a ``done`` here would let a dependent issue start
+    on code that is not on main. Before ISSUE-105 this accepted ``done`` too,
+    because /implement step 12 wrote it.
     """
     block = _find_issue_block(issue_id)
     if block is None:
@@ -6523,14 +6525,41 @@ def verify_implement_registry(issue_id: str, **_) -> bool:
     status = _extract_field(block, "Status")
     pr_field = _extract_field(block, "PR")
 
-    if status not in ("doing", "done"):
-        print(f"FAIL: {issue_id} Status is '{status}', expected 'doing' or 'done'")
+    if status == "done":
+        print(f"FAIL: {issue_id} Status is 'done' while its PR is open — leave it "
+              f"at 'doing'; /ship sets 'done' after the merge")
+        return False
+    if status != "doing":
+        print(f"FAIL: {issue_id} Status is '{status}', expected 'doing'")
         return False
     if not pr_field:
         print(f"FAIL: {issue_id} has no PR field")
         return False
 
     print(f"PASS: {issue_id} registry updated (Status={status}, PR present)")
+    return True
+
+
+def verify_ship_registry(issue_id: str, **_) -> bool:
+    """After the merge: Status is `done`, a PR is recorded, and the issue's
+    Board line, when it has one, is ticked (ISSUE-105)."""
+    block = _find_issue_block(issue_id)
+    if block is None:
+        return False
+    status = _extract_field(block, "Status")
+    if status != "done":
+        print(f"FAIL: {issue_id} Status is '{status}', expected 'done' after the merge")
+        return False
+    if not _extract_field(block, "PR"):
+        print(f"FAIL: {issue_id} has no PR field")
+        return False
+    text = (_repo_root() / "issues.md").read_text(encoding="utf-8")
+    board = re.findall(rf"(?m)^- \[([ xX])\] {re.escape(issue_id)}:", text)
+    if board and all(mark == " " for mark in board):
+        print(f"FAIL: {issue_id}'s Board line is not ticked — write `- [x] {issue_id}:`")
+        return False
+    print(f"PASS: {issue_id} registry finalized (Status=done, PR present"
+          f"{', Board ticked' if board else ', no Board line'})")
     return True
 
 
@@ -7706,6 +7735,7 @@ VERIFIERS = {
     ("ship", "merge"): verify_ship_merge,
     ("ship", "smoke"): verify_ship_smoke,
     ("ship", "cleanup"): verify_ship_cleanup,
+    ("ship", "registry"): verify_ship_registry,
     ("diagnose", "worktree"): verify_generic_worktree,
     ("diagnose", "test"): verify_generic_test,
     ("diagnose", "push"): verify_generic_push,
@@ -7765,6 +7795,7 @@ ADVISORY_PHASES = {
     ("implement", "push"),
     ("implement", "pr"),
     ("implement", "registry"),
+    ("ship", "registry"),
     ("review", "checkout"),
     ("review", "push"),
     ("diagnose", "worktree"),

@@ -422,7 +422,12 @@ The script reads `issues.md`, detects sprint mode via `KIT_SPRINT_MODE=1`, scans
 > Run: `bash scripts/checkpoint.sh --skill implement --phase pr --issue $ARGUMENTS`
 > Advisory: exits 0 even on failure, printing an `ADVISORY:` line — report the gap, self-correct, then continue.
 
-12) Record PR URL in issues.md; set Status=done; update STATUS.md.
+12) Record PR URL in issues.md; keep Status=doing; update STATUS.md.
+   `doing` with a PR means "PR open, not merged". `done` means merged: `/ship`
+   writes it after the merge and the post-merge smoke test (ISSUE-105), in a
+   sprint and standalone alike. `sprint_queue.py` reads `done` as a finished
+   dependency, so a `done` here would let a dependent issue start on code that
+   is not on main.
    Use `registry_edit.sh` — it resolves the main repo root internally so
    you never have to build paths via command substitution:
    ```bash
@@ -456,4 +461,4 @@ These are registry files managed only on main. Always use `bash scripts/registry
 - If failure occurs after PR creation:
   1. `gh pr close <pr_number>` to close the broken PR.
   2. Clean up worktree and branch as above.
-- Revert issues.md status back to `doing` or `backlog` if it was prematurely set to `done`.
+- If the PR is closed unmerged, set issues.md Status back to `backlog` (it stays `doing` while the PR is open).

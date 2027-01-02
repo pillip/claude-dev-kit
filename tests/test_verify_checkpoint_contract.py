@@ -22,6 +22,7 @@ EXPECTED_ADVISORY = {
     ("implement", "push"),
     ("implement", "pr"),
     ("implement", "registry"),
+    ("ship", "registry"),  # ISSUE-105: an existence check, like implement/registry
     ("review", "checkout"),
     ("review", "push"),
     ("diagnose", "worktree"),

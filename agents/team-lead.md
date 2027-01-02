@@ -122,7 +122,7 @@ For each target issue:
 For each target issue:
 1. Read `skills/ship/SKILL.md` and follow its algorithm
 2. Run all mandatory checkpoints for the ship skill
-3. On success: update Phase to `shipped` in sprint_state.md
+3. On success: update Phase to `shipped` in sprint_state.md. The ship skill's registry step (6.5) has set `Status: done`; the IMPLEMENT phase leaves it at `doing` (ISSUE-105).
 4. On failure: log error, increment Attempts. If Attempts ≥ 2, escalate to human.
 5. **Post-ship test gap auto-fill** (after each successful ship):
    a) Identify source files changed in the shipped PR: `git diff --name-only HEAD~1 HEAD` on main.
@@ -142,7 +142,7 @@ Crash-recovery only (ISSUE-052): the queue detected a `reviewed` issue whose PR 
 For each target issue:
 1. Read `skills/ship/SKILL.md` and follow its algorithm, but treat the merge step as a no-op: run `python3 scripts/sprint_queue.py ship-merge-decision --pr <pr_number> --issue <ISSUE-ID>` and confirm it returns `{"action": "skip", ...}`. Do NOT run `gh pr merge`.
 2. Run the remaining ship checkpoints — cleanup, then the **BLOCKING** post-merge smoke checkpoint on main — exactly as in SHIP.
-3. Complete registry finalization (issues.md Status=done + backlog [x], CHANGELOG) via `registry_edit.sh`, then the post-ship test-gap check (same as SHIP step 5).
+3. Complete registry finalization (the ship skill's step 6.5: issues.md Status=done + backlog [x]; CHANGELOG) via `registry_edit.sh`, then the post-ship test-gap check (same as SHIP step 5).
 4. On success: update Phase to `shipped` in sprint_state.md.
 5. On failure: log error, increment Attempts. If Attempts ≥ 2, escalate to human.
 

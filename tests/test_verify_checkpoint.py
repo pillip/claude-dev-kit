@@ -654,14 +654,16 @@ class TestVerifyImplementPr:
 
 
 class TestVerifyImplementRegistry:
-    def test_pass_when_done_with_pr(self, repo_root):
+    def test_fail_when_done_while_the_pr_is_open(self, repo_root, capsys):
+        # ISSUE-105: `done` means merged and is written by /ship.
         _setup_issues(
             repo_root,
             "### ISSUE-001: Test\n"
             "- Status: done\n"
             "- PR: https://github.com/org/repo/pull/42\n",
         )
-        assert vc.verify_implement_registry("ISSUE-001") is True
+        assert vc.verify_implement_registry("ISSUE-001") is False
+        assert "/ship sets 'done' after the merge" in capsys.readouterr().out
 
     def test_pass_when_doing_with_pr(self, repo_root):
         # /implement opens a PR but does not merge, so `doing` is the normal
@@ -689,6 +691,72 @@ class TestVerifyImplementRegistry:
             "### ISSUE-001: Test\n- Status: doing\n",
         )
         assert vc.verify_implement_registry("ISSUE-001") is False
+
+
+class TestVerifyShipRegistry:
+    """ISSUE-105: /ship writes `done` after the merge, and ticks the Board."""
+
+    BOARD = "## Board\n- [{mark}] ISSUE-001: Test\n\n"
+
+    def test_pass_when_done_with_pr_and_board_ticked(self, repo_root):
+        _setup_issues(repo_root, self.BOARD.format(mark="x")
+                      + "### ISSUE-001: Test\n- Status: done\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is True
+
+    def test_pass_when_done_with_pr_and_no_board_line(self, repo_root):
+        _setup_issues(repo_root, "### ISSUE-001: Test\n- Status: done\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is True
+
+    def test_fail_when_still_doing(self, repo_root):
+        _setup_issues(repo_root, self.BOARD.format(mark="x")
+                      + "### ISSUE-001: Test\n- Status: doing\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+
+    def test_fail_when_board_unticked(self, repo_root, capsys):
+        _setup_issues(repo_root, self.BOARD.format(mark=" ")
+                      + "### ISSUE-001: Test\n- Status: done\n- PR: 42\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+        assert "Board line is not ticked" in capsys.readouterr().out
+
+    def test_fail_when_no_pr(self, repo_root):
+        _setup_issues(repo_root, "### ISSUE-001: Test\n- Status: done\n")
+        assert vc.verify_ship_registry("ISSUE-001") is False
+
+
+class TestStatusDoneContract:
+    """ISSUE-105 AC-1: no document instructs a `Status` write another forbids.
+    Occurrence counts over the exact strings this change removed."""
+
+    ROOT = Path(__file__).resolve().parents[1]
+    REMOVED = {
+        "skills/implement/SKILL.md.tmpl": "set Status=done",
+        "skills/implement/SKILL.md": "set Status=done",
+        "skills/diagnose/SKILL.md.tmpl": "Status: done (PR already created)",
+        "skills/diagnose/SKILL.md": "Status: done (PR already created)",
+        "skills/refactor/SKILL.md.tmpl": "Status: done (PR already created)",
+        "skills/refactor/SKILL.md": "Status: done (PR already created)",
+        "skills/testgen/SKILL.md.tmpl": "Status: done (PR already created)",
+        "skills/testgen/SKILL.md": "Status: done (PR already created)",
+    }
+
+    def test_the_removed_instructions_are_gone(self):
+        for rel, s in self.REMOVED.items():
+            assert (self.ROOT / rel).read_text(encoding="utf-8").count(s) == 0, rel
+
+    def test_implement_keeps_doing_and_ship_writes_done(self):
+        for suffix in (".tmpl", ""):
+            impl = (self.ROOT / f"skills/implement/SKILL.md{suffix}").read_text(encoding="utf-8")
+            ship = (self.ROOT / f"skills/ship/SKILL.md{suffix}").read_text(encoding="utf-8")
+            assert "keep Status=doing" in impl
+            assert "6.5) **Registry finalization** (ISSUE-105)" in ship
+            assert "--skill ship --phase registry" in ship
+            # Ordered: after the smoke checkpoint, so `done` follows a green main.
+            assert ship.index("--phase smoke") < ship.index("--phase registry")
+
+    def test_team_lead_forbids_done_before_merge_and_points_at_ship(self):
+        lead = (self.ROOT / "agents/team-lead.md").read_text(encoding="utf-8")
+        assert "Mark an issue as \"done\" unless it has been shipped (PR merged)" in lead
+        assert "The ship skill's registry step (6.5) has set `Status: done`" in lead
 
 
 class TestDetectTestRunners:
