@@ -15388,13 +15388,16 @@ and refuses a field naming more than one. Over this registry's 138 recorded
   naming another repository (host and path compared) FAILs.
 - `registry_reconcile` asks `gh` about every PR named: spec-only ones are
   set aside, every other must be merged from the issue's branch.
+  `ship/registry`, judging a named spec PR, applies the same rule to the
+  other recorded PRs.
 - `ship/registry`'s spec-only rule uses `is_spec_head` (combined
   `issue/ISSUE-133-134-specs` branches included), judged with the other
   recorded PRs.
 
 **Out**
-- `implement/pr` (advisory) reads the field before step 12 records the new
-  PR, so it cannot take `--pr`; on a several-PR field it FAILs advisorily.
+- `/implement` does not pass `--pr` to `implement/pr` (advisory): the
+  checkpoint runs before step 12 records the new PR, so on a several-PR field
+  it FAILs advisorily.
 
 #### Acceptance Criteria (DoD)
 - [ ] Given `PR: #185 (squash eb4ad85)`, when `ship/registry` runs, then it asks `gh` about PR 185 and checks its head branch (no "could not be read" NOTE).
