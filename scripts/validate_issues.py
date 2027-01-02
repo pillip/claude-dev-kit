@@ -262,9 +262,12 @@ _SCRIPT_RE = re.compile(r"[A-Za-z][\w.-]*(?::[\w.-]+)*")
 #: wrote outside the worktree (PR #249 review round 3). A path value or a
 #: positional never starts with `@`: pytest and mypy read `@file` as more
 #: arguments, opened from a path the containment check did not see (round 3).
-_VALUE_RE = {"int": re.compile(r"\d+"), "word": re.compile(r"[\w.:,-]+"),
+#: No value starts with `-`: `--cov` takes its value OPTIONALLY, so in
+#: `pytest --cov --basetemp src` the "value" was a real option, and it
+#: deleted worktree files (PR #249 review round 4).
+_VALUE_RE = {"int": re.compile(r"\d+"), "word": re.compile(r"(?!-)[\w.:,-]+"),
              "report": re.compile(r"term|term-missing|xml|html|json|lcov|annotate|markdown"),
-             "expr": re.compile(r"[\w.:, -]+"), "path": re.compile(r"(?!@)[\w@.:/-]+")}
+             "expr": re.compile(r"(?!-)[\w.:, -]+"), "path": re.compile(r"(?![@-])[\w@.:/-]+")}
 
 
 def _tool_args(tool: str, args: list[str]) -> tuple[list[str], str]:
@@ -329,6 +332,8 @@ def process_ac_plan(command: str) -> tuple[list[tuple], str]:
     caller, which knows where the worktree is.
     """
     import shlex
+    if len(command) > 1000:
+        return [], "it is longer than 1000 characters"
     if _SHELL_CHARS_RE.search(command.replace("&&", " ")):
         return [], "it carries a shell metacharacter; a process AC is one or more gate commands joined by `&&`"
     steps: list[tuple] = []
