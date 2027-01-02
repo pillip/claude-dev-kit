@@ -236,6 +236,33 @@ def locate(text: str) -> tuple[dict[str, int], dict[str, list[int]]]:
     return {k: v for k, v in status_line.items() if v >= 0}, chosen[1]
 
 
+#: A pull URL, kept as written so `gh` reads the repository it names.
+PR_URL_RE = re.compile(r"https?://[^/\s]+/([^/\s]+/[^/\s]+)/pull/([0-9]+)\S*")
+#: `#N` not inside a word or a path (`pull/12#discussion_r99`, `repo#12`).
+_PR_HASH_RE = re.compile(r"(?<![\w/])#([0-9]+)\b")
+
+
+def pr_ref(field: str) -> str | None:
+    """The issue's PR in a `PR:` field, as `gh pr view` takes it, or None:
+    a bare `249`, else the FIRST PR the field names — a pull URL as written,
+    or the number of a `#N`. Every multi-PR field in this registry names the
+    implementation PR first (`#184 (squash …); SPEC in #183`), and the one
+    reader keeps `ship/registry` and `registry_reconcile` on the same PR
+    (ISSUE-199; the end-of-field number read the SPEC PR). Digits that are
+    not a `#N` or a pull URL (a date, a squash hash) are not a PR."""
+    value = field.strip()
+    if re.fullmatch(r"[0-9]+", value):
+        return value
+    found = [(m.start(), m.group(0)) for m in PR_URL_RE.finditer(value)]
+    found += [(m.start(), m.group(1)) for m in _PR_HASH_RE.finditer(value)]
+    return min(found)[1] if found else None
+
+
+def pr_ref_number(ref: str) -> str:
+    """The PR number of a `pr_ref` result."""
+    return ref if ref.isdigit() else PR_URL_RE.match(ref).group(2)
+
+
 def unreadable(text: str) -> str:
     """Why this text cannot be compared record by record, or `""`: a fence
     that never closes, an issue id with two sections, or a conflict marker.

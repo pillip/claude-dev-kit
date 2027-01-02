@@ -62,7 +62,7 @@ def test_a_dry_run_plans_and_writes_nothing(tmp_path, gh, capsys):
 def test_apply_finishes_the_record_and_nothing_else(tmp_path, gh, capsys, monkeypatch):
     # ISSUE-198 AC-2
     answers, _ = gh
-    answers["https://github.com/o/r/pull/42"] = MERGED
+    answers["42"] = MERGED
     text = registry(("doing", " ", "https://github.com/o/r/pull/42"), ("backlog", " ", ""))
     code, after = run(tmp_path, text, "--apply")
     assert code == 0
@@ -226,13 +226,15 @@ def test_the_branch_field_is_accepted_as_the_issue_branch(tmp_path, gh):
     assert code == 0 and "- Status: done" in after
 
 
-def test_a_pull_url_is_handed_to_gh_as_written(tmp_path, gh):
+def test_a_pull_url_in_this_repository_is_asked_about_by_number(tmp_path, gh):
+    """By number, in this repository, once the URL's repository is checked:
+    the ship gates ask the same way (ISSUE-199)."""
     # ISSUE-198 AC-1
     answers, seam = gh
     url = "https://github.com/O/R/pull/5"
-    answers[url] = MERGED
+    answers["5"] = MERGED
     run(tmp_path, registry(("doing", " ", url)))
-    assert seam.call_args[0][0] == url
+    assert seam.call_args[0][0] == "5"
 
 
 def test_two_status_lines_are_reported_not_rewritten(tmp_path, gh, capsys):
@@ -274,7 +276,7 @@ def test_a_pull_url_in_another_repository_is_reported(tmp_path, gh, repo, capsys
     answers, seam = gh
     answers["repo"] = repo
     url = "https://github.com/o/r/pull/5"
-    answers[url] = MERGED
+    answers["5"] = MERGED
     text = registry(("doing", " ", url))
     code, after = run(tmp_path, text, "--apply")
     out = capsys.readouterr().out
@@ -323,9 +325,10 @@ def test_only_the_board_line_is_ticked_not_a_body_checklist(tmp_path, gh):
 
 @pytest.mark.parametrize("field,number", [
     ("249", "249"), ("#185 (squash eb4ad85)", "185"), ("https://github.com/o/r/pull/216", "216"),
-    ("tbd", None), ("#12, #13", None), ("2026-12-01 merged as #77", "77"),
-    ("https://github.com/o/r/pull/1 and https://github.com/o/r/pull/2", None),
-    ("https://github.com/a/r/pull/12 (mirror https://github.com/b/r/pull/12)", None),
+    ("tbd", None), ("#12, #13", "12"), ("2026-12-01 merged as #77", "77"),
+    ("https://github.com/o/r/pull/1 and https://github.com/o/r/pull/2", "1"),
+    ("https://github.com/a/r/pull/12 (mirror https://github.com/b/r/pull/12)", "12"),
+    ("#184 (squash c6ef0b1); SPEC in #183", "184"), ("see https://github.com/o/r/pull/9 then #3", "9"),
     ("https://github.com/o/r/pull/12, again https://github.com/o/r/pull/12", "12"),
     ("other/repo#12", None)])
 def test_the_pr_number_is_read_from_each_recorded_shape(field, number):

@@ -21,8 +21,8 @@ and head branch, and plans:
     between `backlog` and a new PR
   - open                       -> nothing
   - reported, never written: a PR closed unmerged; a PR `gh` cannot read; a
-    `PR:` field naming no PR or more than one; a merged head branch that is
-    not the issue's (not its `Branch:` field, not `issue/<ID>-…`); a `done`
+    `PR:` field naming no PR (the FIRST it names is the issue's, ISSUE-199); a
+    pull URL in another repository; a merged head branch that is not the issue's (not its `Branch:` field, not `issue/<ID>-…`); a `done`
     whose Status is decorated (`ship/registry` wants exactly `done`) or whose
     PR was spec-only (it wants `doing` there)
 
@@ -50,37 +50,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import registry_regression as rr  # noqa: E402
 
-_URL_RE = re.compile(r"https?://[^/\s]+/([^/\s]+/[^/\s]+)/pull/(\d+)\S*")
-_HASH_RE = re.compile(r"(?<![\w/])#(\d+)\b")
-
-
 def pr_ref(field: str) -> tuple[str | None, str]:
-    """`(ref, why)`: what to hand `gh pr view` for a `PR:` field — a pull URL
-    as written (so `gh` reads the repository it names), else the number of a
-    `#N` or a bare `N` — or `(None, reason)` when the field names no PR or
-    more than one (PR #252 review: a date's digits are not a PR)."""
-    value = field.strip()
-    urls = {(repo.lower(), n) for repo, n in _URL_RE.findall(value)}
-    hashes = set(_HASH_RE.findall(value))
-    if re.fullmatch(r"[0-9]+", value):
-        return value, ""
-    if len(urls) > 1:
-        return None, f"names more than one PR ({', '.join(sorted(f'{r}#{n}' for r, n in urls))})"
-    if len(hashes | {n for _r, n in urls}) > 1:
-        return None, f"names more than one PR ({', '.join(sorted(hashes | {n for _r, n in urls}, key=int))})"
-    if urls:
-        return _URL_RE.search(value).group(0), ""
-    if hashes:
-        return next(iter(hashes)), ""
-    return None, "names no PR"
+    """`(ref, why)`: `registry_regression.pr_ref` — the one reader
+    `ship/registry` uses too (ISSUE-199) — or `(None, reason)`. A pull URL
+    is checked against this repository before its number is asked about."""
+    ref = rr.pr_ref(field)
+    return (ref, "") if ref else (None, "names no PR")
 
 
 def pr_number(field: str) -> str | None:
     """The PR number a `PR:` field names, or None."""
-    ref, _ = pr_ref(field)
-    if ref is None:
-        return None
-    return ref if ref.isdigit() else _URL_RE.match(ref).group(2)
+    ref = rr.pr_ref(field)
+    return rr.pr_ref_number(ref) if ref else None
 
 
 def _gh_pr(ref: str, cwd: Path) -> dict | None:
@@ -163,6 +144,7 @@ def plan(text: str, cwd: Path) -> tuple[list[tuple[str, str, str]], list[str], l
         if ref is None:
             reports.append(f"{iid}: PR field {fields['PR']!r} {why} — not changed")
             continue
+        shown = rr.pr_ref_number(ref)
         if status_counts.get(iid, 0) > 1:
             reports.append(f"{iid}: its metadata holds {status_counts[iid]} `- Status:` lines — "
                            f"keep one (not changed)")
@@ -170,13 +152,12 @@ def plan(text: str, cwd: Path) -> tuple[list[tuple[str, str, str]], list[str], l
         if not ref.isdigit():
             if not repo:
                 repo.append(_this_repo(cwd))
-            named = _URL_RE.match(ref).group(1).lower()
+            named = rr.PR_URL_RE.match(ref).group(1).lower()
             if repo[0] != named:
                 reports.append(f"{iid}: PR URL names {named}, not this repository "
                                f"({repo[0] or 'unknown: `gh repo view` failed'}) — not changed")
                 continue
-        shown = ref if ref.isdigit() else pr_number(fields["PR"])
-        info = _gh_pr(ref, cwd)
+        info = _gh_pr(shown, cwd)
         if info is None:
             reports.append(f"{iid}: cannot read PR #{shown} with `gh` — not changed")
             continue

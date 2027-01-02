@@ -364,7 +364,11 @@ def _find_worktree_path(issue_id: str) -> str | None:
 
 
 def _extract_pr_number(issue_id: str) -> str | None:
-    """Extract PR number from issues.md PR field for the given issue."""
+    """The issue's PR NUMBER (`registry_regression.pr_ref`, the one reader
+    `registry_reconcile` uses too — ISSUE-199). Always a number, asked of
+    THIS repository: a pull URL handed to `gh` as written would let the
+    author-writable `PR:` field point the merge and CI gates at another
+    repository's PR."""
     block = _find_issue_block(issue_id)
     if block is None:
         return None
@@ -374,12 +378,13 @@ def _extract_pr_number(issue_id: str) -> str | None:
         print(f"FAIL: {issue_id} has no PR field in issues.md")
         return None
 
-    pr_match = re.search(r"(\d+)\s*$", pr_field)
-    if not pr_match:
+    # A bare number, else the FIRST pull URL or `#N` the field names.
+    import registry_regression
+    ref = registry_regression.pr_ref(pr_field)
+    if ref is None:
         print(f"FAIL: cannot parse PR number from: {pr_field}")
         return None
-
-    return pr_match.group(1)
+    return registry_regression.pr_ref_number(ref)
 
 
 _FIGMA_URL_PATTERN = re.compile(
