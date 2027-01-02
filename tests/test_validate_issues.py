@@ -469,6 +469,10 @@ class TestGateCommandAc:
         "Given the tree, when `npm run typecheck`, `npm run lint` and `npm test` run, then all pass",
         "Given 완성된 작업 트리, when `npm run lint`와 `npm test`를 실행하면, then 모두 통과한다",
         "Given the branch, when `uv run pytest -q` is run, then it passes",
+        "Given 작업 트리, when npm test를 실행하면, then 모두 통과한다",
+        "Given 작업 트리, when 타입체크와 린트와 테스트를 실행하면, then 모두 통과한다",
+        "Given the tree, when `npm run build` runs, then all tests passed",
+        "Given the tree, when `ruff check .` and `eslint src/` run, then both pass",
     ])
     def test_a_gate_command_expected_to_pass_is_warned(self, ac):
         warnings = self._warnings(ac)
@@ -481,6 +485,16 @@ class TestGateCommandAc:
         "Given a jest project, when the RED checkpoint runs, then it does not report PASS",
         "Given a lint-free file, when it is saved, then nothing is shown",
         "Given a user, when they click save, then data is persisted",
+        # PR #243 review: lint or tests as the PRODUCT, not the gate.
+        "Given a file with a trailing comma, when the user runs `mycli lint`, then valid files pass and invalid ones are listed",
+        "Given a config, when the lint command of our CLI is invoked on a clean file, then the file passes",
+        "Given x, when the user opens ruff.toml, then parsing succeeds",
+        "Given a form, when the layout is prettier, then it passes review",
+        "Given a fixture, when `pytest tests/test_kit_telemetry.py -k Containment` runs, then it passes",
+        # The `then` half is required: a gate in the action, a non-pass outcome.
+        "Given a broken fixture, when `pytest` runs under the RED checkpoint, then it reports FAIL",
+        "Given a shell, when `test -f x` runs, then it passes",
+        "Given a timeout, when `run_gate_unit` invokes pytest or npm test, then the timeout passed to the subprocess equals the override",
     ])
     def test_a_behavioural_ac_is_not_warned(self, ac):
         assert self._warnings(ac) == []
@@ -492,4 +506,4 @@ class TestGateCommandAc:
     def test_the_planner_is_told(self):
         text = (Path(__file__).resolve().parents[1] / "agents" / "planner.md").read_text(
             encoding="utf-8")
-        assert "Gate commands (typecheck, lint, the test command, build, deploy) are **not** acceptance criteria" in text
+        assert "Gate commands (typecheck, lint, the test command, build) are **not** acceptance criteria" in text

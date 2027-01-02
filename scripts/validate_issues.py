@@ -71,23 +71,61 @@ VALID_ESTIMATES = {"0.5d", "1d", "1.5d"}
 GWT_PATTERN = re.compile(r"given\s+.+,\s*when\s+.+,\s*then\s+", re.IGNORECASE)
 SPEC_WARNED_STATUSES = {"doing", "waiting"}
 #: ISSUE-190. An AC whose ACTION is running a gate command (typecheck, lint,
-#: the test runner) and whose OUTCOME is that it passes describes a process
-#: step, not a behaviour: no honest test covers it, and `implement/
+#: the test runner, build) and whose OUTCOME is that it passes describes a
+#: process step, not a behaviour: no honest test covers it, and `implement/
 #: tests-written` matches it by keyword — so it blocks, or passes, by chance.
-#: Both halves are required: a gate word in the `then` clause alone ("then
-#: the pytest run is not certified") is how a test tool describes behaviour.
-_GATE_COMMAND_RE = re.compile(
-    r"(?<![\w-])(?:typecheck|type-check|tsc|mypy|pyright|lint|eslint|ruff|flake8"
-    r"|prettier|(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?test|(?:uv\s+run\s+)?pytest"
-    r"|jest|vitest)(?![\w-])", re.IGNORECASE)
-_PASSES_RE = re.compile(r"\bpass(?:es)?\b|\bsucceed|통과", re.IGNORECASE)
+#:
+#: The command must BE the action (PR #243 review): a backticked command that
+#: starts with the gate tool, or with a launcher (`npx`, `npm run`, `uv run`,
+#: …) followed by it — `mycli lint`, a product's own command, is behaviour —
+#: and that does not name a test file (`pytest tests/test_x.py -k …` is a
+#: behavioural check). Unquoted, only `npm test`-style launcher phrases and
+#: the words typecheck / 타입체크 / 린트 count; bare `lint`, `jest`, `ruff`
+#: are too often the product's subject. And the `then` clause must say it
+#: passes: a gate in the action whose outcome is "reports FAIL" is a test tool
+#: describing its behaviour.
+_GATE_TOOLS = frozenset({
+    "typecheck", "type-check", "tsc", "mypy", "pyright", "lint", "eslint", "ruff",
+    "flake8", "prettier", "pytest", "jest", "vitest", "test", "build"})
+#: `test` and `build` only after a launcher: a bare `test` is the shell builtin.
+_GATE_TOOLS_NEED_LAUNCHER = frozenset({"test", "build"})
+_LAUNCHER_TOKENS = frozenset({"npx", "npm", "yarn", "pnpm", "bun", "run", "uv",
+                              "python", "python3", "-m", "exec", "bunx"})
+_TEST_FILE_ARG_RE = re.compile(r"test[^\s/]*\.\w+|::|/tests?/|^tests?/", re.IGNORECASE)
+_BARE_GATE_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?"
+    r"(?:test|lint|typecheck|type-check|build)|typecheck|type-check)"
+    r"(?![A-Za-z0-9_-])|타입\s?체크|린트", re.IGNORECASE)
+#: "passed to the subprocess" hands a value over; it is not an outcome.
+_PASSES_RE = re.compile(
+    r"\bpass(?:es|ed)?\b(?!\s+(?:to|into|through|as|in|on|along|over)\b)"
+    r"|\bsucceed(?:s|ed)?\b|통과", re.IGNORECASE)
 _WHEN_THEN_RE = re.compile(r"\bwhen\b(.*?)\bthen\b(.*)", re.IGNORECASE | re.DOTALL)
+
+
+def _is_gate_command(cmd: str) -> bool:
+    tokens = cmd.split()
+    for i, tok in enumerate(tokens):
+        word = tok.lower()
+        if word in _GATE_TOOLS:
+            if word in _GATE_TOOLS_NEED_LAUNCHER and i == 0:
+                return False
+            return not any(_TEST_FILE_ARG_RE.search(a) for a in tokens[i + 1:])
+        # A package name is a launcher argument only right after `npx`/`bunx`.
+        if not (word in _LAUNCHER_TOKENS
+                or (i > 0 and tokens[i - 1].lower() in ("npx", "bunx"))):
+            return False
+    return False
 
 
 def _is_gate_command_ac(ac: str) -> bool:
     m = _WHEN_THEN_RE.search(ac)
-    return bool(m and _GATE_COMMAND_RE.search(m.group(1))
-                and _PASSES_RE.search(m.group(2)))
+    if not m or not _PASSES_RE.search(m.group(2)):
+        return False
+    action = m.group(1)
+    if any(_is_gate_command(c) for c in re.findall(r"`([^`]+)`", action)):
+        return True
+    return bool(_BARE_GATE_RE.search(re.sub(r"`[^`]*`", " ", action)))
 
 
 def parse_issues(text: str) -> list[dict]:
