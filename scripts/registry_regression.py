@@ -220,7 +220,10 @@ def locate(text: str) -> tuple[dict[str, int], dict[str, list[int]]]:
             current = None
             continue
         if current is not None:
-            if re.match(r"- Status:", line) and status_line.get(current, -1) == -1:
+            # The first NON-EMPTY `- Status:` line, as `_scan` reads it: an
+            # empty one above the real one is not the field (PR #252 review).
+            if (re.match(r"- Status:[ \t]*\S", line)
+                    and status_line.get(current, -1) == -1):
                 status_line[current] = index
         elif in_board:
             entry = _BOARD_RE.match(line)

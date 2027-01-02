@@ -19,14 +19,23 @@ and head branch, and plans:
     requires)
   - `doing` + closed unmerged  -> reported, not written: the owner decides
     between `backlog` and a new PR
-  - open, or `gh` cannot say   -> nothing; the latter is reported
+  - open                       -> nothing
+  - reported, never written: a PR closed unmerged; a PR `gh` cannot read; a
+    `PR:` field naming no PR or more than one; a merged head branch that is
+    not the issue's (not its `Branch:` field, not `issue/<ID>-…`); a `done`
+    whose Status is decorated (`ship/registry` wants exactly `done`) or whose
+    PR was spec-only (it wants `doing` there)
 
-Only the `- Status:` line and the issue's Board lines change. `--apply`
-re-reads the file and changes a record only if it is still in the state the
-plan saw.
+Only the `- Status:` line (rewritten to exactly `- Status: done`, so an
+annotation on it is dropped) and the issue's Board lines change; line
+endings are kept. Run it from the main checkout: `registry_edit.sh` locks
+main's issues.md. `--apply` re-reads the file after planning and writes
+nothing if it changed.
 
-Exit 0: ran (changes planned or applied, or none). Exit 2: the file could not
-be read or compared record by record, or no argument.
+Exit 0: nothing to report (changes planned or applied, or none needed).
+Exit 1: at least one REPORT line, or the file changed between plan and
+apply — an owner must look. Exit 2: the file could not be read or compared
+record by record, or bad arguments.
 """
 from __future__ import annotations
 
@@ -39,23 +48,45 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import registry_regression as rr  # noqa: E402
 
-_PR_NUMBER_RE = re.compile(r"(?:/pull/|#|^)\s*(\d+)\b")
+_URL_RE = re.compile(r"https?://\S+/pull/(\d+)\S*")
+_HASH_RE = re.compile(r"(?<![\w/])#(\d+)\b")
+
+
+def pr_ref(field: str) -> tuple[str | None, str]:
+    """`(ref, why)`: what to hand `gh pr view` for a `PR:` field — a pull URL
+    as written (so `gh` reads the repository it names), else the number of a
+    `#N` or a bare `N` — or `(None, reason)` when the field names no PR or
+    more than one (PR #252 review: a date's digits are not a PR)."""
+    value = field.strip()
+    urls = _URL_RE.findall(value)
+    hashes = _HASH_RE.findall(value)
+    numbers = set(urls) | set(hashes)
+    if re.fullmatch(r"\d+", value):
+        return value, ""
+    if len(numbers) > 1 or len(_URL_RE.findall(value)) > 1:
+        return None, f"names more than one PR ({', '.join(sorted(numbers, key=int))})"
+    if urls:
+        return _URL_RE.search(value).group(0), ""
+    if hashes:
+        return hashes[0], ""
+    return None, "names no PR"
 
 
 def pr_number(field: str) -> str | None:
-    """The PR number in a `PR:` field — `249`, `#185 (squash eb4ad85)` or a
-    pull URL — or None."""
-    m = _PR_NUMBER_RE.search(field.strip())
-    return m.group(1) if m else None
+    """The PR number a `PR:` field names, or None."""
+    ref, _ = pr_ref(field)
+    if ref is None:
+        return None
+    return ref if ref.isdigit() else _URL_RE.match(ref).group(1)
 
 
-def _gh_pr(number: str, cwd: Path) -> dict | None:
+def _gh_pr(ref: str, cwd: Path) -> dict | None:
     """`{"state": ..., "headRefName": ...}` for a PR, or None when `gh`
     cannot say (not installed, not logged in, no such PR). The one seam to
     the network."""
     try:
         result = subprocess.run(
-            ["gh", "pr", "view", number, "--json", "state,headRefName"],
+            ["gh", "pr", "view", ref, "--json", "state,headRefName"],
             cwd=str(cwd), capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -72,7 +103,7 @@ def plan(text: str, cwd: Path) -> tuple[list[tuple[str, str, str]], list[str]]:
     """`(changes, reports)`. A change is `(issue, what, reason)` with `what`
     in {"done+tick", "tick"}; a report is a line for the owner."""
     issues, _board = rr.parse(text)
-    board = {}
+    board: dict[str, bool] = {}
     for iid, ticked in rr.board_entries(text):
         board[iid] = board.get(iid, True) and ticked      # every line ticked
     number = lambda iid: int(iid.split("-")[1])
@@ -80,61 +111,81 @@ def plan(text: str, cwd: Path) -> tuple[list[tuple[str, str, str]], list[str]]:
     reports: list[str] = []
     for iid in sorted(issues, key=number):
         fields = issues[iid]
-        state = rr._state(fields.get("Status", ""))
+        status = fields.get("Status", "")
+        state = rr._state(status)
         if rr._unset(fields.get("PR", "")):
             continue
+        # `done` with every Board line ticked (or none) is finished: not asked.
         if state not in ("doing", "done") or (state == "done" and board.get(iid, True)):
             continue
-        pr = pr_number(fields["PR"])
-        if pr is None:
-            reports.append(f"{iid}: PR field {fields['PR']!r} names no PR number")
+        ref, why = pr_ref(fields["PR"])
+        if ref is None:
+            reports.append(f"{iid}: PR field {fields['PR']!r} {why} — not changed")
             continue
-        info = _gh_pr(pr, cwd)
+        shown = ref if ref.isdigit() else pr_number(fields["PR"])
+        info = _gh_pr(ref, cwd)
         if info is None:
-            reports.append(f"{iid}: cannot read PR #{pr} with `gh` — not changed")
+            reports.append(f"{iid}: cannot read PR #{shown} with `gh` — not changed")
             continue
-        head = info.get("headRefName", "")
-        if info["state"] == "MERGED":
-            if state == "doing" and head == f"issue/{iid}-spec":
-                continue
-            what = "done+tick" if state == "doing" else "tick"
-            changes.append((iid, what, f"PR #{pr} merged from {head or '(unknown branch)'}"))
-        elif info["state"] == "CLOSED" and state == "doing":
-            reports.append(f"{iid}: PR #{pr} was closed without merging — set "
-                           f"`Status: backlog` or record a new PR (not changed)")
+        head = info.get("headRefName") or ""
+        if info["state"] == "OPEN":
+            continue
+        if info["state"] != "MERGED":
+            reports.append(f"{iid}: PR #{shown} was closed without merging — "
+                           + ("set `Status: backlog` or record a new PR" if state == "doing"
+                              else "Status says done; check the record")
+                           + " (not changed)")
+            continue
+        branch = fields.get("Branch", "").strip().strip("`")
+        if head != branch and not head.startswith(f"issue/{iid}-"):
+            reports.append(f"{iid}: PR #{shown} was merged from {head or '(unknown branch)'!r}, "
+                           f"not this issue's branch — not changed")
+            continue
+        spec_only = head == f"issue/{iid}-spec"
+        if state == "doing":
+            if not spec_only:
+                changes.append((iid, "done+tick", f"PR #{shown} merged from {head}"))
+        elif spec_only:
+            reports.append(f"{iid}: Status is done but PR #{shown} is spec-only "
+                           f"(`ship/registry` requires doing) — not changed")
+        elif status.strip() != "done":
+            reports.append(f"{iid}: Status {status!r} is not exactly `done` "
+                           f"(`ship/registry` requires it) — not changed")
+        else:
+            changes.append((iid, "tick", f"PR #{shown} merged from {head}"))
     return changes, reports
 
 
-def apply(text: str, changes: list[tuple[str, str, str]]) -> tuple[str, list[str]]:
-    """The text with `changes` made, and the issues skipped because they are
-    no longer in the state the plan saw."""
-    issues, _ = rr.parse(text)
+def apply(text: str, changes: list[tuple[str, str, str]]) -> str:
+    """The text with `changes` made: the Status line of a `done+tick`, and
+    every Board line of each issue. Line endings are kept."""
     status_line, board_lines = rr.locate(text)
     lines = rr.lines_of(text)
-    skipped = []
     for iid, what, _reason in changes:
-        state = rr._state(issues.get(iid, {}).get("Status", ""))
-        expected = "doing" if what == "done+tick" else "done"
-        if state != expected or iid not in board_lines:
-            skipped.append(iid)
-            continue
         if what == "done+tick":
-            lines[status_line[iid]] = "- Status: done"
-        for index in board_lines[iid]:
-            lines[index] = re.sub(r"^- \[ \]", "- [x]", lines[index], count=1)
-    return "\n".join(lines), skipped
+            index = status_line[iid]
+            ending = "\r" if lines[index].endswith("\r") else ""
+            lines[index] = "- Status: done" + ending
+        for index in board_lines.get(iid, []):
+            lines[index] = re.sub(r"^- \[ \]", "- [x]", lines[index])
+    return "\n".join(lines)
+
+
+def _read(path: Path) -> str:
+    with path.open(encoding="utf-8", newline="") as handle:
+        return handle.read()
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     write = "--apply" in args
     args = [a for a in args if a != "--apply"]
-    if len(args) != 1:
+    if len(args) != 1 or args[0].startswith("-"):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     path = Path(args[0])
     try:
-        text = path.read_text(encoding="utf-8")
+        text = _read(path)
     except (OSError, UnicodeDecodeError) as exc:
         print(f"Error: cannot read {path} ({exc})", file=sys.stderr)
         return 2
@@ -145,22 +196,25 @@ def main(argv: list[str] | None = None) -> int:
     changes, reports = plan(text, path.resolve().parent)
     for iid, what, reason in changes:
         action = "doing -> done, Board ticked" if what == "done+tick" else "Board ticked"
-        print(f"{'APPLY' if write else 'PLAN'}: {iid}: {action} ({reason})")
+        print(f"PLAN: {iid}: {action} ({reason})")
     for line in reports:
         print(f"REPORT: {line}")
     if not changes and not reports:
         print("Nothing to reconcile: every issue with a merged PR is done and ticked.")
     if write and changes:
-        # Re-read: under the lock the file may have moved since the plan.
-        new_text, skipped = apply(path.read_text(encoding="utf-8"), changes)
-        path.write_text(new_text, encoding="utf-8")
-        for iid in skipped:
-            print(f"SKIPPED: {iid}: no longer in the state the plan saw")
-        print(f"Applied {len(changes) - len(skipped)} change(s) to {path}.")
+        # Under the lock nothing should have moved; if something did (a
+        # writer that skipped the lock), the plan is stale: write nothing.
+        if _read(path) != text:
+            print(f"Error: {path} changed while the plan was made — nothing "
+                  f"written; re-run.", file=sys.stderr)
+            return 1
+        with path.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(apply(text, changes))
+        print(f"Applied {len(changes)} change(s) to {path}.")
     elif changes:
         print("Dry run — nothing written. Re-run with --apply (through "
-              "scripts/registry_edit.sh) to write.")
-    return 0
+              "scripts/registry_edit.sh, from the main checkout) to write.")
+    return 1 if reports else 0
 
 
 if __name__ == "__main__":

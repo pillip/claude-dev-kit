@@ -61,7 +61,7 @@ def test_a_dry_run_plans_and_writes_nothing(tmp_path, gh, capsys):
 def test_apply_finishes_the_record_and_nothing_else(tmp_path, gh, capsys, monkeypatch):
     # ISSUE-198 AC-2
     answers, _ = gh
-    answers["42"] = MERGED
+    answers["https://github.com/o/r/pull/42"] = MERGED
     text = registry(("doing", " ", "https://github.com/o/r/pull/42"), ("backlog", " ", ""))
     code, after = run(tmp_path, text, "--apply")
     assert code == 0
@@ -79,10 +79,29 @@ def test_a_done_issue_with_an_unticked_box_only_gets_the_tick(tmp_path, gh):
     # ISSUE-198 AC-3
     answers, _ = gh
     answers["185"] = MERGED
-    text = registry(("done (merged by hand)", " ", "#185 (squash eb4ad85)"))
-    _code, after = run(tmp_path, text, "--apply")
-    # The Status line, decoration and all, is untouched.
+    text = registry(("done", " ", "#185 (squash eb4ad85)"))
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 0
     assert after == text.replace("- [ ] ISSUE-001:", "- [x] ISSUE-001:")
+
+
+@pytest.mark.parametrize("status,answer,why", [
+    ("done (merged by hand)", MERGED, "not exactly `done`"),
+    ("done", {"state": "MERGED", "headRefName": "issue/ISSUE-001-spec"}, "spec-only"),
+    ("done", {"state": "CLOSED", "headRefName": "issue/ISSUE-001-x"}, "closed without merging"),
+])
+def test_a_done_record_ship_registry_would_reject_is_reported_not_ticked(
+        tmp_path, gh, status, answer, why, capsys):
+    """Ticking these would leave a record `ship/registry` still rejects
+    (PR #252 review)."""
+    # ISSUE-198 AC-3
+    answers, _ = gh
+    answers["42"] = answer
+    text = registry((status, " ", "42"))
+    code, after = run(tmp_path, text, "--apply")
+    out = capsys.readouterr().out
+    assert code == 1 and after == text
+    assert "REPORT: ISSUE-001:" in out and why in out, out
 
 
 def test_a_done_and_ticked_issue_is_not_even_asked_about(tmp_path, gh):
@@ -116,17 +135,118 @@ def test_closed_or_unreadable_is_reported_not_changed(tmp_path, gh, answer, why,
     answers, _ = gh
     answers["42"] = answer
     text = registry(("doing", " ", "42"))
-    _code, after = run(tmp_path, text, "--apply")
+    code, after = run(tmp_path, text, "--apply")
     out = capsys.readouterr().out
-    assert after == text
-    assert f"REPORT: ISSUE-001:" in out and why in out, out
+    assert code == 1 and after == text
+    assert "REPORT: ISSUE-001:" in out and why in out, out
 
 
-def test_apply_skips_a_record_that_moved_since_the_plan(tmp_path):
+def test_apply_writes_nothing_if_the_file_changed_since_the_plan(tmp_path, gh, capsys):
     # ISSUE-198 AC-2
-    text = registry(("backlog", " ", "42"))
-    new, skipped = rc.apply(text, [("ISSUE-001", "done+tick", "x")])
-    assert new == text and skipped == ["ISSUE-001"]
+    answers, _ = gh
+    answers["42"] = MERGED
+    path = tmp_path / "issues.md"
+    text = registry(("doing", " ", "42"))
+    path.write_text(text, encoding="utf-8")
+    moved = text.replace("- PR: 42", "- PR: 50")
+    real_plan = rc.plan
+
+    def plan_then_someone_writes(*a, **k):
+        result = real_plan(*a, **k)
+        path.write_text(moved, encoding="utf-8")
+        return result
+
+    with patch.object(rc, "plan", side_effect=plan_then_someone_writes):
+        code = rc.main(["--apply", str(path)])
+    assert code == 1 and path.read_text(encoding="utf-8") == moved
+    assert "changed while the plan was made" in capsys.readouterr().err
+
+
+def test_a_doing_issue_with_no_board_line_is_still_finished(tmp_path, gh):
+    # ISSUE-198 AC-2
+    answers, _ = gh
+    answers["42"] = MERGED
+    text = registry(("doing", " ", "42")).replace("- [ ] ISSUE-001: T1\n", "")
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 0 and after == text.replace("- Status: doing", "- Status: done")
+
+
+def test_a_done_issue_with_no_board_line_is_not_asked_about(tmp_path, gh):
+    # ISSUE-198 AC-3
+    _answers, seam = gh
+    text = registry(("done", " ", "42")).replace("- [ ] ISSUE-001: T1\n", "")
+    run(tmp_path, text, "--apply")
+    assert seam.call_count == 0
+
+
+def test_every_board_line_of_a_done_issue_is_ticked(tmp_path, gh):
+    # ISSUE-198 AC-3
+    answers, _ = gh
+    answers["42"] = MERGED
+    text = registry(("done", " ", "42")).replace(
+        "- [ ] ISSUE-001: T1\n", "- [ ] ISSUE-001: T1\n- [x] ISSUE-001: T1 again\n")
+    _code, after = run(tmp_path, text, "--apply")
+    assert "- [x] ISSUE-001: T1\n- [x] ISSUE-001: T1 again" in after
+
+
+def test_crlf_line_endings_are_kept(tmp_path, gh):
+    # ISSUE-198 AC-2
+    answers, _ = gh
+    answers["42"] = MERGED
+    text = registry(("doing", " ", "42"), ("backlog", " ", "")).replace("\n", "\r\n")
+    path = tmp_path / "issues.md"
+    path.write_bytes(text.encode())
+    assert rc.main(["--apply", str(path)]) == 0
+    expected = text.replace("- [ ] ISSUE-001:", "- [x] ISSUE-001:").replace(
+        "- Status: doing\r\n", "- Status: done\r\n", 1)
+    assert path.read_bytes() == expected.encode()
+
+
+@pytest.mark.parametrize("head", ["issue/ISSUE-002-other", "main", ""])
+def test_a_pr_merged_from_another_branch_is_reported(tmp_path, gh, head, capsys):
+    """The PR must be this issue's (PR #252 review): a foreign head names
+    someone else's work."""
+    # ISSUE-198 AC-5
+    answers, _ = gh
+    answers["42"] = {"state": "MERGED", "headRefName": head}
+    text = registry(("doing", " ", "42"))
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 1 and after == text
+    assert "not this issue's branch" in capsys.readouterr().out
+
+
+def test_the_branch_field_is_accepted_as_the_issue_branch(tmp_path, gh):
+    # ISSUE-198 AC-2
+    answers, _ = gh
+    answers["42"] = {"state": "MERGED", "headRefName": "feature/custom"}
+    text = registry(("doing", " ", "42")).replace(
+        "- Branch: issue/ISSUE-001-x", "- Branch: feature/custom")
+    code, after = run(tmp_path, text, "--apply")
+    assert code == 0 and "- Status: done" in after
+
+
+def test_a_pull_url_is_handed_to_gh_as_written(tmp_path, gh):
+    # ISSUE-198 AC-1
+    answers, seam = gh
+    url = "https://github.com/other/repo/pull/5"
+    answers[url] = MERGED
+    run(tmp_path, registry(("doing", " ", url)))
+    assert seam.call_args[0][0] == url
+
+
+def test_an_empty_status_line_above_the_real_one_is_not_rewritten(tmp_path, gh):
+    # ISSUE-198 AC-2
+    answers, _ = gh
+    answers["42"] = MERGED
+    text = registry(("doing", " ", "42")).replace("- Status: doing", "- Status:\n- Status: doing")
+    _code, after = run(tmp_path, text, "--apply")
+    assert "- Status:\n- Status: done\n" in after
+
+
+def test_a_clean_run_exits_0_and_says_so(tmp_path, gh, capsys):
+    # ISSUE-198 AC-1
+    code, _ = run(tmp_path, registry(("done", "x", "7"), ("backlog", " ", "")))
+    assert code == 0 and "Nothing to reconcile" in capsys.readouterr().out
 
 
 def test_only_the_board_line_is_ticked_not_a_body_checklist(tmp_path, gh):
@@ -140,8 +260,10 @@ def test_only_the_board_line_is_ticked_not_a_body_checklist(tmp_path, gh):
     assert "- [x] ISSUE-001: T1" in after
 
 
-@pytest.mark.parametrize("field,number", [("249", "249"), ("#185 (squash eb4ad85)", "185"),
-                                          ("https://github.com/o/r/pull/216", "216"), ("tbd", None)])
+@pytest.mark.parametrize("field,number", [
+    ("249", "249"), ("#185 (squash eb4ad85)", "185"), ("https://github.com/o/r/pull/216", "216"),
+    ("tbd", None), ("#12, #13", None), ("2026-12-01 merged as #77", "77"),
+    ("https://github.com/o/r/pull/1 and https://github.com/o/r/pull/2", None)])
 def test_the_pr_number_is_read_from_each_recorded_shape(field, number):
     # ISSUE-198 AC-1
     assert rc.pr_number(field) == number
@@ -178,8 +300,16 @@ def test_locate_agrees_with_the_readers_on_this_repository():
     flat = sorted((i, iid) for iid, ix in board_lines.items() for i in ix)
     assert [iid for _, iid in flat] == [iid for iid, _ in rr.board_entries(text)]
     details = rr.parse(text)[0]
+    assert set(status_line) == {iid for iid, f in details.items() if f["Status"]}
     for iid, index in status_line.items():
         assert lines[index].split(":", 1)[1].strip() == details[iid]["Status"]
+
+
+def test_locate_takes_the_first_status_line_of_the_metadata():
+    # ISSUE-198 AC-2
+    text = registry(("doing", " ", "42")).replace("- Status: doing", "- Status: doing\n- Status: done")
+    status_line, _ = rr.locate(text)
+    assert rr.lines_of(text)[status_line["ISSUE-001"]] == "- Status: doing"
 
 
 def test_only_the_board_the_readers_read_is_ticked(tmp_path, gh):
@@ -188,7 +318,10 @@ def test_only_the_board_the_readers_read_is_ticked(tmp_path, gh):
     # ISSUE-198 AC-2
     answers, _ = gh
     answers["42"] = MERGED
-    text = registry(("doing", " ", "42")) + "## Board\n\n- [ ] ISSUE-001: stale copy\n"
+    # The later Board is LONGER, so only the ahead-of-the-first-issue rule
+    # keeps it from being chosen.
+    text = registry(("doing", " ", "42")) + (
+        "## Board\n\n- [ ] ISSUE-001: stale copy\n- [ ] ISSUE-002: x\n- [ ] ISSUE-003: y\n")
     _code, after = run(tmp_path, text, "--apply")
     assert "- [x] ISSUE-001: T1" in after and "- [ ] ISSUE-001: stale copy" in after
 
