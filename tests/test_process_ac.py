@@ -443,3 +443,15 @@ def test_npx_ruff_check_never_fixes(env):
     issue("Given the tree, when `npx ruff check .` runs, then it passes")
     assert vc._run_process_acs("ISSUE-001", wt) is True
     assert calls() == [f"ruff check . --no-fix @ {wt.resolve()}"]
+
+
+def test_every_agent_that_writes_acs_carries_the_process_ac_rule():
+    """The planner (/kickoff) and the issue writer (/issue) both write ACs;
+    the rule was first added to one of them only. Same line in both."""
+    root = Path(__file__).resolve().parents[1]
+    planner = (root / "agents" / "planner.md").read_text(encoding="utf-8")
+    rule = next(line for line in planner.splitlines()
+                if line.startswith("- A done check (typecheck"))
+    assert "Write the **exact command in backticks**" in rule
+    writer = (root / "agents" / "issue-writer.md").read_text(encoding="utf-8")
+    assert rule in writer.splitlines()
