@@ -380,13 +380,21 @@ class TestTestsWrittenSaysWhichCopy:
         assert "Consider adding a test file under an `integration/`" in r.stdout, r.stdout
         assert "is disabled in docs/test_plan.md's Gate Overrides" not in r.stdout
 
-    def test_unreadable_gate_config_keeps_the_advice(self, tmp_path):
+    def test_unreadable_gate_config_keeps_the_advice(self, tmp_path, monkeypatch,
+                                                     capsys):
+        """Through the real tests-written entry point, in process so the
+        parse can be made to fail (PR #246 review)."""
         plan = HIGH + _OVERRIDES.format(enabled="no")
         root = _repo(tmp_path, plan)
-        wt = _worktree(root, plan)
-        with patch("verify_gates.read_gate_config", side_effect=OSError("boom")):
-            assert vc._integration_gate_disabled(wt) is False
-        assert vc._integration_gate_disabled(wt) is True
+        _worktree(root, plan)
+        monkeypatch.chdir(root)
+        import verify_gates
+        with patch.object(verify_gates, "read_gate_config",
+                          side_effect=OSError("boom")):
+            vc.verify_implement_tests_written("ISSUE-001")
+        out = capsys.readouterr().out
+        assert "High-risk flows in test_plan.md but no integration tests found" in out, out
+        assert "is disabled in docs/test_plan.md's Gate Overrides" not in out
 
     def test_identical_copies_print_no_note(self, tmp_path):
         root = _repo(tmp_path, HIGH)
