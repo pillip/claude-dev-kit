@@ -2354,7 +2354,7 @@ def _check_ac_test_coverage(issue_id: str, wt_path: str,
         # Not a FAIL: before ISSUE-178 these ACs were skipped and the gate
         # passed, and blocking them now would block work main lets through.
         # The PASS that follows has to be read as silent on ACs, so say so.
-        print(f"WARN: none of the {len(ac_lines)} AC item(s) could be checked "
+        print(f"WARN: none of the {len(ac_lines) - len(process)} AC item(s) could be checked "
               f"against the tests — the PASS below says NOTHING about AC "
               f"coverage.")
     if unchecked:
@@ -6328,47 +6328,96 @@ def _attribute_to_failed_install(runner: str, failed: set[str]) -> None:
               "install's rather than the code's (SPEC-162).")
 
 
-#: ISSUE-196. A process AC's command comes from `issues.md` — authored text —
-#: so it is run as an argv, never through a shell, and only in the shapes a
-#: gate command takes. These characters would mean something to a shell and
-#: nothing to an argv; a command carrying one is refused, not "fixed".
-_PROCESS_AC_SHELL_RE = re.compile(r"[$`<>|;(){}!\\]|&(?!&)|(?<!&)&")
+def _js_bin(name: str, cwd: Path, root: Path) -> Path | None:
+    """The worktree's own installed bin for `name`: `node_modules/.bin/<bin>`
+    in `cwd` or a parent up to the worktree root. A scoped package maps to
+    its bin through its package.json. None when the worktree has none."""
+    import json as _json
+    d = cwd
+    while True:
+        nm = d / "node_modules"
+        bin_name = name
+        if name.startswith("@"):
+            try:
+                meta = _json.loads((nm / name / "package.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                meta = None
+            b = meta.get("bin") if isinstance(meta, dict) else None
+            short = name.split("/", 1)[1]
+            if isinstance(b, str):
+                bin_name = short
+            elif isinstance(b, dict) and b:
+                bin_name = short if short in b else (next(iter(b)) if len(b) == 1 else "")
+            else:
+                bin_name = ""
+        if bin_name:
+            cand = nm / ".bin" / bin_name
+            try:
+                real = cand.resolve()
+            except OSError:
+                real = None
+            if cand.is_file() and real is not None and (real == root or root in real.parents):
+                return cand
+        if d == root or root not in d.parents:
+            return None
+        d = d.parent
+
+
+def _inside(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
 
 
 def _process_ac_argvs(command: str, wt: Path) -> tuple[list[tuple[list[str], Path]], str]:
     """`([(argv, cwd), ...], "")` for one backticked command, or `([], why)`.
 
-    `&&` separates parts run in order; `cd <dir>` moves the cwd for the
-    parts after it, and only inside the worktree; `npx`/`bunx` get `--no`,
-    so a package that is not already installed is never fetched and run.
+    The SHAPE is `validate_issues.process_ac_plan` — the same check the
+    kickoff warning makes, so what kickoff lets through is what runs. This
+    adds what needs the worktree: `cd` and every path-like argument must
+    resolve inside it (symlinks followed), and a JS tool — always one named
+    after `npx`/`bunx` — is the worktree's own `node_modules/.bin` entry,
+    run directly, so no package is ever fetched.
     """
-    import shlex
     import validate_issues
-    if _PROCESS_AC_SHELL_RE.search(command.replace("&&", " ")):
-        return [], "it carries a shell metacharacter, and the command is run without a shell"
+    steps, why = validate_issues.process_ac_plan(command)
+    if why:
+        return [], why
     root = wt.resolve()
     cwd = root
     runs: list[tuple[list[str], Path]] = []
-    for part in command.split("&&"):
-        try:
-            argv = shlex.split(part)
-        except ValueError as exc:
-            return [], f"it cannot be split into arguments ({exc})"
-        if not argv:
-            return [], "it has an empty part"
-        if argv[0] == "cd":
-            if len(argv) != 2:
-                return [], "`cd` takes exactly one directory"
-            target = (cwd / argv[1]).resolve()
-            if not (target == root or root in target.parents) or not target.is_dir():
-                return [], f"`cd {argv[1]}` does not name a directory inside the worktree"
+    for step in steps:
+        if step[0] == "cd":
+            target = (cwd / step[1]).resolve()
+            if not _inside(target, root) or not target.is_dir():
+                return [], f"`cd {step[1]}` does not name a directory inside the worktree"
             cwd = target
             continue
-        if not validate_issues._is_gate_command(part):
-            return [], f"`{part.strip()}` is not a gate command (typecheck, lint, test, build)"
-        if argv[0] in ("npx", "bunx") and "--no" not in argv:
-            argv = [argv[0], "--no", *argv[1:]]
-        runs.append((argv, cwd))
+        if step[0] == "script":
+            runs.append((list(step[1]), cwd))
+            continue
+        _kind, tool, args, launcher = step
+        for a in args:
+            value = a.partition("=")[2] if a.startswith("-") else a
+            # A path-shaped value, or any name that exists here (a symlink
+            # named like a word — `pytest link` — leaves the tree too).
+            if value and ("/" in value or value.startswith(".")
+                          or os.path.lexists(cwd / value)):
+                if not _inside((cwd / value).resolve(), root):
+                    return [], f"`{a}` names a path outside the worktree"
+        if launcher in ("npx", "bunx") or (not launcher and tool in validate_issues._JS_TOOLS):
+            local = _js_bin(tool, cwd, root)
+            if local is None:
+                if launcher:
+                    return [], (f"`{tool}` is not installed in the worktree — "
+                                f"`{launcher}` would fetch it, so it is not run")
+                runs.append(([tool, *args], cwd))
+            else:
+                runs.append(([str(local), *args], cwd))
+        elif launcher == "uv run":
+            runs.append((["uv", "run", tool, *args], cwd))
+        elif launcher == "python -m":
+            runs.append(([sys.executable, "-m", tool, *args], cwd))
+        else:
+            runs.append(([tool, *args], cwd))
     return runs, ""
 
 
@@ -6377,7 +6426,13 @@ def _run_process_acs(issue_id: str, wt: Path) -> bool:
 
     True when the issue has none, or when every command of every one exits 0.
     A process AC naming no backticked command, or naming one this refuses to
-    run, FAILS: the AC cannot be satisfied, and every AC must be.
+    run, FAILS: the AC cannot be satisfied, and every AC must be. A `then`
+    clause that claims more than a pass is named in a WARN: that part is not
+    checked here.
+
+    The kit runs every command as an argv, without a shell. `npm test` and
+    `npm run <script>` run a script of the worktree's own package.json, which
+    its package manager runs through a shell — the same trust as the suite.
     """
     import validate_issues
     block = _find_issue_block(issue_id)
@@ -6390,6 +6445,10 @@ def _run_process_acs(issue_id: str, wt: Path) -> bool:
         if commands is None:
             continue
         label = ac.strip()[:80]
+        extra = validate_issues.process_ac_extra_claim(ac) if commands else ""
+        if extra:
+            print(f"WARN: process AC says more than that its commands pass "
+                  f"(\"{extra}\"); this checkpoint does not check that part: {label}")
         if not commands:
             print(f"FAIL: process AC names no command to run: {label}")
             print("  Write the exact command in backticks in its `when` clause "
