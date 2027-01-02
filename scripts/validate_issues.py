@@ -661,13 +661,18 @@ def validate(issues: list[dict], issues_md_dir: Path | None = None) -> list[str]
     for cycle in cycles:
         warnings.append(f"circular dependency detected: {' → '.join(cycle)}")
 
-    # Check for deep dependency chains
-    for issue in issues:
-        depth = _max_chain_depth(issue["id"], dep_graph, all_ids)
-        if depth > 3:
-            warnings.append(
-                f"{issue['id']}: dependency chain depth is {depth} (warning: > 3)"
-            )
+    # Check for deep dependency chains. ONE warning for the file (ISSUE-192):
+    # a PRD whose stages must run in order makes every later issue deeper than
+    # 3, and a line per issue (35 on one measured roster) is noise, not advice.
+    deep = [(_max_chain_depth(issue["id"], dep_graph, all_ids), issue["id"])
+            for issue in issues]
+    deep = [(d, i) for d, i in deep if d > 3]
+    if deep:
+        depth, deepest = max(deep, key=lambda x: x[0])
+        warnings.append(
+            f"{deepest}: dependency chain depth is {depth} (warning: > 3) — "
+            f"{len(deep)} issue(s) deeper than 3, reported once for the file"
+        )
 
     return warnings
 

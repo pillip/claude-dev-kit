@@ -2522,6 +2522,24 @@ def _e2e_gate_disabled(platform: str, project_path: str | Path) -> str | None:
     return gate
 
 
+def _integration_gate_disabled(project_path: str | Path) -> bool:
+    """True only when the worktree's Gate Overrides disables `integration`.
+
+    ISSUE-193. The `tests-written` advice to add an `integration/` directory
+    is pointless for a project that turned that gate off. Read with the
+    runner's own parse (`read_gate_config`), from the WORKTREE's plan, like
+    `_e2e_gate_disabled`. Any failure returns False, which keeps the advice:
+    it is a WARN, so the old behaviour is the safe one.
+    """
+    try:
+        import verify_gates
+        config = verify_gates.read_gate_config(Path(project_path))
+    except Exception:  # noqa: BLE001 - fall back to the existing advice
+        return False
+    override = (config.get("gate_overrides") or {}).get("integration") or {}
+    return override.get("enabled") is False
+
+
 def _npm_watch_mode_refusal(project: str | Path) -> str | None:
     """Imported from `verify_gates`, never re-typed.
 
@@ -4403,7 +4421,11 @@ def verify_implement_tests_written(issue_id: str, **_) -> bool:
             return False
 
     # Issues touching high-risk flows should have integration tests
-    if plan_high and not integration_files:
+    if plan_high and not integration_files and _integration_gate_disabled(wt_path):
+        print("NOTE: High-risk flows in test_plan.md and no integration tests "
+              "— `integration` is disabled in docs/test_plan.md's Gate "
+              "Overrides, so none are asked for")
+    elif plan_high and not integration_files:
         print(f"WARN: High-risk flows in test_plan.md but no integration tests found")
         # ISSUE-159: the advice names what this check COUNTS — a test file
         # under an `integration/` directory (`integration_pattern`). It used

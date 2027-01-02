@@ -439,3 +439,117 @@ class TestFindJsRunner:
                 runner = autotest.find_js_runner(str(test_file))
             # Should choose npx vitest, never npx jest.
             assert runner == ["/usr/bin/npx", "vitest", "run"]
+
+
+class TestNewFailingTestIsNotABlock:
+    """ISSUE-194: a failing test that HEAD does not have is the RED step's
+    expected result, reported as information. A committed one still blocks."""
+
+    @staticmethod
+    def _git(cwd, *args):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                       env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1"})
+
+    def _repo(self, td: Path) -> Path:
+        for args in (("init", "-q"), ("config", "user.email", "p@e"),
+                     ("config", "user.name", "p"), ("config", "commit.gpgsign", "false")):
+            self._git(td, *args)
+        (td / "tests").mkdir()
+        (td / "tests" / "test_keep.py").write_text("def test_keep(): assert True\n")
+        self._git(td, "add", "-A")
+        self._git(td, "commit", "-qm", "init")
+        return td
+
+    def test_an_untracked_failing_test_is_reported_without_blocking(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._repo(Path(td))
+            new = root / "tests" / "test_new_feature.py"
+            new.write_text("def test_new(): assert False\n")
+            out = run_hook({"tool_name": "Write", "tool_input": {"file_path": str(new)}})
+            assert out is not None
+            assert "decision" not in out, out
+            ctx = out["hookSpecificOutput"]["additionalContext"]
+            assert out["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+            assert ctx.startswith(f"New test failing (not in HEAD): {new}.")
+
+    def test_an_added_but_uncommitted_failing_test_is_reported_without_blocking(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._repo(Path(td))
+            new = root / "tests" / "test_new_feature.py"
+            new.write_text("def test_new(): assert False\n")
+            self._git(root, "add", "-A")
+            out = run_hook({"tool_name": "Edit", "tool_input": {"file_path": str(new)}})
+            assert "decision" not in out, out
+
+    def test_a_committed_failing_test_still_blocks(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._repo(Path(td))
+            old = root / "tests" / "test_keep.py"
+            old.write_text("def test_keep(): assert False\n")
+            out = run_hook({"tool_name": "Edit", "tool_input": {"file_path": str(old)}})
+            assert out["decision"] == "block"
+            assert out["reason"].startswith("Test failed:")
+
+    def test_outside_a_git_repo_a_failing_test_still_blocks(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "tests").mkdir()
+            new = td / "tests" / "test_new_feature.py"
+            new.write_text("def test_new(): assert False\n")
+            out = run_hook({"tool_name": "Write", "tool_input": {"file_path": str(new)}})
+            assert out["decision"] == "block"
+
+    def test_a_repo_with_no_commit_still_blocks(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._git(root, "init", "-q")
+            (root / "tests").mkdir()
+            new = root / "tests" / "test_new_feature.py"
+            new.write_text("def test_new(): assert False\n")
+            out = run_hook({"tool_name": "Write", "tool_input": {"file_path": str(new)}})
+            assert out["decision"] == "block"
+
+    def test_a_new_failing_test_does_not_hide_a_committed_one_the_edit_broke(self):
+        """Review of PR #247: the primary (new) test ran first, was downgraded,
+        and the loop returned — so the committed test the edit broke was never
+        reported."""
+        with tempfile.TemporaryDirectory() as td:
+            root = self._repo(Path(td))
+            (root / "calculator.py").write_text("def add(a, b): return a + b\n")
+            (root / "tests" / "test_calculator_edge.py").write_text(
+                "# tests calculator edge cases\n"
+                "def test_calculator_edge(): assert 1 + 1 == 2\n")
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-qm", "edge")
+            # The edit breaks the committed test; a new RED test also fails.
+            (root / "tests" / "test_calculator_edge.py").write_text(
+                "# tests calculator edge cases\n"
+                "def test_calculator_edge(): assert False\n")
+            (root / "tests" / "test_calculator.py").write_text(
+                "def test_add(): assert False\n")
+            out = run_hook({"tool_name": "Edit",
+                            "tool_input": {"file_path": str(root / "calculator.py")}})
+            assert out["decision"] == "block", out
+            assert "test_calculator_edge.py" in out["reason"]
+
+    def test_a_renamed_committed_test_still_blocks(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._repo(Path(td))
+            self._git(root, "mv", "tests/test_keep.py", "tests/test_kept.py")
+            moved = root / "tests" / "test_kept.py"
+            moved.write_text("def test_keep(): assert False\n")
+            out = run_hook({"tool_name": "Edit", "tool_input": {"file_path": str(moved)}})
+            assert out["decision"] == "block", out
+
+    def test_a_renamed_committed_test_in_a_non_ascii_directory_still_blocks(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._repo(Path(td))
+            (root / "tests" / "한글").mkdir()
+            (root / "tests" / "한글" / "test_k.py").write_text("def test_k(): assert True\n")
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-qm", "k")
+            self._git(root, "mv", "tests/한글/test_k.py", "tests/한글/test_k2.py")
+            moved = root / "tests" / "한글" / "test_k2.py"
+            moved.write_text("def test_k(): assert False\n")
+            out = run_hook({"tool_name": "Edit", "tool_input": {"file_path": str(moved)}})
+            assert out["decision"] == "block", out
